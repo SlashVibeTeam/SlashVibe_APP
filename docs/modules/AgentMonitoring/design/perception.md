@@ -166,15 +166,16 @@ sourceEnd cases of `PresenceInput` each correspond to one kind, and tick carries
   and a computed value can never override a declaration.
 - **End has only one definition** (derived): had a contact ∧ now not present. The phase view and the direct reopen gate
   (`PresenceInput.contentDecision`) read the same computed criterion, with no stored phase and no need to clear anything on revival.
-  A session omitted from a probe batch (no longer covered by this source) receives no absent probe of its own, and its contact still expires with the global
-  judgment clock. A stale source-side end (not later than the latest contact) is not written. On a direct reopen the content
+  A session omitted from a probe batch (no longer covered by this source) receives no absent probe of its own, and its contact still expires with this
+  provider's probe clock. A stale source-side end (not later than the latest contact) is not written. On a direct reopen the content
   fold executes a whole-row reset — both rows are deleted together and rebuilt from this input per the content-row creation rules. The reset comes before bookkeeping:
   the activity contact of the real-time event the reopen relied on is booked by the subsequent presence fold onto the rebuilt presence row, and the reset and
   bookkeeping live in two tables and do not erase each other's product.
 - **Two judgment clocks, both on the arrival-time axis**: the **probe clock** (`AgentPresenceIndex.latestProbeAt`,
-  the latest liveness `checkedAt`, advancing only with probes) evaluates the hold window and freeze — the hold window decays by
+  the latest liveness `checkedAt` kept per provider, advancing only with that provider's probes) evaluates the hold window and freeze — the hold window decays by
   probe interval ((tolerated absences + 1) × interval), and arriving observations do not advance it (a GUI-held session is not judged dead by a mere observation
-  gap); the **content clock** (`latestInputAt`, the maximum of observation `observedAt` and
+  gap); another provider's probes do not advance it either: each provider's probe ticks are scheduled on their own, a Codex probe waits for ingress and
+  `lsof` and can be several seconds late while a large rollout is being read, and Claude's regular ticks are not evidence that a Codex session is absent; the **content clock** (`latestInputAt`, the maximum of observation `observedAt` and
   liveness `checkedAt`) evaluates the activity window and the freshness term of the display formula. Judgments use their own
   generated monotonic arrival time — no truncation (hook timestamp second-truncation does not affect judgments). Fact time
   (`occurredAt`) is used only for same-source ordering, content-merge LWW, and late-arrival guards (content fold side,
