@@ -15,7 +15,8 @@ import SlashVibeDomain
 ///   (`AgentMonitorConstants.manifestLimit`), with no separate follow cap.
 /// - **Eviction** = over-age goes through `evictStaleSessions` (woken every 10s by the engine); the archive bit (manifest
 ///   `isArchived`, the sole tombstone) and file disappearance (tail stream termination, including the compaction rename window)
-///   go through session wrap-up.
+///   go through session wrap-up. A new discovery requires the rollout file to exist: a manifest row whose file was deleted
+///   waits for the next replay instead of looping "discover → file gone → wrap-up" on every TTL tick.
 ///
 /// The time criterion is unified to "real turn activity" across the whole chain: admission = manifest recency, renewal = the turn boundary lines
 /// seen by tail, eviction = the max of the renewal value and the manifest value — load markers
@@ -224,6 +225,11 @@ public actor CodexRolloutIngress: PersistedSessionOwner {
         guard admission.windowEligible(entry.lastActivityAt, missing: .skip, now: now),
               let activity = entry.lastActivityAt,
               let recordPath = entry.recordPath else { return }
+
+        // The threads row is not archived but its rollout was deleted (moved to the trash or cleaned up): create no card and attach
+        // no tail, and wait for the manifest replay. A card would be ended by the tail pool's pathGone on the next tick and
+        // rediscovered on the next TTL replay, endlessly. Once the file appears or the manifest delivers a new path, it is discovered as usual.
+        guard FileManager.default.fileExists(atPath: recordPath.path) else { return }
 
         // CLI-mode scan-domain gate (providers.md pitfall D4): when the GUI is not open only files held by windows are tracked —
         // the most recent non-held files create no cards, otherwise they would flash at startup. When the GUI is running all unarchived sessions are reachable.

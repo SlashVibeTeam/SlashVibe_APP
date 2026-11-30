@@ -65,6 +65,11 @@ comes from the hook frame ancestor chain, `ProcessLaunchTimeQuery` is injected t
   discovery criteria are followed with live observation (no follow cap, no rolling downgrade, no directory lane — the bounded size of the tail
   is provided by the listing limit); the presentation layer merges across providers and takes the global
   top-24 by activity time descending. There is no pagination lazy loading: the listing is the follow scope, so there is no trigger surface for lazy backfill.
+- **A new discovery requires the rollout file to exist**: when a threads row is not archived but its `rollout_path` file has
+  been deleted (moved to the trash or cleaned up), no card is created and no tail is attached; the row waits for the manifest
+  replay and is discovered on the next tick after the file appears or the manifest delivers a new path. When the file of a
+  tracked session is deleted, the tail ends with one `session.ended`, and the same entry is not rediscovered afterwards
+  (otherwise every TTL tick would run one round of "discover → pathGone → ended").
 - **The 24h window criterion = listing `lastActivityAt` (threads.recency_at_ms)**: codex only advances recency when a
   real turn starts (provable by row-by-row equality with `~/.codex/thread_history_1.sqlite`
   `thread_turns.started_at`); when a thread is loaded (GUI reopen restore / sidebar preload /
