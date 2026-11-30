@@ -62,7 +62,7 @@ public final class DisplayCoordinator: ObservableObject {
     private let tokenMetricsObservation: (any TokenMetricsStreamSource)?
     private let tokenMetricsReader: (any TokenMetricsSnapshotSource)?
     private let quotaDiagnostic: @Sendable (String, [String: String]) -> Void
-    /// Read each time the list is rebuilt; after the user switches it in Settings, it takes effect from the next list refresh.
+    /// Read each time the list is rebuilt; after a change in Settings, `sessionOrderingDidChange()` triggers a rebuild.
     private let sessionOrdering: @MainActor () -> AgentSessionOrdering
     private let snapshotScheduler: DisplaySnapshotScheduler
 
@@ -491,6 +491,13 @@ public final class DisplayCoordinator: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+    }
+
+    /// The ordering setting changed: rebuild the list with the new strategy, merged into one publish by the snapshot scheduler.
+    /// While the device is browsing, the safe refresh point still applies, and existing sessions move only after browsing ends.
+    public func sessionOrderingDidChange() {
+        guard hasStarted else { return }
+        scheduleSnapshotRebuild(reason: "session-ordering", forceSend: false)
     }
 
     /// An operation on the device (keys, joystick, and page changes are all received here): within 5 seconds the list does not reorder for now, and reorders once after things are still.

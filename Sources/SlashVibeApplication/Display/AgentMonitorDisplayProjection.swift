@@ -165,21 +165,23 @@ public struct AgentMonitorDisplayProjection: Sendable {
         return frozen ? Self.holdingPreviousPositions(ordered, previousOrder: previousOrder) : ordered
     }
 
-    /// Tier: 0 ERROR, 1 WAITING, 2 READY (unseen on the device), 3 WORKING, 4 IDLE, 5 UNKNOWN (stopped, result unknown).
+    /// Tier: 0 ERROR, 1 WAITING, 2 READY, 3 WORKING, 4 IDLE, 5 UNKNOWN (stopped, result unknown).
+    /// Seen on the device counts as handled: ERROR and READY stay in place for `SessionListOrderingMemory.readHold`
+    /// after this round's result was seen, then drop to IDLE; WAITING does not drop when seen, only once answered.
     private func attentionTier(of presence: AgentPresence, now: Date) -> Int {
         switch screenStatus(for: presence) {
-        case .failed: return 0
+        case .failed: return isViewedOnDevice(presence, now: now) ? 4 : 0
         case .needsApproval, .needsAnswer: return 1
-        case .completed:
-            if let completedAt = Self.completionDate(of: presence),
-               memory.isViewedOnDevice(presence, completedAt: completedAt, now: now) {
-                return 4
-            }
-            return 2
+        case .completed: return isViewedOnDevice(presence, now: now) ? 4 : 2
         case .working: return 3
         case .ready: return 4
         case .aborted: return 5
         }
+    }
+
+    private func isViewedOnDevice(_ presence: AgentPresence, now: Date) -> Bool {
+        guard let endedAt = Self.completionDate(of: presence) else { return false }
+        return memory.isViewedOnDevice(presence, completedAt: endedAt, now: now)
     }
 
     /// Safe refresh point: sessions already in the list last time stay in the last order, and new sessions are inserted at their position in the new order.

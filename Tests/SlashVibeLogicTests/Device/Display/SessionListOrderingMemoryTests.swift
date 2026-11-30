@@ -120,6 +120,36 @@ struct SessionListOrderingMemoryTests {
         #expect(!stale.isViewedOnDevice(late, completedAt: launch.addingTimeInterval(100), now: launch.addingTimeInterval(200)))
     }
 
+    /// A failure seen on the device follows the same rule as READY; only "needs you first" has tiers, so the other two do not move it.
+    @Test(arguments: [
+        (AgentSessionOrdering.needsYouFirst, ["working", "error"]),
+        (.freshness, ["error", "working"]),
+        (.newestResponse, ["error", "working"]),
+    ])
+    func aFailureViewedOnTheDeviceFollowsTheReadyRule(ordering: AgentSessionOrdering, settled: [String]) {
+        let working = presence("working", startedAt: launch.addingTimeInterval(1))
+        let error = presence("error", startedAt: launch.addingTimeInterval(5),
+                             state: .failed(TurnCompletion(endedAt: launch.addingTimeInterval(10))))
+        var memory = SessionListOrderingMemory(startedAt: launch)
+        memory.observe([working, error], now: launch.addingTimeInterval(30))
+        #expect(titles(ordering, memory, [working, error], now: launch.addingTimeInterval(30)) == ["error", "working"])
+
+        memory.markViewedOnDevice(cardID: card(error), at: launch.addingTimeInterval(30))
+        #expect(titles(ordering, memory, [working, error], now: launch.addingTimeInterval(34)) == ["error", "working"])
+        #expect(titles(ordering, memory, [working, error], now: launch.addingTimeInterval(35)) == settled)
+    }
+
+    /// A WAITING session seen on the device keeps its tier; it counts as handled only once answered.
+    @Test
+    func aWaitingSessionViewedOnTheDeviceKeepsItsTier() {
+        let waiting = presence("waiting", startedAt: launch, waitingAt: launch.addingTimeInterval(10))
+        let working = presence("working", startedAt: launch.addingTimeInterval(20))
+        var memory = SessionListOrderingMemory(startedAt: launch)
+        memory.observe([waiting, working], now: launch.addingTimeInterval(30))
+        memory.markViewedOnDevice(cardID: card(waiting), at: launch.addingTimeInterval(30))
+        #expect(titles(.needsYouFirst, memory, [waiting, working], now: launch.addingTimeInterval(60)) == ["waiting", "working"])
+    }
+
     // MARK: By recent activity
 
     @Test
