@@ -65,15 +65,18 @@ public struct AgentPresenceIndex: Sendable, Equatable {
     /// does not read the wall clock; a session leaving the window converges on the next tick. A late input does not roll it back.
     public private(set) var latestInputAt: Date?
 
-    /// Probe tick clock: the most recent liveness `checkedAt`, advancing only with probes. The judgment clock for the holding window and freezing
-    /// — the holding window decays with the probe cadence ((threshold+1)×interval), and observation arrival does not advance it
-    /// (a GUI-held session is not judged dead by a mere observation gap).
-    public private(set) var latestProbeAt: Date?
+    /// Probe tick clock: the most recent liveness `checkedAt`, kept per provider and advancing only with that provider's
+    /// probes. The judgment clock for the holding window and freezing — the holding window decays with this provider's probe
+    /// cadence ((threshold+1)×interval); neither observation arrival nor another provider's probes advance it: each provider's
+    /// probe ticks are scheduled on their own, so when one is held up by a slow read, the other's regular ticks are not
+    /// evidence that this provider's sessions are absent (a GUI-held session is not judged dead by a probe gap).
+    public private(set) var latestProbeAt: [AgentProduct: Date]
 
     /// The only construction point for the two judgment clocks: criteria read clocks only through here, and call sites do not assemble them on their own.
-    public var judgmentClocks: JudgmentClocks {
+    /// The probe clock is the one of the session's provider.
+    public func judgmentClocks(for product: AgentProduct) -> JudgmentClocks {
         JudgmentClocks(
-            probe: latestProbeAt ?? .distantPast,
+            probe: latestProbeAt[product] ?? .distantPast,
             content: latestInputAt ?? .distantPast)
     }
 
@@ -81,18 +84,17 @@ public struct AgentPresenceIndex: Sendable, Equatable {
         contentRecords = [:]
         presenceRecords = [:]
         latestInputAt = nil
-        latestProbeAt = nil
+        latestProbeAt = [:]
     }
 
     // MARK: - Views
 
     public var sessions: [SessionID: PresencePhase] {
-        let clocks = judgmentClocks
-        return contentRecords.mapValues { content in
+        contentRecords.mapValues { content in
             Self.phase(
                 of: content,
                 presenceRow: presenceRecords[content.presence.id],
-                clocks: clocks)
+                clocks: judgmentClocks(for: content.presence.id.product))
         }
     }
 
@@ -127,11 +129,10 @@ public struct AgentPresenceIndex: Sendable, Equatable {
 
     /// Present Presences (phase `.present`); display order is not promised.
     public var presentPresences: [SessionID: AgentPresence] {
-        let clocks = judgmentClocks
         let policy = PresenceWindowPolicy()
         return contentRecords.compactMapValues { content in
             guard let row = presenceRecords[content.presence.id],
-                  row.facts.isPresent(clocks, policy: policy) else {
+                  row.facts.isPresent(judgmentClocks(for: content.presence.id.product), policy: policy) else {
                 return nil
             }
             return content.presence
@@ -152,12 +153,11 @@ public struct AgentPresenceIndex: Sendable, Equatable {
 
     /// Derived display set: display = present ∧ fresh. The snapshot projection reads this view.
     public var shownPresences: [SessionID: AgentPresence] {
-        let clocks = judgmentClocks
-        return contentRecords.compactMapValues { content in
+        contentRecords.compactMapValues { content in
             Self.isShown(
                 content,
                 presenceRow: presenceRecords[content.presence.id],
-                clocks: clocks)
+                clocks: judgmentClocks(for: content.presence.id.product))
                 ? content.presence : nil
         }
     }
@@ -167,7 +167,7 @@ public struct AgentPresenceIndex: Sendable, Equatable {
         return Self.isShown(
             content,
             presenceRow: presenceRecords[sessionID],
-            clocks: judgmentClocks)
+            clocks: judgmentClocks(for: sessionID.product))
     }
 
     private static func isShown(
@@ -222,10 +222,11 @@ public struct AgentPresenceIndex: Sendable, Equatable {
         latestInputAt = time
     }
 
-    /// The probe tick clock only moves forward; called only by liveness events, and observation arrival does not advance it.
-    mutating func advanceProbeClock(to time: Date) {
-        if let latestProbeAt, latestProbeAt >= time { return }
-        latestProbeAt = time
+    /// The probe tick clock only moves forward, and only the clock of the event's provider advances; called only by
+    /// liveness events, and observation arrival does not advance it.
+    mutating func advanceProbeClock(to time: Date, product: AgentProduct) {
+        if let latest = latestProbeAt[product], latest >= time { return }
+        latestProbeAt[product] = time
     }
 
     /// Tick-level close-out, run after reduction of both kinds of input (observation / liveness): expiry and presence are

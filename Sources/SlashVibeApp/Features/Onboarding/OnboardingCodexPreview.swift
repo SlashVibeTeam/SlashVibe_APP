@@ -3,6 +3,7 @@ import SwiftUI
 /// Codex window chrome around a persistent native practice composer.
 struct OnboardingCodexPreview<Composer: View>: View {
     @ObserveDebugUIHotReload private var uiHotReload
+    @Environment(\.locale) private var interfaceLocale
     let conversationTitle: String
     let recording: Bool
     let processing: Bool
@@ -12,6 +13,7 @@ struct OnboardingCodexPreview<Composer: View>: View {
     private let muted = Color(hex: 0x85888B)
 
     var body: some View {
+        let _ = interfaceLocale
         VStack(spacing: 0) {
             header
             Spacer(minLength: 12)

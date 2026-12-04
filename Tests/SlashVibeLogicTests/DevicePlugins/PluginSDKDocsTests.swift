@@ -30,6 +30,10 @@ struct PluginSDKDocsTests {
         "pagePost": .pluginToHost,
         "badge": .pluginToHost,
         "displayView": .pluginToHost,
+        "replyDigestReady": .pluginToHost,
+        "replyDigestUnavailable": .pluginToHost,
+        "replyDigestResult": .pluginToHost,
+        "replyDigestFailed": .pluginToHost,
         "helloAck": .hostToPlugin,
         "error": .hostToPlugin,
         "shutdown": .hostToPlugin,
@@ -46,6 +50,7 @@ struct PluginSDKDocsTests {
         "micStopped": .hostToPlugin,
         "pageMessage": .hostToPlugin,
         "languageChanged": .hostToPlugin,
+        "replyDigestRequest": .hostToPlugin,
     ]
 
     private static let repoRoot = URL(fileURLWithPath: #filePath)

@@ -37,6 +37,7 @@ public struct AgentMonitorDisplayProjection: Sendable {
         selectedCardID: String? = nil,
         previousOrder: [String] = [],
         questionProgressByCardID: [String: ScreenQuestionProgress] = [:],
+        replyDigests: [String: String] = [:],
         generatedAt: Date = Date()
     ) -> TaskBoardSnapshot {
         let presences = snapshot.presences.values
@@ -57,6 +58,7 @@ public struct AgentMonitorDisplayProjection: Sendable {
                 from: presence,
                 isSelected: cardID == stableSelection,
                 questionProgress: questionProgressByCardID[cardID],
+                replyDigests: replyDigests,
                 generatedAt: generatedAt
             )
         }
@@ -72,13 +74,14 @@ public struct AgentMonitorDisplayProjection: Sendable {
         from presence: AgentPresence,
         isSelected: Bool,
         questionProgress: ScreenQuestionProgress?,
+        replyDigests: [String: String],
         generatedAt: Date
     ) -> TaskCardSnapshot {
         let turn = presence.currentMainTurn!
         let state = Self.boardState(for: screenStatus(for: presence))
         let prompt = turn.taskPrompt ?? ""
         // If there is a rewritten short text use it (original reply → short text); otherwise it is the original reply.
-        let completion = Self.completionText(from: turn.state) ?? ""
+        let completion = (Self.completionText(from: turn.state)).map { replyDigests[$0] ?? $0 } ?? ""
         let progress = progressText(for: presence, completion: completion)
         let interaction = Self.interaction(for: presence, questionProgress: questionProgress)
         // The terminal-state duration is fixed at the round-end event accepted by the host app; a refreshed snapshot cannot keep accumulating.
@@ -165,21 +168,23 @@ public struct AgentMonitorDisplayProjection: Sendable {
         return frozen ? Self.holdingPreviousPositions(ordered, previousOrder: previousOrder) : ordered
     }
 
-    /// Tier: 0 ERROR, 1 WAITING, 2 READY (unseen on the device), 3 WORKING, 4 IDLE, 5 UNKNOWN (stopped, result unknown).
+    /// Tier: 0 ERROR, 1 WAITING, 2 READY, 3 WORKING, 4 IDLE, 5 UNKNOWN (stopped, result unknown).
+    /// Seen on the device counts as handled: ERROR and READY stay in place for `SessionListOrderingMemory.readHold`
+    /// after this round's result was seen, then drop to IDLE; WAITING does not drop when seen, only once answered.
     private func attentionTier(of presence: AgentPresence, now: Date) -> Int {
         switch screenStatus(for: presence) {
-        case .failed: return 0
+        case .failed: return isViewedOnDevice(presence, now: now) ? 4 : 0
         case .needsApproval, .needsAnswer: return 1
-        case .completed:
-            if let completedAt = Self.completionDate(of: presence),
-               memory.isViewedOnDevice(presence, completedAt: completedAt, now: now) {
-                return 4
-            }
-            return 2
+        case .completed: return isViewedOnDevice(presence, now: now) ? 4 : 2
         case .working: return 3
         case .ready: return 4
         case .aborted: return 5
         }
+    }
+
+    private func isViewedOnDevice(_ presence: AgentPresence, now: Date) -> Bool {
+        guard let endedAt = Self.completionDate(of: presence) else { return false }
+        return memory.isViewedOnDevice(presence, completedAt: endedAt, now: now)
     }
 
     /// Safe refresh point: sessions already in the list last time stay in the last order, and new sessions are inserted at their position in the new order.
@@ -191,6 +196,23 @@ public struct AgentMonitorDisplayProjection: Sendable {
             held.insert(presence, at: min(index, held.count))
         }
         return held
+    }
+
+    /// The original final reply of this turn for each card on the board (not the short text that may already have replaced it on the card), in board order.
+    /// Only turns that have ended and have reply text.
+    public static func finalReplies(on board: TaskBoardSnapshot, from snapshot: AgentMonitorSnapshot) -> [VisibleAgentReply] {
+        let presencesByCard = Dictionary(
+            snapshot.presences.values.map { (cardID(for: $0.id), $0) }, uniquingKeysWith: { first, _ in first })
+        return board.cards.compactMap { card in
+            guard let turn = presencesByCard[card.id]?.currentMainTurn else { return nil }
+            switch turn.state {
+            case .completed(let completion), .failed(let completion), .aborted(let completion):
+                guard let text = completion.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return VisibleAgentReply(task: turn.taskPrompt ?? "", reply: text)
+            case .working:
+                return nil
+            }
+        }
     }
 
     static func cardID(for id: SessionID) -> String {

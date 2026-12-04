@@ -169,4 +169,72 @@ import SlashVibeApplication
         #expect(index.sessions[sessionID] == before[sessionID], "the sweep does not change the decisions of other sessions (phase is still present)")
         #expect(index.presentPresences[sessionID] != nil)
     }
+
+    // MARK: - Probe tick clock per provider
+
+    private let claudeSession = SessionID(product: .claudeCode, productSessionID: "presence-reducer-claude")
+
+    private func guiAlive(_ session: SessionID, at offset: TimeInterval) -> SessionLivenessEvent {
+        SessionLivenessEvent(
+            sessionID: session,
+            liveness: .alive(
+                AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp),
+                reliability: .authoritative),
+            checkedAt: base.addingTimeInterval(offset))
+    }
+
+    private func persisted(_ payload: AgentObservationPayload, at offset: TimeInterval) -> AgentObservation {
+        let time = base.addingTimeInterval(offset)
+        return AgentObservation(
+            sessionID: sessionID, occurredAt: time, observedAt: time,
+            evidence: .persistedRecord, payload: payload)
+    }
+
+    /// While only another provider is probing, this provider's sessions keep their hold window.
+    @Test(.bug(
+        id: "codex-replay-completion-dropped-during-cross-provider-probe-gap",
+        "While the Codex probe was held up reading a large rollout, Claude probes advanced the shared probe clock, the Codex session was judged absent, the task_complete read late was rejected as stale, and the turn stayed working"))
+    func otherProviderProbesDoNotExpireHold() {
+        var index = AgentObservationReducer.reduce(
+            persisted(turnStarted("t1"), at: 0), in: AgentPresenceIndex()).registry
+        index = AgentObservationReducer.reduce(
+            AgentObservation(
+                sessionID: claudeSession, occurredAt: base, observedAt: base,
+                evidence: .directEvent, payload: turnStarted("claude-t1")),
+            in: index).registry
+        index = LivenessReducer.reduce(guiAlive(sessionID, at: 0), in: index).registry
+        // The Codex probe is late: only Claude probe ticks (3s cadence) arrive meanwhile, crossing the 6s hold window.
+        for offset in [3.0, 6.0, 9.0, 12.0] {
+            index = LivenessReducer.reduce(guiAlive(claudeSession, at: offset), in: index).registry
+        }
+        #expect(index.presentPresences[sessionID] != nil, "Another provider's probes are not evidence that this session is absent")
+
+        index = AgentObservationReducer.reduce(
+            persisted(.turn(turnKey: "t1", parentTurnKey: nil,
+                            observation: .completed(TurnCompletionObservation(text: "done"))), at: 12.5),
+            in: index).registry
+        index = LivenessReducer.reduce(guiAlive(sessionID, at: 13), in: index).registry
+
+        let state = index.presentPresences[sessionID]?.currentMainTurn?.state
+        #expect(state?.isTerminal == true, "The completion read late must land on the original turn instead of leaving it working")
+    }
+
+    /// This provider's probe ticks still advance the session's hold window: a session omitted from the batch
+    /// expires with the same provider's cadence.
+    @Test
+    func sameProviderProbesStillExpireOmittedSession() {
+        var index = AgentObservationReducer.reduce(
+            persisted(turnStarted("t1"), at: 0), in: AgentPresenceIndex()).registry
+        index = AgentObservationReducer.reduce(
+            AgentObservation(
+                sessionID: sessionB, occurredAt: base, observedAt: base,
+                evidence: .persistedRecord, payload: turnStarted("b1")),
+            in: index).registry
+        index = LivenessReducer.reduce(guiAlive(sessionID, at: 0), in: index).registry
+        for offset in [3.0, 6.0] {
+            index = LivenessReducer.reduce(guiAlive(sessionB, at: offset), in: index).registry
+        }
+        #expect(index.presentPresences[sessionID] == nil, "The same provider's cadence has passed the hold window, so the omitted session expires")
+        #expect(index.presentPresences[sessionB] != nil)
+    }
 }

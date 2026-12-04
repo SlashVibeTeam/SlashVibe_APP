@@ -63,7 +63,7 @@ public enum PresenceReducer {
                 index.upsertPresence(event.sessionID, row: row)
             }
             index.advanceClock(to: event.checkedAt)
-            index.advanceProbeClock(to: event.checkedAt)
+            index.advanceProbeClock(to: event.checkedAt, product: event.sessionID.product)
             index.settle()
             return ingestion
 

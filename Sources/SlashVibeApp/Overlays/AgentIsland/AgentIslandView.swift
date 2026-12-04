@@ -17,6 +17,7 @@ struct AgentIslandView: View {
     var onDragStateChange: (Bool) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var interfaceLocale
 
     /// Collapsed circle diameter: the circle the voice input processing-state capsule collapses into (`VoiceCapsule` is 48 high, width collapses to 48).
     static let collapsedDiameter: CGFloat = 48
@@ -41,6 +42,7 @@ struct AgentIslandView: View {
     }
 
     var body: some View {
+        let _ = interfaceLocale
         surface(motion.renderState)
             .frame(
                 maxWidth: .infinity,

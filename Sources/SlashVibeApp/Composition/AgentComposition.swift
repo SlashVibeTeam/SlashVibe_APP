@@ -13,6 +13,7 @@ enum AgentComposition {
         /// The current device endpoint as the coordinator sees it: real device and simulated device are relayed through it.
         /// The assembly root connects the device-availability observer's endpoint stream here; that stream decides which endpoint it is.
         let deviceEndpoint: ActiveDeviceEndpoint
+        let replyDigestCoordinator: AgentReplyDigestCoordinator
         let screenSettingsCoordinator: ScreenSettingsCoordinator
         let txPowerCoordinator: TXPowerCoordinator
         let wirelessHallCoordinator: WirelessHallCalibrationCoordinator
@@ -71,7 +72,8 @@ enum AgentComposition {
         debugPort: any ScreenDebugTransport,
         maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector & ScreenFirmwareDeviceRestartPort,
         providerTokenUsageReader: any ProviderTokenUsageSource,
-        usageStatsStore: any UsageStatsStore
+        usageStatsStore: any UsageStatsStore,
+        replyDigester: any AgentReplyDigesting
     ) -> Result {
         let agentMonitorTransport = HookTransport()
         let codexIpcReplyClient = CodexIPCReplyClient()
@@ -238,6 +240,10 @@ enum AgentComposition {
         )
         let keymapCoordinator = KeymapComposition.makeCoordinator()
         weak var tutorialDisplay: DisplayCoordinator?
+        let replyDigestCoordinator = AgentReplyDigestCoordinator(
+            digester: replyDigester,
+            log: { SlashVibeLog.log($0, category: .display, level: .warning) }
+        )
         let displayCoordinator = DisplayCoordinator(
             voiceCoordinator: deviceVoice,
             taskObservation: agentMonitorCoordinator,
@@ -277,12 +283,16 @@ enum AgentComposition {
                 UserDefaults.standard.string(forKey: AppPreferenceKeys.AgentSessions.ordering)
                     .flatMap(AgentSessionOrdering.init(rawValue:)) ?? .default
             },
+            replyDigests: replyDigestCoordinator,
             keymap: { keymapCoordinator.snapshot.keymap },
             frontmostApplication: { KeymapComposition.frontmostApplication() },
             keymapActionHandler: KeymapComposition.actionHandler(voiceCoordinator: voiceCoordinator)
         )
         tutorialDisplay = displayCoordinator
         screenDisplay = displayCoordinator
+        replyDigestCoordinator.onDigestsChanged = { [weak displayCoordinator] in
+            displayCoordinator?.noteReplyDigestsChanged()
+        }
         let screenSettingsCoordinator = ScreenSettingsCoordinator(
             transport: settingsPort,
             soundAssetPreparer: AVFoundationScreenSoundAssetPreparer(),
@@ -544,6 +554,7 @@ enum AgentComposition {
         return Result(
             displayCoordinator: displayCoordinator,
             deviceEndpoint: deviceEndpoint,
+            replyDigestCoordinator: replyDigestCoordinator,
             screenSettingsCoordinator: screenSettingsCoordinator,
             txPowerCoordinator: txPowerCoordinator,
             wirelessHallCoordinator: screenFirmwareUpdate.hallCoordinator,

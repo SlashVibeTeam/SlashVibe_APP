@@ -276,6 +276,81 @@ import Testing
         #expect(mapped.isEmpty)
     }
 
+    /// One TTL round: tail read plus manifest reconciliation (replaying all entries); returns this round's output once drained.
+    private func runTtlRound(_ world: CodexReadLayerWorld) async -> [AgentObservation] {
+        world.tickTails()
+        _ = await world.drainBatches()
+        await world.reconcileThreads()
+        world.tickTails()
+        return await world.flatBatches()
+    }
+
+    private func lifecycleThreadIDs(_ observations: [AgentObservation]) -> [String] {
+        observations.compactMap { obs in
+            switch obs.payload {
+            case .session(.started), .session(.ended): return obs.sessionID.productSessionID
+            default: return nil
+            }
+        }
+    }
+
+    @Test(.bug(id: "codex-missing-rollout-rediscovery-loop",
+               "A manifest row points at a deleted rollout, looping discover → pathGone → ended on every TTL tick"))
+    func manifestEntryWithMissingRolloutIsNotDiscoveredUntilFileAppears() async throws {
+        // The threads row is not archived and the rollout file is gone from disk
+        // → no card and no tail, and repeated replays produce no started / ended; the next tick after the file appears discovers it as usual.
+        var missingURL: URL!
+        let world = try await CodexReadLayerWorld.make(appRunning: AlwaysRunningApp()) { dirs in
+            missingURL = dirs.sessionsDir.appendingPathComponent(
+                "rollout-2026-09-30T12-00-00-\(Self.idA).jsonl", isDirectory: false)
+            try CodexReadLayerWorld.insertThread(
+                dirs: dirs, id: Self.idA, rolloutPath: missingURL.path,
+                name: "Deleted session", recencyAt: Self.now.addingTimeInterval(-60))
+        }
+        defer { Task { await world.teardown() } }
+
+        #expect(lifecycleThreadIDs(await world.flatBatches()).isEmpty)
+        for _ in 0..<3 {
+            #expect(lifecycleThreadIDs(await runTtlRound(world)).isEmpty)
+            #expect(!(await world.ingress.isTracked(threadID: Self.idA)))
+            #expect(world.tailPool.trackedPaths.isEmpty)
+        }
+
+        let restored = try CodexReadLayerWorld.writeRollout(
+            dirs: world.dirs, threadID: Self.idA, lineTime: Self.now.addingTimeInterval(-60))
+        #expect(restored.path == missingURL.path)
+        await world.reconcileThreads()
+        let observations = await world.flatBatches()
+        #expect(observations.contains { obs in
+            obs.sessionID.productSessionID == Self.idA && obs.payload == .session(.started)
+        })
+        #expect(await world.ingress.isTracked(threadID: Self.idA))
+    }
+
+    @Test(.bug(id: "codex-missing-rollout-rediscovery-loop",
+               "A manifest row points at a deleted rollout, looping discover → pathGone → ended on every TTL tick"))
+    func trackedRolloutDeletedEndsOnceWithoutRediscovery() async throws {
+        // A tracked session's rollout is deleted while its threads row remains and is not archived
+        // → the tail ends with one ended, and later manifest replays do not rediscover it.
+        var rolloutURL: URL!
+        let world = try await CodexReadLayerWorld.make(appRunning: AlwaysRunningApp()) { dirs in
+            rolloutURL = try self.prepareSession(dirs: dirs, id: Self.idA, recencyAt: Self.now.addingTimeInterval(-60))
+        }
+        defer { Task { await world.teardown() } }
+        _ = await world.flatBatches()
+        #expect(await world.ingress.isTracked(threadID: Self.idA))
+
+        try FileManager.default.removeItem(at: rolloutURL)
+        world.tickTails()
+        #expect(endedThreadIDs(await world.flatBatches()) == [Self.idA])
+
+        for _ in 0..<3 {
+            #expect(lifecycleThreadIDs(await runTtlRound(world)).isEmpty)
+            #expect(!(await world.ingress.isTracked(threadID: Self.idA)))
+            #expect(world.tailPool.trackedPaths.isEmpty)
+        }
+    }
+
     @Test
     func toolsClosedAdmitsNothing() async throws {
         // Flash-on-launch rule (D4): there are recent sessions on disk, all tools closed (no GUI ∧ no CLI window) →

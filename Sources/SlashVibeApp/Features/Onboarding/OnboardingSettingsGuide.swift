@@ -151,8 +151,10 @@ private struct OnboardingSettingsGuideView: View {
     let close: () -> Void
     let dragStarted: () -> Void
     let dragEnded: () -> Void
+    @Environment(\.locale) private var interfaceLocale
 
     var body: some View {
+        let _ = interfaceLocale
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.up").font(.system(size: 18, weight: .semibold))

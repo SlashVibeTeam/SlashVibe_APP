@@ -28,7 +28,7 @@ A host-internal contract, with authority in this repo (this file). Change discip
 - Disconnects are reported immediately by process exit events and TCP disconnects, with a reconnect of the same plugin handled as a supersede fallback; a hung process is detected by the application-layer heartbeat (see "Lifecycle messages"), and the protocol layer sets no WS ping control frames.
 - The connection layer only records "which plugin has a connection right now" and holds no display occupancy or microphone subscription; these two kinds of state belong to the host's device services ([SDK architecture plan](third-party-sdk-architecture.md) "Module division").
 - The host stops plugins via the wire first: when the connection is alive it sends `shutdown` first, and the plugin cleans up and exits on its own; on timeout it escalates to SIGTERM then SIGKILL, and the host does the same for all plugins on exit ([plugin-process-lifecycle](plugin-process-lifecycle.md) "stop semantics"). Reconnecting after a disconnect is a normal path within the protocol, and a plugin treats only `shutdown` as the exit signal. When the host exits, the display session's terminal state `hostStopping` is delivered before the process stops; microphone subscriptions have no exit notification and end with the process.
-- After the handshake completes the plugin sends `ready` first; once ready, the plugin → host business messages are `displayStart` / `displayStop` / `displayView` / `micSubscribe` / `micUnsubscribe` / `pagePost` / `badge` and binary pixel frames and speaker PCM, and any other message disconnects with `invalidMessage`. Device input events go downstream from the host via the "Input event channel", and the audio stream via the "Audio channel".
+- After the handshake completes the plugin sends `ready` first; once ready, the plugin → host business messages are `displayStart` / `displayStop` / `displayView` / `micSubscribe` / `micUnsubscribe` / `pagePost` / `badge` / `replyDigestReady` / `replyDigestUnavailable` / `replyDigestResult` / `replyDigestFailed` and binary pixel frames and speaker PCM, and any other message disconnects with `invalidMessage`. Device input events go downstream from the host via the "Input event channel", and the audio stream via the "Audio channel".
 
 ## Channel model
 
@@ -79,7 +79,7 @@ Each control message is one JSON per WS text frame, discriminated by the top-lev
 | Direction | op | Fields |
 |---|---|---|
 | plugin → host | `hello` | `protocolVersion`: Int (currently 1), `token`: String |
-| host → plugin | `helloAck` | `protocolVersion`: Int, `capabilities`: [String] (closed set of host capabilities, currently `display` / `input` / `mic` / `speaker` / `page` / `view`) |
+| host → plugin | `helloAck` | `protocolVersion`: Int, `capabilities`: [String] (closed set of host capabilities, currently `display` / `input` / `mic` / `speaker` / `page` / `view` / `replyDigest`; older hosts omit this field) |
 | host → plugin | `error` | `code`: String, `message`: String |
 | plugin → host | `ready` | — (initialization complete, see "Lifecycle messages") |
 | host → plugin | `shutdown` | — (stop and exit on its own) |
@@ -104,6 +104,11 @@ Each control message is one JSON per WS text frame, discriminated by the top-lev
 | plugin → host | `badge` | `text`: String? (sidebar badge; null or empty string clears it, and the host truncates to 8 characters) |
 | plugin → host | `displayView` | `tree`: component tree (see "Component-tree device UI") |
 | host → plugin | `languageChanged` | `language`: String (`en` / `zh-Hans`); sent only to plugins whose manifest declares `page` |
+| plugin → host | `replyDigestReady` | — (the plugin can digest now; sent again after its settings change, see "Reply digest") |
+| plugin → host | `replyDigestUnavailable` | `reason`: String (currently `notConfigured`) |
+| host → plugin | `replyDigestRequest` | `id`: String, `task`: String (may be empty), `reply`: String, `language`: String (`en` / `zh-Hans`) |
+| plugin → host | `replyDigestResult` | `id`: String, `text`: String (one to three lines, each starting with `- `) |
+| plugin → host | `replyDigestFailed` | `id`: String, `kind`: String (`settings` / `transient`), `category`: String, `message`: String |
 
 - error code closed set: `unauthorized` / `unsupportedVersion` / `invalidMessage`; the host closes the connection right after sending error.
 - Unknown op, missing fields and type mismatches are uniformly `invalidMessage`; a text frame with non-JSON bytes throws at the decode entry and likewise disconnects with `invalidMessage`. A decode error is a protocol-level error, and no recovery is attempted.
@@ -132,6 +137,18 @@ Capability bit `page`. A plugin whose manifest declares `page` (see [plugin-pack
 - When the plugin is not running the page shows a launch entry (a disabled plugin goes through enable, one that failed to launch goes through restart) and does not load the web page.
 - The official SDK (repo `sdk/`: Node `sdk/node`, Swift `sdk/swift`) wraps this section and "Component-tree device UI" into interfaces such as `sv.page` / `sv.device` (`SlashVibe.Page` / `SlashVibe.Device` in Swift); for the interfaces see `sdk/docs/node.md` and `sdk/docs/swift.md`.
 - The author-facing English reference for the page interface, the full style-variable table (24 variables × light and dark, compared cell by cell against injected values by `PluginPageThemeTests`) and insets is in `sdk/docs/page.md`.
+
+## Reply digest
+
+Capability bit `replyDigest`. The "session summaries" on the native Agent Monitor board ([reply-digest](../AgentMonitoring/reply-digest.md)) get their model calls from a plugin: the host decides which replies to digest, concurrency, caching, retries and what goes on screen; the plugin owns the model call and its own settings (key, service address, model, output limit).
+
+- Provider: a plugin becomes a candidate provider by sending `replyDigestReady` on its connection. Only one is used at a time: when several plugins are ready, the first one to become ready is used and the rest are logged and ignored; when the current provider loses its standing, the next plugin that is still ready takes over. Readiness belongs to the connection: a new connection (including a reconnect or a supersede) must send `replyDigestReady` again after `ready`.
+- Every `replyDigestReady` received counts as a fresh start: the host clears the "settings need changing" stop and failure records, retries at once the replies on the board that are not digested yet (including turns that ended before the plugin became ready), and does not resend replies already digested.
+- `replyDigestUnavailable`, a closed connection, a heartbeat timeout and disabling the plugin (its process stops with it) all take away the plugin's provider standing; with no provider the host sends no requests, the board shows the original text, and results of in-flight requests are discarded. The host only logs `reason`.
+- `replyDigestRequest`: `id` is generated by the host and unique per request; `task` and `reply` are the original text, and truncation is up to the plugin; `language` is the App interface language. The plugin answers each `id` exactly once with `replyDigestResult` or `replyDigestFailed`; the host ignores an `id` it does not know (a discarded request). The host keeps at most 3 requests in flight; a request the plugin has not answered within 60 s is treated as a temporary failure.
+- A blank `replyDigestResult.text` is treated as a temporary failure (a payload-level error; the connection stays open).
+- `replyDigestFailed`: `kind` is a closed set. `settings` = only a settings change will fix it, and the host stops sending until the next `replyDigestReady`; `transient` = this reply keeps its original text and is retried when the board registers it again after 60 s. `category` is the plugin's fixed category name (such as `unauthorized` / `insufficientBalance` / `modelNotFound` / `insecureURL` / `network` / `rateLimited` / `server` / `timeout` / `badResponse`), which the host only logs; `message` is a short reason for the user, shown as is in Settings, and must not contain reply content or keys.
+- These messages have nothing to do with display sessions or the device being in the loop; the plugin does not need to take the screen.
 
 ## Component-tree device UI
 
@@ -346,7 +363,8 @@ The speaker is not an independent session, but the upstream PCM of the display s
 
 ## Verification
 
-- Codec pins: `Tests/SlashVibeLogicTests/DevicePlugins/PluginLinkMessageTests.swift` (round trip, field names, error catalog, access point variable names, display ops (including `displayAvailable`) and capabilities, binary op values, `joystickState` / `keyState` ops and the `input` capability bit, mic ops and the `mic` capability bit, lifecycle ops `ready` / `shutdown` / `ping` / `pong`).
+- Codec pins: `Tests/SlashVibeLogicTests/DevicePlugins/PluginLinkMessageTests.swift` (round trip, field names, error catalog, access point variable names, display ops (including `displayAvailable`) and capabilities, binary op values, `joystickState` / `keyState` ops and the `input` capability bit, mic ops and the `mic` capability bit, lifecycle ops `ready` / `shutdown` / `ping` / `pong`, reply digest ops and the `replyDigest` capability bit).
+- Reply digest: `DevicePluginLinkServerTests` (real-loopback `replyDigestRequest` delivery, forwarding of the four plugin → host messages, disconnect with `invalidMessage` when sent before ready), `Tests/SlashVibeLogicTests/Device/Display/PluginReplyDigestProviderTests.swift` (provider selection, request/answer pairing, in-flight requests discarded on losing standing, timeout), `AgentReplyDigestCoordinatorTests` (coordinator behavior under ready / unavailable / result / both kinds of failed / disconnect).
 - Audio channel: `DevicePluginLinkServerTests` (subscription ack, idempotent repeated subscription, binary audio frame delivery, unsubscribe no-op when not subscribed, `micStopped` delivery), `Tests/SlashVibeLogicTests/DeviceAudio/DeviceMicStreamFanoutTests` (capture opens only when a subscriber appears, termination stops capture and sending, wrap-up when the capture stream ends early, accumulating into 20 ms frames, remainder not crossing subscription generations, only the latest frame replayed when submission is held up); the per-connection admission of 1 frame in flight + 1 latest candidate is in `Tests/SlashVibeLogicTests/DevicePlugins/PluginLinkMicAdmissionTests`.
 - Speaker channel: `DevicePluginDisplayCoordinatorTests` (PCM routes only to the device slot holder, the inspection holder's is not forwarded, output stops when the session ends), `DevicePluginLinkServerTests` (`0x03` enters the speaker event stream), `Tests/SlashVibeLogicTests/Device/Audio/UACSpeakerOutputTests` (starts only on the first chunk, remainder carries across submissions, new chunks dropped when the buffer is full, idle release only after draining, queue cleared on stop, volume scales amplitude and only affects subsequent submissions).
 - Input events: `DevicePluginDisplayCoordinatorTests` (holder arbitration — forwarded within a session, dropped with no session, stopped when the session ends, direction → `joystickState`, KEY1–3 → `keyState`), `DevicePluginLinkServerTests` (`joystickState` / `keyState` downstream delivery); the derivation of device input state → input events is in `Tests/SlashVibeLogicTests/Device/PluginDisplay/DevicePluginDisplayInputEventTests.swift`, and during streaming input reaching only the plugin and not the host is in `whileStreamingDeviceInputReachesThePluginInsteadOfTheHost` in `Tests/SlashVibeLogicTests/Device/Display/CDCTransportTests.swift`.

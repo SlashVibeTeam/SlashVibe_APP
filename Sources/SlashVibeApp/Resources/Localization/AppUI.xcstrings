@@ -5055,6 +5055,159 @@
         }
       }
     },
+    "replyDigestFailedUnknown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Summarizing failed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "整理失败"
+          }
+        }
+      }
+    },
+    "replyDigestGroup" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Session summaries (unofficial)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会话内容整理（非正式功能）"
+          }
+        }
+      }
+    },
+    "replyDigestInvalid" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The plugin returned something unusable"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插件返回的内容不可用"
+          }
+        }
+      }
+    },
+    "replyDigestNeedsPluginHint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unofficial feature; it may change or go away. Install and enable the “Session summaries” plugin and set a model service key in its settings to turn it on: every agent reply is then rewritten as a short line for the device."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非正式功能，可能调整或移除。安装并启用“会话内容整理”插件、在插件设置里填好模型服务密钥后可用：Agent 的每条回复会改写成短句再显示到设备上。"
+          }
+        }
+      }
+    },
+    "replyDigestNoResponse" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The plugin didn’t respond; will retry"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插件没有回应，稍后重试"
+          }
+        }
+      }
+    },
+    "replyDigestOff" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未启用"
+          }
+        }
+      }
+    },
+    "replyDigestOn" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Provided by plugin · %@ rewritten"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由插件提供 · 已改写 %@ 条"
+          }
+        }
+      }
+    },
+    "replyDigestProvidedHint" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unofficial feature; it may change or go away. The “Session summaries” plugin sends every agent reply to the model service set in the plugin and rewrites it as a short line for the device. Change the key, service URL and model in the plugin’s settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非正式功能，可能调整或移除。“会话内容整理”插件把 Agent 的每条回复发到你在插件里填的模型服务，改写成短句后再显示到设备上；密钥、服务地址和模型在插件设置里改。"
+          }
+        }
+      }
+    },
+    "replyDigestStatus" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "状态"
+          }
+        }
+      }
+    },
     "restoreDefaultSettings" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -7,6 +7,7 @@ import SwiftUI
 struct VoiceCapsule: View {
     @ObserveDebugUIHotReload private var uiHotReload
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var interfaceLocale
     @StateObject private var presentation: VoiceCapsulePresentation
     private let usesExternalPresentation: Bool
     let state: VoiceSessionState
@@ -69,6 +70,7 @@ struct VoiceCapsule: View {
     }
 
     var body: some View {
+        let _ = interfaceLocale
         let displayedMode = presentation.snapshot.mode
         let inputNotice = VoiceCapsulePresentation.notice(state: state, message: message)
         return TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || displayedMode == .capture || displayedMode == .notice)) { timeline in

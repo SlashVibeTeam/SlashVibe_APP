@@ -50,6 +50,38 @@ struct AgentMonitorDisplayProjectionTests {
     }
 
     @Test
+    func digestedReplyReplacesTheOriginalOnTheCardAndUndigestedOnesStayAsWritten() throws {
+        let long = String(repeating: "The migration finished and every test passed. ", count: 8)
+        let digested = presence(
+            sessionKey: "digested", title: "Digested", lastActivityAt: now,
+            state: .completed(TurnCompletion(text: long, endedAt: now))
+        )
+        let untouched = presence(
+            sessionKey: "untouched", title: "Untouched", lastActivityAt: now,
+            state: .completed(TurnCompletion(text: "Other reply", endedAt: now))
+        )
+        let board = AgentMonitorDisplayProjection().makeTaskBoard(
+            from: snapshot([digested, untouched]), replyDigests: [long: "Migration done, tests pass."]
+        )
+        let short = try #require(board.cards.first { $0.id == "codex:digested" })
+        #expect(short.replyText == "Migration done, tests pass.")
+        #expect(short.progressText == "Migration done, tests pass.")
+        #expect(board.cards.first { $0.id == "codex:untouched" }?.replyText == "Other reply")
+    }
+
+    @Test
+    func finalRepliesAreTheOriginalTextOfEndedTurnsInBoardOrder() {
+        let long = String(repeating: "Done. ", count: 50)
+        let ended = presence(sessionKey: "ended", title: "Ended", lastActivityAt: now,
+                             state: .completed(TurnCompletion(text: long, endedAt: now)))
+        let working = presence(sessionKey: "working", title: "Working", lastActivityAt: now)
+        let snapshot = snapshot([ended, working])
+        let board = AgentMonitorDisplayProjection().makeTaskBoard(from: snapshot, replyDigests: [long: "- Done."])
+        let replies = AgentMonitorDisplayProjection.finalReplies(on: board, from: snapshot)
+        #expect(replies.map(\.reply) == [long])
+    }
+
+    @Test
     func historyIsIdleAndOnlyCompletionsAfterConnectionNeedAttention() {
         let history = presence(
             sessionKey: "history", title: "History", lastActivityAt: now,

@@ -27,6 +27,9 @@ public struct PluginLinkHelloAck: Equatable, Sendable, Codable {
     public static let capabilityPage = "page"
     /// Component-tree device UI (`displayView`).
     public static let capabilityView = "view"
+    /// Reply digest (`replyDigestReady` / `replyDigestUnavailable` / `replyDigestRequest` /
+    /// `replyDigestResult` / `replyDigestFailed`).
+    public static let capabilityReplyDigest = "replyDigest"
 
     public let protocolVersion: Int
     /// Closed set of host capabilities; unknown values are ignored, and a missing field decodes to an empty set.

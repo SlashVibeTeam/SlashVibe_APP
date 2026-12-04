@@ -30,6 +30,11 @@ public enum PluginLinkMessage: Equatable, Sendable {
     case badge(PluginLinkBadge)
     case displayView(PluginLinkDisplayView)
     case languageChanged(PluginLinkLanguageChanged)
+    case replyDigestReady(PluginLinkReplyDigestReady)
+    case replyDigestUnavailable(PluginLinkReplyDigestUnavailable)
+    case replyDigestRequest(PluginLinkReplyDigestRequest)
+    case replyDigestResult(PluginLinkReplyDigestResult)
+    case replyDigestFailed(PluginLinkReplyDigestFailed)
 }
 
 public enum PluginLinkMessageError: Error, Equatable, Sendable {
@@ -66,6 +71,11 @@ extension PluginLinkMessage: Codable {
         static let badge = "badge"
         static let displayView = "displayView"
         static let languageChanged = "languageChanged"
+        static let replyDigestReady = "replyDigestReady"
+        static let replyDigestUnavailable = "replyDigestUnavailable"
+        static let replyDigestRequest = "replyDigestRequest"
+        static let replyDigestResult = "replyDigestResult"
+        static let replyDigestFailed = "replyDigestFailed"
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -140,6 +150,16 @@ extension PluginLinkMessage: Codable {
                 self = .displayView(try PluginLinkDisplayView(from: decoder))
             case Op.languageChanged:
                 self = .languageChanged(try PluginLinkLanguageChanged(from: decoder))
+            case Op.replyDigestReady:
+                self = .replyDigestReady(try PluginLinkReplyDigestReady(from: decoder))
+            case Op.replyDigestUnavailable:
+                self = .replyDigestUnavailable(try PluginLinkReplyDigestUnavailable(from: decoder))
+            case Op.replyDigestRequest:
+                self = .replyDigestRequest(try PluginLinkReplyDigestRequest(from: decoder))
+            case Op.replyDigestResult:
+                self = .replyDigestResult(try PluginLinkReplyDigestResult(from: decoder))
+            case Op.replyDigestFailed:
+                self = .replyDigestFailed(try PluginLinkReplyDigestFailed(from: decoder))
             default:
                 throw PluginLinkMessageError.unknownOp(op)
             }
@@ -230,6 +250,21 @@ extension PluginLinkMessage: Codable {
             try payload.encode(to: encoder)
         case .languageChanged(let payload):
             try container.encode(Op.languageChanged, forKey: .op)
+            try payload.encode(to: encoder)
+        case .replyDigestReady(let payload):
+            try container.encode(Op.replyDigestReady, forKey: .op)
+            try payload.encode(to: encoder)
+        case .replyDigestUnavailable(let payload):
+            try container.encode(Op.replyDigestUnavailable, forKey: .op)
+            try payload.encode(to: encoder)
+        case .replyDigestRequest(let payload):
+            try container.encode(Op.replyDigestRequest, forKey: .op)
+            try payload.encode(to: encoder)
+        case .replyDigestResult(let payload):
+            try container.encode(Op.replyDigestResult, forKey: .op)
+            try payload.encode(to: encoder)
+        case .replyDigestFailed(let payload):
+            try container.encode(Op.replyDigestFailed, forKey: .op)
             try payload.encode(to: encoder)
         }
     }
