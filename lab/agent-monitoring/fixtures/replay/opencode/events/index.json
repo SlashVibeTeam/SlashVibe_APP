@@ -4,7 +4,7 @@
   "scenarios": {
     "plain-turn": {
       "status": "passed",
-      "summary": "一轮纯文本",
+      "summary": "One plain-text turn",
       "items": [
         2,
         13
@@ -17,7 +17,7 @@
     },
     "shell-approve": {
       "status": "passed",
-      "summary": "shell 审批：批准一次",
+      "summary": "shell approval: approve once",
       "items": [
         3
       ],
@@ -29,7 +29,7 @@
     },
     "shell-reject": {
       "status": "passed",
-      "summary": "shell 审批：拒绝（不带说明）",
+      "summary": "shell approval: reject (no message)",
       "items": [
         3
       ],
@@ -41,7 +41,7 @@
     },
     "shell-reject-message": {
       "status": "passed",
-      "summary": "shell 审批：拒绝并附说明",
+      "summary": "shell approval: reject with a message",
       "items": [
         3
       ],
@@ -53,7 +53,7 @@
     },
     "parallel-approve": {
       "status": "passed",
-      "summary": "同一步两条 shell 审批，先批准后到的",
+      "summary": "Two shell approvals in one step, approve the later one first",
       "items": [
         4
       ],
@@ -65,7 +65,7 @@
     },
     "parallel-reject": {
       "status": "passed",
-      "summary": "同一步两条 shell 审批，只拒绝第一条",
+      "summary": "Two shell approvals in one step, reject only the first",
       "items": [
         5
       ],
@@ -77,7 +77,7 @@
     },
     "subagent": {
       "status": "passed",
-      "summary": "子代理读取文件并总结",
+      "summary": "Subagent reads a file and summarizes",
       "items": [
         7
       ],
@@ -90,7 +90,7 @@
     },
     "question-answer": {
       "status": "passed",
-      "summary": "question 工具：作答",
+      "summary": "question tool: answer",
       "items": [
         8
       ],
@@ -102,7 +102,7 @@
     },
     "question-cancel": {
       "status": "passed",
-      "summary": "question 工具：取消",
+      "summary": "question tool: cancel",
       "items": [
         8
       ],
@@ -114,7 +114,7 @@
     },
     "todo": {
       "status": "passed",
-      "summary": "todowrite 工具（需配置 experimental.todo，沙箱已打开）",
+      "summary": "todowrite tool (needs experimental.todo, enabled in the sandbox)",
       "items": [],
       "sessions": {
         "main": "ses_e4fc0bbccffe4Gr3bWwZWOxf9P"
@@ -124,7 +124,7 @@
     },
     "session-lifecycle": {
       "status": "passed",
-      "summary": "改名、归档、取消归档、删除",
+      "summary": "Rename, archive, unarchive, delete",
       "items": [],
       "sessions": {
         "main": "ses_e4fc0b532fferVXXw7ddzTvpjC"
@@ -134,7 +134,7 @@
     },
     "second-location": {
       "status": "passed",
-      "summary": "第二个工作目录：插件实例按目录划分",
+      "summary": "Second working directory: plugin instances are per directory",
       "items": [],
       "sessions": {
         "workspace-b": "ses_e4fc0aeceffexhECBFDFtsT9Yq"
@@ -144,7 +144,7 @@
     },
     "interrupt-running-tool": {
       "status": "passed",
-      "summary": "工具运行中中断",
+      "summary": "Interrupt while a tool runs",
       "items": [
         6
       ],
@@ -156,7 +156,7 @@
     },
     "interrupt-pending-approval": {
       "status": "passed",
-      "summary": "审批挂起时中断",
+      "summary": "Interrupt while approval is pending",
       "items": [
         6
       ],
@@ -168,7 +168,7 @@
     },
     "interrupt-streaming": {
       "status": "passed",
-      "summary": "流式回复中中断",
+      "summary": "Interrupt while streaming",
       "items": [
         6
       ],
@@ -180,7 +180,7 @@
     },
     "steer-during-turn": {
       "status": "passed",
-      "summary": "轮次进行中追加消息（默认 steer）",
+      "summary": "Follow-up message during a turn (default steer)",
       "items": [
         2
       ],
@@ -192,7 +192,7 @@
     },
     "queue-during-turn": {
       "status": "passed",
-      "summary": "轮次进行中追加消息（delivery=queue）",
+      "summary": "Follow-up message during a turn (delivery=queue)",
       "items": [
         2
       ],
@@ -204,7 +204,7 @@
     },
     "run-text": {
       "status": "passed",
-      "summary": "opencode run：纯文本",
+      "summary": "opencode run: plain text",
       "items": [
         9
       ],
@@ -216,7 +216,7 @@
     },
     "run-shell": {
       "status": "passed",
-      "summary": "opencode run：shell 审批由客户端自动拒绝",
+      "summary": "opencode run: shell approval auto-rejected by the client",
       "items": [
         9
       ],
@@ -228,7 +228,7 @@
     },
     "tui-route": {
       "status": "passed",
-      "summary": "TUI：首页、切到本目录会话、切到另一目录会话、切到不存在的会话、退出",
+      "summary": "TUI: home, switch to a session in this directory, switch to a session in another directory, switch to a missing session, quit",
       "items": [
         12
       ],
@@ -243,7 +243,7 @@
     },
     "tui-multi": {
       "status": "passed",
-      "summary": "两个 TUI 在不同目录，交叉切换会话",
+      "summary": "Two TUIs in different directories, switching sessions across them",
       "items": [
         12
       ],
@@ -259,7 +259,7 @@
     },
     "plugin-reload-idle": {
       "status": "passed",
-      "summary": "插件热重载（空闲）",
+      "summary": "Plugin hot reload (idle)",
       "items": [
         11
       ],
@@ -271,7 +271,7 @@
     },
     "plugin-reload-busy": {
       "status": "passed",
-      "summary": "插件热重载（流式回复中）",
+      "summary": "Plugin hot reload (while streaming)",
       "items": [
         11
       ],
@@ -283,7 +283,7 @@
     },
     "service-restart-idle": {
       "status": "passed",
-      "summary": "服务 SIGTERM 重启（空闲）",
+      "summary": "Service SIGTERM restart (idle)",
       "items": [
         10
       ],
@@ -295,7 +295,7 @@
     },
     "service-restart-busy": {
       "status": "passed",
-      "summary": "服务 SIGTERM 重启（工具运行中）",
+      "summary": "Service SIGTERM restart (tool running)",
       "items": [
         10
       ],
@@ -307,7 +307,7 @@
     },
     "service-kill-busy": {
       "status": "passed",
-      "summary": "服务 SIGKILL（工具运行中）后重启",
+      "summary": "Service SIGKILL (tool running) then restart",
       "items": [
         10
       ],
