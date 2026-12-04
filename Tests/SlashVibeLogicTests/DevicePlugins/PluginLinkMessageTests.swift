@@ -121,6 +121,39 @@ struct PluginLinkMessageTests {
         #expect(payload.capabilities.isEmpty)
     }
 
+    /// plugin-link-v1 "Reply digest": op and field names are pinned and round trips are unchanged; kind is a closed set, and a missing field does not decode.
+    @Test
+    func replyDigestOpsRoundTripWithPinnedFields() throws {
+        #expect(PluginLinkHelloAck.capabilityReplyDigest == "replyDigest")
+        let cases: [(PluginLinkMessage, String)] = [
+            (.replyDigestReady(PluginLinkReplyDigestReady()), #"{"op":"replyDigestReady"}"#),
+            (.replyDigestUnavailable(PluginLinkReplyDigestUnavailable(reason: "notConfigured")),
+             #"{"op":"replyDigestUnavailable","reason":"notConfigured"}"#),
+            (.replyDigestRequest(PluginLinkReplyDigestRequest(id: "r1", task: "", reply: "Reply", language: "en")),
+             #"{"id":"r1","language":"en","op":"replyDigestRequest","reply":"Reply","task":""}"#),
+            (.replyDigestResult(PluginLinkReplyDigestResult(id: "r1", text: "- done")),
+             #"{"id":"r1","op":"replyDigestResult","text":"- done"}"#),
+            (.replyDigestFailed(PluginLinkReplyDigestFailed(id: "r1", kind: .settings, category: "unauthorized", message: "m")),
+             #"{"category":"unauthorized","id":"r1","kind":"settings","message":"m","op":"replyDigestFailed"}"#),
+        ]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        for (message, json) in cases {
+            let data = try encoder.encode(message)
+            #expect(String(decoding: data, as: UTF8.self) == json)
+            #expect(try JSONDecoder().decode(PluginLinkMessage.self, from: data) == message)
+        }
+        let transient = #"{"op":"replyDigestFailed","id":"r","kind":"transient","category":"network","message":""}"#
+        #expect(try JSONDecoder().decode(PluginLinkMessage.self, from: Data(transient.utf8))
+            == .replyDigestFailed(PluginLinkReplyDigestFailed(id: "r", kind: .transient, category: "network", message: "")))
+        for bad in [#"{"op":"replyDigestFailed","id":"r","kind":"later","category":"c","message":"m"}"#,
+                    #"{"op":"replyDigestResult","id":"r"}"#] {
+            #expect(throws: PluginLinkMessageError.self) {
+                _ = try JSONDecoder().decode(PluginLinkMessage.self, from: Data(bad.utf8))
+            }
+        }
+    }
+
     @Test
     func lifecycleOpsRoundTripWithOnlyOpOnTheWire() throws {
         let messages: [PluginLinkMessage] = [

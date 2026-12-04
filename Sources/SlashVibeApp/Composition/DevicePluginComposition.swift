@@ -22,6 +22,8 @@ enum DevicePluginComposition {
         let availability: DeviceServiceAvailabilityObserver
         /// Management-page resource differ: driven per beat while the page is visible, with no background polling.
         let resources: DevicePluginResourceUsageTracker
+        /// Plugin provider of session summaries (plugin-link-v1 "Reply digest").
+        let replyDigestProvider: PluginReplyDigestProvider
 
         /// Device services subscribe first, orchestration finally starts the connection server and registers plugins: connection events are not replayed, so a late-subscribing
         /// service does not receive connection closes that happened before it subscribed.
@@ -32,6 +34,7 @@ enum DevicePluginComposition {
             await display.start()
             await micIngress.start()
             await availability.start()
+            await replyDigestProvider.start()
             await coordinator.start()
         }
 
@@ -42,6 +45,7 @@ enum DevicePluginComposition {
             await availability.stop()
             await display.stop()
             await micIngress.stop()
+            await replyDigestProvider.stop()
             await coordinator.stop()
         }
 
@@ -160,7 +164,11 @@ enum DevicePluginComposition {
             micFanouts: micFanouts,
             micIngress: micIngress,
             availability: availability,
-            resources: resources)
+            resources: resources,
+            replyDigestProvider: PluginReplyDigestProvider(
+                linkServer: linkServer,
+                language: { AppLocale.resolvedIdentifier },
+                log: { log($0, .notice) }))
     }
 
     /// Plugin data directory (0700). When the directory cannot be created it is not delivered, and the plugin is treated as having no data directory.

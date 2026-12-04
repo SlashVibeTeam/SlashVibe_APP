@@ -184,6 +184,53 @@ struct DevicePluginLinkServerTests {
         await server.stop()
     }
 
+    /// plugin-link-v1 "Reply digest": request delivery, forwarding of the four answers, connectionReset first when the connection changes, disconnect when sent before ready.
+    @Test
+    func replyDigestMessagesTravelBothWays() async throws {
+        let server = makeServer()
+        let digests = StreamCollector<DevicePluginReplyDigestEvent>()
+        await digests.collect(server.replyDigestEvents)
+        let (port, token) = try await startServer(server)
+
+        let premature = try await makeAuthenticatedClient(port: port, token: token)
+        try await waitUntil { await digests.contains(.connectionReset(pluginID: "plug.a")) }
+        try await sendJSON(premature, ["op": "replyDigestReady"])
+        #expect(try await receiveText(premature).contains("invalidMessage"))
+        try await waitUntil { await digests.count(.connectionReset(pluginID: "plug.a")) == 2 }
+        #expect(await !digests.contains(.ready(pluginID: "plug.a")))
+
+        let request = DevicePluginReplyDigestRequest(id: "r1", task: "", reply: "A long reply", language: "zh-Hans")
+        #expect(await !server.sendReplyDigestRequest(request, to: "plug.a"))
+
+        let client = try await makeReadyClient(port: port, token: token)
+        try await sendJSON(client, ["op": "replyDigestReady"])
+        try await waitUntil { await digests.contains(.ready(pluginID: "plug.a")) }
+
+        #expect(await server.sendReplyDigestRequest(request, to: "plug.a"))
+        let wire = try JSONDecoder().decode(PluginLinkMessage.self, from: Data(try await receiveText(client).utf8))
+        #expect(wire == .replyDigestRequest(PluginLinkReplyDigestRequest(
+            id: "r1", task: "", reply: "A long reply", language: "zh-Hans")))
+
+        try await sendJSON(client, ["op": "replyDigestResult", "id": "r1", "text": "- rewritten"])
+        try await sendJSON(client, ["op": "replyDigestFailed", "id": "r2", "kind": "settings",
+                                    "category": "unauthorized", "message": "Key rejected"])
+        try await sendJSON(client, ["op": "replyDigestFailed", "id": "r3", "kind": "transient",
+                                    "category": "network", "message": "Cannot connect"])
+        try await sendJSON(client, ["op": "replyDigestUnavailable", "reason": "notConfigured"])
+        try await waitUntil { await digests.contains(.unavailable(pluginID: "plug.a", reason: "notConfigured")) }
+        #expect(await digests.contains(.result(pluginID: "plug.a", requestID: "r1", text: "- rewritten")))
+        #expect(await digests.contains(.failed(pluginID: "plug.a", requestID: "r2",
+            error: .needsSettings(category: "unauthorized", message: "Key rejected"))))
+        #expect(await digests.contains(.failed(pluginID: "plug.a", requestID: "r3",
+            error: .transient(category: "network", message: "Cannot connect"))))
+
+        // kind is a closed set: any other value is a protocol violation.
+        try await sendJSON(client, ["op": "replyDigestFailed", "id": "r4", "kind": "later",
+                                    "category": "x", "message": "x"])
+        #expect(try await receiveText(client).contains("invalidMessage"))
+        await server.stop()
+    }
+
     @Test
     func validHelloGetsHelloAckAndEvents() async throws {
         let server = makeServer()
@@ -197,7 +244,7 @@ struct DevicePluginLinkServerTests {
         #expect(ack.contains("helloAck"))
         #expect(ack.contains("\"protocolVersion\":1"))
         #expect(ack.contains(
-            "\"capabilities\":[\"display\",\"input\",\"mic\",\"speaker\",\"page\",\"view\"]"))
+            "\"capabilities\":[\"display\",\"input\",\"mic\",\"speaker\",\"page\",\"view\",\"replyDigest\"]"))
         try await waitUntil { await collector.contains(.connected(pluginID: "plug.a")) }
 
         client.cancel(with: .goingAway, reason: nil)

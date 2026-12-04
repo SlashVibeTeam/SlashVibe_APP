@@ -160,6 +160,7 @@ processes you started are yours to clean up.
 | Component trees | Host renders at most one per 100 ms | Later trees are dropped silently |
 | Late frames after the host ended your session | 500 ms grace | Dropped; after that, a frame without a session is a protocol violation |
 | Badge text | First 8 characters kept | Rest is cut |
+| Reply digest request | 60 s from `replyDigestRequest` to your answer | The host treats the request as a transient failure and ignores a later answer |
 | Component tree | 200 nodes; 50 list or hint items; 500 characters per string | Whole tree rejected with `invalidView` |
 | Pixel frame | `maxFrameBytes` from `displayStarted` | Frame rejected with `tooLarge` |
 
@@ -204,7 +205,7 @@ example. "Protocol violation" always means: the app sends `error` with code
 {
   "op": "helloAck",
   "protocolVersion": 1,
-  "capabilities": ["display", "input", "mic", "speaker", "page", "view"]
+  "capabilities": ["display", "input", "mic", "speaker", "page", "view", "replyDigest"]
 }
 ```
 
@@ -221,6 +222,7 @@ omit the field entirely; treat that as an empty list.
 | `mic` | send `micSubscribe` / `micUnsubscribe`; receive microphone notices and binary `0x02` frames. Covers both sources, `deviceMic` and `systemMic` |
 | `speaker` | send binary `0x03` frames |
 | `page` | send `pagePost` and `badge`; receive `pageMessage` |
+| `replyDigest` | send `replyDigestReady`, `replyDigestUnavailable`, `replyDigestResult` and `replyDigestFailed`; receive `replyDigestRequest` |
 
 `languageChanged` is sent only to plugins whose manifest declares a `page`.
 
@@ -782,6 +784,108 @@ variable.
 { "op": "languageChanged", "language": "zh-Hans" }
 ```
 
+### 4.6 Reply digest
+
+A plugin can rewrite the final reply of each Agent turn into one to three short
+lines for the app's native session board. The host decides which replies to
+send, keeps at most 3 requests in flight, caches results in memory, retries
+transient failures after 60 s and shows the original reply until a digest
+arrives. Your plugin calls the model and owns its own settings. It needs no
+display session.
+
+- Only one plugin provides digests at a time: the first one that sent
+  `replyDigestReady`. Others are ignored until it stops providing.
+- Readiness belongs to the connection. After every `ready` (including after a
+  reconnect), send `replyDigestReady` again if you can digest.
+- Each `replyDigestReady` starts over: the host clears a settings failure and
+  retries the board's replies that are not digested yet, including turns that
+  finished before you were ready. Replies already digested are not sent again.
+  Send it again after your settings change.
+- `replyDigestUnavailable`, a closed connection or being disabled stops the
+  host from sending requests; answers to requests already sent are ignored.
+
+#### `replyDigestReady`
+
+| | |
+|---|---|
+| Direction | plugin → host |
+| Valid | After `ready` |
+| Effect | Makes your plugin a digest provider and starts over |
+
+No fields.
+
+```json plugin-link:replyDigestReady
+{ "op": "replyDigestReady" }
+```
+
+#### `replyDigestUnavailable`
+
+| | |
+|---|---|
+| Direction | plugin → host |
+| Valid | After `ready` |
+| Effect | Your plugin stops providing digests; the board shows original replies |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | yes | Currently `notConfigured`. The host only logs it. |
+
+```json plugin-link:replyDigestUnavailable
+{ "op": "replyDigestUnavailable", "reason": "notConfigured" }
+```
+
+#### `replyDigestRequest`
+
+| | |
+|---|---|
+| Direction | host → plugin |
+| Sent | While your plugin is the digest provider |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | Unique per request. Answer it exactly once. |
+| `task` | string | yes | What the user asked for in this turn, as background. May be empty. Not truncated. |
+| `reply` | string | yes | The final reply of the turn. Not truncated. |
+| `language` | string | yes | The app's interface language: `en` or `zh-Hans` |
+
+```json plugin-link:replyDigestRequest
+{ "op": "replyDigestRequest", "id": "7C2F", "task": "Fix the login test", "reply": "I fixed the flaky login test by waiting for the token refresh. All 42 tests pass.", "language": "en" }
+```
+
+#### `replyDigestResult`
+
+| | |
+|---|---|
+| Direction | plugin → host |
+| Valid | After `ready`, once per request `id` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | The request's `id`. Unknown ids are ignored. |
+| `text` | string | yes | One to three lines, each starting with `- `. Blank text counts as a transient failure. |
+
+```json plugin-link:replyDigestResult
+{ "op": "replyDigestResult", "id": "7C2F", "text": "- Fixed the flaky login test; all 42 tests pass" }
+```
+
+#### `replyDigestFailed`
+
+| | |
+|---|---|
+| Direction | plugin → host |
+| Valid | After `ready`, once per request `id` |
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | The request's `id`. Unknown ids are ignored. |
+| `kind` | string | yes | `settings`: the user must change your settings; the host stops sending requests until your next `replyDigestReady`. `transient`: the reply stays as it is and is retried after 60 s. Any other value is a protocol violation. |
+| `category` | string | yes | Your fixed category name, such as `unauthorized`, `insufficientBalance`, `modelNotFound`, `insecureURL`, `network`, `rateLimited`, `server`, `timeout` or `badResponse`. The host only logs it. |
+| `message` | string | yes | A short reason for the user, shown in the app's settings. Never include the reply or a key. |
+
+```json plugin-link:replyDigestFailed
+{ "op": "replyDigestFailed", "id": "7C2F", "kind": "settings", "category": "unauthorized", "message": "The model service rejected the key." }
+```
+
 ## 5. Binary frames
 
 The first byte of a binary frame is the op. The rest is payload with no
@@ -903,7 +1007,7 @@ commentary. Tokens and identifiers are examples.
 
 ```text plugin-link-flow
 -> { "op": "hello", "protocolVersion": 1, "token": "3f9c0e12ab34cd56ef7809a1b2c3d4e5" }
-<- { "op": "helloAck", "protocolVersion": 1, "capabilities": ["display", "input", "mic", "speaker", "page", "view"] }
+<- { "op": "helloAck", "protocolVersion": 1, "capabilities": ["display", "input", "mic", "speaker", "page", "view", "replyDigest"] }
 -> { "op": "ready" }
 -> { "op": "displayStart", "fps": 30 }
 <- { "op": "displayStarted", "width": 480, "height": 800, "logicalWidth": 800, "logicalHeight": 480, "format": "jpeg", "maxFrameBytes": 524288, "fps": 30 }
@@ -966,12 +1070,12 @@ commentary. Tokens and identifiers are examples.
 ```text plugin-link-flow
 # connection 1
 -> { "op": "hello", "protocolVersion": 1, "token": "3f9c0e12ab34cd56ef7809a1b2c3d4e5" }
-<- { "op": "helloAck", "protocolVersion": 1, "capabilities": ["display", "input", "mic", "speaker", "page", "view"] }
+<- { "op": "helloAck", "protocolVersion": 1, "capabilities": ["display", "input", "mic", "speaker", "page", "view", "replyDigest"] }
 -> { "op": "ready" }
 # the socket closes without a shutdown; stay alive and wait with backoff
 # connection 2, same token
 -> { "op": "hello", "protocolVersion": 1, "token": "3f9c0e12ab34cd56ef7809a1b2c3d4e5" }
-<- { "op": "helloAck", "protocolVersion": 1, "capabilities": ["display", "input", "mic", "speaker", "page", "view"] }
+<- { "op": "helloAck", "protocolVersion": 1, "capabilities": ["display", "input", "mic", "speaker", "page", "view", "replyDigest"] }
 -> { "op": "ready" }
 # the old session and subscription are gone: request them again
 -> { "op": "displayStart" }
@@ -981,7 +1085,7 @@ commentary. Tokens and identifiers are examples.
 
 ```text plugin-link-flow
 -> { "op": "hello", "protocolVersion": 1, "token": "3f9c0e12ab34cd56ef7809a1b2c3d4e5" }
-<- { "op": "helloAck", "protocolVersion": 1, "capabilities": ["display", "input", "mic", "speaker", "page", "view"] }
+<- { "op": "helloAck", "protocolVersion": 1, "capabilities": ["display", "input", "mic", "speaker", "page", "view", "replyDigest"] }
 -> { "op": "displayStart" }
 <- { "op": "error", "code": "invalidMessage", "message": "business message before ready" }
 # the app closes the connection; reconnect and start again from hello

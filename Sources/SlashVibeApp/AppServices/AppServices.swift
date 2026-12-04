@@ -29,6 +29,8 @@ final class AppServices: ObservableObject {
     let audioInputSettings: AudioInputSettingsStore
     let audioInputRoutingDiagnostics: AudioInputRoutingDiagnosticsStore
     let displayCoordinator: DisplayCoordinator
+    /// Session summaries state: the settings page observes it in place, not broadcast through AppServices.
+    let replyDigest: AgentReplyDigestCoordinator
     let screenSettingsCoordinator: ScreenSettingsCoordinator
     let txPowerCoordinator: TXPowerCoordinator
     let screenBoardLEDCoordinator: ScreenLEDCoordinator
@@ -81,6 +83,7 @@ final class AppServices: ObservableObject {
         audioInputSettings: AudioInputSettingsStore,
         audioInputRoutingDiagnostics: AudioInputRoutingDiagnosticsStore,
         displayCoordinator: DisplayCoordinator,
+        replyDigest: AgentReplyDigestCoordinator,
         screenSettingsCoordinator: ScreenSettingsCoordinator,
         txPowerCoordinator: TXPowerCoordinator,
         screenBoardLEDCoordinator: ScreenLEDCoordinator,
@@ -116,6 +119,7 @@ final class AppServices: ObservableObject {
         self.audioInputSettings = audioInputSettings
         self.audioInputRoutingDiagnostics = audioInputRoutingDiagnostics
         self.displayCoordinator = displayCoordinator
+        self.replyDigest = replyDigest
         self.screenSettingsCoordinator = screenSettingsCoordinator
         self.txPowerCoordinator = txPowerCoordinator
         self.screenBoardLEDCoordinator = screenBoardLEDCoordinator

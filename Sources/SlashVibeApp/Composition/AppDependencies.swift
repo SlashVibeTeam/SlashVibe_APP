@@ -187,7 +187,8 @@ struct AppDependencies {
             debugPort: debugPort,
             maintenancePort: maintenancePort,
             providerTokenUsageReader: usageStats.providerTokenUsageReader,
-            usageStatsStore: usageStatsStore
+            usageStatsStore: usageStatsStore,
+            replyDigester: devicePlugins.replyDigestProvider
         )
         // Which endpoint it is is decided by the device-availability observer: its endpoint stream connects to the device endpoint the coordinator faces.
         Task {
@@ -535,6 +536,7 @@ struct AppDependencies {
             audioInputSettings: hardware.audioInputSettingsStore,
             audioInputRoutingDiagnostics: hardware.audioInputRoutingDiagnosticsStore,
             displayCoordinator: agent.displayCoordinator,
+            replyDigest: agent.replyDigestCoordinator,
             screenSettingsCoordinator: agent.screenSettingsCoordinator,
             txPowerCoordinator: agent.txPowerCoordinator,
             screenBoardLEDCoordinator: ScreenLEDCoordinator(
