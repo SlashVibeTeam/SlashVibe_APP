@@ -128,6 +128,8 @@ enum AppCopy {
     static var islandWorking: String { L10n.string("islandWorking", table: "AppUI") }
     static func islandWorkingTool(_ a0: String) -> String { L10n.string("islandWorkingTool", table: "AppUI", arguments: [a0]) }
     static func islandYou(_ a0: String) -> String { L10n.string("islandYou", table: "AppUI", arguments: [a0]) }
+    static func kmAccessibilityBody(_ a0: String) -> String { L10n.string("kmAccessibilityBody", table: "AppUI", arguments: [a0]) }
+    static var kmAccessibilityHead: String { L10n.string("kmAccessibilityHead", table: "AppUI") }
     static func kmAgentGuide(_ a0: String) -> String { L10n.string("kmAgentGuide", table: "AppUI", arguments: [a0]) }
     static var kmAllApps: String { L10n.string("kmAllApps", table: "AppUI") }
     static var kmBrokenHead: String { L10n.string("kmBrokenHead", table: "AppUI") }

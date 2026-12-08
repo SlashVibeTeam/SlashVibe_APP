@@ -88,6 +88,15 @@ public enum KeymapStep: Hashable, Sendable {
     case openURL(URL)
     case wait(Double)
     case script(KeymapScript)
+
+    /// Synthetic key events (CGEvent) sent to other apps need Accessibility permission; without it the system drops them silently.
+    /// What a script needs depends on the script, so it is not judged here; its exit status reports a failure.
+    public var needsAccessibility: Bool {
+        switch self {
+        case .shortcut, .text: true
+        case .openApp, .openURL, .wait, .script: false
+        }
+    }
 }
 
 /// A script: AppleScript, JavaScript for Automation (both via `osascript`), or zsh.
@@ -115,6 +124,15 @@ public enum KeymapAction: Hashable, Sendable {
     case steps([KeymapStep])
 
     public static let none = KeymapAction.builtin(.none)
+
+    /// Actions that cannot run (or contain a step that cannot run) without Accessibility permission.
+    /// Switching windows reads other apps' AX window lists and raises the target window (Infrastructure `SystemWindowSwitcher`).
+    public var needsAccessibility: Bool {
+        switch self {
+        case .builtin(let builtin): builtin == .windowNext || builtin == .windowPrevious
+        case .steps(let steps): steps.contains(where: \.needsAccessibility)
+        }
+    }
 }
 
 public struct KeymapBinding: Hashable, Sendable {
@@ -173,6 +191,11 @@ public struct Keymap: Hashable, Sendable {
 
     /// Single-key slots plus the combinations created.
     public var triggers: [KeymapTrigger] { KeymapTrigger.singles + combos }
+
+    /// The positions that need Accessibility permission to run under this scope, in `triggers` order.
+    public func triggersNeedingAccessibility(app: String?) -> [KeymapTrigger] {
+        triggers.filter { action(for: $0, app: app).needsAccessibility }
+    }
 
     /// Keys used as a combination modifier under a given frontmost App: their long press yields to the combination, and holding waits for another key.
     public func modifierKeys(app: String?) -> Set<KeymapKey> {

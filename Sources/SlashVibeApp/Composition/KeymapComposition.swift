@@ -39,7 +39,9 @@ enum KeymapComposition {
     }
 
     /// Step strings execute serially; a new string cancels the old one.
-    private static let stepRunner = KeymapStepRunner(perform: perform) { message in
+    private static let stepRunner = KeymapStepRunner(
+        perform: perform, isAccessibilityTrusted: { AccessibilityPermissionManager.isTrusted() }
+    ) { message in
         SlashVibeLog.log(message, category: .display, level: .warning)
     }
 

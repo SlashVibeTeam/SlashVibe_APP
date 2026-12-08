@@ -36,6 +36,27 @@ struct KeymapCoordinatorTests {
         #expect(KeymapFileCodec.decode(store.data).keymap.bindings.isEmpty)
     }
 
+    /// Contract: docs/modules/App/permissions.md, the Accessibility row — mappings stay editable, and only the positions
+    /// that need the permission when they run (simulated shortcuts, typed text, window switching) are reported for the Settings notice.
+    @Test
+    func accessibilityDependentMappingsAreEditableAndReported() throws {
+        let store = MemoryKeymapStore()
+        let coordinator = KeymapCoordinator(store: store)
+        coordinator.start()
+        let shortcut = try #require(KeymapShortcut("cmd+c"))
+        let url = try #require(URL(string: "https://example.com"))
+        coordinator.set(.steps([.shortcut(shortcut)]), for: .single(.key2, .double), app: nil)
+        coordinator.set(.builtin(.windowNext), for: .single(.key3, .hold), app: nil)
+        coordinator.set(.steps([.openURL(url)]), for: .single(.key1, .double), app: nil)
+        coordinator.set(.steps([.openApp("com.example")]), for: .single(.key2, .double), app: "com.example.editor")
+
+        let keymap = KeymapFileCodec.decode(store.data).keymap
+        #expect(keymap == coordinator.snapshot.keymap)
+        #expect(keymap.triggersNeedingAccessibility(app: nil) == [.single(.key3, .hold), .single(.key2, .double)])
+        #expect(keymap.triggersNeedingAccessibility(app: "com.example.editor") == [.single(.key3, .hold)])
+        #expect(Keymap().triggersNeedingAccessibility(app: nil).isEmpty)
+    }
+
     @Test
     func externalEditIsPickedUpOnReload() {
         let store = MemoryKeymapStore()

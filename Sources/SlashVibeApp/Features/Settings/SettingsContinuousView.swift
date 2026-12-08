@@ -108,6 +108,8 @@ struct SettingsContinuousView: View {
                             }
                             case .buttons: chapter(.buttons, hint: AppCopy.buttonsSubtitle) {
                                 SettingsButtonsChapter(keymap: appServices.keymap,
+                                    accessibilityGranted: permissions.accessibilityGranted,
+                                    openAccessibilitySettings: permissions.openAccessibilitySettings,
                                     reviewImport: { pendingKeymapImport = $0 },
                                     editScript: { keymapScriptEdit = $0 })
                             }
