@@ -23,6 +23,7 @@ A rule is cited by file and section name, never by a number, in documents and in
 | [design/agents/codex.md](design/agents/codex.md) | Agent | The twelve steps, then its resources | How Codex fills each step |
 | [design/agents/claude.md](design/agents/claude.md) | Agent | The twelve steps, then its resources | How Claude fills each step |
 | [design/agents/opencode.md](design/agents/opencode.md) | Agent | The twelve steps, then its resources | How OpenCode fills each step |
+| [design/agents/grok-build.md](design/agents/grok-build.md) | Agent | The twelve steps, then its resources | How Grok Build fills each step |
 | [design/agents/grok-bot.md](design/agents/grok-bot.md) | Agent | The twelve steps, then its resources | How Grok Bot fills each step |
 | [design/agents/codex-contracts.md](design/agents/codex-contracts.md) | Agent | Four entry points; monitoring point catalog; messages and auxiliary events; approval chain; sync and async questions; plan confirmation; MCP elicitation; cross-channel correlation; current limits; verification basis | What the Codex-side external mechanisms look like; what to recheck after a version upgrade |
 | [design/system.md](design/system.md) | System | Module responsibility table, bridge ingress, persisted ingress, outbound, quota and usage side channel, current constraints | How the targets work together and what the end-to-end chain looks like |

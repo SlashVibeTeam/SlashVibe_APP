@@ -35,6 +35,8 @@ enum IngressWorlds {
         case .openCode:
             return try await OpenCodeReadLayerWorld.make(
                 sessions: [(id: firstSessionID, idleMSAgo: 10_000, archived: false)])
+        case .grokBuild:
+            return try await GrokBuildReadLayerWorld.gateWorld()
         case .grokBot:
             let world = try GrokBotReadLayerWorld(running: false)
             try world.writeRoster([GrokBotReadLayerWorld.row(firstSessionID, name: "first")])

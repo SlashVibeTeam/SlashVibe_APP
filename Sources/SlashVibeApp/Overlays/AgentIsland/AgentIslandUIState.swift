@@ -100,6 +100,7 @@ struct IslandCard: Equatable, Identifiable {
         case .codex: return "Codex"
         case .claudeCode: return "Claude"
         case .openCode: return "OpenCode"
+        case .grokBuild: return "Grok Build"
         case .grokBot: return "Grok"
         }
     }

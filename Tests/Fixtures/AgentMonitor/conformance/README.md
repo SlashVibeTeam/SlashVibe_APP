@@ -88,6 +88,12 @@ registered per scenario below.
 - claude, 5 frames: empty object / SessionStart renamed to an unknown event / the
   UserPromptSubmit on line 2 with `del(.prompt_id)` / the AskUserQuestion approval on
   line 32 with `del(.tool_input.questions)` / a non-JSON line.
+- grokbuild, 5 frames, **all synthetic** (no Grok Build 2.x sample exists): empty
+  object / SessionStart renamed to an unknown event / UserPromptSubmit without
+  `promptId` / PreToolUse without `toolUseId` / a non-JSON line. The field shapes follow
+  the Grok Build 1.0.44 user guide `10-hooks.md`; see [`../grok-build/README.md`](../grok-build/README.md).
+  Grok Build runs only the scenarios that need no approvals or subagents
+  (`ConformanceHarness.HookFeature`).
 - contexts duplicate the normalized single line solely to satisfy the harness
   loading contract (bad frames are rejected before decoding).
 

@@ -27,6 +27,7 @@ struct AgentRegistration {
         case .claudeCode: ClaudeComposition.makeRegistration(context)
         case .codex: CodexComposition.makeRegistration(context)
         case .openCode: OpenCodeComposition.makeRegistration(context)
+        case .grokBuild: GrokBuildComposition.makeRegistration(context)
         case .grokBot: GrokBotComposition.makeRegistration(context)
         }
     }
@@ -103,6 +104,18 @@ extension AgentProduct {
                         AgentMonitorPaths.openCodeViewersDirectoryURL().path,
                 ]
             )
+        case .grokBuild:
+            // Grok Build reads every `*.json` under its hooks directory, so the directory is shared with other tools.
+            return .init(
+                provider: HookIntegrationStore.Provider.grokBuild.rawValue,
+                configPath: AgentMonitorPaths.grokBuildHooksDirectoryURL().path,
+                socketPath: AgentMonitorPaths.grokBuildSocketURL().path,
+                managedEvents: [],
+                format: .pluginFiles,
+                pluginFiles: GrokBuildHookTemplate.files,
+                pluginMarker: GrokBuildHookTemplate.marker,
+                pluginDirectory: .shared
+            )
         case .grokBot:
             return nil
         }
@@ -132,6 +145,12 @@ extension AgentProduct {
             // so no cross-frame pairing is needed.
             return HookLaneConfiguration(
                 adapter: OpenCodeObservationAdapter.self,
+                pairingMechanisms: []
+            )
+        case .grokBuild:
+            // Grok Build's hooks only report; it asks no approval through them, so there is nothing to yield or pair.
+            return HookLaneConfiguration(
+                adapter: GrokBuildObservationAdapter.self,
                 pairingMechanisms: []
             )
         case .grokBot:

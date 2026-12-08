@@ -21,6 +21,7 @@ extension AgentProduct {
         case .claudeCode: .hooks(.claudeCode)
         case .codex: .hooks(.codex)
         case .openCode: .notShown
+        case .grokBuild: .hooks(.grokBuild)
         case .grokBot: .readOnly
         }
     }

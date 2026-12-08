@@ -3,14 +3,14 @@ import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
 /// Which agents the device dashboard shows, and how each is encoded for the firmware (design/perception.md "Display formula",
-/// design/agents/opencode.md "Presentation").
+/// design/agents/opencode.md "Presentation", design/agents/grok-build.md "Presentation").
 extension AgentMonitorDisplayProjection {
 
     /// Whether the device dashboard shows an agent's sessions. The switch is exhaustive, so an agent added to `AgentProduct` says
     /// whether the dashboard shows it. OpenCode is left out: the dashboard has no card for its sessions.
     static func showsOnBoard(_ product: AgentProduct) -> Bool {
         switch product {
-        case .claudeCode, .codex, .grokBot: true
+        case .claudeCode, .codex, .grokBuild, .grokBot: true
         case .openCode: false
         }
     }
@@ -20,6 +20,7 @@ extension AgentMonitorDisplayProjection {
         case .claudeCode: "claude"
         case .codex: "codex"
         case .openCode: "opencode"
+        case .grokBuild: "grokbuild"
         case .grokBot: "grok"
         }
     }
@@ -37,7 +38,8 @@ extension AgentMonitorDisplayProjection {
         case .openCode:
             // The dashboard entry has excluded OpenCode; reaching here = the exclusion filter was bypassed, and the crash exposes the broken contract.
             preconditionFailure("OpenCode sessions are excluded from the board projection")
-        case .grokBot: .grokBot
+        // The firmware has no Grok Build code yet: its cards borrow the Grok Bot icon until one is assigned.
+        case .grokBuild, .grokBot: .grokBot
         }
     }
 
@@ -46,6 +48,7 @@ extension AgentMonitorDisplayProjection {
         case .claudeCode: "Claude task"
         case .codex: "Codex task"
         case .openCode: "OpenCode task"
+        case .grokBuild: "Grok Build task"
         case .grokBot: "Grok task"
         }
     }

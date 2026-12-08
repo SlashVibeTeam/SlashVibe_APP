@@ -7,4 +7,5 @@ enum RelaySource: String, CaseIterable {
     case claude
     case codex
     case opencode
+    case grokbuild
 }

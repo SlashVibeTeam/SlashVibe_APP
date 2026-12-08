@@ -20,7 +20,7 @@ import Testing
 
     private static let scenario = "t4-subagent-late-stop"
 
-    @Test(arguments: ConformanceHarness.hookScenarioAgents)
+    @Test(arguments: ConformanceHarness.hookScenarioAgents(reporting: [.subagents]))
     func lateSubagentStopAttributesByAgentIDNotFrameContext(product: AgentProduct) throws {
         let (steps, rejections) = try replayed(product: product)
         #expect(rejections.isEmpty)

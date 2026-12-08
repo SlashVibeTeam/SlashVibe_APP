@@ -17,8 +17,8 @@ public actor HookInstaller {
 
     /// Install spec of a single provider.
     public struct ProviderSpec: Sendable, Equatable {
-        public let provider: String        // "claude" | "codex" | "opencode"
-        /// grouped: provider config file; pluginFiles: plugin directory (`<config root>/plugins/<directory>`).
+        public let provider: String        // "claude" | "codex" | "opencode" | "grokbuild"
+        /// grouped: provider config file; pluginFiles: the plugin directory, placed as `pluginDirectory` says.
         public let configPath: String
         public let socketPath: String
         public let managedEvents: [ManagedHookEvent]
@@ -33,13 +33,16 @@ public actor HookInstaller {
         public let pluginFiles: [HookPluginFile]
         public let pluginMarker: String?
         public let pluginSubstitutions: [String: String]
+        /// Where the plugin directory sits under the agent's config root, and whether it is SlashVibe's own.
+        public let pluginDirectory: PluginDirectory
 
         public init(provider: String, configPath: String, socketPath: String,
                     managedEvents: [ManagedHookEvent], format: HookProviderConfigFormat,
                     featureFlagPath: String? = nil, managesHookTrust: Bool = false,
                     statusLineSocketPath: String? = nil,
                     pluginFiles: [HookPluginFile] = [], pluginMarker: String? = nil,
-                    pluginSubstitutions: [String: String] = [:]) {
+                    pluginSubstitutions: [String: String] = [:],
+                    pluginDirectory: PluginDirectory = .owned) {
             precondition(
                 (format == .pluginFiles) == (!pluginFiles.isEmpty && pluginMarker != nil),
                 "pluginFiles format requires plugin files and a marker, and only that format carries them"
@@ -55,12 +58,22 @@ public actor HookInstaller {
             self.pluginFiles = pluginFiles
             self.pluginMarker = pluginMarker
             self.pluginSubstitutions = pluginSubstitutions
+            self.pluginDirectory = pluginDirectory
         }
 
         /// Name of the "managed entry" in the manifest and drift report: a hook event name or a plugin file name.
         var managedItemNames: [String] {
             format == .pluginFiles ? pluginFiles.map(\.name) : managedEvents.map(\.eventName)
         }
+    }
+
+    /// The place of the plugin-file form's directory. It decides which directory says the agent is installed, and what uninstall removes.
+    public enum PluginDirectory: Sendable, Equatable {
+        /// `<config root>/plugins/<directory>`: SlashVibe's own directory, removed when uninstall leaves it empty.
+        case owned
+        /// `<config root>/<directory>`: a directory the agent reads every file of, shared with other tools. Uninstall removes only
+        /// SlashVibe's files and leaves the directory.
+        case shared
     }
 
     /// Install failure (switch bounces back, inline red text in the UI).
@@ -459,14 +472,16 @@ public actor HookInstaller {
         )
     }
 
-    /// Delete only files carrying the marker; delete the directory only if it becomes empty, and keep other files the user put in as-is.
+    /// Delete only files carrying the marker; delete SlashVibe's own directory only if it becomes empty, and keep other files the user
+    /// put in as-is.
     private func uninstallPluginFiles(_ spec: ProviderSpec) {
         let marker = spec.pluginMarker ?? ""
         let directory = URL(fileURLWithPath: spec.configPath, isDirectory: true)
         for (name, data) in existingPluginFiles(spec) where String(decoding: data, as: UTF8.self).contains(marker) {
             try? fileManager.removeItem(at: directory.appendingPathComponent(name))
         }
-        if let rest = try? fileManager.contentsOfDirectory(atPath: directory.path), rest.isEmpty {
+        if spec.pluginDirectory == .owned,
+           let rest = try? fileManager.contentsOfDirectory(atPath: directory.path), rest.isEmpty {
             try? fileManager.removeItem(at: directory)
         }
     }
@@ -617,10 +632,12 @@ public actor HookInstaller {
     /// no config written, no error, no failure counting; once the directory appears the health patrol bootstrap branch installs it.
     private func providerConfigDirExists(_ spec: ProviderSpec) -> Bool {
         let configURL = URL(fileURLWithPath: spec.configPath)
-        // For the plugin-directory form configPath is `<config root>/plugins/<directory>`; the CLI's first run creates only the config root.
-        let root = spec.format == .pluginFiles
-            ? configURL.deletingLastPathComponent().deletingLastPathComponent()
-            : configURL.deletingLastPathComponent()
+        // The CLI's first run creates only the config root: for the plugin-directory form that is two levels above an owned
+        // `<config root>/plugins/<directory>` and one level above a shared `<config root>/<directory>`.
+        let root: URL = switch (spec.format, spec.pluginDirectory) {
+        case (.pluginFiles, .owned): configURL.deletingLastPathComponent().deletingLastPathComponent()
+        case (.pluginFiles, .shared), (.grouped, _): configURL.deletingLastPathComponent()
+        }
         return fileManager.fileExists(atPath: root.path)
     }
 

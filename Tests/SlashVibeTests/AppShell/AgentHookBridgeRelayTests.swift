@@ -190,20 +190,74 @@ struct AgentHookBridgeRelayTests {
     }
 
     @Test(arguments: AgentProduct.allCases)
-    func relayAnswersInTheHookLanguageOfEveryAgentWithHooks(product: AgentProduct) async throws {
+    func relayCarriesTheHooksOfEveryAgentWithHooks(product: AgentProduct) async throws {
         // The hook configuration starts the relay with the agent's provider string (`AgentProduct.hookSpec`). A source the relay
         // cannot translate is refused before it connects, and every hook of that agent ends with an error
-        // (design/data-plane.md "Where an agent is registered"). An agent without hooks starts no relay.
-        guard product.hookSpec != nil else { return }
+        // (design/data-plane.md "Where an agent is registered"). An agent without hooks starts no relay. An agent whose hooks
+        // can wait for an answer gets one in its own hook language; an agent whose hooks only report gets its frames forwarded.
+        guard let spec = product.hookSpec else { return }
         let stdin = Data("""
         {"session_id":"session-1","prompt_id":"turn-1","hook_event_name":"PermissionRequest",\
         "tool_name":"Bash","tool_input":{"command":"echo hi"}}
         """.utf8)
-        let wire = Data(#"{"kind":"approval","decision":"approve"}"#.utf8)
 
-        let reply = try await runBlockingRelay(product: product, stdin: stdin, wire: wire)
+        if Self.startsBlockingRelays(spec) {
+            let wire = Data(#"{"kind":"approval","decision":"approve"}"#.utf8)
+            let reply = try await runBlockingRelay(product: product, stdin: stdin, wire: wire)
+            #expect(reply.isEmpty == false)
+        } else {
+            let run = try await runReportingRelay(product: product, source: spec.provider, environment: [:], stdin: stdin)
+            #expect(run.forwarded)
+            #expect(run.exitStatus == EXIT_SUCCESS)
+        }
+    }
 
-        #expect(reply.isEmpty == false)
+    /// Whether any hook of the agent's configuration starts the relay with `--blocking`.
+    private static func startsBlockingRelays(_ spec: HookInstaller.ProviderSpec) -> Bool {
+        spec.managedEvents.contains(where: \.blocking) || spec.pluginFiles.contains { $0.template.contains("--blocking") }
+    }
+
+    struct ForeignHostRow: CustomTestStringConvertible, Sendable {
+        let name: String
+        let product: AgentProduct
+        let source: String
+        let environment: [String: String]
+        let stdin: String
+        let forwarded: Bool
+
+        var testDescription: String { name }
+    }
+
+    private static let claudePrompt = #"{"session_id":"session-1","prompt_id":"turn-1","hook_event_name":"UserPromptSubmit","prompt":"hi"}"#
+    private static let grokRunner = ["GROK_HOOK_EVENT": "UserPromptSubmit", "GROK_SESSION_ID": "0199f0a1"]
+
+    /// Grok Build runs the hooks in `~/.claude/settings.json` too, and the Grok Build desktop app (built on Cursor) does as well.
+    /// Such a frame reaches no socket, and the host carries on with its default behavior; a frame of the host's own source, and a
+    /// Claude Code hook that merely runs inside Cursor's terminal, are forwarded.
+    @Test(.bug(id: "grok-compat-hook-misroute",
+               "Grok Build ran SlashVibe's Claude Code hooks, and its sessions showed as Claude Code cards"),
+          arguments: [
+        ForeignHostRow(name: "Grok Build runs a Claude Code hook", product: .claudeCode, source: "claude",
+                       environment: grokRunner, stdin: claudePrompt, forwarded: false),
+        ForeignHostRow(name: "Grok Build runs its own hook", product: .grokBuild, source: "grokbuild",
+                       environment: grokRunner,
+                       stdin: #"{"hookEventName":"user_prompt_submit","sessionId":"0199f0a1","promptId":"p1"}"#,
+                       forwarded: true),
+        ForeignHostRow(name: "a Grok session id leaks into a Codex hook", product: .codex, source: "codex",
+                       environment: ["GROK_SESSION_ID": "0199f0a1"], stdin: claudePrompt, forwarded: true),
+        ForeignHostRow(name: "the Cursor-built desktop app runs a Claude Code hook", product: .claudeCode, source: "claude",
+                       environment: ["CURSOR_VERSION": "3.32.24"],
+                       stdin: #"{"session_id":"s","hook_event_name":"beforeSubmitPrompt","cursor_version":"3.32.24"}"#,
+                       forwarded: false),
+        ForeignHostRow(name: "Claude Code runs inside Cursor's terminal", product: .claudeCode, source: "claude",
+                       environment: ["CURSOR_VERSION": "3.32.24"], stdin: claudePrompt, forwarded: true),
+    ])
+    func aHookAnotherHostRanIsDroppedUnlessItIsTheHostsOwnSource(row: ForeignHostRow) async throws {
+        let run = try await runReportingRelay(
+            product: row.product, source: row.source, environment: row.environment, stdin: Data(row.stdin.utf8))
+        #expect(run.forwarded == row.forwarded)
+        #expect(run.exitStatus == EXIT_SUCCESS)
+        #expect(run.stdout.isEmpty)
     }
 
     @Test
@@ -280,6 +334,42 @@ struct AgentHookBridgeRelayTests {
         return try #require(
             JSONSerialization.jsonObject(with: stdout) as? [String: Any]
         )
+    }
+
+    /// Runs one fire-and-forget relay of `source` with `environment` added to a clean copy of the test's environment, and says
+    /// whether its frame reached the agent's socket. A frame that never arrives is judged after a short wait.
+    private func runReportingRelay(
+        product: AgentProduct, source: String, environment: [String: String], stdin: Data
+    ) async throws -> (forwarded: Bool, exitStatus: Int32, stdout: Data) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sv-relay-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let socketURL = directory.appendingPathComponent("relay.sock")
+        let transport = HookTransport(sockets: [product: socketURL])
+        await transport.activate()
+        defer { Task { await transport.shutdown() } }
+        try await waitUntilTheTransportTakesConnections(at: socketURL)
+
+        let process = Process()
+        process.executableURL = helperURL()
+        process.arguments = ["--source", source, "--socket-path", socketURL.path]
+        // The test may itself run under Grok Build or inside Cursor: their variables are the ones under test, so none is inherited.
+        process.environment = ProcessInfo.processInfo.environment
+            .filter { !$0.key.hasPrefix("GROK_") && !$0.key.hasPrefix("CURSOR_") }
+            .merging(environment) { $1 }
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        try input.fileHandleForWriting.write(contentsOf: stdin)
+        try input.fileHandleForWriting.close()
+        try await waitForProcessExit(process)
+
+        let frame = try? await nextHookFrame(from: await transport.frames, timeout: .milliseconds(500))
+        return (frame != nil, process.terminationStatus, output.fileHandleForReading.readDataToEndOfFile())
     }
 
     /// Starts the relay in blocking mode with a source string. The caller writes the payload into `input` and closes it.

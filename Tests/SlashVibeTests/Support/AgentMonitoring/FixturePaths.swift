@@ -53,6 +53,15 @@ enum AgentMonitoringFixturePaths {
             .appendingPathComponent("events")
     }
 
+    /// Grok Build's synthetic samples: hook frames and a `GROK_HOME`, `Tests/Fixtures/AgentMonitor/grok-build/`.
+    static func grokBuildFixturesDir() -> URL {
+        repoRoot
+            .appendingPathComponent("Tests")
+            .appendingPathComponent("Fixtures")
+            .appendingPathComponent("AgentMonitor")
+            .appendingPathComponent("grok-build")
+    }
+
     /// Contract test scenario fixtures (synthetic, separate from the real captures in replay/):
     /// `Tests/Fixtures/AgentMonitor/conformance/<provider>/`.
     static func conformanceFixturesDir(provider: String) -> URL {

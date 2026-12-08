@@ -22,7 +22,7 @@ import Testing
 
     private static let scenario = "t2-denied-permission"
 
-    @Test(arguments: ConformanceHarness.hookScenarioAgents)
+    @Test(arguments: ConformanceHarness.hookScenarioAgents(reporting: [.approvals]))
     func toolStartedDoesNotResolveLaterApproval(product: AgentProduct) throws {
         let (steps, rejections) = try replayed(product: product)
         #expect(rejections.isEmpty)
@@ -41,7 +41,7 @@ import Testing
         #expect(approvals.first?.toolActivityKey.hasPrefix(HookToolPermissionBinder.unboundPrefix) == false)
     }
 
-    @Test(arguments: ConformanceHarness.hookScenarioAgents)
+    @Test(arguments: ConformanceHarness.hookScenarioAgents(reporting: [.approvals]))
     func nextTurnStartRetiresDeniedApprovalWithoutHang(product: AgentProduct) throws {
         let (steps, rejections) = try replayed(product: product)
         #expect(rejections.isEmpty)

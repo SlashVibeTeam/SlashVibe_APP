@@ -99,6 +99,7 @@ private extension HookIntegrationStore.Provider {
         case .claudeCode: .claudeCode
         case .codex: .codex
         case .openCode: .openCode
+        case .grokBuild: .grokBuild
         }
     }
 }

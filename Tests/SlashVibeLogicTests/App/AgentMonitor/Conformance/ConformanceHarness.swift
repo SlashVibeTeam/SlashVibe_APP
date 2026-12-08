@@ -74,12 +74,22 @@ enum ConformanceHarness {
         }
     }
 
-    /// An agent's place in the shared hook scenarios: its adapter, and where its samples are.
+    /// What a shared scenario needs an agent's hooks to report beyond turns and tools.
+    enum HookFeature: Hashable {
+        /// Approval requests that wait for an answer (T1, T2).
+        case approvals
+        /// Subagent turns with their own identity (T4).
+        case subagents
+    }
+
+    /// An agent's place in the shared hook scenarios: its adapter, where its samples are, and what its hooks report.
     struct ProviderBinding {
         let product: AgentProduct
         let adapter: any HookObservationAdapter.Type
         /// The folder of the agent's samples under `Tests/Fixtures/AgentMonitor/conformance/`.
         let fixtures: String
+        /// The features a scenario may need that the agent's hooks report; a scenario that needs one runs only where it is.
+        let features: Set<HookFeature>
 
         var fixturesDirectory: URL {
             AgentMonitoringFixturePaths.conformanceFixturesDir(provider: fixtures)
@@ -91,11 +101,19 @@ enum ConformanceHarness {
     static func binding(_ product: AgentProduct) -> ProviderBinding? {
         switch product {
         case .claudeCode:
-            return ProviderBinding(product: product, adapter: ClaudeObservationAdapter.self, fixtures: "claude")
+            return ProviderBinding(product: product, adapter: ClaudeObservationAdapter.self, fixtures: "claude",
+                                   features: [.approvals, .subagents])
         case .codex:
-            return ProviderBinding(product: product, adapter: CodexObservationAdapter.self, fixtures: "codex")
+            return ProviderBinding(product: product, adapter: CodexObservationAdapter.self, fixtures: "codex",
+                                   features: [.approvals, .subagents])
         case .openCode:
-            return ProviderBinding(product: product, adapter: OpenCodeObservationAdapter.self, fixtures: "opencode")
+            return ProviderBinding(product: product, adapter: OpenCodeObservationAdapter.self, fixtures: "opencode",
+                                   features: [.approvals, .subagents])
+        case .grokBuild:
+            // Grok Build's hooks ask for no approval, and its adapter ignores subagent frames (design/agents/grok-build.md
+            // "Live events").
+            return ProviderBinding(product: product, adapter: GrokBuildObservationAdapter.self, fixtures: "grokbuild",
+                                   features: [])
         case .grokBot:
             return nil
         }
@@ -119,9 +137,16 @@ enum ConformanceHarness {
         .openCode: .noSamples,
     ]
 
-    /// The agents every shared hook scenario runs for: each agent with a hook lane that has no exemption.
+    /// The agents the shared hook scenarios run for: each agent with a hook lane that has no exemption.
     static let hookScenarioAgents: [AgentProduct] = AgentProduct.allCases.filter { product in
         binding(product) != nil && hookScenarioExemptions[product] == nil
+    }
+
+    /// The agents a scenario that needs `features` runs for: those of `hookScenarioAgents` whose hooks report all of them.
+    static func hookScenarioAgents(reporting features: Set<HookFeature>) -> [AgentProduct] {
+        hookScenarioAgents.filter { product in
+            binding(product).map { features.isSubset(of: $0.features) } ?? false
+        }
     }
 
     /// Reads `fixtures/conformance/<agent>/<scenario>.{payloads,contexts}.jsonl` for an agent with a hook lane.

@@ -545,13 +545,12 @@ final class AgentIslandModel: ObservableObject {
     /// provider → account quota projection. A snapshot with no main window (signed out / unavailable) = nil, and the card header line does not appear
     /// (silent contract, unlike the hardware widget's unavailable placeholder: the desktop has no prior slot, so no placeholder is shown).
     private func accountQuota(for product: AgentProduct) -> IslandAccountQuota? {
-        // OpenCode has no local quota source, so the card header line never appears.
+        // OpenCode, Grok Build and Grok Bot have no local quota source, so the card header line never appears.
         let agentID: String
         switch product {
         case .claudeCode: agentID = AgentQuotaCoordinator.claudeCodeAgentID
         case .codex: agentID = AgentQuotaCoordinator.codexAgentID
-        case .openCode: return nil
-        case .grokBot: return nil
+        case .openCode, .grokBuild, .grokBot: return nil
         }
         guard let snapshot = lastQuotaMap[agentID], let primary = snapshot.primary else {
             return nil

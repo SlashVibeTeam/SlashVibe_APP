@@ -16,6 +16,7 @@ A user meets several kinds of things to handle in an agent session. Each cell an
 | Codex CLI | Actionable | Read-only | Read-only | Read-only | Not integrated | Not integrated |
 | Codex desktop | Actionable | Actionable | Actionable | Read-only | Decline only | Not integrated |
 | OpenCode (TUI, `opencode run` and desktop App, one background service) | Actionable | Read-only | — | — | Not integrated | Unverified |
+| Grok Build (terminal `grok`, hooks report only) | Not integrated | Unverified | — | Unverified | Unverified | Unverified |
 | Grok Bot (desktop App, read-only cache) | — | Read-only | — | — | — | — |
 
 Status meanings (the code's capability names are in brackets):
@@ -48,6 +49,7 @@ Tool approval includes MCP tool calls: Claude Code and OpenCode take them throug
 | OpenCode · tool approval | The plugin delivers the approval as a blocking frame and writes the card's decision back; whichever side answers first wins. | — | — |
 | OpenCode · sync question | Read-only; the user answers in OpenCode. | — | Version 1 questions are read-only. |
 | OpenCode · MCP form | A form without a session owner is dropped. | — | — |
+| Grok Build · tool approval | No card; the user approves in the terminal. Turns, tools and their end show on the card. | A Grok Build hook cannot approve for the user, and the hooks are installed fire-and-forget. | Domain has no type for "needs a person but has no specific question". |
 | Grok Bot · all requests | Read-only cache: one session per bot, with the latest turn and a jump anchor. A request that waits for the user (a secret, an e-mail confirmation, a form, a widget) is shown as end-of-turn text. | Domain has no type for "needs a person but has no specific question". | No card for such requests. A bot that replies once and keeps working is judged completed; this limitation of the cache is recorded in the code. |
 
 A Gap of — means the row is the current state: neither the code nor the documents record a target.
@@ -56,9 +58,9 @@ A Gap of — means the row is the current state: neither the code nor the docume
 
 | Surface | Role | Agents shown | What the card offers | Limits | Gap |
 |---|---|---|---|---|---|
-| Device screen | User-facing | Claude Code, Codex, Grok Bot | A choice-type sync question is answered on the device when the whole group can be answered there. A tool approval, a plan confirmation and any other question offer one action, "Open on Mac", which jumps to the agent's session on the Mac. With nothing pending, the action opens the session. Quota is a widget at board level. | 20 cards; sessions without a main turn are left out | Version 1 of the device dashboard does not show OpenCode sessions. Target: show them. No tracking issue was found. |
+| Device screen | User-facing | Claude Code, Codex, Grok Build, Grok Bot | A choice-type sync question is answered on the device when the whole group can be answered there. A tool approval, a plan confirmation and any other question offer one action, "Open on Mac", which jumps to the agent's session on the Mac. With nothing pending, the action opens the session. Quota is a widget at board level. | 20 cards; sessions without a main turn are left out | Version 1 of the device dashboard does not show OpenCode sessions. Target: show them. No tracking issue was found. |
 | Simulated device window | Developer switch `deviceWindow.enabled`, off by default. Stands in for the device when none is connected; mirrors the device read-only when one is. | Same as the device screen | Same as the device screen | Same as the device screen | — |
-| Agent Island | Developer switch `agentIsland.enabled`, off by default. Compiled into every build. | All four agents | Submits every request that has a write-back channel (approve, decline, answer, the four plan options). A decline-only request gets one cancel button. Jump back; unread dot. Shows more than the device screen: tools, subagents, task list, approval level, quota. | No cap on the list. Quota shows for Claude Code and Codex only. | Unread has two recorded gaps: a local CLI session has no viewed signal and clears only on jump, and reading inside the GUI produces no signal. |
+| Agent Island | Developer switch `agentIsland.enabled`, off by default. Compiled into every build. | All five agents | Submits every request that has a write-back channel (approve, decline, answer, the four plan options). A decline-only request gets one cancel button. Jump back; unread dot. Shows more than the device screen: tools, subagents, task list, approval level, quota. | No cap on the list. Quota shows for Claude Code and Codex only. | Unread has two recorded gaps: a local CLI session has no viewed signal and clears only on jump, and reading inside the GUI produces no signal. |
 
 ## Related
 

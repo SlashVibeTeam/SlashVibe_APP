@@ -78,6 +78,7 @@ Hook installation writes a SlashVibe section into other tools' config files. **T
 | `~/.codex/hooks.json` | codex hooks group | Backup `hooks.json.slashvibe-backup` |
 | `~/.codex/config.toml` | `hooks = true` feature flag + hook trust sub-table `[hooks.state."<key>"]` (`trusted_hash = "sha256:<hex>"`; there is no official installer API, so it is written in Codex's own format) | Idempotent write, can be deleted by hand |
 | `~/.config/opencode/plugins/slashvibe/` | `server.js` and `tui.js` OpenCode plugin files | Marker-checked files; uninstalled via the in-app OpenCode switch or deleted by hand |
+| `$GROK_HOME/hooks/slashvibe.json` (default `~/.grok/hooks/`) | Grok Build hook file | Marker `slashvibe-grokbuild-managed` in each command; uninstalled via the in-app Grok Build switch, which leaves the shared directory and other files, or deleted by hand |
 
 The self-record is `hook-manifest.json`.
 

@@ -7,15 +7,15 @@ import Testing
 
     @Test
     func settingsRowsFollowTheAgentChapters() {
-        // Claude Code and Codex connect through hooks, Grok Bot is read-only, and OpenCode has no row because the device
-        // dashboard shows none of its sessions (design/agents/opencode.md "Presentation").
+        // Claude Code, Codex and Grok Build connect through hooks, Grok Bot is read-only, and OpenCode has no row because the
+        // device dashboard shows none of its sessions (design/agents/opencode.md "Presentation").
         #expect(AgentProduct.allCases.map(\.connection)
-            == [.hooks(.claudeCode), .hooks(.codex), .notShown, .readOnly])
+            == [.hooks(.claudeCode), .hooks(.codex), .notShown, .hooks(.grokBuild), .readOnly])
     }
 
     @Test
     func homePromptConnectsTheAgentsItsCopyNames() {
-        // The prompt's copy names Claude Code and Codex (`AgentConsentBanner`); OpenCode is turned on only from settings.
+        // The prompt's copy names Claude Code and Codex (`AgentConsentBanner`); OpenCode and Grok Build are turned on only from settings.
         #expect(HookIntegrationStore.Provider.allCases.filter(\.connectedByPrompt) == [.claudeCode, .codex])
     }
 }

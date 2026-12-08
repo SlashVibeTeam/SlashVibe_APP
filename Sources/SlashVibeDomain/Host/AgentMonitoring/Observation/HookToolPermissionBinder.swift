@@ -187,6 +187,7 @@ public struct HookToolPermissionBinder: Sendable {
         case .claudeCode: product = "claudeCode"
         case .codex: product = "codex"
         case .openCode: product = "openCode"
+        case .grokBuild: product = "grokBuild"
         case .grokBot: product = "grokBot"
         }
         return "\(product)|\(sessionID.productSessionID)|\(turnKey)"

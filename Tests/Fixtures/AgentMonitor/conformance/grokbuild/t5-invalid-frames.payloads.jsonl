@@ -1,0 +1,5 @@
+{}
+{"hookEventName":"session_resumed_v9","hook_event_name":"SessionResumedV9","sessionId":"0199f0a1-7c2e-7000-8000-00000000a001","cwd":"/tmp/grok-demo","workspaceRoot":"/tmp/grok-demo","timestamp":"2026-11-18T09:01:00Z","permissionMode":"default","source":"startup"}
+{"hookEventName":"user_prompt_submit","hook_event_name":"UserPromptSubmit","sessionId":"0199f0a1-7c2e-7000-8000-00000000a001","cwd":"/tmp/grok-demo","workspaceRoot":"/tmp/grok-demo","timestamp":"2026-11-18T09:01:00Z","permissionMode":"default","prompt":"The login test is failing, fix it"}
+{"hookEventName":"pre_tool_use","hook_event_name":"PreToolUse","sessionId":"0199f0a1-7c2e-7000-8000-00000000a001","cwd":"/tmp/grok-demo","workspaceRoot":"/tmp/grok-demo","timestamp":"2026-11-18T09:01:00Z","permissionMode":"default","promptId":"p1","toolName":"run_terminal_command","toolInput":{"command":"npm test"},"toolInputTruncated":false}
+not json at all

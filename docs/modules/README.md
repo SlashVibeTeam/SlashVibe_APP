@@ -33,7 +33,7 @@ To understand how a feature works end to end, start from its Coordinator rather 
 | Plan, credits, purchase and billing | `AccountCoordinator` | Plan badge, credits, plans dialog, payment pages, Settings › Billing |
 | Menu bar / workbench | `MenuBarExtra`, `Window(id: "home")` / `AppRootView` | Settings, visualization, model management |
 
-There is also the Xcode CLI helper target `SlashVibeAgentBridge` (product `agent-hook-bridge`, the hook stdin↔Unix socket helper shared by Claude / Codex / OpenCode).
+There is also the Xcode CLI helper target `SlashVibeAgentBridge` (product `agent-hook-bridge`, the hook stdin↔Unix socket helper shared by Claude / Codex / OpenCode / Grok Build).
 
 ## Current Documents
 

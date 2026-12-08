@@ -6,7 +6,7 @@ The device screen is the user-facing surface; Agent Island is a debug surface. W
 
 ## Responsibilities
 
-AgentMonitoring integrates four agents: Claude Code, Codex, OpenCode and Grok Bot. A fifth agent adds one chapter and one column; the shared rules stay as they are (see [How to add an agent](design/process.md#how-to-add-an-agent)). It reduces each agent's live events and on-disk records into one `AgentPresence` per session: which sessions are present, what each is doing, and whether it is waiting for a user decision. The code lives in `Sources/SlashVibe{Domain,Application,Infrastructure}/AgentMonitoring/`.
+AgentMonitoring integrates five agents: Claude Code, Codex, OpenCode, Grok Build and Grok Bot. A sixth agent adds one chapter and one column; the shared rules stay as they are (see [How to add an agent](design/process.md#how-to-add-an-agent)). It reduces each agent's live events and on-disk records into one `AgentPresence` per session: which sessions are present, what each is doing, and whether it is waiting for a user decision. The code lives in `Sources/SlashVibe{Domain,Application,Infrastructure}/AgentMonitoring/`.
 
 The card list holds only sessions the user can see: those listed in the agent's desktop app, or running in a terminal. It does three things for the user:
 
@@ -49,7 +49,7 @@ Two pure-function reducers own the two axes, content and presence. `AgentMonitor
 | Entry | Chapter map and glossary | [design.md](design.md) |
 | Process | The twelve steps; at each step what is shared and what the agent supplies | [design/process.md](design/process.md) |
 | Agents | What each agent fills in, one column per agent | [agent-matrix.md](agent-matrix.md) |
-| | How one agent fills the steps, section by section | [design/agents/codex.md](design/agents/codex.md), [design/agents/claude.md](design/agents/claude.md), [design/agents/opencode.md](design/agents/opencode.md), [design/agents/grok-bot.md](design/agents/grok-bot.md) |
+| | How one agent fills the steps, section by section | [design/agents/codex.md](design/agents/codex.md), [design/agents/claude.md](design/agents/claude.md), [design/agents/opencode.md](design/agents/opencode.md), [design/agents/grok-build.md](design/agents/grok-build.md), [design/agents/grok-bot.md](design/agents/grok-bot.md) |
 | | The Codex-side protocol facts | [design/agents/codex-contracts.md](design/agents/codex-contracts.md) |
 | Status | What each agent and display surface supports today | [support-status.md](support-status.md) |
 | Shared rules | Which sessions are shown; how presence and end are judged | [design/perception.md](design/perception.md) |

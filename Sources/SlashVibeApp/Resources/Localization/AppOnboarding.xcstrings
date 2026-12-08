@@ -171,6 +171,23 @@
         }
       }
     },
+    "onboarding.agent.grokBuild.hookConflict" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "~/.grok/hooks/slashvibe.json already exists and wasn't created by SlashVibe. Move it out and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "~/.grok/hooks/slashvibe.json 已存在，且不是 SlashVibe 创建的，移走后再试。"
+          }
+        }
+      }
+    },
     "onboarding.agent.openCode.pluginConflict" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -47,6 +47,7 @@ public enum AgentMonitorPaths {
         case .claudeCode: claudeCodeSocketURL(fileManager: fileManager)
         case .codex: codexCLISocketURL(fileManager: fileManager)
         case .openCode: openCodeSocketURL(fileManager: fileManager)
+        case .grokBuild: grokBuildSocketURL(fileManager: fileManager)
         case .grokBot: nil
         }
     }
@@ -91,6 +92,36 @@ public enum AgentMonitorPaths {
     /// `<state>/opencode-viewers/` — holder-report directory of the TUI plugin (`<pid>.json`, deleted when the TUI exits).
     public static func openCodeViewersDirectoryURL(fileManager: FileManager = .default) -> URL {
         stateDirectory(fileManager: fileManager).appendingPathComponent("opencode-viewers", isDirectory: true)
+    }
+
+    // MARK: - Grok Build
+
+    /// The socket of Grok Build's hook frames (relay `--source grokbuild`).
+    public static func grokBuildSocketURL(fileManager: FileManager = .default) -> URL {
+        stateDirectory(fileManager: fileManager).appendingPathComponent("grok-build.sock", isDirectory: false)
+    }
+
+    /// Grok Build's data root: `$GROK_HOME` when it is set and not empty, else `~/.grok` (the rule of `resolve_grok_home_from` in
+    /// the open-source `xai-org/grok-build`, `crates/codegen/xai-dirs/src/lib.rs`). Only SlashVibe's own environment is seen: a
+    /// `GROK_HOME` set in a shell alone gives `grok` another root, which this does not find.
+    public static func grokBuildHomeURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        fileManager: FileManager = .default
+    ) -> URL {
+        if let override = environment["GROK_HOME"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        return fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".grok", isDirectory: true)
+    }
+
+    /// `$GROK_HOME/hooks/`: Grok Build's global hook directory. Each `*.json` in it is a hook file of its own, and every file there
+    /// is trusted; other tools keep their files there too.
+    public static func grokBuildHooksDirectoryURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        fileManager: FileManager = .default
+    ) -> URL {
+        grokBuildHomeURL(environment: environment, fileManager: fileManager)
+            .appendingPathComponent("hooks", isDirectory: true)
     }
 
     public static func claudeProjectsDirectoryURL(fileManager: FileManager = .default) -> URL {

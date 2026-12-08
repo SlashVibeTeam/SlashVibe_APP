@@ -44,6 +44,10 @@ extension L10n {
             String(localized: LocalizedStringResource("onboarding.agent.error.generic", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
+        static var onboardingAgentGrokBuildHookConflict: String {
+            String(localized: LocalizedStringResource("onboarding.agent.grokBuild.hookConflict", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
         static var onboardingAgentOpenCodePluginConflict: String {
             String(localized: LocalizedStringResource("onboarding.agent.openCode.pluginConflict", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }

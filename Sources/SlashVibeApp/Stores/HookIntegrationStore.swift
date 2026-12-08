@@ -14,6 +14,8 @@ final class HookIntegrationStore: ObservableObject {
         case claudeCode = "claude"
         case codex = "codex"
         case openCode = "opencode"
+        /// Grok Build's terminal agent. Grok Bot is a different product: it installs nothing, so it has no entry here.
+        case grokBuild = "grokbuild"
     }
 
     @Published private(set) var enabledProviders: Set<String>
@@ -128,7 +130,7 @@ final class HookIntegrationStore: ObservableObject {
                 }
             } catch {
                 // A failed switch bounces back and does not persist consent; the error is presented explicitly (no silently pretending to succeed).
-                let text = Self.failureText(for: error)
+                let text = Self.failureText(for: error, provider: provider)
                 self.lastFailureTexts[provider.rawValue] = text
                 self.postNotice(provider, level: .error, title: L10n.Notices.Agent.connectFailed(provider.displayName),
                                 body: text, detail: String(describing: error))
@@ -179,7 +181,7 @@ final class HookIntegrationStore: ObservableObject {
                 self.logTrustPendingIfAny(outcome.trustPendingReason, trigger: "retry")
                 self.insertConsent(provider.rawValue)
             } catch {
-                let text = Self.failureText(for: error)
+                let text = Self.failureText(for: error, provider: provider)
                 self.lastFailureTexts[provider.rawValue] = text
                 // While the switch is still on, no failure text is shown inline: a trust retry failure can only be communicated by the floating window.
                 self.notices?.post(key: "agent.codex.trustRetry.\(UUID().uuidString)", page: "",
@@ -247,13 +249,13 @@ final class HookIntegrationStore: ObservableObject {
                       noticeContent(provider, level: level, title: title, body: body, detail: detail))
     }
 
-    private static func failureText(for error: Error) -> String {
+    private static func failureText(for error: Error, provider: Provider) -> String {
         if let installError = error as? HookInstaller.InstallError {
             switch installError {
             case .userDisabledCodexHooks:
                 return L10n.AppOnboarding.onboardingAgentCodexHooksDisabled
             case .pluginFileConflict:
-                return L10n.AppOnboarding.onboardingAgentOpenCodePluginConflict
+                return provider.pluginFileConflictText
             case .providerNotFound:
                 break
             }
@@ -280,18 +282,29 @@ extension HookIntegrationStore.Provider {
         case .claudeCode: "Claude Code"
         case .codex: "Codex"
         case .openCode: "OpenCode"
+        case .grokBuild: "Grok Build"
         }
     }
 
-    /// Whether the home page prompt's Connect turns this agent on. The prompt names Claude Code and Codex; OpenCode is not in the
-    /// prompt text and is turned on only from the settings page.
+    /// What the user reads when a file SlashVibe did not write already takes the name of one of its hook files. Claude Code and
+    /// Codex keep their hooks inside a shared configuration file and never meet this.
+    var pluginFileConflictText: String {
+        switch self {
+        case .openCode: L10n.AppOnboarding.onboardingAgentOpenCodePluginConflict
+        case .grokBuild: L10n.AppOnboarding.onboardingAgentGrokBuildHookConflict
+        case .claudeCode, .codex: L10n.AppOnboarding.onboardingAgentErrorGeneric
+        }
+    }
+
+    /// Whether the home page prompt's Connect turns this agent on. The prompt names Claude Code and Codex; OpenCode and Grok Build
+    /// are not in the prompt text and are turned on only from the settings page.
     ///
     /// The switch is exhaustive: an agent added to the consent set says whether the prompt connects it, so the prompt copy and this
     /// stay in step.
     var connectedByPrompt: Bool {
         switch self {
         case .claudeCode, .codex: true
-        case .openCode: false
+        case .openCode, .grokBuild: false
         }
     }
 }

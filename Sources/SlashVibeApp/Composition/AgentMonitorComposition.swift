@@ -230,7 +230,7 @@ enum AgentMonitorComposition {
         switch product {
         case .claudeCode: .claude
         case .codex: .codex
-        case .openCode, .grokBot: nil
+        case .openCode, .grokBuild, .grokBot: nil
         }
     }
 

@@ -46,7 +46,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ConformanceHarness.hookScenarioAgents)
+    @Test(arguments: ConformanceHarness.hookScenarioAgents(reporting: [.approvals]))
     func baselineOrderBindsEachPermissionToItsContentMatchingTool(product: AgentProduct) throws {
         let result = try replayed(order: .baseline, product: product)
 
@@ -54,7 +54,7 @@ import Testing
         assertApprovalsBoundByContent(result)
     }
 
-    @Test(arguments: ConformanceHarness.hookScenarioAgents)
+    @Test(arguments: ConformanceHarness.hookScenarioAgents(reporting: [.approvals]))
     func permissionsArrivingBeforePreToolsStayUnboundAndApprovable(product: AgentProduct) throws {
         let result = try replayed(order: .permissionsFirst, product: product)
 
@@ -68,7 +68,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ConformanceHarness.hookScenarioAgents)
+    @Test(arguments: ConformanceHarness.hookScenarioAgents(reporting: [.approvals]))
     func permutedArrivalBindsByContentNotFIFO(product: AgentProduct) throws {
         // B's approval arrives first: pure FIFO would mis-bind it to A's tool_use_id (root cause of the deadlock).
         let result = try replayed(order: .permuted, product: product)
@@ -77,7 +77,7 @@ import Testing
         assertApprovalsBoundByContent(result)
     }
 
-    @Test(arguments: ConformanceHarness.hookScenarioAgents)
+    @Test(arguments: ConformanceHarness.hookScenarioAgents(reporting: [.approvals]))
     func reversedArrivalNeverRejectsAnyFrame(product: AgentProduct) throws {
         let result = try replayed(order: .reversed, product: product)
 

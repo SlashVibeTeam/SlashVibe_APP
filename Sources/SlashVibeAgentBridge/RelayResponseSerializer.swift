@@ -18,6 +18,8 @@ enum RelayResponseSerializer {
         case .claude: return translateClaude(object: object, originalPayload: originalPayload)
         case .codex: return translateCodex(object: object)
         case .opencode: return translateOpenCode(object: object)
+        // Grok Build's hooks are installed fire-and-forget: nothing waits for a reply, so there is nothing to translate.
+        case .grokbuild: return nil
         }
     }
 

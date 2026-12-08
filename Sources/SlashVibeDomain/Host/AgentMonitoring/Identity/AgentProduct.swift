@@ -14,6 +14,10 @@ public enum AgentProduct: Hashable, Sendable, Codable, CaseIterable {
     /// OpenCode; sessions of the TUI, `opencode run` and the desktop App are all produced by the same background service and use the same product.
     case openCode
 
+    /// The Grok Build terminal agent (the `grok` command; data in `$GROK_HOME`, by default `~/.grok`). It is a different product
+    /// from Grok Bot, and the two share no session identity.
+    case grokBuild
+
     /// A bot in the Grok Bot desktop App (`com.anysphere.sand`); each bot is one session.
     case grokBot
 }

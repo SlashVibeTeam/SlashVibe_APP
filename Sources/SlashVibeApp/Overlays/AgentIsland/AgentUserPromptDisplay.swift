@@ -49,7 +49,7 @@ enum AgentUserPromptDisplay {
         case .claudeCode: return ClaudeUserPromptDisplay.userPromptText(from: raw)
         case .codex: return CodexUserPromptDisplay.userPromptText(from: raw)
         case .openCode: return OpenCodeUserPromptDisplay.userPromptText(from: raw)
-        case .grokBot: return raw
+        case .grokBuild, .grokBot: return raw
         }
     }
 }

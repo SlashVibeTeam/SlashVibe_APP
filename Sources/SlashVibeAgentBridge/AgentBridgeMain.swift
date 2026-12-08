@@ -10,7 +10,7 @@ import Foundation
 // In blocking mode it waits for SlashVibe's writeback wire, translates it by source into the provider hook
 // stdout format, writes stdout, and exits 0. In fire-and-forget mode it calls shutdown(SHUT_WR) right after sending and exits 0.
 //
-// argv: <relay_path> --source <claude|codex|opencode> --socket-path <path> [--blocking]
+// argv: <relay_path> --source <claude|codex|opencode|grokbuild> --socket-path <path> [--blocking]
 // The exit code reflects only the relay process's own health; business results (approve/deny) are in the stdout JSON.
 
 private struct RelayArgs {
@@ -270,7 +270,7 @@ struct SlashVibeHookRelay {
 
         let arguments = CommandLine.arguments
         guard let args = parseRelayArgs(arguments) else {
-            die("argv parse failed: expected --source <claude|codex|opencode> --socket-path <path> [--blocking]")
+            die("argv parse failed: expected --source <claude|codex|opencode|grokbuild> --socket-path <path> [--blocking]")
         }
 
         let raw = FileHandle.standardInput.readDataToEndOfFile()
@@ -281,6 +281,14 @@ struct SlashVibeHookRelay {
         guard !raw.isEmpty,
               let payload = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
             die("stdin is not a JSON object")
+        }
+        if let host = ForeignHookHost.detect(
+            source: args.source.rawValue,
+            environment: ProcessInfo.processInfo.environment,
+            payload: payload
+        ) {
+            ForeignHookHost.logDropped(host, source: args.source.rawValue)
+            exit(0)
         }
 
         let context = buildContext(payload: payload, capturedAt: Date())
