@@ -545,6 +545,55 @@ struct DeviceEndpointStoreTests {
         #expect(published.taskBoard?.tokenMetrics != nil)
         #expect(published.tokenMetrics == published.taskBoard?.tokenMetrics)
     }
+    /// Switching the ordering setting reorders with the new strategy right away, in one snapshot: the device never sees an
+    /// intermediate board.
+    @Test
+    func switchingTheSessionOrderingRepublishesTheBoardInOneSnapshot() async throws {
+        let transport = EndpointTransportDouble()
+        let observation = AgentMonitorSnapshotObservationDouble()
+        let publisher = EndpointProjectionPublisherDouble()
+        var ordering = AgentSessionOrdering.newestResponse
+        let coordinator = makeDisplayCoordinator(
+            transport: transport,
+            store: DeviceEndpointStore(),
+            publisher: publisher,
+            taskObservation: observation,
+            sessionOrdering: { ordering }
+        )
+        let now = Date()
+        let done = endedPresence(sessionKey: "done", title: "Done",
+                                 state: .completed(TurnCompletion(endedAt: now.addingTimeInterval(-30))))
+        let failed = endedPresence(sessionKey: "failed", title: "Failed",
+                                   state: .failed(TurnCompletion(endedAt: now.addingTimeInterval(-60))))
+
+        coordinator.start()
+        try await eventually { transport.startCallCount == 1 }
+        transport.emit(ScreenConnectionState(
+            phase: .ready,
+            deviceInfo: deviceInfo(),
+            bindingGeneration: EndpointBindingGeneration(rawValue: 1)
+        ))
+        observation.emit(AgentMonitorSnapshot(presences: [done.id: done, failed.id: failed]))
+        try await eventually { publisher.lastSnapshot?.taskBoard?.cards.map(\.title) == ["Done", "Failed"] }
+        publisher.commitLatest()
+        try await eventually { coordinator.lastAppliedSequence == publisher.lastSnapshot?.sequence }
+        let publishesBeforeSwitch = publisher.publishCallCount
+        var screenPublishes = 0
+        let screenObservation = coordinator.$screenSnapshot.dropFirst().sink { _ in screenPublishes += 1 }
+        defer { screenObservation.cancel() }
+
+        ordering = .needsYouFirst
+        coordinator.sessionOrderingDidChange()
+
+        try await eventually { publisher.lastSnapshot?.taskBoard?.cards.map(\.title) == ["Failed", "Done"] }
+        publisher.commitLatest()
+        try await eventually { coordinator.lastAppliedSequence == publisher.lastSnapshot?.sequence }
+        #expect(publisher.publishCallCount == publishesBeforeSwitch + 1)
+        #expect(screenPublishes == 1)
+
+        await coordinator.stop()
+    }
+
     @Test
     func returningFromScreenDetailRestoresTheApplicationCapturedBeforeHandoff() async throws {
         let transport = EndpointTransportDouble()
@@ -1248,7 +1297,8 @@ struct DeviceEndpointStoreTests {
         jumpPort: (any JumpAnchorExecutionPort)? = nil,
         hostScrollPort: (any HostConversationScrollPort)? = nil,
         sleepClock: any SleepClock = ImmediateSleepClock(),
-        snapshotRebuildMinimumInterval: TimeInterval = 0.5
+        snapshotRebuildMinimumInterval: TimeInterval = 0.5,
+        sessionOrdering: @escaping @MainActor () -> AgentSessionOrdering = { .default }
     ) -> DisplayCoordinator {
         DisplayCoordinator(
             voiceCoordinator: makeTestVoiceCoordinator(
@@ -1276,7 +1326,8 @@ struct DeviceEndpointStoreTests {
             snapshotRebuildMinimumInterval: snapshotRebuildMinimumInterval,
             externalAppFocus: externalAppFocus,
             jumpPort: jumpPort,
-            hostScrollPort: hostScrollPort
+            hostScrollPort: hostScrollPort,
+            sessionOrdering: sessionOrdering
         )
     }
 
@@ -1307,6 +1358,13 @@ struct DeviceEndpointStoreTests {
             turns: [turnID: turn],
             jumpAnchor: jumpAnchor
         )
+    }
+
+    private func endedPresence(sessionKey: String, title: String, state: TurnState) -> AgentPresence {
+        let sessionID = SessionID(product: .codex, productSessionID: sessionKey)
+        let turnID = TurnID(sessionID: sessionID, turnKey: "turn-\(sessionKey)")
+        let turn = Turn(id: turnID, startedAt: Date().addingTimeInterval(-120), taskPrompt: title, state: state)
+        return AgentPresence(session: SessionDescriptor(id: sessionID, title: title), turns: [turnID: turn])
     }
 
     private func writableQuestionPresence(

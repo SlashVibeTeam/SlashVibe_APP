@@ -11,7 +11,7 @@ public struct SessionListOrderingMemory: Sendable {
     public static let freshCapacity = 8
     /// Leaves the fresh group once this long has passed since the last effective activity.
     public static let freshLifetime: TimeInterval = 12 * 60 * 60
-    /// After a completed session has been seen on the device, how long its position is kept before dropping to idle.
+    /// After an ended (completed or failed) session has been seen on the device, how long its position is kept before dropping to idle.
     public static let readHold: TimeInterval = 5
     /// The shortest interval between two position changes of the same session in "by recent activity".
     public static let moveDebounce: TimeInterval = 10
@@ -92,7 +92,7 @@ public struct SessionListOrderingMemory: Sendable {
         recentKeys[AgentMonitorDisplayProjection.cardID(for: presence.id)]?.key ?? effectiveActivity(of: presence)
     }
 
-    /// Whether this completed round was seen on the device and the retention time has passed.
+    /// Whether this ended (completed or failed) round was seen on the device and the retention time has passed.
     public func isViewedOnDevice(_ presence: AgentPresence, completedAt: Date, now: Date) -> Bool {
         guard let viewed = viewedAt[AgentMonitorDisplayProjection.cardID(for: presence.id)], viewed >= completedAt else {
             return false

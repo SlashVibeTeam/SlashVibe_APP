@@ -249,7 +249,10 @@ struct SettingsContinuousView: View {
                 Group {
                     DeviceSessionOrderingPicker(ordering: Binding(
                         get: { AgentSessionOrdering(rawValue: sessionOrdering) ?? .default },
-                        set: { sessionOrdering = $0.rawValue }))
+                        set: {
+                            sessionOrdering = $0.rawValue
+                            appServices.displayCoordinator.sessionOrderingDidChange()
+                        }))
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
