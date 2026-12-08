@@ -11,6 +11,7 @@ enum AgentComposition {
     struct Result {
         let displayCoordinator: DisplayCoordinator
         let deviceEndpoint: ActiveDeviceEndpoint
+        let replyDigestCoordinator: AgentReplyDigestCoordinator
         let screenSettingsCoordinator: ScreenSettingsCoordinator
         let txPowerCoordinator: TXPowerCoordinator
         let wirelessHallCoordinator: WirelessHallCalibrationCoordinator
@@ -41,7 +42,8 @@ enum AgentComposition {
         debugPort: any ScreenDebugTransport,
         maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector & ScreenFirmwareDeviceRestartPort,
         providerTokenUsageReader: any ProviderTokenUsageSource,
-        usageStatsStore: any UsageStatsStore
+        usageStatsStore: any UsageStatsStore,
+        replyDigester: any AgentReplyDigester
     ) -> Result {
         let monitor = AgentMonitorComposition.make(
             providerTokenUsageReader: providerTokenUsageReader,
@@ -68,6 +70,10 @@ enum AgentComposition {
         )
         let keymapCoordinator = KeymapComposition.makeCoordinator()
         weak var tutorialDisplay: DisplayCoordinator?
+        let replyDigestCoordinator = AgentReplyDigestCoordinator(
+            digester: replyDigester,
+            log: { SlashVibeLog.log($0, category: .display, level: .warning) }
+        )
         let display = DisplayComposition.make(
             monitor: monitor.coordinator,
             deviceEndpointStore: deviceEndpointStore,
@@ -110,12 +116,16 @@ enum AgentComposition {
                 AppPreferenceStore.current.string(forKey: AppPreferenceKeys.AgentSessions.ordering)
                     .flatMap(AgentSessionOrdering.init(rawValue:)) ?? .default
             },
+            replyDigests: replyDigestCoordinator,
             keymap: { keymapCoordinator.snapshot.keymap },
             frontmostApplication: { KeymapComposition.frontmostApplication() },
             keymapActionHandler: KeymapComposition.actionHandler(voiceCoordinator: voiceCoordinator)
         )
         tutorialDisplay = display.displayCoordinator
         screenDisplay = display.displayCoordinator
+        replyDigestCoordinator.onDigestsChanged = { [weak displayCoordinator = display.displayCoordinator] in
+            displayCoordinator?.noteReplyDigestsChanged()
+        }
         #if DEBUG
         // Debug builds: the device's debug keys from standard input, when the environment asks for them (the end-to-end run).
         DebugDeviceInputComposition.startIfEnabled(endpoint: display.deviceEndpoint)
@@ -156,6 +166,7 @@ enum AgentComposition {
         return Result(
             displayCoordinator: display.displayCoordinator,
             deviceEndpoint: display.deviceEndpoint,
+            replyDigestCoordinator: replyDigestCoordinator,
             screenSettingsCoordinator: screenSettingsCoordinator,
             txPowerCoordinator: txPowerCoordinator,
             wirelessHallCoordinator: screenFirmwareUpdate.hallCoordinator,

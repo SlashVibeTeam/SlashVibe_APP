@@ -31,7 +31,12 @@
         { "$ref": "#/definitions/pageMessage" },
         { "$ref": "#/definitions/badge" },
         { "$ref": "#/definitions/displayView" },
-        { "$ref": "#/definitions/languageChanged" }
+        { "$ref": "#/definitions/languageChanged" },
+        { "$ref": "#/definitions/replyDigestReady" },
+        { "$ref": "#/definitions/replyDigestUnavailable" },
+        { "$ref": "#/definitions/replyDigestRequest" },
+        { "$ref": "#/definitions/replyDigestResult" },
+        { "$ref": "#/definitions/replyDigestFailed" }
       ]
     },
     "opOnly": {
@@ -265,6 +270,52 @@
         "language": { "enum": ["en", "zh-Hans"] }
       },
       "required": ["op", "language"],
+      "additionalProperties": false
+    },
+    "replyDigestReady": {
+      "allOf": [{ "$ref": "#/definitions/opOnly" }, { "properties": { "op": { "const": "replyDigestReady" } } }]
+    },
+    "replyDigestUnavailable": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "replyDigestUnavailable" },
+        "reason": { "enum": ["notConfigured"] }
+      },
+      "required": ["op", "reason"],
+      "additionalProperties": false
+    },
+    "replyDigestRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "replyDigestRequest" },
+        "id": { "type": "string" },
+        "task": { "type": "string" },
+        "reply": { "type": "string" },
+        "language": { "enum": ["en", "zh-Hans"] }
+      },
+      "required": ["op", "id", "task", "reply", "language"],
+      "additionalProperties": false
+    },
+    "replyDigestResult": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "replyDigestResult" },
+        "id": { "type": "string" },
+        "text": { "type": "string" }
+      },
+      "required": ["op", "id", "text"],
+      "additionalProperties": false
+    },
+    "replyDigestFailed": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "replyDigestFailed" },
+        "id": { "type": "string" },
+        "kind": { "enum": ["settings", "transient"] },
+        "category": { "type": "string" },
+        "message": { "type": "string" }
+      },
+      "required": ["op", "id", "kind", "category", "message"],
       "additionalProperties": false
     }
   }

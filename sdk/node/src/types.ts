@@ -14,6 +14,8 @@ import type {
   Language,
   MicOrigin,
   MicReason,
+  ReplyDigestFailureKind,
+  ReplyDigestUnavailableReason,
   ViewNode,
 } from './protocol';
 
@@ -79,6 +81,25 @@ export interface ConfigChange {
 /** Sent by the host as the last frame before it closes the connection. */
 export interface HostError {
   code: 'unauthorized' | 'unsupportedVersion' | 'invalidMessage';
+  message: string;
+}
+
+/** A reply the app wants digested. Answer its `id` exactly once, with `answer` or `fail`. */
+export interface ReplyDigestRequest {
+  id: string;
+  /** What the user asked for in this turn, as background. May be empty. Not truncated. */
+  task: string;
+  /** The final reply of the turn. Not truncated: shortening it is up to the plugin. */
+  reply: string;
+  /** The app's interface language. */
+  language: Language;
+}
+
+export interface ReplyDigestFailure {
+  kind: ReplyDigestFailureKind;
+  /** Your fixed category name, such as `unauthorized` or `network`. The app only logs it. */
+  category: string;
+  /** A short reason shown to the user in the app's settings. Never include the reply or a key. */
   message: string;
 }
 
@@ -156,6 +177,20 @@ export interface SlashVibe {
   sidebar: {
     /** Text next to the plugin in the app sidebar. null or '' clears it. The app keeps the first 8 characters. */
     setBadge(text: string | null): void;
+  };
+  replyDigest: {
+    /**
+     * Offer reply digests: the app starts sending requests. Sent again after every reconnect.
+     * Call it again after your settings change: the app then retries the replies not digested yet.
+     */
+    offer(): void;
+    /** Stop offering. The app shows the original replies and ignores answers to requests already sent. */
+    withdraw(reason: ReplyDigestUnavailableReason): void;
+    /** A reply to digest. The app treats a request not answered within 60 s as a transient failure. */
+    onRequest(listener: (request: ReplyDigestRequest) => void): Subscription;
+    /** Answer a request with one to three lines, each starting with `- `. */
+    answer(id: string, text: string): void;
+    fail(id: string, failure: ReplyDigestFailure): void;
   };
   config: {
     /** Effective value of a key declared in `manifest.json` `config`, or undefined. */

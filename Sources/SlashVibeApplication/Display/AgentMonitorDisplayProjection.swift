@@ -37,6 +37,7 @@ public struct AgentMonitorDisplayProjection: Sendable {
         selectedCardID: String? = nil,
         previousOrder: [String] = [],
         questionProgressByCardID: [String: ScreenQuestionProgress] = [:],
+        replyDigests: [String: String] = [:],
         generatedAt: Date = Date()
     ) -> TaskBoardSnapshot {
         // Which agents the dashboard shows is an explicit mapping per agent (showsOnBoard); an agent that leaks past it anyway
@@ -56,6 +57,7 @@ public struct AgentMonitorDisplayProjection: Sendable {
                 from: presence,
                 isSelected: cardID == stableSelection,
                 questionProgress: questionProgressByCardID[cardID],
+                replyDigests: replyDigests,
                 generatedAt: generatedAt
             )
         }
@@ -71,13 +73,14 @@ public struct AgentMonitorDisplayProjection: Sendable {
         from presence: AgentPresence,
         isSelected: Bool,
         questionProgress: ScreenQuestionProgress?,
+        replyDigests: [String: String],
         generatedAt: Date
     ) -> TaskCardSnapshot {
         let turn = presence.currentMainTurn!
         let state = Self.boardState(for: screenStatus(for: presence))
         let prompt = turn.taskPrompt ?? ""
         // If there is a rewritten short text use it (original reply → short text); otherwise it is the original reply.
-        let completion = Self.completionText(from: turn.state) ?? ""
+        let completion = (Self.completionText(from: turn.state)).map { replyDigests[$0] ?? $0 } ?? ""
         let progress = progressText(for: presence, completion: completion)
         let interaction = Self.interaction(for: presence, questionProgress: questionProgress)
         // The terminal-state duration is fixed at the round-end event accepted by the host app; a refreshed snapshot cannot keep accumulating.
@@ -191,6 +194,20 @@ public struct AgentMonitorDisplayProjection: Sendable {
             held.insert(presence, at: min(index, held.count))
         }
         return held
+    }
+
+    /// The original final reply of this turn for each card on the board (not the short text that may already have replaced it on the card), in board order.
+    /// Only turns that have ended and have reply text.
+    public static func finalReplies(on board: TaskBoardSnapshot, from snapshot: AgentMonitorSnapshot) -> [VisibleAgentReply] {
+        let presencesByCard = Dictionary(
+            snapshot.presences.values.map { (cardID(for: $0.id), $0) }, uniquingKeysWith: { first, _ in first })
+        return board.cards.compactMap { card in
+            // The reply is the key `makeCard` looks up in the digest table: both take it from `completionText(from:)`.
+            guard let turn = presencesByCard[card.id]?.currentMainTurn,
+                  let text = completionText(from: turn.state),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return VisibleAgentReply(task: turn.taskPrompt ?? "", reply: text)
+        }
     }
 
     static func cardID(for id: SessionID) -> String {

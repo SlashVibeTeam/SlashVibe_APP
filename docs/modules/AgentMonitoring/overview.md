@@ -58,6 +58,7 @@ Two pure-function reducers own the two axes, content and presence. `AgentMonitor
 | | How physical reads converge into "one resource, one owner" | [design/read-layer.md](design/read-layer.md) |
 | | What an agent registers with the runtime | [design/data-plane.md](design/data-plane.md) |
 | System | How the targets work together and what the end-to-end chain looks like | [design/system.md](design/system.md) |
+| Reply digest | Plugin-provided short rewrites of final replies on the device board (unofficial) | [reply-digest.md](reply-digest.md) |
 | Testing | End-to-end testing: why it drives the real agent, which harnesses and requests are covered, what stays manual | [end-to-end-testing.md](end-to-end-testing.md) |
 
 ## Core Contract

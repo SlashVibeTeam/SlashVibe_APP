@@ -64,6 +64,7 @@ public final class DisplayCoordinator: ObservableObject {
     private let quotaDiagnostic: @Sendable (String, [String: String]) -> Void
     /// Read each time the list is rebuilt; after the user switches it in Settings, it takes effect from the next list refresh.
     private let sessionOrdering: @MainActor () -> AgentSessionOrdering
+    private let replyDigests: AgentReplyDigestCoordinator?
     private let snapshotScheduler: DisplaySnapshotScheduler
 
     private var cancellables: Set<AnyCancellable> = []
@@ -120,12 +121,14 @@ public final class DisplayCoordinator: ObservableObject {
         logHandler: (@Sendable (String, LogLevel) -> Void)? = nil,
         quotaDiagnostic: @escaping @Sendable (String, [String: String]) -> Void = { _, _ in },
         sessionOrdering: @escaping @MainActor () -> AgentSessionOrdering = { .default },
+        replyDigests: AgentReplyDigestCoordinator? = nil,
         keymap: (@MainActor () -> Keymap)? = nil,
         frontmostApplication: @escaping @MainActor () -> String? = { nil },
         keymapActionHandler: @escaping @MainActor (KeymapAction) -> Void = { _ in },
         keymapClock: any SleepClock = ContinuousSleepClock()
     ) {
         self.sessionOrdering = sessionOrdering
+        self.replyDigests = replyDigests
         self.voiceCoordinator = voiceCoordinator
         self.voiceInputResetHandler = voiceInputResetHandler
         self.txBatteryHandler = txBatteryHandler
@@ -535,6 +538,11 @@ public final class DisplayCoordinator: ObservableObject {
         }
     }
 
+    /// A reply's short text was updated, or the digest settings changed: rebuild the board.
+    public func noteReplyDigestsChanged() {
+        scheduleSnapshotRebuild(reason: "reply-digest", forceSend: false)
+    }
+
     private func scheduleSnapshotRebuild(reason: String, forceSend: Bool) {
         snapshotScheduler.scheduleRebuild(reason: reason, forceSend: forceSend) { [weak self] reason, force in
             self?.rebuildSnapshot(reason: reason, forceSend: force)
@@ -557,8 +565,13 @@ public final class DisplayCoordinator: ObservableObject {
             selectedCardID: previousSelection,
             previousOrder: storedLastSnapshot?.taskBoard?.cards.map(\.id) ?? [],
             questionProgressByCardID: questionWorkflow.questionProgressByCardID,
+            replyDigests: replyDigests?.digests ?? [:],
             generatedAt: generatedAt
         )
+        // The original final reply of this turn on each board card is handed to the digest; whether to send a request is up to the digest coordinator.
+        if tutorialBoard == nil {
+            replyDigests?.noteVisibleReplies(AgentMonitorDisplayProjection.finalReplies(on: taskBoard, from: agentMonitorSnapshot))
+        }
         if let tutorialBoard { taskBoard = tutorialBoard }
         taskBoard.tokenMetrics = tutorialBoard == nil ? tokenMetricsSnapshot : tutorialBoard?.tokenMetrics
         let projection = projector.project(

@@ -191,6 +191,19 @@ Have the page ask for its state when it loads: [page.md](page.md#4-startup-the-p
 
 It survives restarts and upgrades.
 
+### 4.10 `SlashVibe.ReplyDigest`: digests of agent replies
+
+The same members and rules as in the Node library:
+[node.md](node.md#311-svreplydigest-digests-of-agent-replies).
+
+| Member | Description |
+|---|---|
+| `offer()` | Offer digests. Sent after `ready`, and again after every reconnect. |
+| `withdraw(reason: .notConfigured)` | Stop offering |
+| `onRequest { request in … }` | `request` is a `SlashVibeReplyDigestRequest`: `id`, `task`, `reply`, `language` |
+| `answer(id:text:)` | One to three lines, each starting with `- ` |
+| `fail(id:_:)` | Takes a `SlashVibeReplyDigestFailure(kind: .settings or .transient, category:, message:)` |
+
 ## 5. Values: `SlashVibeJSON`
 
 Config values, state and page messages are all `SlashVibeJSON`. It is an enum

@@ -20,6 +20,7 @@ struct DeviceMicStreamFanoutTests {
         let viewEvents = AsyncStream<DevicePluginViewEvent>.makeStream().stream
         let speakerPCMEvents = AsyncStream<DevicePluginSpeakerPCMEvent>.makeStream().stream
         let micEvents = AsyncStream<DeviceMicCommandEvent>.makeStream().stream
+        let replyDigestEvents = AsyncStream<DevicePluginReplyDigestEvent>.makeStream().stream
         private(set) var sentMicAudio: [(pluginID: String, pcm: Data)] = []
 
         func start() async throws(DevicePluginLinkServerError) -> UInt16 { 0 }
@@ -40,6 +41,7 @@ struct DeviceMicStreamFanoutTests {
         func sendShutdown(to pluginID: String) async -> Bool { false }
         func sendPageMessage(_ data: PluginValue, to pluginID: String) async {}
         func sendLanguageChanged(_ language: String, to pluginID: String) async {}
+        func sendReplyDigestRequest(_ request: DevicePluginReplyDigestRequest, to pluginID: String) async -> Bool { false }
         func closeForProtocolViolation(pluginID: String, message: String) {}
 
         private var sendGates: [String: SendGate] = [:]

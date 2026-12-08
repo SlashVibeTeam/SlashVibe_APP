@@ -44,6 +44,7 @@ const SOURCES = {
   'mic.denied': (api, emit) => api.mic.onDenied(emit),
   'mic.stopped': (api, emit) => api.mic.onStopped(emit),
   'page.message': (api, emit) => api.page.onMessage(emit),
+  'replyDigest.request': (api, emit) => api.replyDigest.onRequest(emit),
   // Reports what config.get returns at the moment of the notification, next to the change itself.
   'config.changed': (api, emit) => api.config.onChange((change) => emit({ change, valueNow: api.config.get(change.key) })),
   'language.changed': (api, emit) => api.env.onLanguageChange(emit),

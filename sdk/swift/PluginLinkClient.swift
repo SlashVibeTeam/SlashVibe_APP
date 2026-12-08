@@ -216,6 +216,44 @@ public struct SlashVibeConfigChange: Equatable {
     public let value: SlashVibeJSON?
 }
 
+/// A reply the app wants digested. Answer its `id` exactly once, with `answer` or `fail`.
+public struct SlashVibeReplyDigestRequest: Equatable {
+    public let id: String
+    /// What the user asked for in this turn, as background. May be empty. Not truncated.
+    public let task: String
+    /// The final reply of the turn. Not truncated: shortening it is up to the plugin.
+    public let reply: String
+    /// The app's interface language.
+    public let language: SlashVibeLanguage
+}
+
+/// Why digesting one request failed.
+public struct SlashVibeReplyDigestFailure: Equatable {
+    public enum Kind: String, Equatable {
+        /// Only a change to your settings fixes it: the app sends no more requests until your next `offer()`.
+        case settings
+        /// The app keeps the original reply and retries it after 60 s.
+        case transient
+    }
+
+    public let kind: Kind
+    /// Your fixed category name, such as `unauthorized` or `network`. The app only logs it.
+    public let category: String
+    /// A short reason shown to the user in the app's settings. Never include the reply or a key.
+    public let message: String
+
+    public init(kind: Kind, category: String, message: String) {
+        self.kind = kind
+        self.category = category
+        self.message = message
+    }
+}
+
+/// Why a plugin stops providing reply digests. The app only logs it.
+public enum SlashVibeReplyDigestUnavailableReason: String, Equatable {
+    case notConfigured
+}
+
 /// Sent by the app as the last message before it closes the connection.
 public struct SlashVibeHostError: Equatable {
     public static let unauthorized = "unauthorized"
@@ -635,6 +673,37 @@ public enum SlashVibe {
         public static func setBadge(_ text: String?) { PluginLinkClient.shared.setBadge(text) }
     }
 
+    /// Rewriting an agent's final reply into one to three short lines for the app's session board.
+    public enum ReplyDigest {
+        /// Offer reply digests: the app starts sending requests. Sent again after every reconnect.
+        /// Call it again after your settings change: the app then retries the replies not digested yet.
+        public static func offer() { PluginLinkClient.shared.offerReplyDigest() }
+
+        /// Stop offering. The app shows the original replies and ignores answers to requests already sent.
+        public static func withdraw(reason: SlashVibeReplyDigestUnavailableReason) {
+            PluginLinkClient.shared.withdrawReplyDigest(reason)
+        }
+
+        /// A reply to digest. The app treats a request not answered within 60 s as a transient failure.
+        public static func onRequest(_ handler: @escaping (SlashVibeReplyDigestRequest) -> Void) {
+            PluginLinkClient.shared.replyDigestRequestHandlers.append(handler)
+        }
+
+        /// Answer a request with one to three lines, each starting with `- `.
+        public static func answer(id: String, text: String) {
+            PluginLinkClient.shared.sendControl("replyDigestResult", ["id": .string(id), "text": .string(text)])
+        }
+
+        public static func fail(id: String, _ failure: SlashVibeReplyDigestFailure) {
+            PluginLinkClient.shared.sendControl("replyDigestFailed", [
+                "id": .string(id),
+                "kind": .string(failure.kind.rawValue),
+                "category": .string(failure.category),
+                "message": .string(failure.message),
+            ])
+        }
+    }
+
     /// The settings the user edits in the app, written to the config file.
     public enum Config {
         /// Effective value of a key declared in `manifest.json` `config`, or nil.
@@ -760,6 +829,9 @@ final class PluginLinkClient: NSObject, URLSessionWebSocketDelegate {
     private var micRetryDelay = PluginLinkClient.retryFirstDelay
     private var micRetryTimer: Timer?
 
+    /// The plugin offers reply digests. The app ties the offer to a connection, so every `ready` repeats it.
+    private var replyDigestOffered = false
+
     var readyHandlers: [() -> Void] = []
     var hostErrorHandlers: [(SlashVibeHostError) -> Void] = []
     var visibleHandlers: [() -> Void] = []
@@ -776,6 +848,7 @@ final class PluginLinkClient: NSObject, URLSessionWebSocketDelegate {
     var micDeniedHandlers: [(String) -> Void] = []
     var micStoppedHandlers: [(String) -> Void] = []
     var pageMessageHandlers: [(SlashVibeJSON) -> Void] = []
+    var replyDigestRequestHandlers: [(SlashVibeReplyDigestRequest) -> Void] = []
     var configChangeHandlers: [(SlashVibeConfigChange) -> Void] = []
     var languageHandlers: [(SlashVibeLanguage) -> Void] = []
     var linkMessageHandlers: [(SlashVibeHostMessage) -> Void] = []
@@ -1063,6 +1136,7 @@ final class PluginLinkClient: NSObject, URLSessionWebSocketDelegate {
         case "micStopped": micEnded(message.string("reason") ?? "", denied: false)
         case "pageMessage": pageMessageHandlers.forEach { $0(message.fields["data"] ?? .null) }
         case "languageChanged": languageChanged(message)
+        case "replyDigestRequest": replyDigestRequested(message)
         default:
             // An unknown op comes from a newer app.
             break
@@ -1092,6 +1166,7 @@ final class PluginLinkClient: NSObject, URLSessionWebSocketDelegate {
         queued.forEach(sendNow)
         requestDisplay()
         requestMic()
+        sendReplyDigestReady()
         readyHandlers.forEach { $0() }
     }
 
@@ -1474,6 +1549,40 @@ final class PluginLinkClient: NSObject, URLSessionWebSocketDelegate {
         setMicSubscribed(false)
         (denied ? micDeniedHandlers : micStoppedHandlers).forEach { $0(reason) }
         scheduleMicRetry()
+    }
+
+    // MARK: Reply digest
+
+    func offerReplyDigest() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        replyDigestOffered = true
+        sendReplyDigestReady()
+    }
+
+    func withdrawReplyDigest(_ reason: SlashVibeReplyDigestUnavailableReason) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        replyDigestOffered = false
+        // A connection that has not sent `ready` carries no offer to withdraw.
+        guard !stopping, readySent, task != nil, advertisedCapabilities.contains("replyDigest") else { return }
+        sendControl("replyDigestUnavailable", ["reason": .string(reason.rawValue)])
+    }
+
+    private func sendReplyDigestReady() {
+        guard !stopping, readySent, replyDigestOffered, task != nil else { return }
+        guard advertisedCapabilities.contains("replyDigest") else {
+            warnOnce("replyDigest", "this version of the app does not offer reply digests")
+            return
+        }
+        sendControl("replyDigestReady")
+    }
+
+    private func replyDigestRequested(_ message: SlashVibeHostMessage) {
+        let request = SlashVibeReplyDigestRequest(
+            id: message.string("id") ?? "",
+            task: message.string("task") ?? "",
+            reply: message.string("reply") ?? "",
+            language: SlashVibeLanguage(rawValue: message.string("language") ?? "") ?? .english)
+        replyDigestRequestHandlers.forEach { $0(request) }
     }
 
     // MARK: Config, language, page

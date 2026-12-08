@@ -18,7 +18,7 @@ const {
 const swiftDriver = Boolean(process.env.SLASHVIBE_TEST_DRIVER);
 
 const TOKEN = 'token-for-tests';
-const ALL_CAPABILITIES = ['display', 'input', 'mic', 'speaker', 'page', 'view'];
+const ALL_CAPABILITIES = ['display', 'input', 'mic', 'speaker', 'page', 'view', 'replyDigest'];
 const PARAMETERS = {
   op: 'displayStarted', width: 480, height: 800, logicalWidth: 800, logicalHeight: 480,
   format: 'jpeg', maxFrameBytes: 524_288, fps: 30,
@@ -150,11 +150,13 @@ test('nothing is requested from a host that advertises no capabilities', async (
   await driver.send({ cmd: 'call', path: 'mic.subscribe', args: ['deviceMic'] });
   await driver.send({ cmd: 'call', path: 'device.sendFrame', args: [[0xff, 0xd8, 0xff, 0xd9]] });
   await driver.send({ cmd: 'call', path: 'device.sendSpeaker', args: [[1, 2, 3, 4]] });
+  await driver.send({ cmd: 'call', path: 'replyDigest.offer' });
   await sleep(300);
   assert.deepEqual(ops(connection), ['hello', 'ready']);
   assert.equal(binaryFrames(connection).length, 0);
   assert.match(driver.state.stderr, /does not offer the device display/);
   assert.match(driver.state.stderr, /does not offer a microphone/);
+  assert.match(driver.state.stderr, /does not offer reply digests/);
 });
 
 test('a component tree is sent only after displayStarted and is kept alive', async (t) => {
@@ -448,6 +450,45 @@ test('micUnsubscribe is not sent when there is no subscription', async (t) => {
   await driver.send({ cmd: 'call', path: 'mic.unsubscribe' });
   await sleep(200);
   assert.deepEqual(ops(connection), ['hello', 'ready']);
+});
+
+// ---- Reply digest ----
+
+test('reply digest: the offer follows every ready, requests arrive and answers go back', async (t) => {
+  const { server, driver, connection } = await boot(t, { acknowledge: false });
+  await driver.send({ cmd: 'on', name: 'replyDigest.request' });
+  await driver.send({ cmd: 'call', path: 'replyDigest.offer' });
+  assert.deepEqual(ops(connection), ['hello'], 'the offer waits for ready');
+  server.send(helloAck());
+  await waitForOp(connection, 'replyDigestReady');
+  assert.deepEqual(ops(connection), ['hello', 'ready', 'replyDigestReady']);
+
+  const mark = driver.mark();
+  server.send({ op: 'replyDigestRequest', id: '7C2F', task: 'Fix the login test', reply: 'All 42 tests pass.', language: 'zh-Hans' });
+  assert.deepEqual((await driver.after(mark, 'replyDigest.request')).value,
+    { id: '7C2F', task: 'Fix the login test', reply: 'All 42 tests pass.', language: 'zh-Hans' });
+  await driver.send({ cmd: 'call', path: 'replyDigest.answer', args: ['7C2F', '- All 42 tests pass'] });
+  await driver.send({
+    cmd: 'call', path: 'replyDigest.fail',
+    args: ['8D3A', { kind: 'settings', category: 'unauthorized', message: 'The key was rejected.' }],
+  });
+  await waitForOp(connection, 'replyDigestFailed');
+  assert.deepEqual(connection.frames.slice(-2).map((frame) => frame.json), [
+    { op: 'replyDigestResult', id: '7C2F', text: '- All 42 tests pass' },
+    { op: 'replyDigestFailed', id: '8D3A', kind: 'settings', category: 'unauthorized', message: 'The key was rejected.' },
+  ]);
+
+  // The app ties the offer to the connection: a new one is offered again.
+  server.drop();
+  const second = await until(() => server.connections[1], { timeoutMs: 6_000, what: 'the second connection' });
+  await waitForOp(second, 'hello');
+  server.send(helloAck());
+  await waitForOp(second, 'replyDigestReady');
+  assert.deepEqual(ops(second), ['hello', 'ready', 'replyDigestReady']);
+
+  await driver.send({ cmd: 'call', path: 'replyDigest.withdraw', args: ['notConfigured'] });
+  await waitForOp(second, 'replyDigestUnavailable');
+  assert.deepEqual(second.frames.at(-1).json, { op: 'replyDigestUnavailable', reason: 'notConfigured' });
 });
 
 // ---- Input ----

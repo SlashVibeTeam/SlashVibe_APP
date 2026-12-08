@@ -62,6 +62,7 @@ hand.
 | Sends nothing display-related outside a session | No protocol violation |
 | Ends the session at once on `stop()`, and hands back a grant that arrives late | The screen is never held by a plugin that stopped asking |
 | Reconnects after an unexpected disconnect and repeats the handshake | The process survives an app restart of the connection |
+| Offers reply digests again after every `ready` | The app ties the offer to the connection, so a reconnect does not end it |
 | Treats `shutdown`, `SIGTERM` and `SIGINT` the same: `deactivate`, then exit 0 | Cleanup runs however the app stops you |
 | Flushes stdout and stderr before exiting | Your last lines reach the **Output** tab |
 | Checks `capabilities` before asking, and warns once when something is missing | An older app produces a clear message, not a rejected request |
@@ -243,6 +244,22 @@ const extension: Extension = {
   deactivate() {},
 };
 ```
+
+### 3.11 `sv.replyDigest`: digests of agent replies
+
+Rewrite the final reply of each Agent turn into one to three short lines for
+the app's session board. The app decides what to send and when; the rules are
+in [protocol.md](protocol.md#46-reply-digest).
+
+| Member | Description |
+|---|---|
+| `offer()` | Offer digests. Sent after `ready`, and again after every reconnect. Call it again after your settings change: the app then retries the replies not digested yet. |
+| `withdraw(reason)` | Stop offering, for example while your settings are incomplete. `reason` is `'notConfigured'`. |
+| `onRequest(fn)` | `fn({ id, task, reply, language })` for each reply to digest. The app gives up on a request after 60 s. |
+| `answer(id, text)` | One to three lines, each starting with `- `. |
+| `fail(id, { kind, category, message })` | `kind` is `'settings'` (the app stops sending until your next `offer()`) or `'transient'` (the app retries later). `message` is shown to the user. |
+
+Answer each `id` exactly once, with `answer` or `fail`.
 
 ## 4. Pitfalls
 

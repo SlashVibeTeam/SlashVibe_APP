@@ -48,6 +48,7 @@ enum DisplayComposition {
         hostScrollPort: (any HostConversationScrollPort)? = nil,
         logHandler: (@Sendable (String, LogLevel) -> Void)? = nil,
         sessionOrdering: @escaping @MainActor () -> AgentSessionOrdering = { .default },
+        replyDigests: AgentReplyDigestCoordinator? = nil,
         keymap: (@MainActor () -> Keymap)? = nil,
         frontmostApplication: @escaping @MainActor () -> String? = { nil },
         keymapActionHandler: @escaping @MainActor (KeymapAction) -> Void = { _ in }
@@ -79,6 +80,7 @@ enum DisplayComposition {
             hostScrollPort: hostScrollPort,
             logHandler: logHandler,
             sessionOrdering: sessionOrdering,
+            replyDigests: replyDigests,
             keymap: keymap,
             frontmostApplication: frontmostApplication,
             keymapActionHandler: keymapActionHandler

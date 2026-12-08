@@ -23,6 +23,10 @@ export const OPS = {
   pagePost: 'plugin-to-host',
   badge: 'plugin-to-host',
   displayView: 'plugin-to-host',
+  replyDigestReady: 'plugin-to-host',
+  replyDigestUnavailable: 'plugin-to-host',
+  replyDigestResult: 'plugin-to-host',
+  replyDigestFailed: 'plugin-to-host',
   helloAck: 'host-to-plugin',
   error: 'host-to-plugin',
   shutdown: 'host-to-plugin',
@@ -39,6 +43,7 @@ export const OPS = {
   micStopped: 'host-to-plugin',
   pageMessage: 'host-to-plugin',
   languageChanged: 'host-to-plugin',
+  replyDigestRequest: 'host-to-plugin',
 } as const satisfies Record<string, Direction>;
 
 export type Op = keyof typeof OPS;
@@ -50,7 +55,7 @@ export const BINARY_OPS = {
   speakerPCM: 0x03,
 } as const;
 
-export const CAPABILITIES = ['display', 'input', 'mic', 'speaker', 'page', 'view'] as const;
+export const CAPABILITIES = ['display', 'input', 'mic', 'speaker', 'page', 'view', 'replyDigest'] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
 export const FPS_TIERS = [15, 30, 45, 60] as const;
@@ -67,6 +72,13 @@ export type MicOrigin = 'deviceMic' | 'systemMic';
 export type MicReason = 'deviceUnavailable' | 'inputUnavailable' | 'permissionDenied' | 'interrupted';
 export type JoystickDirection = 'center' | 'left' | 'right' | 'up' | 'down';
 export type Language = 'en' | 'zh-Hans';
+/** Why a plugin stops providing reply digests. The host only logs it. */
+export type ReplyDigestUnavailableReason = 'notConfigured';
+/**
+ * `settings`: only a change to the plugin's settings fixes it; the host sends no more requests until the
+ * next `replyDigestReady`. `transient`: the host keeps the original reply and retries it after 60 s.
+ */
+export type ReplyDigestFailureKind = 'settings' | 'transient';
 
 /** Protocol timeouts and limits, in milliseconds unless the name says otherwise. */
 export const TIME = {
@@ -77,6 +89,8 @@ export const TIME = {
   stopTimeoutMs: 5_000,
   frameKeepAliveMs: 2_000,
   viewRenderIntervalMs: 100,
+  /** A reply digest request not answered within this is a transient failure; a later answer is ignored. */
+  replyDigestAnswerTimeoutMs: 60_000,
 } as const;
 
 export const LIMITS = {
@@ -118,6 +132,23 @@ export interface BadgeMessage {
   text: string | null;
 }
 
+export interface ReplyDigestResultMessage {
+  op: 'replyDigestResult';
+  id: string;
+  /** One to three lines, each starting with `- `. Blank text counts as a transient failure. */
+  text: string;
+}
+
+export interface ReplyDigestFailedMessage {
+  op: 'replyDigestFailed';
+  id: string;
+  kind: ReplyDigestFailureKind;
+  /** The plugin's fixed category name. The host only logs it. */
+  category: string;
+  /** A short reason shown to the user in the app's settings. Never the reply or a key. */
+  message: string;
+}
+
 export type PluginToHostMessage =
   | HelloMessage
   | { op: 'ready' }
@@ -128,7 +159,11 @@ export type PluginToHostMessage =
   | { op: 'micUnsubscribe' }
   | PagePostMessage
   | BadgeMessage
-  | DisplayViewMessage;
+  | DisplayViewMessage
+  | { op: 'replyDigestReady' }
+  | { op: 'replyDigestUnavailable'; reason: ReplyDigestUnavailableReason }
+  | ReplyDigestResultMessage
+  | ReplyDigestFailedMessage;
 
 // ---- Messages, host to plugin ----
 
@@ -157,6 +192,17 @@ export interface DisplayParameters {
   fps: number;
 }
 
+export interface ReplyDigestRequestMessage {
+  op: 'replyDigestRequest';
+  /** Unique per request. Answer it exactly once. */
+  id: string;
+  /** What the user asked for in this turn, as background. May be empty. Not truncated. */
+  task: string;
+  /** The final reply of the turn. Not truncated. */
+  reply: string;
+  language: Language;
+}
+
 export type HostMessage =
   | HelloAckMessage
   | HostErrorMessage
@@ -173,7 +219,8 @@ export type HostMessage =
   | { op: 'micSubscribeDenied'; reason: MicReason }
   | { op: 'micStopped'; reason: MicReason }
   | { op: 'pageMessage'; data: JsonValue }
-  | { op: 'languageChanged'; language: Language };
+  | { op: 'languageChanged'; language: Language }
+  | ReplyDigestRequestMessage;
 
 /** Messages the host may send that this library version does not know. */
 export type UnknownHostMessage = { op: string } & Record<string, unknown>;

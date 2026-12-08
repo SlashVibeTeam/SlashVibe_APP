@@ -314,6 +314,11 @@ function onText(from, text) {
         case 'languageChanged':
             onLanguageChanged(message.language);
             break;
+        case 'replyDigestRequest': {
+            const { id, task, reply, language: requestLanguage } = message;
+            events.emit('replyDigest.request', { id, task, reply, language: requestLanguage });
+            break;
+        }
         default:
             // An unknown op comes from a newer host.
             break;
@@ -338,6 +343,7 @@ function flushAfterReady(from) {
         from.send(JSON.stringify(queued));
     requestDisplay();
     requestMic();
+    offerReplyDigest();
     events.emit('ready', undefined);
 }
 function onHostError(message) {
@@ -801,6 +807,25 @@ function onMicEnded(name, reason) {
     events.emit(name, reason);
     scheduleMicRetry();
 }
+// ---- Reply digest ----
+/** The plugin offers reply digests. The host ties the offer to a connection, so every `ready` repeats it. */
+let replyDigestOffered = false;
+function offerReplyDigest() {
+    if (stopping || !readySent || !replyDigestOffered || !socket)
+        return;
+    if (!capabilities.has('replyDigest')) {
+        warnOnce('replyDigest', 'this version of the app does not offer reply digests');
+        return;
+    }
+    send({ op: 'replyDigestReady' });
+}
+function withdrawReplyDigest(reason) {
+    replyDigestOffered = false;
+    // A connection that has not sent `ready` carries no offer to withdraw.
+    if (stopping || !readySent || !socket || !capabilities.has('replyDigest'))
+        return;
+    send({ op: 'replyDigestUnavailable', reason });
+}
 function onLanguageChanged(next) {
     language = next;
     events.emit('language.changed', next);
@@ -907,6 +932,16 @@ const slashvibe = {
     },
     sidebar: {
         setBadge: (text) => send({ op: 'badge', text: text === null ? null : String(text) }),
+    },
+    replyDigest: {
+        offer: () => {
+            replyDigestOffered = true;
+            offerReplyDigest();
+        },
+        withdraw: withdrawReplyDigest,
+        onRequest: (listener) => events.on('replyDigest.request', listener),
+        answer: (id, text) => send({ op: 'replyDigestResult', id, text }),
+        fail: (id, { kind, category, message }) => send({ op: 'replyDigestFailed', id, kind, category, message }),
     },
     config: {
         get: (key) => config[key],

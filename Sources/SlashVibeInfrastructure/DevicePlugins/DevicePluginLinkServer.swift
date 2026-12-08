@@ -124,6 +124,8 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
     public nonisolated let pageEvents: AsyncStream<DevicePluginPageEvent>
     nonisolated private let viewContinuation: AsyncStream<DevicePluginViewEvent>.Continuation
     public nonisolated let viewEvents: AsyncStream<DevicePluginViewEvent>
+    nonisolated private let replyDigestContinuation: AsyncStream<DevicePluginReplyDigestEvent>.Continuation
+    public nonisolated let replyDigestEvents: AsyncStream<DevicePluginReplyDigestEvent>
 
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
@@ -141,6 +143,9 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
             of: DevicePluginPageEvent.self, bufferingPolicy: .bufferingNewest(256))
         (viewEvents, viewContinuation) = AsyncStream.makeStream(
             of: DevicePluginViewEvent.self, bufferingPolicy: .bufferingNewest(1))
+        // Digest answers pair one-to-one with requests and must not be dropped: ordered and unbounded (at most 3 in flight, so the volume is tiny).
+        (replyDigestEvents, replyDigestContinuation) = AsyncStream.makeStream(
+            of: DevicePluginReplyDigestEvent.self, bufferingPolicy: .unbounded)
     }
 
     public func start() async throws(DevicePluginLinkServerError) -> UInt16 {
@@ -203,6 +208,14 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
     }
 
     private func emitConnection(_ event: DevicePluginConnectionEvent) {
+        // Digest readiness belongs to the connection: when the connection changes or drops, tell the digest plugin selection first in the same stream, so it comes before
+        // the new connection's replyDigestReady (there is no ordering between two streams).
+        switch event {
+        case .connected(let pluginID), .closed(let pluginID), .heartbeatTimedOut(let pluginID):
+            replyDigestContinuation.yield(.connectionReset(pluginID: pluginID))
+        case .ready, .rejected, .protocolError:
+            break
+        }
         for continuation in connectionContinuations.values {
             continuation.yield(event)
         }
@@ -255,6 +268,7 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
         speakerPCMContinuation.finish()
         pageContinuation.finish()
         viewContinuation.finish()
+        replyDigestContinuation.finish()
     }
 
     // MARK: - Listener state
@@ -443,6 +457,7 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
                 PluginLinkHelloAck.capabilitySpeaker,
                 PluginLinkHelloAck.capabilityPage,
                 PluginLinkHelloAck.capabilityView,
+                PluginLinkHelloAck.capabilityReplyDigest,
             ])),
             on: session.connection)
         emitConnection(.connected(pluginID: pluginID))
@@ -502,6 +517,22 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
             case .badge(let payload):
                 let text = payload.text.flatMap { $0.isEmpty ? nil : String($0.prefix(PluginLinkBadge.maximumLength)) }
                 pageContinuation.yield(.badge(pluginID: pluginID, text: text))
+            case .replyDigestReady:
+                guard ensureReady(session) else { return }
+                replyDigestContinuation.yield(.ready(pluginID: pluginID))
+            case .replyDigestUnavailable(let payload):
+                guard ensureReady(session) else { return }
+                replyDigestContinuation.yield(.unavailable(pluginID: pluginID, reason: payload.reason))
+            case .replyDigestResult(let payload):
+                guard ensureReady(session) else { return }
+                replyDigestContinuation.yield(.result(pluginID: pluginID, requestID: payload.id, text: payload.text))
+            case .replyDigestFailed(let payload):
+                guard ensureReady(session) else { return }
+                let error: AgentReplyDigestError = switch payload.kind {
+                case .settings: .needsSettings(category: payload.category, message: payload.message)
+                case .transient: .transient(category: payload.category, message: payload.message)
+                }
+                replyDigestContinuation.yield(.failed(pluginID: pluginID, requestID: payload.id, error: error))
             case .displayView(let payload):
                 do {
                     viewContinuation.yield(DevicePluginViewEvent(
@@ -722,6 +753,15 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
     public func sendPageMessage(_ data: PluginValue, to pluginID: String) async {
         guard let identity = activeByPlugin[pluginID], let session = sessions[identity] else { return }
         send(.pageMessage(PluginLinkPageMessage(data: DevicePluginViewParser.json(from: data))), on: session.connection)
+    }
+
+    public func sendReplyDigestRequest(_ request: DevicePluginReplyDigestRequest, to pluginID: String) async -> Bool {
+        guard let identity = activeByPlugin[pluginID], let session = sessions[identity],
+              session.isReady, !session.shutdownSent, !session.heartbeatFailed else { return false }
+        send(.replyDigestRequest(PluginLinkReplyDigestRequest(
+            id: request.id, task: request.task, reply: request.reply, language: request.language)),
+             on: session.connection)
+        return true
     }
 
     public func sendLanguageChanged(_ language: String, to pluginID: String) async {

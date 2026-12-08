@@ -83,6 +83,8 @@ test('the protocol schema rejects misspelled and mistyped fields', () => {
     { op: 'displayView', tree: { type: 'stack' }, extra: true },
     { op: 'displayView', tree: { type: 'carousel' } },
     { op: 'ready', token: 'x' },
+    { op: 'replyDigestFailed', id: '7C2F', kind: 'fatal', category: 'server', message: 'Down' },
+    { op: 'replyDigestResult', id: '7C2F' },
     { op: 'teleport' },
   ];
   for (const message of rejected) {

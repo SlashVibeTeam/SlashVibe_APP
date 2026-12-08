@@ -64,6 +64,33 @@ public struct DevicePluginViewEvent: Sendable, Equatable {
     }
 }
 
+/// Reply digest messages after the handshake (plugin-link-v1 "Reply digest"). Digest plugin selection and request pairing live in the host coordinator.
+public enum DevicePluginReplyDigestEvent: Sendable, Equatable {
+    /// The plugin's connection changed (new connection, disconnect, heartbeat timeout): readiness declared earlier is void. Kept in order in the same stream as the other events.
+    case connectionReset(pluginID: String)
+    case ready(pluginID: String)
+    case unavailable(pluginID: String, reason: String)
+    case result(pluginID: String, requestID: String, text: String)
+    /// `error` is only ever `.needsSettings` or `.transient`.
+    case failed(pluginID: String, requestID: String, error: AgentReplyDigestError)
+}
+
+/// One digest request from host to plugin; `task` and `reply` are the original text.
+public struct DevicePluginReplyDigestRequest: Sendable, Equatable {
+    public let id: String
+    public let task: String
+    public let reply: String
+    /// App interface language: `en` / `zh-Hans`.
+    public let language: String
+
+    public init(id: String, task: String, reply: String, language: String) {
+        self.id = id
+        self.task = task
+        self.reply = reply
+        self.language = language
+    }
+}
+
 public enum DevicePluginLinkServerError: Error, Sendable, Equatable {
     case listenFailed(String)
 }
@@ -104,6 +131,10 @@ public protocol DevicePluginLinkServerPort: Sendable {
     var pageEvents: AsyncStream<DevicePluginPageEvent> { get }
     /// Component-tree device UI; belongs to the same display session as frameEvents, latest-wins.
     var viewEvents: AsyncStream<DevicePluginViewEvent> { get }
+    /// Reply digest messages (ready / unavailable / result / failed).
+    var replyDigestEvents: AsyncStream<DevicePluginReplyDigestEvent> { get }
+    /// Host → plugin: digest one reply. Returns false when the plugin has no live connection right now, so nothing was sent.
+    func sendReplyDigestRequest(_ request: DevicePluginReplyDigestRequest, to pluginID: String) async -> Bool
     /// Host → plugin: a message sent by the plugin page.
     func sendPageMessage(_ data: PluginValue, to pluginID: String) async
     /// Host → plugin: the App UI language changed. The recipient is picked by the coordinator by whether the manifest declares a page.

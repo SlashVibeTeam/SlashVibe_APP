@@ -22,6 +22,10 @@ exports.OPS = {
     pagePost: 'plugin-to-host',
     badge: 'plugin-to-host',
     displayView: 'plugin-to-host',
+    replyDigestReady: 'plugin-to-host',
+    replyDigestUnavailable: 'plugin-to-host',
+    replyDigestResult: 'plugin-to-host',
+    replyDigestFailed: 'plugin-to-host',
     helloAck: 'host-to-plugin',
     error: 'host-to-plugin',
     shutdown: 'host-to-plugin',
@@ -38,6 +42,7 @@ exports.OPS = {
     micStopped: 'host-to-plugin',
     pageMessage: 'host-to-plugin',
     languageChanged: 'host-to-plugin',
+    replyDigestRequest: 'host-to-plugin',
 };
 /** First byte of a binary frame; the payload follows with no other header. */
 exports.BINARY_OPS = {
@@ -45,7 +50,7 @@ exports.BINARY_OPS = {
     micAudioFrame: 0x02,
     speakerPCM: 0x03,
 };
-exports.CAPABILITIES = ['display', 'input', 'mic', 'speaker', 'page', 'view'];
+exports.CAPABILITIES = ['display', 'input', 'mic', 'speaker', 'page', 'view', 'replyDigest'];
 exports.FPS_TIERS = [15, 30, 45, 60];
 exports.ERROR_CODES = ['unauthorized', 'unsupportedVersion', 'invalidMessage'];
 /** Protocol timeouts and limits, in milliseconds unless the name says otherwise. */
@@ -57,6 +62,8 @@ exports.TIME = {
     stopTimeoutMs: 5_000,
     frameKeepAliveMs: 2_000,
     viewRenderIntervalMs: 100,
+    /** A reply digest request not answered within this is a transient failure; a later answer is ignored. */
+    replyDigestAnswerTimeoutMs: 60_000,
 };
 exports.LIMITS = {
     badgeLength: 8,

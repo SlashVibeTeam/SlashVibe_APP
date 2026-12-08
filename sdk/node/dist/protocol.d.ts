@@ -20,6 +20,10 @@ export declare const OPS: {
     readonly pagePost: "plugin-to-host";
     readonly badge: "plugin-to-host";
     readonly displayView: "plugin-to-host";
+    readonly replyDigestReady: "plugin-to-host";
+    readonly replyDigestUnavailable: "plugin-to-host";
+    readonly replyDigestResult: "plugin-to-host";
+    readonly replyDigestFailed: "plugin-to-host";
     readonly helloAck: "host-to-plugin";
     readonly error: "host-to-plugin";
     readonly shutdown: "host-to-plugin";
@@ -36,6 +40,7 @@ export declare const OPS: {
     readonly micStopped: "host-to-plugin";
     readonly pageMessage: "host-to-plugin";
     readonly languageChanged: "host-to-plugin";
+    readonly replyDigestRequest: "host-to-plugin";
 };
 export type Op = keyof typeof OPS;
 /** First byte of a binary frame; the payload follows with no other header. */
@@ -44,7 +49,7 @@ export declare const BINARY_OPS: {
     readonly micAudioFrame: 2;
     readonly speakerPCM: 3;
 };
-export declare const CAPABILITIES: readonly ["display", "input", "mic", "speaker", "page", "view"];
+export declare const CAPABILITIES: readonly ["display", "input", "mic", "speaker", "page", "view", "replyDigest"];
 export type Capability = (typeof CAPABILITIES)[number];
 export declare const FPS_TIERS: readonly [15, 30, 45, 60];
 export type FpsTier = (typeof FPS_TIERS)[number];
@@ -58,6 +63,13 @@ export type MicOrigin = 'deviceMic' | 'systemMic';
 export type MicReason = 'deviceUnavailable' | 'inputUnavailable' | 'permissionDenied' | 'interrupted';
 export type JoystickDirection = 'center' | 'left' | 'right' | 'up' | 'down';
 export type Language = 'en' | 'zh-Hans';
+/** Why a plugin stops providing reply digests. The host only logs it. */
+export type ReplyDigestUnavailableReason = 'notConfigured';
+/**
+ * `settings`: only a change to the plugin's settings fixes it; the host sends no more requests until the
+ * next `replyDigestReady`. `transient`: the host keeps the original reply and retries it after 60 s.
+ */
+export type ReplyDigestFailureKind = 'settings' | 'transient';
 /** Protocol timeouts and limits, in milliseconds unless the name says otherwise. */
 export declare const TIME: {
     readonly helloTimeoutMs: 5000;
@@ -67,6 +79,8 @@ export declare const TIME: {
     readonly stopTimeoutMs: 5000;
     readonly frameKeepAliveMs: 2000;
     readonly viewRenderIntervalMs: 100;
+    /** A reply digest request not answered within this is a transient failure; a later answer is ignored. */
+    readonly replyDigestAnswerTimeoutMs: 60000;
 };
 export declare const LIMITS: {
     readonly badgeLength: 8;
@@ -100,6 +114,21 @@ export interface BadgeMessage {
     /** null, an empty string or an omitted field all clear the badge. */
     text: string | null;
 }
+export interface ReplyDigestResultMessage {
+    op: 'replyDigestResult';
+    id: string;
+    /** One to three lines, each starting with `- `. Blank text counts as a transient failure. */
+    text: string;
+}
+export interface ReplyDigestFailedMessage {
+    op: 'replyDigestFailed';
+    id: string;
+    kind: ReplyDigestFailureKind;
+    /** The plugin's fixed category name. The host only logs it. */
+    category: string;
+    /** A short reason shown to the user in the app's settings. Never the reply or a key. */
+    message: string;
+}
 export type PluginToHostMessage = HelloMessage | {
     op: 'ready';
 } | {
@@ -111,7 +140,12 @@ export type PluginToHostMessage = HelloMessage | {
     source: MicOrigin;
 } | {
     op: 'micUnsubscribe';
-} | PagePostMessage | BadgeMessage | DisplayViewMessage;
+} | PagePostMessage | BadgeMessage | DisplayViewMessage | {
+    op: 'replyDigestReady';
+} | {
+    op: 'replyDigestUnavailable';
+    reason: ReplyDigestUnavailableReason;
+} | ReplyDigestResultMessage | ReplyDigestFailedMessage;
 export interface HelloAckMessage {
     op: 'helloAck';
     protocolVersion: number;
@@ -133,6 +167,16 @@ export interface DisplayParameters {
     format: string;
     maxFrameBytes: number;
     fps: number;
+}
+export interface ReplyDigestRequestMessage {
+    op: 'replyDigestRequest';
+    /** Unique per request. Answer it exactly once. */
+    id: string;
+    /** What the user asked for in this turn, as background. May be empty. Not truncated. */
+    task: string;
+    /** The final reply of the turn. Not truncated. */
+    reply: string;
+    language: Language;
 }
 export type HostMessage = HelloAckMessage | HostErrorMessage | {
     op: 'shutdown';
@@ -183,7 +227,7 @@ export type HostMessage = HelloAckMessage | HostErrorMessage | {
 } | {
     op: 'languageChanged';
     language: Language;
-};
+} | ReplyDigestRequestMessage;
 /** Messages the host may send that this library version does not know. */
 export type UnknownHostMessage = {
     op: string;

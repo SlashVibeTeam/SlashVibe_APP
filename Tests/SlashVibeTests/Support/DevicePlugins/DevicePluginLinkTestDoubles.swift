@@ -28,6 +28,9 @@ actor StubLinkServer: DevicePluginLinkServerPort {
     let viewContinuation: AsyncStream<DevicePluginViewEvent>.Continuation
     let speakerPCMEvents: AsyncStream<DevicePluginSpeakerPCMEvent>
     let speakerPCMContinuation: AsyncStream<DevicePluginSpeakerPCMEvent>.Continuation
+    let replyDigestEvents: AsyncStream<DevicePluginReplyDigestEvent>
+    let replyDigestContinuation: AsyncStream<DevicePluginReplyDigestEvent>.Continuation
+    private(set) var sentReplyDigestRequests: [(pluginID: String, request: DevicePluginReplyDigestRequest)] = []
     private(set) var sentNotices: [(pluginID: String, notice: DevicePluginDisplayNotice)] = []
     private(set) var sentJoystickEvents: [(pluginID: String, event: DevicePluginJoystickEvent)] = []
     private(set) var sentKeyEvents: [(pluginID: String, event: DevicePluginKeyEvent)] = []
@@ -46,6 +49,7 @@ actor StubLinkServer: DevicePluginLinkServerPort {
         (viewEvents, viewContinuation) = AsyncStream.makeStream(
             of: DevicePluginViewEvent.self, bufferingPolicy: .bufferingNewest(1))
         (speakerPCMEvents, speakerPCMContinuation) = AsyncStream.makeStream(of: DevicePluginSpeakerPCMEvent.self)
+        (replyDigestEvents, replyDigestContinuation) = AsyncStream.makeStream(of: DevicePluginReplyDigestEvent.self)
     }
 
     func setStartError(_ error: DevicePluginLinkServerError?) {
@@ -113,6 +117,12 @@ actor StubLinkServer: DevicePluginLinkServerPort {
             liveConnections.remove(pluginID)
         case .ready, .protocolError: break
         }
+        // Same as the real server: when the connection changes or drops, a connectionReset goes first in the digest stream.
+        switch event {
+        case .connected(let pluginID), .closed(let pluginID), .heartbeatTimedOut(let pluginID):
+            replyDigestContinuation.yield(.connectionReset(pluginID: pluginID))
+        case .ready, .rejected, .protocolError: break
+        }
         for continuation in connectionContinuations.values {
             continuation.yield(event)
         }
@@ -146,6 +156,17 @@ actor StubLinkServer: DevicePluginLinkServerPort {
 
     func emitSpeakerPCM(_ event: DevicePluginSpeakerPCMEvent) {
         speakerPCMContinuation.yield(event)
+    }
+
+    func emitReplyDigest(_ event: DevicePluginReplyDigestEvent) {
+        replyDigestContinuation.yield(event)
+    }
+
+    /// Only a plugin with a live connection receives it (same as sendShutdown).
+    func sendReplyDigestRequest(_ request: DevicePluginReplyDigestRequest, to pluginID: String) -> Bool {
+        guard liveConnections.contains(pluginID) else { return false }
+        sentReplyDigestRequests.append((pluginID, request))
+        return true
     }
 
     /// Page-surface messages and language switching have no assertion surface here: acceptance for the plugin page channel is in the sdk's page examples.

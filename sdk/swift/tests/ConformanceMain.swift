@@ -126,6 +126,11 @@ private func subscribe(to source: String) {
     case "mic.denied": SlashVibe.Mic.onDenied { report("mic.denied", $0) }
     case "mic.stopped": SlashVibe.Mic.onStopped { report("mic.stopped", $0) }
     case "page.message": SlashVibe.Page.onMessage { reportValue("page.message", $0) }
+    case "replyDigest.request":
+        SlashVibe.ReplyDigest.onRequest { request in
+            report("replyDigest.request", ["id": request.id, "task": request.task, "reply": request.reply,
+                                           "language": request.language.rawValue])
+        }
     case "config.changed":
         SlashVibe.Config.onChange { change in
             report("config.changed", fields([
@@ -170,6 +175,21 @@ private func call(_ path: String, _ args: [Any]) {
     case "page.post":
         if let value = first.flatMap(jsonValue) { SlashVibe.Page.post(value) }
     case "sidebar.setBadge": SlashVibe.Sidebar.setBadge(first as? String)
+    case "replyDigest.offer": SlashVibe.ReplyDigest.offer()
+    case "replyDigest.withdraw":
+        if let reason = (first as? String).flatMap({ SlashVibeReplyDigestUnavailableReason(rawValue: $0) }) {
+            SlashVibe.ReplyDigest.withdraw(reason: reason)
+        }
+    case "replyDigest.answer":
+        if let id = first as? String, args.count > 1, let text = args[1] as? String {
+            SlashVibe.ReplyDigest.answer(id: id, text: text)
+        }
+    case "replyDigest.fail":
+        if let id = first as? String, args.count > 1, let failure = args[1] as? [String: Any],
+           let kind = (failure["kind"] as? String).flatMap({ SlashVibeReplyDigestFailure.Kind(rawValue: $0) }),
+           let category = failure["category"] as? String, let message = failure["message"] as? String {
+            SlashVibe.ReplyDigest.fail(id: id, SlashVibeReplyDigestFailure(kind: kind, category: category, message: message))
+        }
     case "state.set":
         if let key = first as? String, args.count > 1, let value = jsonValue(args[1]) {
             DriverExtension.shared.context?.state.set(key, value)

@@ -301,6 +301,15 @@ enum AppCopy {
     static var recordsRetentionHint: String { L10n.string("recordsRetentionHint", table: "AppUI") }
     static var repairButton: String { L10n.string("repairButton", table: "AppUI") }
     static var repairTitle: String { L10n.string("repairTitle", table: "AppUI") }
+    static var replyDigestFailedUnknown: String { L10n.string("replyDigestFailedUnknown", table: "AppUI") }
+    static var replyDigestGroup: String { L10n.string("replyDigestGroup", table: "AppUI") }
+    static var replyDigestInvalid: String { L10n.string("replyDigestInvalid", table: "AppUI") }
+    static var replyDigestNeedsPluginHint: String { L10n.string("replyDigestNeedsPluginHint", table: "AppUI") }
+    static var replyDigestNoResponse: String { L10n.string("replyDigestNoResponse", table: "AppUI") }
+    static var replyDigestOff: String { L10n.string("replyDigestOff", table: "AppUI") }
+    static func replyDigestOn(_ a0: Int) -> String { L10n.string("replyDigestOn", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale))]) }
+    static var replyDigestProvidedHint: String { L10n.string("replyDigestProvidedHint", table: "AppUI") }
+    static var replyDigestStatus: String { L10n.string("replyDigestStatus", table: "AppUI") }
     static var restoreDefaultSettings: String { L10n.string("restoreDefaultSettings", table: "AppUI") }
     static func retentionDays(_ a0: Int) -> String { L10n.string("retentionDays", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale))]) }
     static var retentionForever: String { L10n.string("retentionForever", table: "AppUI") }

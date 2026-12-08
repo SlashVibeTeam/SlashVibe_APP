@@ -18,6 +18,7 @@ import {
   type MicOrigin,
   type MicReason,
   type PluginToHostMessage,
+  type ReplyDigestUnavailableReason,
   type ViewNode,
 } from './protocol';
 import type {
@@ -31,6 +32,7 @@ import type {
   MicFormat,
   PluginContext,
   PluginState,
+  ReplyDigestRequest,
   SlashVibe,
   Subscription,
 } from './types';
@@ -146,6 +148,7 @@ interface Events {
   'mic.denied': MicReason;
   'mic.stopped': MicReason;
   'page.message': JsonValue;
+  'replyDigest.request': ReplyDigestRequest;
   'config.changed': ConfigChange;
   'language.changed': Language;
   'host.error': HostError;
@@ -336,6 +339,11 @@ function onText(from: Socket, text: string): void {
     case 'micStopped': onMicEnded('mic.stopped', message.reason); break;
     case 'pageMessage': events.emit('page.message', message.data); break;
     case 'languageChanged': onLanguageChanged(message.language); break;
+    case 'replyDigestRequest': {
+      const { id, task, reply, language: requestLanguage } = message;
+      events.emit('replyDigest.request', { id, task, reply, language: requestLanguage });
+      break;
+    }
     default:
       // An unknown op comes from a newer host.
       break;
@@ -359,6 +367,7 @@ function flushAfterReady(from: Socket): void {
   for (const queued of outbox.splice(0)) from.send(JSON.stringify(queued));
   requestDisplay();
   requestMic();
+  offerReplyDigest();
   events.emit('ready', undefined);
 }
 
@@ -838,6 +847,27 @@ function onMicEnded(name: 'mic.denied' | 'mic.stopped', reason: MicReason): void
   scheduleMicRetry();
 }
 
+// ---- Reply digest ----
+
+/** The plugin offers reply digests. The host ties the offer to a connection, so every `ready` repeats it. */
+let replyDigestOffered = false;
+
+function offerReplyDigest(): void {
+  if (stopping || !readySent || !replyDigestOffered || !socket) return;
+  if (!capabilities.has('replyDigest')) {
+    warnOnce('replyDigest', 'this version of the app does not offer reply digests');
+    return;
+  }
+  send({ op: 'replyDigestReady' });
+}
+
+function withdrawReplyDigest(reason: ReplyDigestUnavailableReason): void {
+  replyDigestOffered = false;
+  // A connection that has not sent `ready` carries no offer to withdraw.
+  if (stopping || !readySent || !socket || !capabilities.has('replyDigest')) return;
+  send({ op: 'replyDigestUnavailable', reason });
+}
+
 function onLanguageChanged(next: Language): void {
   language = next;
   events.emit('language.changed', next);
@@ -940,6 +970,16 @@ const slashvibe: SlashVibe = {
   },
   sidebar: {
     setBadge: (text) => send({ op: 'badge', text: text === null ? null : String(text) }),
+  },
+  replyDigest: {
+    offer: () => {
+      replyDigestOffered = true;
+      offerReplyDigest();
+    },
+    withdraw: withdrawReplyDigest,
+    onRequest: (listener) => events.on('replyDigest.request', listener),
+    answer: (id, text) => send({ op: 'replyDigestResult', id, text }),
+    fail: (id, { kind, category, message }) => send({ op: 'replyDigestFailed', id, kind, category, message }),
   },
   config: {
     get: (key) => config[key],
