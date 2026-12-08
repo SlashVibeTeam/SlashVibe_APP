@@ -5,8 +5,10 @@ import SwiftUI
 struct OnboardingConnectionHint: View {
     @ObservedObject var device: DisplayCoordinator
     @ObservedObject var power: TXPowerCoordinator
+    @Environment(\.locale) private var interfaceLocale
 
     var body: some View {
+        let _ = interfaceLocale
         Text(message).foregroundStyle(confirmed || power.snapshot.state == .paused ? Theme.Colors.logoAccent : Theme.Colors.error)
             .fixedSize(horizontal: false, vertical: true)
     }

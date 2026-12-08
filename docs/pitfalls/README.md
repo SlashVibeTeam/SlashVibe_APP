@@ -43,7 +43,7 @@ This directory records failure modes that can still recur under the current arch
 
 | Pitfall | When to read |
 |---|---|
-| [Runtime language switching with String Catalogs: String(localized:locale:) ignores locale for lookup](string-catalog-locale-lookup.md) | In-app language switch leaves strings in system language, or `CFBundleLocalizations` fails to constrain runtime lookup |
+| [Runtime language switching with String Catalogs: String(localized:locale:) ignores locale for lookup](string-catalog-locale-lookup.md) | In-app language switch leaves strings in system language, a hosted view keeps its old copy after a switch, or `CFBundleLocalizations` fails to constrain runtime lookup |
 | [SwiftUI Canvas single-fill multi-subpath tile artifact on wide canvases](swiftui-canvas-fill-subpath-tile-artifact.md) | Waveform or multi-bar `Canvas` widens/blurs starting near `x ≈ 512 px`; offscreen `ImageRenderer` control and 64-subpath batching |
 | [Content wider than a fixed SwiftUI frame overflows symmetrically and shifts alignment](swiftui-frame-overflow-shifts-layout.md) | Popover header shifts left only in longer UI languages (English) or narrow windows expand past edges |
 
