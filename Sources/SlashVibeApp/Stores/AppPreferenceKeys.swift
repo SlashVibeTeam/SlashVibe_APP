@@ -59,6 +59,9 @@ enum AppPreferenceKeys {
     /// Look-back days for home stats; values are 7 / 14 / 30, any other value is treated as 7.
     enum Dashboard {
         static let reviewDays = "dashboard.reviewDays"
+        /// The permissions that were missing when the user dismissed the home permission banner: `DashboardPermissionBanner.Permission`
+        /// tokens, comma-separated. Unset or empty = never dismissed; a permission leaves the record once it is granted.
+        static let dismissedPermissionBanner = "dashboard.permissionBanner.dismissedMissing"
     }
 
     /// Dictation microphones: `selectedDeviceUID` holds the policy (`DictationMicrophonePolicy`, a value that names no policy is a device

@@ -257,6 +257,7 @@ enum CreatorCopy {
     static var permissionInsertionHint: String { L10n.string("creator.permissionInsertionHint", table: "CreatorUI") }
     static var permissionContextHint: String { L10n.string("creator.permissionContextHint", table: "CreatorUI") }
     static var missingPermissions: String { L10n.string("creator.missingPermissions", table: "CreatorUI") }
+    static var dismissPermissionBanner: String { L10n.string("creator.dismissPermissionBanner", table: "CreatorUI") }
     static var openSystemSettings: String { L10n.string("creator.openSystemSettings", table: "CreatorUI") }
     static var permissionEffects: String { L10n.string("creator.permissionEffects", table: "CreatorUI") }
     static var records: String { L10n.string("creator.records", table: "CreatorUI") }

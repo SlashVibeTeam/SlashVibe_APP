@@ -3571,6 +3571,23 @@
         }
       }
     },
+    "creator.dismissPermissionBanner" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dismiss. You can grant access later in Settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭提醒，之后可在设置中授权"
+          }
+        }
+      }
+    },
     "creator.monthlyUsageHint" : {
       "extractionState" : "manual",
       "localizations" : {

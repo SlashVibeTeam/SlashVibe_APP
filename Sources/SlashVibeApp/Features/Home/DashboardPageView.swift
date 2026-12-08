@@ -42,12 +42,29 @@ struct DashboardPageView: View {
             return $0.source.sourceFilterID < $1.source.sourceFilterID
         }.prefix(6).map { $0 }
     }
-    private var hasMissingPermission: Bool {
+    @AppStorage(AppPreferenceKeys.Dashboard.dismissedPermissionBanner, store: AppPreferenceStore.current) private var dismissedPermissionBanner = ""
+    private var missingPermissions: Set<DashboardPermissionBanner.Permission> {
+        var missing: Set<DashboardPermissionBanner.Permission> = []
+        if permissions.microphone != .granted { missing.insert(.microphone) }
+        if !permissions.accessibilityGranted { missing.insert(.accessibility) }
+        if !permissions.screenRecordingGranted { missing.insert(.screenRecording) }
+        return missing
+    }
+    private var showsPermissionBanner: Bool {
         #if DEBUG
         // Presentation-only preview; never changes or impersonates system permission state.
         if ProcessInfo.processInfo.environment["SLASHVIBE_UI_PREVIEW"] == "dashboard-authorized" { return false }
         #endif
-        return permissions.microphone != .granted || !permissions.accessibilityGranted || !permissions.screenRecordingGranted
+        return DashboardPermissionBanner.isShown(missing: missingPermissions,
+                                                 dismissed: DashboardPermissionBanner.decode(dismissedPermissionBanner))
+    }
+    private func dismissPermissionBanner() {
+        dismissedPermissionBanner = DashboardPermissionBanner.encode(missingPermissions)
+    }
+    private func reconcileDismissedPermissionBanner() {
+        let stored = DashboardPermissionBanner.decode(dismissedPermissionBanner)
+        let reconciled = DashboardPermissionBanner.reconciledRecord(stored, missing: missingPermissions)
+        if reconciled != stored { dismissedPermissionBanner = DashboardPermissionBanner.encode(reconciled) }
     }
 
     var body: some View {
@@ -60,12 +77,12 @@ struct DashboardPageView: View {
                     PageContainer {
                         VStack(alignment: .leading, spacing: n(20)) {
                             header
-                            if hasMissingPermission { permissionBanner }
+                            if showsPermissionBanner { permissionBanner }
                             AgentConsentBanner(store: appServices.hookIntegration)
                             usageReview
                             recordsPreview(wide: wideLayout, width: availableWidth)
-                            // The permission cards take up space, and the home page stays one screen: when permissions are missing the personal dictionary is not shown.
-                            if !hasMissingPermission { dictionaryPreview }
+                            // The permission cards take up space, and the home page stays one screen: while the permission banner shows, the personal dictionary is not shown.
+                            if !showsPermissionBanner { dictionaryPreview }
                         }
                         .foregroundStyle(Theme.Colors.textPrimary)
                     }
@@ -74,12 +91,14 @@ struct DashboardPageView: View {
             .background(Theme.Colors.mainBackground)
             .task {
                 permissions.startPolling(showsSettingsGuide: true)
+                reconcileDismissedPermissionBanner()
                 do {
                     try await coordinator.load()
                     try await dictionary.load()
                 } catch { loadFailed = true }
                 hasLoaded = true
             }
+            .onChange(of: missingPermissions) { _ in reconcileDismissedPermissionBanner() }
             .onDisappear { permissions.stopPolling() }
         }
         .debugUIHotReloadable()
@@ -293,6 +312,9 @@ struct DashboardPageView: View {
                 Text(CreatorCopy.missingPermissions)
                     .font(Typography.sectionTitle(.medium))
                     .lineLimit(1)
+                Spacer(minLength: n(8))
+                SVIconButton.close(label: CreatorCopy.dismissPermissionBanner, frame: n(24), hitSide: n(32),
+                                   action: dismissPermissionBanner)
             }.frame(height: n(24), alignment: .leading)
             HStack(spacing: n(32)) {
                 if permissions.microphone != .granted {

@@ -69,6 +69,7 @@ DOMAINS: list[tuple[str, int, tuple[str, ...]]] = [
             "Tests/SlashVibeLogicTests/App/Records/",
             "Tests/SlashVibeLogicTests/Update/",
             "Tests/SlashVibeTests/AppShell/",
+            "Tests/SlashVibeTests/Home/",
             "Tests/SlashVibeTests/Onboarding/",
             "Tests/SlashVibeTests/Records/",
             "Tests/SlashVibeTests/Update/",
