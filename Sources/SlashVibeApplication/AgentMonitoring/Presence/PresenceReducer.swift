@@ -11,7 +11,7 @@ import SlashVibeDomain
 /// resets the whole record, the content row is rebuilt before this entry, and the revival contact is booked on the rebuilt presence row;
 /// booking before the reset would wipe the contact too. The probe's binding guard and binding bookkeeping
 /// (`SessionPresenceRecord.liveness`) are also here — a probe failing the guard skips bookkeeping,
-/// while the clock and close-out still run (a session rejected within a probe batch does not freeze the global judgment clock).
+/// while the clock and close-out still run (a session rejected within a probe batch does not freeze the judgment clocks of its provider).
 ///
 /// It produces no user-visible effects: presence changes are derived into the snapshot through the display formula, and completion notification / withdrawal is decided by
 /// `DisplayEffectGate` from the before/after difference of the display set. Content-layer actions on the probe side (zombie-turn
@@ -63,7 +63,7 @@ public enum PresenceReducer {
                 index.upsertPresence(event.sessionID, row: row)
             }
             index.advanceClock(to: event.checkedAt)
-            index.advanceProbeClock(to: event.checkedAt)
+            index.advanceProbeClock(to: event.checkedAt, product: event.sessionID.product)
             index.settle()
             return ingestion
 
