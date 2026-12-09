@@ -875,7 +875,7 @@ def main():
     apply_camera(expanded)
     posture = renderer.frame('posture-expanded', frames / 'posture-expanded' / '0000.png')
 
-    # The agent-transfer clip comes from the HTML demo, not this scene: its bounds and switch mask are carried from the shipped resources.
+    # The agent-transfer clip is composed by compose_agent_transfer.py, not rendered here: its bounds and switch mask are carried from the shipped resources.
     shipped = Path(ARGS.shipped)
     carried = json.loads((shipped / 'OnboardingMotion-layout.json').read_text())
     masks['agent-transfer'] = json.loads((shipped / 'OnboardingMotion-switch-mask.json').read_text())['agent-transfer']

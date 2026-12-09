@@ -60,8 +60,6 @@ enum OnboardingMotionGeometry {
     static var sourceSize: CGSize { CGSize(width: manifest.sourceSize[0], height: manifest.sourceSize[1]) }
     static var collectionBounds: CGRect { rect(manifest.collectionBounds) }
     static var agentTransferBounds: CGRect { rect(manifest.agentTransferBounds) }
-    // HTML_Demo/template.html .screen projects its 800×480 board onto the device.
-    static let agentTransferScreenBounds = CGRect(x: 527.5, y: 392, width: 250.5, height: 142)
     // HTML_Demo/ae-motion-samples.json: frame 114 is the first after all windows close.
     static let agentCollapseDuration: TimeInterval = 114.0 / 30
     static var controllerBounds: CGRect { rect(manifest.controllerBounds) }
