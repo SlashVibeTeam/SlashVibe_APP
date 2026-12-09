@@ -544,6 +544,23 @@
           }
         }
       }
+    },
+    "voice.error.languageUnsupported" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognition language unavailable\nChoose another in Settings"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别语言当前不可用\n去设置换一个语言"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

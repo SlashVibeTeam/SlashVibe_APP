@@ -44,6 +44,19 @@ public struct SpeechCapabilities: Sendable, Equatable {
         guard let levels = polishStyleLevels, !levels.isEmpty else { return preferred }
         return availableStyleLevels(for: scene).contains(preferred) ? preferred : nil
     }
+
+    /// The ASR provider that takes this session: the provider of the explicitly selected model when caps list it,
+    /// otherwise the first provider (where the server's default model lives). Same rule as model resolution in
+    /// `SpeechSessionRequestBuilder`.
+    public func asrProvider(forModel model: String?) -> ASRProviderCapability? {
+        let selected = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return asrProviders.first { !selected.isEmpty && $0.models.contains(selected) } ?? asrProviders.first
+    }
+
+    /// Whether the provider that takes this model accepts the language; with no provider in caps the server decides.
+    public func acceptsLanguage(_ language: String, model: String?) -> Bool {
+        asrProvider(forModel: model)?.acceptsLanguage(language) ?? true
+    }
 }
 
 /// Capabilities and limits of a single ASR provider.
@@ -79,6 +92,21 @@ public struct ASRProviderCapability: Sendable, Equatable {
         self.maxHotWordChars = maxHotWordChars
         self.sampleRates = sampleRates
         self.maxSessionSeconds = maxSessionSeconds
+    }
+
+    /// Same rule as the server's language check at session.start: an empty `languages` accepts anything; otherwise
+    /// languages are compared by BCP-47 primary subtag, ignoring case, so `it-IT` matches `it` and `zh-TW` matches
+    /// `zh`. For a language it does not accept the server answers `WS_CONFIG_INVALID` and closes the session.
+    public func acceptsLanguage(_ language: String) -> Bool {
+        guard !languages.isEmpty else { return true }
+        let primary = Self.primarySubtag(language)
+        guard !primary.isEmpty else { return false }
+        return languages.contains { Self.primarySubtag($0) == primary }
+    }
+
+    private static func primarySubtag(_ tag: String) -> String {
+        let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(trimmed.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).first ?? "").lowercased()
     }
 }
 

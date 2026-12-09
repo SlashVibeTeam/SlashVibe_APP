@@ -22,8 +22,7 @@ public enum SpeechSessionRequestBuilder {
             resolvedModel = defaultModel
         }
 
-        let resolvedProvider = caps.asrProviders.first { $0.models.contains(resolvedModel) }
-            ?? caps.asrProviders.first
+        let resolvedProvider = caps.asrProvider(forModel: resolvedModel)
         // The sample rate is clamped by the same caps as the model (zero presets): the uploaded value must come from caps sampleRates,
         // and a locally persisted old value (such as the converged-and-retired 44100/48000) falls back to the first caps item —
         // otherwise the server's WS_CONFIG_INVALID fatally rejects the whole connection.

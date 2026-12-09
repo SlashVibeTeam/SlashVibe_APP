@@ -31,6 +31,23 @@ struct VoiceFailureNoticeTests {
         await runner.cancel()
     }
 
+    /// Source: docs/modules/VoiceInput/voice-session-state.md, failure table, the language row: a language in Settings
+    /// that caps do not list fails at once without connecting and points to Settings; the app never picks another one.
+    @Test
+    func unsupportedLanguageFailsBeforeConnectingAndPointsToSettings() async throws {
+        let starter = MockSpeechSessionStarter()
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let runner = makeTestVoiceRunner(starter: starter,
+            settings: VoiceInputSettings(polishEnabled: false, language: "it", sampleRate: 16_000),
+            delegate: delegate)
+        await runner.handleKeyDown(source: .onScreenButton)
+        try await wait { delegate.lastSnapshot?.state == .failed }
+        #expect(starter.startRequests.isEmpty)
+        #expect(delegate.lastSnapshot?.userMessage?.key == "voice.error.languageUnsupported")
+        #expect(delegate.completions.last?.failure == .languageUnsupported(language: "it"))
+        await runner.cancel()
+    }
+
     private func wait(_ predicate: @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(2)
         while !predicate() {

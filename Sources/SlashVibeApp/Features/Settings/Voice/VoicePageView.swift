@@ -220,11 +220,19 @@ struct VoicePageView: View {
         }
     }
 
+    /// A stored language missing from the cloud caps is still listed and marked "currently unavailable" (dictation fails
+    /// and sends the user here to change it); the app never picks another language for the user.
+    /// The caps on this page are the cloud's; a recognition plugin accepts any language, so nothing is marked for it.
     private var languageOptions: [(String, String)] {
-        let languages = unique((model.uiState.caps?.asrProviders.flatMap(\.languages) ?? []) + [speechSettings.speechLanguage])
+        let caps = model.uiState.caps
+        let checksCloudLanguages = speechSettings.speechEngine == .slashVibeCloud
+        let stored = speechSettings.speechLanguage
+        let languages = unique((caps?.asrProviders.flatMap(\.languages) ?? []) + [stored])
         // Show the language name rather than the code (en → English / its localized name); codes the system does not recognize are shown as is.
         return [("", L10n.AppVoice.voiceLanguageAuto)] + languages.filter { !$0.isEmpty }.map { code in
-            (code, interfaceLocale.localizedString(forIdentifier: code)?.localizedCapitalized ?? code)
+            let name = interfaceLocale.localizedString(forIdentifier: code)?.localizedCapitalized ?? code
+            let unavailable = checksCloudLanguages && code == stored && caps.map { !$0.acceptsLanguage(code, model: speechSettings.asrModel) } == true
+            return (code, unavailable ? L10n.AppVoice.voiceLanguageUnavailable(name) : name)
         }
     }
 

@@ -13,6 +13,10 @@ public enum SpeechFailure: Sendable, Equatable {
     /// but the diagnostic surfaces (log / debug snapshot) keep it distinct from internalError — it is the typical symptom of "polish presumably lost".
     case finalizeTimeout
     case internalError                            // client internal failure (decode, etc.) → generic fallback
+    /// The recognition language in Settings is not among the caps languages of the provider that would take the session
+    /// (a preflight before connecting; the server would close the session with WS_CONFIG_INVALID) → "change the
+    /// language in Settings". The app never picks another language for the user.
+    case languageUnsupported(language: String)
 
     /// The server judged no speech detected (WS_NO_SPEECH): the failure attribution for an empty recording.
     public var isNoSpeechVerdict: Bool {
@@ -24,6 +28,11 @@ public enum SpeechFailure: Sendable, Equatable {
     /// docs/modules/VoiceInput/speech-websocket-protocol.md "Errors and timeouts"): the account has no credits left.
     public var isQuotaExhausted: Bool {
         if case .server(let code, _) = self, code == "QUOTA_EXHAUSTED" { return true }
+        return false
+    }
+
+    public var isLanguageUnsupported: Bool {
+        if case .languageUnsupported = self { return true }
         return false
     }
 }

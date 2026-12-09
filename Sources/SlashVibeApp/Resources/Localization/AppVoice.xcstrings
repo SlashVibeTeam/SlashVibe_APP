@@ -1003,6 +1003,23 @@
           }
         }
       }
+    },
+    "voice.languageUnavailableFormat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (unavailable)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（当前不可用）"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
