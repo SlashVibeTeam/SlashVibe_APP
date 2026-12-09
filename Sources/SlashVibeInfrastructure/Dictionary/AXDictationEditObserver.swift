@@ -91,10 +91,9 @@ public struct AXDictationEditObserver: DictationEditSource {
             latest = value
         }
         guard latest != baseline.field else { return (.unchanged, nil) }
-        guard let corrected = baseline.correctedPastedText(in: latest) else { return (.anchorLost, nil) }
-        guard corrected != pastedText else { return (.unchanged, nil) }
-        return (settledByNextDelivery ? .correctedBeforeNextDelivery : .corrected,
-                DictationCorrection(original: pastedText, corrected: corrected))
+        guard let correction = baseline.correction(of: pastedText, in: latest) else { return (.anchorLost, nil) }
+        guard correction.corrected != correction.original else { return (.unchanged, nil) }
+        return (settledByNextDelivery ? .correctedBeforeNextDelivery : .corrected, correction)
     }
 
     // MARK: - Locating
@@ -143,6 +142,20 @@ public struct AXDictationEditObserver: DictationEditSource {
                 upper = range.lowerBound
             }
             return String(final[lower..<upper])
+        }
+
+        /// The edit as the word rules need it. When the recovered span starts or ends inside a Latin word of the edited
+        /// field (the user typed letters right against letters that were already there: "C" before the paste, "laude"
+        /// typed into it), the glued letters of the untouched context are added to both sides, so the word rules see
+        /// "Claude" rather than "laude".
+        func correction(of pasted: String, in final: String) -> DictationCorrection? {
+            guard let corrected = correctedPastedText(in: final) else { return nil }
+            // Only the anchor's characters were checked against the edited field, so no more than those are added.
+            let isWord = DictationCorrectionLearner.isLatinWordCharacter, limit = AXDictationEditObserver.anchorLength
+            let lead = corrected.first.map(isWord) == true
+                ? String(before.reversed().prefix(while: isWord).prefix(limit).reversed()) : ""
+            let trail = corrected.last.map(isWord) == true ? String(after.prefix(while: isWord).prefix(limit)) : ""
+            return DictationCorrection(original: lead + pasted + trail, corrected: lead + corrected + trail)
         }
 
         static func uniqueRange(of anchor: String, in text: String) -> Range<String.Index>? {

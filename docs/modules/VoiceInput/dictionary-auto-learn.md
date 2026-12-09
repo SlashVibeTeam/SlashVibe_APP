@@ -11,7 +11,7 @@ After voice text is pasted into another app, users often fix misheard names and 
    - When the cursor cannot be read or does not match, the pasted text must appear exactly once in the field; otherwise the watch gives up.
    - A paste longer than 12,000 characters is skipped.
 4. **Wait for the user's edit**: read every 0.5 seconds until focus leaves the field, the field is cleared (mostly by pressing Return to send), the value can no longer be read, 60 seconds pass, or the next delivery settles it. The last content read is used.
-5. **Find the edited segment**: the last 16 characters before the paste position and the first 16 after it are anchors that locate the segment in the final content. When the paste sits at the start or the end of the field, the missing side is not required. Each anchor must occur exactly once, compared character for character with case; a missing or ambiguous anchor ends the watch, and nothing is guessed.
+5. **Find the edited segment**: the last 16 characters before the paste position and the first 16 after it are anchors that locate the segment in the final content. When the paste sits at the start or the end of the field, the missing side is not required. Each anchor must occur exactly once, compared character for character with case; a missing or ambiguous anchor ends the watch, and nothing is guessed. When the segment starts or ends inside a Latin word of the final content (letters typed right against letters that were already there), the glued letters of the anchor are added to both the pasted and the edited text, so the word rules see the whole word: "C" before the paste and "laude" typed into it gives Claude, not laude.
 6. **Extract words**: `DictationCorrectionLearner`, a pure function in the domain layer. Pronunciations, common words and name recognition come in through `DictationLanguageSource`, implemented by `BundledDictationLanguageSource` in Infrastructure. The rules are in the next section.
 7. **Store**: `UserDictionaryCoordinator.learn(from:language:)`; see [Adding and making room](#adding-and-making-room). One learning run publishes at most one snapshot, and none when nothing changed.
 
@@ -22,8 +22,9 @@ Each watch ends with one notice-level log line, `auto-learn observation outcome=
 ### Alignment
 
 - **Segmentation**: a run of letters (Latin, Cyrillic, Arabic, Devanagari, Thai and others, but not Han, kana or Hangul) and digits is one word; `-`, `'`, `’` and `.` between letters belong to the word (`Next.js`, `let's`). Each Han character (and hiragana, Hangul syllable) is a token on its own; a run of katakana is one token. Punctuation and line breaks stay in the sequence; whitespace is dropped.
-- The two token sequences are aligned by longest common subsequence, case-sensitively. Only a replacement counts as a correction: a span deleted and a span inserted at the same place. Pure additions and pure deletions are ignored. A changed span containing punctuation is dropped, so two edits separated by punctuation are judged separately.
-- **Rewrite check**: when the original has at least 5 tokens (Chinese counts characters) and more than half of them were replaced, the edit is a rewrite and nothing in the sentence is learned. Shorter sentences go straight to the span rules.
+- The two token sequences are aligned by longest common subsequence, case-sensitively. Only a replacement counts as a correction: a span deleted and a span inserted at the same place. Pure additions and pure deletions are ignored. Sentence punctuation (comma, full stop, semicolon, colon, question and exclamation marks, Latin or full-width) at either end of a changed span is set aside, so typing a comma next to the fixed word keeps the word; a span with punctuation inside is dropped, so two edits separated by punctuation are judged separately.
+- **Two scripts in one replacement**: two misheard words side by side with nothing unchanged between them align as one replacement. When its new text is a run of Han characters followed by a run of Latin words (or the reverse), the old text is cut where both halves are learned on their own; with no such cut the replacement is dropped.
+- **Rewrite check**: when the original has at least 5 tokens (Chinese counts characters) and more than half of them were replaced, the edit is a rewrite and nothing in the sentence is learned. A replacement that only changes case or apostrophes (lets → Let's, api → API), or that passed its own pronunciation check (Chinese) or spelling check (English), is not rewriting and does not count, so several misheard names in a short sentence are still learned. A Han span replaced by Latin words, and anything under the other-language rules, is accepted without such a check and still counts. Shorter sentences go straight to the span rules.
 - At most 3 words are learned from one edit. A word already in the dictionary is not added again but counts as one use; a word the user deleted is not learned.
 
 ### Choosing the rules by language
@@ -43,11 +44,11 @@ Pronunciation and common-word tables exist only for Chinese and English, so the 
    3. With equal lengths before and after, the word of the original sentence covering the change, at least 2 characters → the same position in the corrected sentence.
    4. The change itself, at least 2 characters → the change.
    - Single neighbouring characters are not pulled in. A word has 2 to 6 characters; shorter ones are not learned (single-character fixes such as he → she).
-3. A Han span replaced by Latin words (a transliterated brand → Claude, DeepSeek): pronunciation is not compared; the Latin words are judged by the English proper-name signals.
+3. A Han span replaced by Latin words (a transliterated brand → Claude, DeepSeek): pronunciation is not compared; the Latin words are judged by the English proper-name signals. When an unchanged Latin word sits next to the replaced Han span and also next to the new Latin words, with only whitespace between, recognition split one name into letters and characters ("C" + two characters) and the user replaced only part of it; the new word is half a name and is not learned.
 
 ### English
 
-A word, or a phrase of at most 3 words (when more words changed in a row and the counts before and after are equal, they are paired one to one), of at least 2 characters, containing a letter, not all stop words, with at least one word carrying a proper-name signal:
+A word, or a phrase of at most 3 words, of at least 2 characters, containing a letter, not all stop words, with at least one word carrying a proper-name signal:
 
 - not in the common word list (Postgres, Vercel, Kubernetes);
 - a capital initial not at sentence start (React, John, Cursor);
@@ -55,9 +56,14 @@ A word, or a phrase of at most 3 words (when more words changed in a row and the
 - all caps with at least 2 letters (PR, API);
 - a digit (EC2, K8s).
 
+When several words changed in a row and the counts before and after are equal, each pair is judged on its own. If every pair passes and there are at most 3, they are one phrase (cloud code → Claude Code); otherwise only the pairs that pass are learned (weather vercell → whether Vercel learns Vercel). A word at either end of a changed run that only changed case or apostrophes and is not worth learning on its own (the capital of a sentence start) is judged apart from the name beside it: ask chat gpt → Ask ChatGPT learns ChatGPT.
+
+A contraction (they're, don't, I'll) counts as a common word when the word before its suffix is common: the common-word list has no apostrophes.
+
 Excluded:
 
 - An apostrophe-only change (lets → let's, dont → don't).
+- Weekdays and months, which grammar alone capitalizes (by friday → by Friday).
 - An inflection between two common words (test → tests, run → runs). When one common word becomes another, the spelling distance must be ≤ 0.34 (weather → whether, affect → effect, monday → tuesday and color → colour are all stopped).
 - Otherwise the spelling distance (edit distance with spaces and case removed, divided by the longer word) must be ≤ 0.65; a change of only case, spaces, dots or hyphens (git hub → GitHub, next js → Next.js) skips the distance check.
 
@@ -87,6 +93,13 @@ All are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionLearnerT
 | B3 | 昨天跟季度宽聊了 → 吉多宽 | 吉多 (known limitation) |
 | C1 | 我在用克劳德写代码 → Claude | Claude |
 | C5 | 用 cloud code 改一下 → Claude Code | Claude Code |
+| C7 | 我在用 C 劳德写代码 → C laude | Nothing (half a name) |
+| M1 | 豆宝飞速克劳德。 → 豆包飞书Claude。 | 豆包, 飞书, Claude |
+| M2 | I don't know weather vercell works → whether Vercel | Vercel |
+| M3 | Their using super base → They're using Supabase | Supabase |
+| M6 | ask chat gpt or cloud → Ask ChatGPT or Claude | ChatGPT, Claude |
+| M7 | use react not angular → use React, not Angular | React, Angular |
+| M8 | to shunade by friday → to Sinead by Friday | Sinead |
 | D1–D9 | 他→她, 在→再, 还行→不行, 三点→四点, 上海→深圳, 测试→测验, 公园→颐和园, a deletion, 的→得 | Nothing |
 | A11, A12 | 输人→输入, 页面→界面 | Nothing |
 | F5 | postgress → Postgres | Postgres |

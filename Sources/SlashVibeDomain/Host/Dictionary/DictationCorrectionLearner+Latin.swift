@@ -17,7 +17,8 @@ extension DictationCorrectionLearner {
         let words = hunk.inserted.map(\.text)
         guard word.count >= 2, word.count <= UserDictionaryLimit.maxCharactersPerWord,
               word.contains(where: \.isLetter),
-              !words.allSatisfy({ stopWords.contains($0.lowercased()) }) else { return nil }
+              !words.allSatisfy({ isStopWord($0) }) else { return nil }
+        if fromCJK, splitsLatinNeighbour(hunk, context) { return nil }
         let atSentenceStart = !fromCJK && isSentenceStart(first.start, in: context.corrected)
         guard words.contains(where: { looksLikeName($0, atSentenceStart: atSentenceStart && $0 == words[0], context.language) })
         else { return nil }
@@ -33,7 +34,7 @@ extension DictationCorrectionLearner {
         if squashed(oldText) == squashed(word) { return word }
 
         let oldWords = hunk.removed.map { $0.text.lowercased() }, newWords = words.map { $0.lowercased() }
-        let allCommon = (oldWords + newWords).allSatisfy { context.language.isCommonEnglishWord($0) }
+        let allCommon = (oldWords + newWords).allSatisfy { isCommonWord($0, context.language) }
         if allCommon, oldWords.count == 1, newWords.count == 1, isInflection(oldWords[0], newWords[0]) { return nil }
         let threshold = allCommon ? commonWordDistanceRatio : latinDistanceRatio
         guard distanceRatio(squashed(oldText), squashed(word)) <= threshold else { return nil }
@@ -44,12 +45,46 @@ extension DictationCorrectionLearner {
     /// digit (EC2), not a common word (Vercel), a capital initial mid-sentence (Cursor, John; not at sentence start).
     static func looksLikeName(_ word: String, atSentenceStart: Bool, _ language: any DictationLanguageSource) -> Bool {
         let letters = word.filter(\.isLetter)
-        guard !letters.isEmpty, !stopWords.contains(word.lowercased()) else { return false }
+        guard !letters.isEmpty, !isStopWord(word) else { return false }
         if word.dropFirst().contains(where: \.isUppercase) { return true }
         if letters.count >= 2, letters.allSatisfy(\.isUppercase) { return true }
         if word.contains(where: \.isNumber) { return true }
-        if !language.isCommonEnglishWord(word.lowercased()) { return true }
+        if !isCommonWord(word, language) { return true }
         return !atSentenceStart && word.first?.isUppercase == true
+    }
+
+    /// Recognition split one name into Latin letters and Han characters ("C" + two characters for Claude) and the user
+    /// replaced only the Han part, leaving "C laude": the new word is half a name. True when an unchanged Latin word sits
+    /// next to both the removed Han run in the original and the new Latin run in the corrected text, with only
+    /// whitespace between.
+    static func splitsLatinNeighbour(_ hunk: Hunk, _ context: Context) -> Bool {
+        guard let removedFirst = hunk.removed.first, let removedLast = hunk.removed.last,
+              let insertedFirst = hunk.inserted.first, let insertedLast = hunk.inserted.last else { return false }
+        func latinNext(to offset: Int, step: Int, in characters: [Character]) -> Bool {
+            var index = offset
+            while characters.indices.contains(index), characters[index].isWhitespace { index += step }
+            return characters.indices.contains(index) && isLatinWordCharacter(characters[index])
+        }
+        let before = latinNext(to: removedFirst.start - 1, step: -1, in: context.original)
+            && latinNext(to: insertedFirst.start - 1, step: -1, in: context.corrected)
+        let after = latinNext(to: removedLast.end, step: 1, in: context.original)
+            && latinNext(to: insertedLast.end, step: 1, in: context.corrected)
+        return before || after
+    }
+
+    /// The common-word table holds no apostrophes, so a contraction (they're, don't, I'll) counts as common when the word
+    /// before its suffix is common.
+    static func isCommonWord(_ word: String, _ language: any DictationLanguageSource) -> Bool {
+        let lower = word.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        if language.isCommonEnglishWord(lower) { return true }
+        guard let apostrophe = lower.lastIndex(of: "'") else { return false }
+        let stem = String(lower[..<apostrophe]), suffix = lower[lower.index(after: apostrophe)...]
+        switch suffix {
+        case "s", "re", "ll", "m", "d", "ve": return language.isCommonEnglishWord(stem)
+        case "t" where stem.hasSuffix("n"):
+            return language.isCommonEnglishWord(stem) || language.isCommonEnglishWord(String(stem.dropLast()))
+        default: return false
+        }
     }
 
     /// Whether what precedes this position (skipping whitespace) is the start of the text or sentence-ending punctuation.
@@ -72,6 +107,18 @@ extension DictationCorrectionLearner {
         guard long.hasPrefix(short) else { return false }
         return ["s", "es", "ed", "d", "ing", "er", "est", "'s", "’s"].contains(String(long.dropFirst(short.count)))
     }
+
+    static func isStopWord(_ word: String) -> Bool {
+        let lower = word.lowercased()
+        return stopWords.contains(lower) || calendarWords.contains(lower)
+    }
+
+    /// Weekdays and months are capitalized mid-sentence by grammar alone (by friday → by Friday); they are never names
+    /// worth sending as hot words.
+    static let calendarWords: Set<String> = Set("""
+    monday tuesday wednesday thursday friday saturday sunday january february march april may june july august \
+    september october november december
+    """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     /// Function words never learned whatever the edit: swapping one for another is a content edit, and capitalizing one
     /// only marks sentence start or emphasis.

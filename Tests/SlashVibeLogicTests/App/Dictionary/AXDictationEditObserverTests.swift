@@ -1,3 +1,4 @@
+import SlashVibeDomain
 import Testing
 @testable import SlashVibeInfrastructure
 
@@ -48,6 +49,18 @@ struct AXDictationEditObserverTests {
         #expect(baseline.correctedPastedText(in: "Dear team, ask Sinead today. Thanks") == "ask Sinead today.")
         // Surrounding text was modified and the anchor cannot be found: give up, do not guess.
         #expect(baseline.correctedPastedText(in: "Hello all, ask Sinead today. Cheers") == nil)
+    }
+
+    /// `dictionary-auto-learn.md`, "Flow", step 5.
+    @Test(.bug(id: "auto-learn-laude", "Letters typed against a letter that was already before the paste reached the word rules without it, learning laude"))
+    func handsOverTheWholeWordWhenTheEditIsGluedToLettersBeforeThePaste() throws {
+        let before = "\u{6211}\u{5728}\u{7528}C", pasted = "\u{52B3}\u{5FB7}\u{5199}\u{4EE3}\u{7801}"
+        let baseline = try #require(Baseline(field: before + pasted, pasted: pasted, caret: (before + pasted).utf16.count))
+        #expect(baseline.correction(of: pasted, in: "\u{6211}\u{5728}\u{7528}Claude\u{5199}\u{4EE3}\u{7801}")
+            == DictationCorrection(original: "C" + pasted, corrected: "Claude\u{5199}\u{4EE3}\u{7801}"))
+        // Not glued: the context stays out.
+        #expect(baseline.correction(of: pasted, in: before + "\u{8C46}\u{5305}\u{5199}\u{4EE3}\u{7801}")
+            == DictationCorrection(original: pasted, corrected: "\u{8C46}\u{5305}\u{5199}\u{4EE3}\u{7801}"))
     }
 
     @Test func worksForChineseAndAFieldThatHoldsOnlyThePaste() throws {

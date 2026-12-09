@@ -183,6 +183,36 @@ struct DictationCorrectionLearnerTests {
         #expect(many.count == DictationCorrectionLearner.maxWordsPerCorrection)
     }
 
+    /// Several misheard words in one short sentence: `dictionary-auto-learn.md`, "Alignment" and "English".
+    @Test(.bug(id: "auto-learn-several-fixes", "Fixing several misheard words in one short sentence learned nothing, a whole phrase, or a contraction"),
+          arguments: [
+        ("M1", "\u{8C46}\u{5B9D}\u{98DE}\u{901F}\u{514B}\u{52B3}\u{5FB7}\u{3002}", "\u{8C46}\u{5305}\u{98DE}\u{4E66}Claude\u{3002}",
+         ["\u{8C46}\u{5305}", "\u{98DE}\u{4E66}", "Claude"]),
+        ("M2", "I don't know weather vercell works.", "I don't know whether Vercel works.", ["Vercel"]),
+        ("M3", "Their using super base.", "They're using Supabase.", ["Supabase"]),
+        ("M4", "We use super base and vercell and next js and type script.",
+         "We use Supabase and Vercel and Next.js and TypeScript.", ["Supabase", "Vercel", "Next.js"]),
+        ("M5", "Lets move the api to super base.", "Let's move the API to Supabase.", ["API", "Supabase"]),
+        ("M6", "ask chat gpt or cloud.", "Ask ChatGPT or Claude.", ["ChatGPT", "Claude"]),
+        ("M7", "We should use react not angular.", "We should use React, not Angular.", ["React", "Angular"]),
+        ("M8", "Send the deck to shunade by friday.", "Send the deck to Sinead by Friday.", ["Sinead"]),
+        ("M9", "I use cursor and cloud code every day.", "I use Cursor and Claude Code every day.", ["Cursor", "Claude Code"]),
+    ])
+    func learnsEachMisheardWordWhenOneSentenceHasSeveral(_ id: String, _ original: String, _ corrected: String, _ expected: [String]) {
+        #expect(learn(original, corrected) == expected, "\(id)")
+    }
+
+    /// `dictionary-auto-learn.md`, "Chinese", rule 3.
+    @Test(.bug(id: "auto-learn-laude", "Learned laude when only the Han half of a name recognized as C plus two characters was replaced"))
+    func doesNotLearnHalfANameWhoseLatinLetterWasLeftUnchanged() {
+        #expect(learn("\u{6211}\u{5728}\u{7528} C \u{52B3}\u{5FB7}\u{5199}\u{4EE3}\u{7801}",
+                      "\u{6211}\u{5728}\u{7528} C laude \u{5199}\u{4EE3}\u{7801}").isEmpty)
+        #expect(learn("\u{6211}\u{5728}\u{7528}C\u{52B3}\u{5FB7}\u{5199}\u{4EE3}\u{7801}",
+                      "\u{6211}\u{5728}\u{7528}C laude\u{5199}\u{4EE3}\u{7801}").isEmpty)
+        #expect(learn("\u{6211}\u{5728}\u{7528} C \u{52B3}\u{5FB7}\u{5199}\u{4EE3}\u{7801}",
+                      "\u{6211}\u{5728}\u{7528} Claude \u{5199}\u{4EE3}\u{7801}") == ["Claude"])
+    }
+
     @Test func skipsWordsTheUserDeletedBefore() {
         #expect(learn("ask Shunade", "ask Sinead", rejected: ["Sinead"]).isEmpty)
     }

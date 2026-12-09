@@ -41,19 +41,24 @@ public enum DictationCorrectionLearner {
         let originalWordCount = a.filter(\.isWord).count
         guard originalWordCount > 0, b.contains(where: \.isWord) else { return [] }
 
-        let hunks = substitutions(a: a, b: b)
-        let removedWords = hunks.reduce(0) { $0 + $1.removed.count }
-        if originalWordCount >= rewriteCheckMinWords {
-            guard Double(removedWords) <= Double(originalWordCount) * rewriteRatio else { return [] }
-        }
-
         let context = Context(original: Array(original), corrected: Array(corrected),
                               originalText: original, correctedText: corrected, language: language,
                               chineseOrEnglish: usesChineseOrEnglishRules(original + corrected, corrected, language))
+        let units = substitutions(a: a, b: b).flatMap { units(of: $0, context) }
+        // A replacement that passed its own sound or spelling check is a misheard word put right, not rewriting: several
+        // of them in a short sentence (three misheard names in a row) are still learned.
+        let rewrittenWords = units.reduce(0) { total, unit in
+            let kept = isCosmetic(unit.hunk) || unit.word != nil && isSoundOrSpellingMatch(unit.hunk, context)
+            return kept ? total : total + unit.hunk.removed.count
+        }
+        if originalWordCount >= rewriteCheckMinWords {
+            guard Double(rewrittenWords) <= Double(originalWordCount) * rewriteRatio else { return [] }
+        }
+
         var seen = rejectedKeys
         var learned: [String] = []
-        for hunk in hunks.flatMap(splitLongLatinHunk) {
-            guard let word = candidate(hunk, context) else { continue }
+        for unit in units {
+            guard let word = unit.word else { continue }
             let key = UserDictionaryWord.duplicateKey(for: word)
             guard !seen.contains(key) else { continue }
             seen.insert(key)
@@ -132,7 +137,8 @@ public enum DictationCorrectionLearner {
         return result
     }
 
-    static func isLatinWordCharacter(_ character: Character) -> Bool {
+    /// A letter or digit that is not Han, kana or Hangul: what a Latin word is made of.
+    public static func isLatinWordCharacter(_ character: Character) -> Bool {
         (character.isLetter || character.isNumber) && !isCJK(character)
     }
 
@@ -174,8 +180,11 @@ public enum DictationCorrectionLearner {
         var i = 0, j = 0
         var removed: [Token] = [], inserted: [Token] = []
         func close() {
-            if !removed.isEmpty, !inserted.isEmpty, removed.allSatisfy(\.isWord), inserted.allSatisfy(\.isWord) {
-                hunks.append(Hunk(removed: removed, inserted: inserted))
+            // A comma or full stop typed next to the fixed word ("react not" → "React, not") is set aside; punctuation
+            // inside the span still drops it.
+            let removedWords = trimmingSentencePunctuation(removed), insertedWords = trimmingSentencePunctuation(inserted)
+            if !removedWords.isEmpty, !insertedWords.isEmpty, removedWords.allSatisfy(\.isWord), insertedWords.allSatisfy(\.isWord) {
+                hunks.append(Hunk(removed: removedWords, inserted: insertedWords))
             }
             removed = []; inserted = []
         }
@@ -192,14 +201,94 @@ public enum DictationCorrectionLearner {
         return hunks
     }
 
+    /// Sentence punctuation, Latin and full-width, that may sit at either end of a changed span.
+    static let sentencePunctuation: Set<String> = [",", ".", ";", ":", "!", "?",
+                                                    "\u{FF0C}", "\u{3002}", "\u{FF1B}", "\u{FF1A}", "\u{FF01}", "\u{FF1F}", "\u{3001}"]
+
+    static func trimmingSentencePunctuation(_ tokens: [Token]) -> [Token] {
+        let isSentencePunctuation = { (token: Token) in token.kind == .punctuation && sentencePunctuation.contains(token.text) }
+        guard let first = tokens.firstIndex(where: { !isSentencePunctuation($0) }),
+              let last = tokens.lastIndex(where: { !isSentencePunctuation($0) }) else { return [] }
+        return Array(tokens[first...last])
+    }
+
     /// Maximum number of words in a learned Latin phrase (e.g. "Claude Code").
     static let maxLatinPhraseWords = 3
 
-    /// When many English words were changed in a row and the word counts before and after are equal, pair the words one by one (each judged on its own) instead of treating them as one long phrase.
-    static func splitLongLatinHunk(_ hunk: Hunk) -> [Hunk] {
-        guard hunk.removed.count == hunk.inserted.count, hunk.inserted.count > maxLatinPhraseWords,
-              hunk.inserted.allSatisfy({ $0.kind == .latin }) else { return [hunk] }
-        return hunk.inserted.indices.map { Hunk(removed: [hunk.removed[$0]], inserted: [hunk.inserted[$0]]) }
+    /// A replacement and the word learned from it, if any.
+    struct Unit {
+        let hunk: Hunk
+        let word: String?
+    }
+
+    /// English words changed side by side with the same word count before and after are judged word by word. When every
+    /// pair is worth learning and the run is short, the run is one name (cloud code → Claude Code); otherwise only the
+    /// pairs worth learning are kept (weather vercell → whether Vercel learns Vercel alone).
+    static func units(of hunk: Hunk, _ context: Context) -> [Unit] {
+        if let split = scriptSplit(hunk, context) { return split }
+        // A word only recapitalized or given an apostrophe at either end of the run, and not worth learning by itself
+        // (sentence start: "ask chat gpt" → "Ask ChatGPT"), is not part of the name beside it. One that is (the Code of
+        // Claude Code) stays.
+        if hunk.removed.count > 1, hunk.inserted.count > 1 {
+            let head = Hunk(removed: [hunk.removed[0]], inserted: [hunk.inserted[0]])
+            if isCosmetic(head), candidate(head, context) == nil {
+                return units(of: head, context)
+                    + units(of: Hunk(removed: Array(hunk.removed.dropFirst()), inserted: Array(hunk.inserted.dropFirst())), context)
+            }
+            let tail = Hunk(removed: [hunk.removed[hunk.removed.count - 1]], inserted: [hunk.inserted[hunk.inserted.count - 1]])
+            if isCosmetic(tail), candidate(tail, context) == nil {
+                return units(of: Hunk(removed: Array(hunk.removed.dropLast()), inserted: Array(hunk.inserted.dropLast())), context)
+                    + units(of: tail, context)
+            }
+        }
+        guard hunk.removed.count == hunk.inserted.count, hunk.inserted.count > 1,
+              (hunk.removed + hunk.inserted).allSatisfy({ $0.kind == .latin }) else {
+            return [Unit(hunk: hunk, word: candidate(hunk, context))]
+        }
+        let pairs = hunk.inserted.indices.map { index in
+            let pair = Hunk(removed: [hunk.removed[index]], inserted: [hunk.inserted[index]])
+            return Unit(hunk: pair, word: candidate(pair, context))
+        }
+        if hunk.inserted.count <= maxLatinPhraseWords, pairs.allSatisfy({ $0.word != nil }),
+           let phrase = candidate(hunk, context) {
+            return [Unit(hunk: hunk, word: phrase)]
+        }
+        return pairs
+    }
+
+    /// Two misheard words side by side with nothing unchanged between them align as one replacement; when the new text is
+    /// a run of Chinese followed by a run of Latin (or the reverse), as in "fei su ke lao de" → the two-character name +
+    /// Claude, the old text is cut where both halves are learned on their own. Nil when no cut works.
+    static func scriptSplit(_ hunk: Hunk, _ context: Context) -> [Unit]? {
+        guard hunk.removed.count >= 2, let first = hunk.inserted.first,
+              let boundary = hunk.inserted.firstIndex(where: { ($0.kind == .cjk) != (first.kind == .cjk) }),
+              hunk.inserted[boundary...].allSatisfy({ ($0.kind == .cjk) == (hunk.inserted[boundary].kind == .cjk) })
+        else { return nil }
+        let head = Array(hunk.inserted[..<boundary]), tail = Array(hunk.inserted[boundary...])
+        for cut in 1..<hunk.removed.count {
+            let parts = [Hunk(removed: Array(hunk.removed[..<cut]), inserted: head),
+                         Hunk(removed: Array(hunk.removed[cut...]), inserted: tail)]
+            let units = parts.map { Unit(hunk: $0, word: candidate($0, context)) }
+            if units.allSatisfy({ $0.word != nil }) { return units }
+        }
+        return nil
+    }
+
+    /// Only case or apostrophes changed (lets → Let's, api → API): the same words, not a rewrite.
+    static func isCosmetic(_ hunk: Hunk) -> Bool {
+        let squash = { (tokens: [Token]) in
+            tokens.map(\.text).joined().lowercased().filter { $0 != "'" && $0 != "\u{2019}" }
+        }
+        return (hunk.removed + hunk.inserted).allSatisfy { $0.kind == .latin } && squash(hunk.removed) == squash(hunk.inserted)
+    }
+
+    /// Whether the rule that accepted this replacement compared the old and new text: Chinese by pronunciation, English by
+    /// spelling. Chinese replaced by English is accepted on proper-name signals alone, and other languages on strong
+    /// signals alone, so those still count towards rewriting.
+    static func isSoundOrSpellingMatch(_ hunk: Hunk, _ context: Context) -> Bool {
+        guard context.chineseOrEnglish else { return false }
+        let insertedHasCJK = hunk.inserted.contains { $0.kind == .cjk }
+        return insertedHasCJK || !hunk.removed.contains { $0.kind == .cjk }
     }
 
     static func editDistance(_ a: [Character], _ b: [Character]) -> Int {
