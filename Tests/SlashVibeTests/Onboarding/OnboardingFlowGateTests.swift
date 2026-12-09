@@ -13,6 +13,22 @@ struct OnboardingFlowGateTests {
         }
     }
 
+    @Test("The preparation page continues on its own only with every permission and a signed-in account")
+    func automaticContinueWaitsForPermissionsAndSignIn() {
+        #expect(OnboardingFlowGate.preparationComplete(permissions: true, signedIn: true))
+        #expect(!OnboardingFlowGate.preparationComplete(permissions: true, signedIn: false))
+        #expect(!OnboardingFlowGate.preparationComplete(permissions: false, signedIn: true))
+    }
+
+    @Test(.bug(id: "onboarding-progress-stalls-on-first-pages",
+               "The first five pages showed the same progress, so the bar looked stuck"))
+    func progressMovesOnEveryStepAndEndsFull() {
+        let values = Step.allCases.map(OnboardingFlowGate.progress)
+        #expect(values.first! > 0)
+        #expect(zip(values, values.dropFirst()).allSatisfy { $0 < $1 })
+        #expect(values.last == 1)
+    }
+
     @Test func nextStaysAvailableWithoutPermissionsOrDevice() {
         for step in Step.allCases where step != .complete {
             #expect(OnboardingFlowGate.canGoForward(step: step, isPreview: false))

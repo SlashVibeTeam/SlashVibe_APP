@@ -14,6 +14,8 @@ The App does not require sign-in at launch. Sign-in is only used for official ba
 | Software update check (official build) | No check, no error, and no check entry shown in Settings | Periodic check |
 | Software update check (open-source build) | Not wired up | Not wired up |
 
+Onboarding offers sign-in first: its preparation page lists the account above the permissions, and the page continues on its own only once the account is signed in and every permission is on. Next still leaves the page signed out, after naming what stays unavailable.
+
 Gate implementation: `RuntimeActivationGate` only looks at whether onboarding is complete; the update runtime runs when the gate is active and `BrowserSignInStore.canCheckForUpdates` holds (false for the open-source build; the official build requires being signed in). The update entry in Settings › About reads the same rule.
 
 ## Flow

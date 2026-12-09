@@ -630,23 +630,6 @@
         }
       }
     },
-    "creator.chooseEyebrow" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Select a conversation"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择一个会话"
-          }
-        }
-      }
-    },
     "creator.clearFilters" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1129,13 +1112,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Joystick directions adjust automatically to how you use the controller. Next, select a session and browse its details."
+            "value" : "Next, select a session and browse its details."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "摇杆方向会根据使用状态自动调整。接下来，亲手选择一个会话，再浏览详情。"
+            "value" : "接下来，亲手选择一个会话，再浏览详情。"
           }
         }
       }
@@ -5539,23 +5522,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "同期 %d 次语音输入"
-          }
-        }
-      }
-    },
-    "creator.voiceEyebrow" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Try your first dictation"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "试试第一次口述"
           }
         }
       }

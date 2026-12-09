@@ -11,6 +11,18 @@ enum OnboardingFlowGate {
         step == .preparation
     }
 
+    /// What the automatic continue from the preparation page waits for: every
+    /// permission and a signed-in account. Next leaves the page without either.
+    static func preparationComplete(permissions: Bool, signedIn: Bool) -> Bool {
+        permissions && signedIn
+    }
+
+    /// Share of the flow reached. Every page counts, the preparation page
+    /// included, so the bar moves on each step.
+    static func progress(step: DeviceTutorialCoordinator.Step) -> Double {
+        Double(step.rawValue + 1) / Double(DeviceTutorialCoordinator.Step.allCases.count)
+    }
+
     /// Next never waits for permissions or the device; lessons that need them
     /// explain what is missing instead.
     static func canGoForward(step: DeviceTutorialCoordinator.Step, isPreview: Bool) -> Bool {
