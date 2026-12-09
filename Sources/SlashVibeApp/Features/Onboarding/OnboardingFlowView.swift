@@ -103,7 +103,7 @@ struct OnboardingFlowView: View {
                                     viewport: geometry.size,
                                     entersFromSplit: step == .statuses,
                                     reduceMotion: reduceMotion,
-                                    step: step, pageName: tutorial.devicePage, focus: tutorial.deviceFocus,
+                                    step: step, pageName: tutorial.devicePage,
                                     lastListFocus: tutorial.lastListFocus, displayedMotion: presentationMotion
                                 )
                                 .mask { Path { $0.addRect(geometry[viewport]) } }
@@ -719,13 +719,12 @@ struct OnboardingFlowView: View {
         if step == .split { return OnboardingCopy.button2 }
         if step == .statuses { return OnboardingCopy.confirmHint }
         if step == .result { return OnboardingCopy.confirmHint }
+        if tutorial.isFindingSession { return OnboardingCopy.findSession }
         if step == .request && tutorial.clarificationPhase == .answer && !tutorial.isRecoveringPath {
             return OnboardingCopy.clarificationHint
         }
         switch tutorial.teachingMotion {
         case "left": return OnboardingCopy.left
-        case "up": return OnboardingCopy.up
-        case "down": return OnboardingCopy.down
         case "scroll": return OnboardingCopy.upDown
         case "button1": return OnboardingCopy.button1
         case "button2": return OnboardingCopy.button2
@@ -735,14 +734,12 @@ struct OnboardingFlowView: View {
     }
     private var instructionTitle: String {
         switch step {
-        case .select:
-            return tutorial.teachingMotion == "right" ? OnboardingCopy.detailTitle : OnboardingCopy.selectTitle
+        case .select: return OnboardingCopy.selectTitle
         case .detail: return OnboardingCopy.detailTitle
         case .scroll:
+            if tutorial.isFindingSession { return OnboardingCopy.selectTitle }
             switch tutorial.teachingMotion {
             case "left": return OnboardingCopy.returnToPracticeTitle
-            case "up", "down": return OnboardingCopy.selectTitle
-            case "right": return OnboardingCopy.detailTitle
             case "scroll": return OnboardingCopy.scrollTitle
             default: return OnboardingCopy.detailTitle
             }
@@ -763,19 +760,13 @@ struct OnboardingFlowView: View {
         if [.detail, .scroll].contains(step), tutorial.teachingMotion == nil { return "" }
         // Recovery/navigation instructions must describe the same action as the
         // cue and movie, even when the user has returned to the device list.
-        if step == .openConversation, !tutorial.devicePage.lowercased().contains("detail"),
-           ["up", "down", "right"].contains(tutorial.teachingMotion) {
+        if step == .openConversation, tutorial.isFindingSession {
             // The title still asks to open the conversation; the device is on the list.
             return OnboardingCopy.openFromListSubtitle(sessionTitle: practiceCard.title)
         }
         if [.select, .detail, .scroll, .openConversation].contains(step) {
-            switch tutorial.teachingMotion {
-            case "left": return OnboardingCopy.returnListSubtitle(sessionTitle: practiceCard.title)
-            case "up", "down": return OnboardingCopy.selectSubtitle(sessionTitle: practiceCard.title)
-            case "right" where !tutorial.devicePage.lowercased().contains("detail"):
-                return OnboardingCopy.detailSubtitle(sessionTitle: practiceCard.title)
-            default: break
-            }
+            if tutorial.isFindingSession { return OnboardingCopy.selectSubtitle(sessionTitle: practiceCard.title) }
+            if tutorial.teachingMotion == "left" { return OnboardingCopy.returnListSubtitle(sessionTitle: practiceCard.title) }
         }
         switch step {
         case .select: return OnboardingCopy.selectSubtitle(sessionTitle: practiceCard.title)
@@ -783,13 +774,11 @@ struct OnboardingFlowView: View {
         case .scroll: return OnboardingCopy.scrollSubtitle
         case .openConversation: return OnboardingCopy.openSubtitle(sessionTitle: practiceCard.title)
         case .request:
-            if tutorial.isRecoveringPath {
-                let title = tutorial.board.cards[0].title
-                switch tutorial.teachingMotion {
-                case "left": return OnboardingCopy.returnListSubtitle(sessionTitle: title)
-                case "up", "down": return OnboardingCopy.selectSubtitle(sessionTitle: title)
-                default: break
-                }
+            if tutorial.isRecoveringPath, tutorial.teachingMotion == "left" {
+                return OnboardingCopy.returnListSubtitle(sessionTitle: tutorial.board.cards[0].title)
+            }
+            if tutorial.isFindingSession, tutorial.clarificationPhase == .answer {
+                return OnboardingCopy.selectSubtitle(sessionTitle: tutorial.board.cards[0].title)
             }
             switch tutorial.clarificationPhase {
             case .returnToList: return OnboardingCopy.returnListSubtitle(sessionTitle: tutorial.board.cards[0].title)

@@ -42,6 +42,7 @@ enum OnboardingCopy {
     static var clarificationTitle: String { L10n.string("onboarding.tutorial.clarificationTitle", table: "AppOnboarding") }
     static var clarificationSubtitle: String { L10n.string("onboarding.tutorial.clarificationSubtitle", table: "AppOnboarding") }
     static var clarificationHint: String { L10n.string("onboarding.tutorial.clarificationHint", table: "AppOnboarding") }
+    static var findSession: String { L10n.string("onboarding.tutorial.findSession", table: "AppOnboarding") }
     static var waitingTitle: String { L10n.string("onboarding.tutorial.waitingTitle", table: "AppOnboarding") }
     static var waitingPrompt: String { L10n.string("onboarding.tutorial.waitingPrompt", table: "AppOnboarding") }
     static var waitingContext: String { L10n.string("onboarding.tutorial.waitingContext", table: "AppOnboarding") }
@@ -118,8 +119,6 @@ enum OnboardingCopy {
     static var recording: String { String(localized: LocalizedStringResource("onboarding.tutorial.recording", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var voiceAction: String { String(localized: LocalizedStringResource("onboarding.tutorial.voiceAction", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var button1: String { String(localized: LocalizedStringResource("onboarding.tutorial.button1", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
-    static var down: String { String(localized: LocalizedStringResource("onboarding.tutorial.down", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
-    static var up: String { String(localized: LocalizedStringResource("onboarding.tutorial.up", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var left: String { String(localized: LocalizedStringResource("onboarding.tutorial.left", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var upDown: String { String(localized: LocalizedStringResource("onboarding.tutorial.upDown", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var right: String { String(localized: LocalizedStringResource("onboarding.tutorial.right", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }

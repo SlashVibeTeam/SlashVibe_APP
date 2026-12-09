@@ -296,7 +296,7 @@ struct DeviceTutorialCoordinatorTests {
         #expect(subject.snapshot.step == .voice)
     }
 
-    @Test func clarificationDemonstratesSelectionBeforeConfirmationAndRecoversWrongCard() {
+    @Test func clarificationDemonstratesChoosingCheckingThenSubmittingAndRecoversWrongCard() {
         let subject = subject(.request)
         defer { subject.stop() }
         subject.guidanceHold = .zero
@@ -304,11 +304,42 @@ struct DeviceTutorialCoordinatorTests {
         subject.advanceManually() // Device question.
         subject.navigation(detail(Self.otherB))
         #expect(subject.teachingMotion == "scroll")
-        subject.selectClarificationOption(9001)
+        _ = subject.consume(event(.switchBoardNext))
+        #expect(subject.teachingMotion == "button2")
+        #expect(!subject.consume(event(.pressSecondary)))
+        subject.receivePracticeReturn()
+        #expect(subject.teachingMotion == "right")
+        _ = subject.consume(event(.switchBoardNext)) // The check stays on the earlier option; ask for KEY2 again.
         #expect(subject.teachingMotion == "button2")
         practiceDetail(subject) // Voice card is not the clarification card.
         #expect(subject.teachingMotion == "left")
         #expect(!subject.snapshot.confirmedRequest)
+    }
+    @Test(.bug(id: "onboarding-list-direction-guess", "The list guidance pointed one way although the device never reports its focused row"))
+    func listGuidanceNamesTheSessionInsteadOfGuessingADirection() {
+        for step in [DeviceTutorialCoordinator.Step.select, .scroll, .openConversation] {
+            let subject = subject(step)
+            subject.guidanceHold = .zero
+            subject.navigation(.init(page: .list))
+            #expect(subject.teachingMotion == "scroll")
+            #expect(subject.isFindingSession)
+            subject.navigation(detail(Self.otherB)) // A wrong card is known from its detail page.
+            #expect(subject.teachingMotion == "left")
+            #expect(!subject.isFindingSession)
+            subject.navigation(.init(page: .list))
+            #expect(subject.teachingMotion == "scroll")
+            #expect(subject.isFindingSession)
+            subject.stop()
+        }
+        let subject = subject(.request)
+        defer { subject.stop() }
+        subject.guidanceHold = .zero
+        subject.navigation(.init(page: .list))
+        #expect(subject.clarificationPhase == .priority)
+        #expect(subject.teachingMotion == "scroll")
+        #expect(subject.isFindingSession)
+        subject.navigation(detail(Self.otherB))
+        #expect(!subject.isFindingSession)
     }
 
     @Test func disconnectPausesCurrentLessonAndResumesInPlace() {
@@ -482,68 +513,64 @@ struct DeviceTutorialCoordinatorTests {
         #expect(subject.snapshot.clarificationSelectionMade != true)
         subject.navigation(detail(Self.otherB))
         #expect(subject.clarificationPhase == .answer)
-        #expect(!subject.consume(event(.pressSecondary))) // Native receipt alone is not a chosen answer.
+        #expect(!subject.consume(event(.pressSecondary))) // KEY2 without a chosen option checks nothing.
         subject.receivePracticeReturn()
-        #expect(!subject.snapshot.confirmedRequest)
+        #expect(subject.snapshot.clarificationChecked != true)
+        _ = subject.consume(event(.switchBoardPrevious)) // Only a move down enters the options.
+        #expect(subject.snapshot.clarificationSelectionMade != true)
         _ = subject.consume(event(.switchBoardNext))
         #expect(subject.snapshot.selectedOptionID == 9001)
+        _ = subject.consume(event(.switchBoardNext))
+        _ = subject.consume(event(.switchBoardNext))
+        _ = subject.consume(event(.switchBoardNext)) // The last option does not wrap.
+        #expect(subject.snapshot.selectedOptionID == 9003)
         #expect(!subject.consume(event(.pressSecondary)))
         subject.receivePracticeReturn()
+        #expect(subject.snapshot.clarificationChecked == true)
+        #expect(!subject.snapshot.confirmedRequest) // Checking is not submitting.
+        subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 99,
+            waitingID: card.interaction!.waitingID, optionID: 9003))
         #expect(subject.snapshot.confirmedRequest)
         #expect(subject.board.cards[0].interaction?.options.isEmpty == true)
         #expect(!subject.board.cards[1].replyText.contains("polish"))
     }
-    @Test func validDeviceOptionNotificationDoesNotReplaceFocusedNativeConfirmation() {
+    @Test(.bug(id: "onboarding-answer-ignores-device-submit", "Following the device's own move-right-to-submit prompt did not pass the question"))
+    func theOptionSubmittedOnTheDeviceAnswersTheQuestion() {
         let subject = subject(.request)
         defer { subject.stop() }
         subject.navigation(.init(page: .list))
         subject.navigation(detail(Self.otherB))
         let question = subject.board.cards[0].interaction!
-        subject.semantic(.init(kind: .submitWaitingOption,
-            taskID: Self.otherB, snapshotSequence: 99,
-            waitingID: question.waitingID, optionID: 9003))
-        #expect(subject.snapshot.selectedOptionID == 9003)
-        #expect(!subject.snapshot.confirmedRequest)
-        #expect(!subject.consume(event(.pressSecondary)))
-        subject.practiceTargetIsFocused = { false }
-        subject.receivePracticeReturn()
-        #expect(!subject.snapshot.confirmedRequest)
-        subject.practiceTargetIsFocused = { true }
-        #expect(!subject.consume(event(.pressSecondary)))
-        subject.receivePracticeReturn()
+        _ = subject.consume(event(.switchBoardNext)) // The Mac's own guess of the cursor is 9001.
+        #expect(subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 99,
+            waitingID: question.waitingID, optionID: 9002)))
         #expect(subject.snapshot.confirmedRequest)
+        #expect(subject.snapshot.selectedOptionID == 9002)
+        #expect(subject.board.selectedCardID == "onboarding-B")
+        #expect(subject.board.cards[0].progressText == "WORKING")
+        #expect(subject.board.cards[1].replyText == OnboardingPracticeContent.english.context)
+        #expect(!subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 100,
+            waitingID: question.waitingID, optionID: 9001))) // The answered question is gone.
+        #expect(subject.snapshot.selectedOptionID == 9002)
     }
-    @Test func nativeReturnAndBoundDeviceAnswerWorkInEitherArrivalOrder() {
-        for nativeFirst in [true, false] {
-            let subject = subject(.request)
-            subject.navigation(.init(page: .list))
-            subject.navigation(detail(Self.otherB))
-            let waitingID = subject.board.cards[0].interaction!.waitingID
-            let answer = ScreenSemanticInteractionAction(kind: .submitWaitingOption,
-                taskID: Self.otherB,
-                snapshotSequence: 99, waitingID: waitingID, optionID: 9002)
-            if !nativeFirst { subject.semantic(answer) }
-            #expect(!subject.snapshot.confirmedRequest)
-            #expect(!subject.consume(event(.pressSecondary)))
-            subject.receivePracticeReturn()
-            if nativeFirst {
-                #expect(!subject.snapshot.confirmedRequest)
-                subject.semantic(answer)
-            }
-            #expect(subject.snapshot.confirmedRequest)
-            #expect(subject.snapshot.selectedOptionID == 9002)
-            #expect(subject.board.selectedCardID == "onboarding-B")
-            #expect(subject.board.cards[0].progressText == "WORKING")
-            #expect(subject.board.cards[1].replyText == OnboardingPracticeContent.english.context)
-            subject.stop()
-        }
+    @Test func aSubmittedOptionOutsideTheQuestionIsRefused() {
+        let subject = subject(.request)
+        defer { subject.stop() }
+        subject.navigation(.init(page: .list))
+        subject.navigation(detail(Self.otherB))
+        let question = subject.board.cards[0].interaction!
+        #expect(!subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 99,
+            waitingID: question.waitingID, optionID: 9999)))
+        #expect(!subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.practiceA, snapshotSequence: 99,
+            waitingID: question.waitingID, optionID: 9001)))
+        #expect(!subject.snapshot.confirmedRequest)
     }
     #if DEBUG
     @Test func visualPreviewSuppliesGuidanceWithoutStartingTheTutorial() {
         let subject = DeviceTutorialCoordinator()
         var boardPublishes = 0
         subject.boardChanged = { _ in boardPublishes += 1 }
-        for (step, motion) in [(DeviceTutorialCoordinator.Step.detail, "right"), (.scroll, "scroll"), (.voice, "button1")] {
+        for (step, motion) in [(DeviceTutorialCoordinator.Step.detail, "scroll"), (.scroll, "scroll"), (.voice, "button1")] {
             subject.prepareVisualPreview(step: step)
             #expect(subject.snapshot.step == step)
             #expect(subject.guidanceMotion() == motion)

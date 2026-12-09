@@ -44,7 +44,6 @@ struct OnboardingControllerTransition: View {
     let reduceMotion: Bool
     let step: DeviceTutorialCoordinator.Step
     let pageName: String
-    let focus: Int
     let lastListFocus: Int
     let displayedMotion: String?
     var loopsMotion = true
@@ -67,7 +66,7 @@ struct OnboardingControllerTransition: View {
                     endpointImage(size: rect.size)
                         .transition(.identity)
                 }
-                OnboardingControllerArtwork(step: step, pageName: pageName, focus: focus,
+                OnboardingControllerArtwork(step: step, pageName: pageName,
                     lastListFocus: lastListFocus, displayedMotion: displayedMotion,
                     loopsMotion: loopsMotion,
                     onMotionFinished: onMotionFinished,

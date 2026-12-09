@@ -2064,13 +2064,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Move up or down to choose; press KEY2 to confirm."
+            "value" : "Move up or down to choose, press KEY2 to check it, then move right to submit."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "上下移动摇杆选择，KEY2 确认。"
+            "value" : "上下选择，KEY2 选中，再向右拨提交。"
           }
         }
       }
@@ -2347,23 +2347,6 @@
         }
       }
     },
-    "onboarding.tutorial.down" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move down"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向下移动"
-          }
-        }
-      }
-    },
     "onboarding.tutorial.email" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2462,6 +2445,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "示例回复：明白。保留文件顺序和鉴权逻辑，仅为 HostLink 打开过程增加一次重试，并在设备重新连接时反馈。"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.findSession" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Up or down to select, right to open"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上下选中，向右进入"
           }
         }
       }
@@ -3832,13 +3832,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Move the joystick up or down in the device’s context view."
+            "value" : "In the device’s context view, move the joystick up or down three times, or hold it."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在设备的“查看上下文”页，上下拨动摇杆。"
+            "value" : "在设备的“查看上下文”页上下拨动摇杆：拨三次，或按住不放。"
           }
         }
       }
@@ -3866,13 +3866,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Select “%@” in the conversation list."
+            "value" : "Move up or down to select “%@”, then move right to open it."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在会话列表中选中“%@”。"
+            "value" : "上下拨动摇杆，选中“%@”，再向右拨进入。"
           }
         }
       }
@@ -4285,23 +4285,6 @@
         }
       }
     },
-    "onboarding.tutorial.up" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move up"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向上移动"
-          }
-        }
-      }
-    },
     "onboarding.tutorial.upDown" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4427,13 +4410,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@” is Waiting. Open it to answer."
+            "value" : "“%@” is Waiting. Move up or down to select it, then right to open it."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@”正在等待回答，打开它完成澄清。"
+            "value" : "“%@”正在等待回答。上下选中它，再向右拨进入。"
           }
         }
       }
