@@ -16,13 +16,15 @@ The User Dictionary holds the words and phrases the user wants recognized correc
 - The tables live in the app's single database `slashvibe.sqlite`. `dictionary_entries` stores the words, with a UNIQUE constraint on `word_key`; `dictionary_rejected_learned` stores the dedup keys of auto-added words the user deleted.
 - `source` is `manual` (added by hand or imported, shown as "Added by you") or `learned` (auto-added, shown as "Auto-added"). Schema version 8 adds the column; words that existed before are all `manual`.
 - Deleting a `learned` word writes its dedup key to `dictionary_rejected_learned`, and the word is not auto-added again. Words added by hand are not affected by this table.
+- Each entry also stores its use weight (`use_weight`) and the dictation counter at its last use (`last_used_tick`); the counter itself is the single row of `dictionary_usage_clock`. Schema version 10 adds them, and existing words start at weight 0. How uses are counted is in [dictionary-auto-learn](dictionary-auto-learn.md#hot-word-order).
 
 ## Sending hot words
 
 - **Readers**: a live dictation reads the dictionary at every session start, starting alongside caps and awaiting it when the request is built; the manual retry of a record reads it at every retry. Both use the same injected provider.
 - **Switch**: SlashVibe Cloud has none. With a recognition plugin selected, the dictionary is not sent when the plugin's own "Personal dictionary as hotwords" switch is off.
 - **Read failure**: a dictionary that cannot be read logs a warning, and the session continues with empty hot words.
-- **Sanitizing** happens in `SpeechSessionRequestBuilder.sanitizedHotWords`, word by word in dictionary order (newest first):
+- **Order**: `fetchHotWords()` puts words added by hand first, then the rest by use weight from high to low, ties keeping dictionary order (`UserDictionaryHotWords.ordered`). The limits below cut from the end, so the least-used auto-added words go first.
+- **Sanitizing** happens in `SpeechSessionRequestBuilder.sanitizedHotWords`, word by word in that order:
   1. Normalize again; of words with the same dedup key, keep the first.
   2. A word longer than `maxHotWordItemChars` is dropped on its own and the list continues (0: no limit).
   3. When the next word would push the total past `maxHotWordChars`, the list stops there (0: no limit).

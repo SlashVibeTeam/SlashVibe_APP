@@ -98,6 +98,24 @@ struct SQLiteUserDictionaryStoreTests {
         #expect(FileManager.default.fileExists(atPath: url.path))
     }
 
+    @Test
+    func recordsUsageAndOrdersHotWordsByWeight() async throws {
+        let fixture = try makeFixture()
+        let manual = try await fixture.store.addWord("Manual")
+        let cold = try await fixture.store.addLearnedWord("Cold")
+        let hot = try await fixture.store.addLearnedWord("Hot")
+        #expect(try await fixture.store.fetchHotWords() == ["Manual", "Hot", "Cold"])
+
+        try await fixture.store.recordUsage(entryIDs: [cold.id], advancingClock: true)
+        try await fixture.store.recordUsage(entryIDs: [cold.id], advancingClock: false)
+        let usage = try await fixture.store.fetchUsage()
+        #expect(usage.tick == 1)
+        #expect(usage.byEntryID[cold.id] == UserDictionaryUsage(weight: 2, lastUsedTick: 1))
+        #expect(usage.byEntryID[hot.id] == .unused)
+        #expect(usage.byEntryID[manual.id] == .unused)
+        #expect(try await fixture.store.fetchHotWords() == ["Manual", "Cold", "Hot"])
+    }
+
     private func makeFixture() throws -> (database: AppSQLiteDatabase, store: SQLiteUserDictionaryStore) {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("dictionary-\(UUID().uuidString).sqlite")

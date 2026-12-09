@@ -171,9 +171,16 @@ struct AppDependencies {
                     return []
                 }
             },
-            learnFromCorrection: { [coordinator = dictionary.coordinator, learnedWordToast] correction in
+            recordDictionaryUse: { [coordinator = dictionary.coordinator] text in
                 do {
-                    let learned = try await coordinator.learn(from: correction)
+                    try await coordinator.recordUse(in: text)
+                } catch {
+                    SlashVibeLog.log("dictionary usage not recorded; hot word order unchanged: \(error)", category: .voice, level: .warning)
+                }
+            },
+            learnFromCorrection: { [coordinator = dictionary.coordinator, language = dictionary.language, learnedWordToast] correction in
+                do {
+                    let learned = try await coordinator.learn(from: correction, language: language)
                     if !learned.isEmpty {
                         SlashVibeLog.log("auto-learn added \(learned.count) word(s) to the dictionary", category: .voice)
                         await learnedWordToast.show(learned)

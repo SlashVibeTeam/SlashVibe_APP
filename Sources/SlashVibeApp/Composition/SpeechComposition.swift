@@ -30,6 +30,7 @@ enum SpeechComposition {
         audioRecorder: (any DictationAudioRecorder)? = nil,
         recordingCue: (any DictationRecordingCuePort)? = nil,
         hotWordsProvider: @escaping @Sendable () async -> [String],
+        recordDictionaryUse: @escaping @Sendable (String) async -> Void,
         learnFromCorrection: @escaping @Sendable (DictationCorrection) async -> Void
     ) -> Result {
         let slashVibeMembershipCredentialProvider = LocalCredentialStore(
@@ -138,6 +139,7 @@ enum SpeechComposition {
             isEnabled: {
                 AppPreferenceStore.current.object(forKey: AppPreferenceKeys.Dictionary.autoLearnEnabled) as? Bool ?? true
             },
+            recordUse: recordDictionaryUse,
             learn: learnFromCorrection)
         let coordinator = VoiceSessionCoordinator(
             physicalControlSource: physicalControls.physicalControlSource,

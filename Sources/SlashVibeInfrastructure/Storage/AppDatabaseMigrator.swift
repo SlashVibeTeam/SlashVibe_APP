@@ -81,6 +81,23 @@ enum AppDatabaseMigrator {
                 """,
             ]
         ),
+        Migration(
+            version: 10,
+            name: "dictionary usage weight",
+            // Hot words ordered by use: each entry stores its weight and the dictation counter at its last use; the clock is a
+            // single-row dictation counter. Existing words start at weight 0.
+            statements: [
+                "ALTER TABLE dictionary_entries ADD COLUMN use_weight REAL NOT NULL DEFAULT 0;",
+                "ALTER TABLE dictionary_entries ADD COLUMN last_used_tick INTEGER NOT NULL DEFAULT 0;",
+                """
+                CREATE TABLE IF NOT EXISTS dictionary_usage_clock (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    tick INTEGER NOT NULL
+                );
+                """,
+                "INSERT OR IGNORE INTO dictionary_usage_clock (id, tick) VALUES (1, 0);",
+            ]
+        ),
     ]
 
     /// The schema version the current database has reached (`PRAGMA user_version`). 0 for a brand-new database.

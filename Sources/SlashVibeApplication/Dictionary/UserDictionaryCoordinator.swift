@@ -93,30 +93,61 @@ public final class UserDictionaryCoordinator: ObservableObject {
     }
 
     /// Auto-add to dictionary: learn words from the user's corrections to a transcription result and add them at the head of the dictionary.
-    /// Not added: dictionary is full, word already in the dictionary, auto words the user deleted before. Returns the words added this time (may be empty).
+    /// A word already in the dictionary is counted as one use (being misheard again shows it matters); a learned word the
+    /// user deleted is not added; when the dictionary is full, a learned word unused for long makes room
+    /// (`UserDictionaryHotWords.evictionCandidate`), and with nothing to make room nothing is added.
+    /// Returns the words added this time (possibly none).
     @discardableResult
-    public func learn(from correction: DictationCorrection) async throws -> [UserDictionaryEntry] {
-        let entries = try await store.fetchEntries()
-        let room = UserDictionaryLimit.maxWords - entries.count
-        guard room > 0 else { return [] }
+    public func learn(from correction: DictationCorrection,
+                      language: any DictationLanguageSource) async throws -> [UserDictionaryEntry] {
+        var entries = try await store.fetchEntries()
+        guard !UserDictionaryHotWords.isEcho(correction.original, words: entries.map(\.word)) else { return [] }
         let words = DictationCorrectionLearner.learnedWords(
-            from: correction,
-            existingKeys: Set(entries.map { UserDictionaryWord.duplicateKey(for: $0.word) }),
-            rejectedKeys: try await store.rejectedLearnedKeys())
+            from: correction, language: language, rejectedKeys: try await store.rejectedLearnedKeys())
+        guard !words.isEmpty else { return [] }
+
+        let existing = Dictionary(entries.map { (UserDictionaryWord.duplicateKey(for: $0.word), $0.id) },
+                                  uniquingKeysWith: { first, _ in first })
+        var usedIDs = Set(words.compactMap { existing[UserDictionaryWord.duplicateKey(for: $0)] })
         var learned: [UserDictionaryEntry] = []
-        for word in words.prefix(room) {
+        var changed = false
+        for word in words where existing[UserDictionaryWord.duplicateKey(for: word)] == nil {
+            if entries.count >= UserDictionaryLimit.maxWords {
+                guard let evicted = UserDictionaryHotWords.evictionCandidate(in: entries, usage: try await store.fetchUsage())
+                else { break }
+                // Making room is not a user deletion: the word is not recorded as rejected and can be learned again later.
+                _ = try await store.deleteWord(id: evicted.id)
+                entries.removeAll { $0.id == evicted.id }
+                changed = true
+            }
             do {
-                learned.append(try await store.addLearnedWord(word))
+                let entry = try await store.addLearnedWord(word)
+                learned.append(entry)
+                entries.insert(entry, at: 0)
+                usedIDs.insert(entry.id)
+                changed = true
             } catch UserDictionaryError.duplicateWord {
                 continue
             }
         }
-        guard !learned.isEmpty else { return [] }
+        if !usedIDs.isEmpty {
+            try await store.recordUsage(entryIDs: usedIDs, advancingClock: false)
+        }
+        guard changed else { return learned }
         lastDeleted = nil
         lastImported = nil
         // One commit: the store is the source of truth (the user may have edited the dictionary page meanwhile); learned words are already at the head.
         snapshot = makeSnapshot(entries: try await store.fetchEntries())
         return learned
+    }
+
+    /// Called after a dictation's text is delivered: the dictation counter advances by one and each entry that appears in
+    /// the text is counted as one use (hot words are ordered by use).
+    /// Only the stored usage changes; no snapshot is published (the dictionary page does not show usage).
+    public func recordUse(in text: String) async throws {
+        let entries = try await store.fetchEntries()
+        try await store.recordUsage(entryIDs: UserDictionaryHotWords.usedEntryIDs(in: text, entries: entries),
+                                    advancingClock: true)
     }
 
     public func deleteWord(id: Int64) async throws {

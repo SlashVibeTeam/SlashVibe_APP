@@ -80,11 +80,18 @@ public protocol UserDictionaryStore: Sendable {
     /// Dedup keys of auto words the user has deleted: these words are not automatically added back (manual additions by the user are unaffected).
     func rejectedLearnedKeys() async throws -> Set<String>
     func rejectLearnedWord(key: String) async throws
+    /// The current dictation counter and the use weight of each entry.
+    func fetchUsage() async throws -> UserDictionaryUsageSnapshot
+    /// Counts one use for each of these entries (weights add up by `UserDictionaryUsage.recordingUse(at:)`).
+    /// `advancingClock` true means a new dictation: the counter advances by one before the uses are counted.
+    func recordUsage(entryIDs: Set<Int64>, advancingClock: Bool) async throws
 }
 
 public extension UserDictionaryStore {
+    /// Hot words sent to the recognition service, ordered by `UserDictionaryHotWords.ordered`.
     func fetchHotWords() async throws -> [String] {
-        try await fetchEntries().map(\.word)
+        let entries = try await fetchEntries()
+        return UserDictionaryHotWords.ordered(entries, usage: try await fetchUsage()).map(\.word)
     }
 }
 

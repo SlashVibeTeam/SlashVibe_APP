@@ -16,10 +16,13 @@ public struct AXDictationEditObserver: DictationEditSource {
     static let maxPastedCharacters = 12_000
     static let maxFieldCharacters = 200_000
 
-    /// The outcome of one observation, used only for local counting (carrying no text). `app` is the target app's bundle id, nil when it cannot be read.
+    /// The outcome of one watch, for local diagnostics only (it carries no text). `app` is the target app's bundle id, nil
+    /// when it cannot be read.
     public enum Outcome: String, Sendable {
         /// A change was read and handed to word extraction.
         case corrected
+        /// A change was read when the next delivery started (settled on the last reading) and handed to the word rules.
+        case correctedBeforeNextDelivery
         /// The segment was unchanged when the observation ended.
         case unchanged
         /// No Accessibility permission.
@@ -30,27 +33,30 @@ public struct AXDictationEditObserver: DictationEditSource {
         case pasteNotFound
         /// It was changed, but the segment could not be found again using the before/after anchors.
         case anchorLost
-        /// Canceled by the next delivery.
+        /// Cancelled by the next delivery before the pasted text was found.
         case cancelled
     }
 
-    private let report: @Sendable (Outcome, String?) -> Void
-
-    public init(report: @escaping @Sendable (Outcome, String?) -> Void = { _, _ in }) {
-        self.report = report
-    }
+    public init() {}
 
     public func observeEdits(afterPasting pastedText: String) async -> DictationCorrection? {
         guard !pastedText.isEmpty, pastedText.count <= Self.maxPastedCharacters else { return nil }
-        guard AXIsProcessTrusted() else { report(.notTrusted, nil); return nil }
+        guard AXIsProcessTrusted() else { Self.log(.notTrusted, app: nil); return nil }
         guard let element = Self.focusedExternalElement(), !Self.isSecure(element.element) else {
-            report(.noTextField, nil)
+            Self.log(.noTextField, app: nil)
             return nil
         }
         let app = NSRunningApplication(processIdentifier: element.pid)?.bundleIdentifier
         let (outcome, correction) = await observe(element, pastedText: pastedText)
-        report(outcome, app)
+        Self.log(outcome, app: app)
         return correction
+    }
+
+    /// Logged at notice level (the system keeps it), so it can later show why nothing was learned in an app. Only the
+    /// outcome and bundle id are logged, never any text.
+    static func log(_ outcome: Outcome, app: String?) {
+        SlashVibeLog.log("auto-learn observation outcome=\(outcome.rawValue) app=\(app ?? "unknown")",
+                         category: .voice, level: .notice)
     }
 
     private func observe(_ element: FocusedElement, pastedText: String) async -> (Outcome, DictationCorrection?) {
@@ -66,15 +72,18 @@ public struct AXDictationEditObserver: DictationEditSource {
             }
         }
         guard let baseline else {
-            SlashVibeLog.log("auto-learn skipped: pasted text not found in the focused field", category: .voice)
             return (.pasteNotFound, nil)
         }
 
         var latest = baseline.field
+        var settledByNextDelivery = false
         let clock = ContinuousClock(), deadline = clock.now + Self.observationLimit
         while clock.now < deadline {
             try? await Task.sleep(for: Self.pollInterval)
-            if Task.isCancelled { return (.cancelled, nil) }
+            // The next delivery cancels this watch before it starts: the user usually keeps dictating into the same field, so the
+            // earlier correction settles on the last reading instead of being dropped (as VoiceInk Auto Learn does). The last
+            // reading precedes the new paste and is at most one polling interval old.
+            if Task.isCancelled { settledByNextDelivery = true; break }
             guard Self.isStillFocused(element) else { break }
             guard let value = Self.value(of: element.element) else { break }
             // The input field was cleared, most likely sent by pressing Return: take its pre-clear appearance as authoritative.
@@ -84,7 +93,8 @@ public struct AXDictationEditObserver: DictationEditSource {
         guard latest != baseline.field else { return (.unchanged, nil) }
         guard let corrected = baseline.correctedPastedText(in: latest) else { return (.anchorLost, nil) }
         guard corrected != pastedText else { return (.unchanged, nil) }
-        return (.corrected, DictationCorrection(original: pastedText, corrected: corrected))
+        return (settledByNextDelivery ? .correctedBeforeNextDelivery : .corrected,
+                DictationCorrection(original: pastedText, corrected: corrected))
     }
 
     // MARK: - Locating
