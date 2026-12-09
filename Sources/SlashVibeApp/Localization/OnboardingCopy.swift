@@ -9,6 +9,9 @@ enum OnboardingCopy {
     static func keyLabel(_ number: String) -> String { L10n.string("onboarding.tutorial.keyLabel", table: "AppOnboarding", arguments: [number]) }
     static var account: String { L10n.string("onboarding.tutorial.account", table: "AppOnboarding") }
     static var accountOff: String { L10n.string("onboarding.tutorial.accountOff", table: "AppOnboarding") }
+    static var accountTitle: String { L10n.string("onboarding.tutorial.accountTitle", table: "AppOnboarding") }
+    static var accountSubtitle: String { L10n.string("onboarding.tutorial.accountSubtitle", table: "AppOnboarding") }
+    static var accountContinue: String { L10n.string("onboarding.tutorial.accountContinue", table: "AppOnboarding") }
     static var chapterBrowse: String { L10n.string("onboarding.tutorial.chapterBrowse", table: "AppOnboarding") }
     static var chapterVoice: String { L10n.string("onboarding.tutorial.chapterVoice", table: "AppOnboarding") }
     static var chapterDecide: String { L10n.string("onboarding.tutorial.chapterDecide", table: "AppOnboarding") }

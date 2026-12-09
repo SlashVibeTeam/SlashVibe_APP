@@ -1667,6 +1667,23 @@
         }
       }
     },
+    "onboarding.tutorial.accountContinue" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continues automatically once you are signed in. You can also press Next and sign in later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录完成后自动继续；也可以点“下一步”，稍后再登录。"
+          }
+        }
+      }
+    },
     "onboarding.tutorial.accountOff" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1680,6 +1697,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "账号：未登录时无法使用 SlashVibe 云端识别。"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.accountSubtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Press Sign in, finish in your browser, then come back here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点“登录”，在浏览器里完成后回到这里。"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.accountTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to SlashVibe"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录 SlashVibe"
           }
         }
       }
@@ -3339,13 +3390,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sign in, connect your device, and enable these permissions."
+            "value" : "Connect your device and enable these permissions."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "登录账号，连接你的设备，并开启以下权限。"
+            "value" : "连接你的设备，并开启以下权限。"
           }
         }
       }

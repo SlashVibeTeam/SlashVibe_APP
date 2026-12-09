@@ -11,16 +11,18 @@ enum OnboardingFlowGate {
         step == .preparation
     }
 
-    /// What the automatic continue from the preparation page waits for: every
-    /// permission and a signed-in account. Next leaves the page without either.
-    static func preparationComplete(permissions: Bool, signedIn: Bool) -> Bool {
-        permissions && signedIn
+    /// The account page comes first on the preparation step and leaves on its own once
+    /// signed in. `passed` records that Next left it signed out.
+    static func showsAccount(step: DeviceTutorialCoordinator.Step, isPreview: Bool,
+                             signedIn: Bool, passed: Bool) -> Bool {
+        step == .preparation && !isPreview && !signedIn && !passed
     }
 
-    /// Share of the flow reached. Every page counts, the preparation page
-    /// included, so the bar moves on each step.
-    static func progress(step: DeviceTutorialCoordinator.Step) -> Double {
-        Double(step.rawValue + 1) / Double(DeviceTutorialCoordinator.Step.allCases.count)
+    /// Share of the flow reached. The account page and every step take one slot
+    /// each, so the bar moves on every page, whether or not the account page was shown.
+    static func progress(step: DeviceTutorialCoordinator.Step, onAccountPage: Bool) -> Double {
+        let slots = Double(DeviceTutorialCoordinator.Step.allCases.count + 1)
+        return onAccountPage ? 1 / slots : Double(step.rawValue + 2) / slots
     }
 
     /// Next never waits for permissions or the device; lessons that need them

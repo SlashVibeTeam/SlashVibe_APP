@@ -16,6 +16,7 @@ struct OnboardingFlowView: View {
     @State private var finishing = false
     @State private var started = false
     @State private var connectionAdmitted = false
+    @State private var accountPassed = false
     @State private var tutorialAdmitted = false
     @State private var confirmsPermissionSkip = false
     @State private var relaunchGraceEnded = false
@@ -47,13 +48,12 @@ struct OnboardingFlowView: View {
         permissions.microphone == .granted && permissions.accessibilityGranted && permissions.screenRecordingGranted
             && store.screenRecordingGrantedAtLaunch
     }
-    /// Everything the preparation page asks for. Next can still leave it early;
-    /// the automatic continue and the connection check wait for all of it.
-    private var preparationComplete: Bool {
-        OnboardingFlowGate.preparationComplete(permissions: allPermissions, signedIn: appServices.credentials.isLoggedIn)
+    private var showsAccount: Bool {
+        OnboardingFlowGate.showsAccount(step: step, isPreview: isPreview,
+            signedIn: appServices.credentials.isLoggedIn, passed: accountPassed)
     }
     private var showsConnection: Bool {
-        store.isFirstRun && !isPreview && preparationComplete && !connectionAdmitted
+        store.isFirstRun && !isPreview && allPermissions && !connectionAdmitted && !showsAccount
     }
     private var showsPermissions: Bool { OnboardingFlowGate.showsPermissions(step: step) }
     /// After the screen-recording relaunch the checkpoint is still `.preparation`
@@ -149,9 +149,9 @@ struct OnboardingFlowView: View {
                             connectionAdmitted = true
                         }
                     }
-                    if connectionAdmitted && preparationComplete && !tutorialAdmitted { admitTutorial(saved) }
+                    if connectionAdmitted && allPermissions && !tutorialAdmitted { admitTutorial(saved) }
                     if step == .preparation && scenePhase == .active {
-                        tutorial.continueAfterPermissions(granted: preparationComplete, deviceReady: connectionAdmitted)
+                        tutorial.continueAfterPermissions(granted: allPermissions && !showsAccount, deviceReady: connectionAdmitted)
                     } else if step != .preparation {
                         await appServices.onboardingVoicePreview.pollTutorialDevice()
                         tutorial.setReady(OnboardingFlowGate.practiceReady(step: step, deviceReady: deviceReady,
@@ -184,10 +184,14 @@ struct OnboardingFlowView: View {
                 collectionPresentationReady = false
             }
             .alert(OnboardingCopy.skipPermissionsTitle, isPresented: $confirmsPermissionSkip) {
-                Button(OnboardingCopy.skipPermissionsBack, role: .cancel) {}
-                Button(OnboardingCopy.skipPermissionsContinue) { continueFromPreparation() }
+                Button(showsAccount ? AppCopy.signIn : OnboardingCopy.skipPermissionsBack, role: .cancel) {
+                    if showsAccount { appServices.credentials.beginBrowserSignIn() }
+                }
+                Button(OnboardingCopy.skipPermissionsContinue) {
+                    if showsAccount { accountPassed = true } else { continueFromPreparation() }
+                }
             } message: {
-                Text(missingPermissionEffects.joined(separator: "\n"))
+                Text((showsAccount ? [OnboardingCopy.accountOff] : missingPermissionEffects).joined(separator: "\n"))
             }
             .onDisappear {
                 tutorial.finishRequested = nil
@@ -327,7 +331,7 @@ struct OnboardingFlowView: View {
                     }
                 }
                 .buttonStyle(.svText)
-                .disabled(showsPermissions || !tutorial.canGoBack)
+                .disabled(showsPermissions ? !returnsToAccount : !tutorial.canGoBack)
                 Spacer()
                 if step != .complete {
                     if !isPreview {
@@ -348,7 +352,7 @@ struct OnboardingFlowView: View {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color(hex: 0x2E2E2E))
-                    Rectangle().fill(green).frame(width: geometry.size.width * OnboardingFlowGate.progress(step: step))
+                    Rectangle().fill(green).frame(width: geometry.size.width * OnboardingFlowGate.progress(step: step, onAccountPage: showsAccount))
                 }
             }.frame(height: n(2)).padding(.top, n(26)).padding(.bottom, n(30))
         }.padding(.horizontal, n(64)).foregroundStyle(Color(hex: 0xE8EEF1))
@@ -360,7 +364,7 @@ struct OnboardingFlowView: View {
         if isPreview { tutorial.advanceVisualPreview(); return }
         #endif
         if step == .preparation {
-            if missingPermissionEffects.isEmpty { continueFromPreparation() }
+            if !showsAccount && missingPermissionEffects.isEmpty { continueFromPreparation() }
             else { confirmsPermissionSkip = true }
         } else {
             tutorial.advanceManually()
@@ -373,7 +377,6 @@ struct OnboardingFlowView: View {
     /// Consequences are explained only when the user chooses to continue without them.
     private var missingPermissionEffects: [String] {
         var effects: [String] = []
-        if !appServices.credentials.isLoggedIn { effects.append(OnboardingCopy.accountOff) }
         if permissions.microphone != .granted { effects.append(OnboardingCopy.microphoneOff) }
         if !permissions.accessibilityGranted { effects.append(OnboardingCopy.accessibilityOff) }
         if !permissions.screenRecordingGranted { effects.append(OnboardingCopy.screenOff) }
@@ -396,15 +399,23 @@ struct OnboardingFlowView: View {
             return
         }
         #endif
-        tutorial.back()
+        if returnsToAccount { accountPassed = false } else { tutorial.back() }
+    }
+    /// Back on the permission page reopens an account page that Next left signed out.
+    private var returnsToAccount: Bool {
+        step == .preparation && accountPassed && !appServices.credentials.isLoggedIn
     }
 
     @ViewBuilder private var leftContent: some View {
         if showsPermissions {
             VStack(alignment: .leading, spacing: n(36)) {
+                if showsAccount { heading(OnboardingCopy.accountTitle, OnboardingCopy.accountSubtitle) } else {
                 heading(showsConnection ? OnboardingCopy.connectionTitle : (permissions.screenRecordingGranted && !store.screenRecordingGrantedAtLaunch ? CreatorCopy.restartTitle : OnboardingCopy.prepareTitle),
                     showsConnection ? OnboardingCopy.connectDevice : OnboardingCopy.prepareSubtitle)
-                if store.isFirstRun && !isPreview && !connectionAdmitted {
+                }
+                if showsAccount {
+                    Text(OnboardingCopy.accountContinue).font(font(20)).foregroundStyle(green)
+                } else if store.isFirstRun && !isPreview && !connectionAdmitted {
                     OnboardingConnectionHint(device: appServices.displayCoordinator, power: appServices.txPowerCoordinator)
                         .font(font(20))
                 } else {
@@ -427,7 +438,8 @@ struct OnboardingFlowView: View {
     }
 
     @ViewBuilder private var rightContent: some View {
-        if showsConnection { deviceArtwork }
+        if showsAccount { OnboardingAccountCard(credentials: appServices.credentials) }
+        else if showsConnection { deviceArtwork }
         else if showsPermissions { permissionCards }
         else if step == .split || leavingPostures { posturesContent }
         else if step == .complete {
@@ -571,7 +583,6 @@ struct OnboardingFlowView: View {
 
     private var permissionCards: some View {
         VStack(spacing: n(24)) {
-            accountCard
             permissionCard(OnboardingCopy.microphone, OnboardingCopy.microphoneHint, granted: permissions.microphone == .granted) {
                 if permissions.microphone == .denied { permissions.openMicrophoneSettings() } else { permissions.requestMicrophone() }
             }
@@ -603,29 +614,8 @@ struct OnboardingFlowView: View {
             }
         }
     }
-    private var accountCard: some View {
-        let credentials = appServices.credentials
-        let status = credentials.signIn.status
-        return permissionCard(OnboardingCopy.account, status.copy?.title ?? L10n.AppVoice.voiceEngineCloudSignInHint,
-                              granted: credentials.isLoggedIn,
-                              actionLabel: AppCopy.signIn, grantedLabel: CreatorCopy.signedIn) {
-            if status.isInProgress { credentials.reopenBrowserSignIn() } else { credentials.beginBrowserSignIn() }
-        }
-    }
-    private func permissionCard(_ title: String, _ hint: String, granted: Bool,
-                                actionLabel: String = OnboardingCopy.enable,
-                                grantedLabel: String = OnboardingCopy.enabled,
-                                action: @escaping () -> Void) -> some View {
-        HStack(spacing: n(24)) {
-            VStack(alignment: .leading, spacing: n(8)) {
-                Text(title).font(font(28, weight: "Medium"))
-                Text(hint).font(font(18.2, weight: "Light"))
-            }
-            Spacer()
-            Button(granted ? grantedLabel : actionLabel, action: action)
-                .font(font(16, weight: "Bold")).buttonStyle(OnboardingGlowButtonStyle(capsule: true, completed: granted))
-                .frame(width: n(120), height: n(42)).disabled(granted)
-        }.disabled(isPreview).padding(.horizontal, n(49)).frame(height: n(126)).background(Color(hex: 0x111111), in: RoundedRectangle(cornerRadius: n(20)))
+    private func permissionCard(_ title: String, _ hint: String, granted: Bool, action: @escaping () -> Void) -> some View {
+        OnboardingPermissionCard(title: title, hint: hint, granted: granted, action: action).disabled(isPreview)
     }
     private var localizedPracticeContent: OnboardingPracticeContent {
         .init(title: OnboardingCopy.practiceTitle, prompt: OnboardingCopy.practiceContextPrompt,

@@ -13,18 +13,24 @@ struct OnboardingFlowGateTests {
         }
     }
 
-    @Test("The preparation page continues on its own only with every permission and a signed-in account")
-    func automaticContinueWaitsForPermissionsAndSignIn() {
-        #expect(OnboardingFlowGate.preparationComplete(permissions: true, signedIn: true))
-        #expect(!OnboardingFlowGate.preparationComplete(permissions: true, signedIn: false))
-        #expect(!OnboardingFlowGate.preparationComplete(permissions: false, signedIn: true))
+    @Test("The account page opens the flow for a signed-out user and leaves once signed in or passed")
+    func accountPageComesFirstUntilSignedInOrPassed() {
+        func shows(_ step: Step = .preparation, preview: Bool = false, signedIn: Bool = false, passed: Bool = false) -> Bool {
+            OnboardingFlowGate.showsAccount(step: step, isPreview: preview, signedIn: signedIn, passed: passed)
+        }
+        #expect(shows())
+        #expect(!shows(signedIn: true))
+        #expect(!shows(passed: true))
+        #expect(!shows(preview: true))
+        for step in Step.allCases where step != .preparation { #expect(!shows(step)) }
     }
 
     @Test(.bug(id: "onboarding-progress-stalls-on-first-pages",
                "The first five pages showed the same progress, so the bar looked stuck"))
-    func progressMovesOnEveryStepAndEndsFull() {
-        let values = Step.allCases.map(OnboardingFlowGate.progress)
-        #expect(values.first! > 0)
+    func progressMovesOnEveryPageAndEndsFull() {
+        let account = OnboardingFlowGate.progress(step: .preparation, onAccountPage: true)
+        let values = [account] + Step.allCases.map { OnboardingFlowGate.progress(step: $0, onAccountPage: false) }
+        #expect(account > 0)
         #expect(zip(values, values.dropFirst()).allSatisfy { $0 < $1 })
         #expect(values.last == 1)
     }
