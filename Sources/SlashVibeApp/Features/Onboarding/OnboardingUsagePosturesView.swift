@@ -63,9 +63,7 @@ struct OnboardingPostureStill: View {
     let pose: Pose
 
     static let screen = poster("collection", crop: OnboardingMotionGeometry.collectionBounds)
-    private static let expandedCrop = CGRect(x: 1553, y: 1158, width: 821, height: 938)
-    static let expandedScreen = poster("posture-expanded", crop: expandedCrop,
-                                      sourceSize: CGSize(width: 3840, height: 2400))
+    static let expandedScreen = poster("posture-expanded", crop: OnboardingMotionGeometry.postureExpandedBounds)
     static let controller = poster("split", crop: OnboardingMotionGeometry.controllerBounds)
 
     var body: some View {
@@ -80,7 +78,7 @@ struct OnboardingPostureStill: View {
             let gripScale: CGFloat = handheld ? OnboardingHoldingHand.enlargement / 1.1 : 1
             let deviceScale = scale * gripScale
             let size = handheld ? controllerSize : (pose == .expanded
-                ? CGSize(width: screenSize.width, height: screenSize.width * Self.expandedCrop.height / Self.expandedCrop.width)
+                ? CGSize(width: screenSize.width, height: screenSize.width * OnboardingMotionGeometry.postureExpandedBounds.height / OnboardingMotionGeometry.postureExpandedBounds.width)
                 : screenSize)
             ZStack {
                 if handheld {
@@ -111,14 +109,13 @@ struct OnboardingPostureStill: View {
         }
     }
 
-    private static func poster(_ resource: String, crop: CGRect,
-                               sourceSize: CGSize = OnboardingMotionGeometry.sourceSize) -> NSImage {
+    private static func poster(_ resource: String, crop: CGRect) -> NSImage {
         guard let url = Bundle.main.url(forResource: "OnboardingMotion-" + resource, withExtension: "jpg"),
               let image = NSImage(contentsOf: url),
               let pixels = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             preconditionFailure("Missing onboarding posture poster: \(resource)")
         }
-        let source = sourceSize
+        let source = OnboardingMotionGeometry.sourceSize
         let pixelCrop = CGRect(x: crop.minX * CGFloat(pixels.width) / source.width,
                                y: crop.minY * CGFloat(pixels.height) / source.height,
                                width: crop.width * CGFloat(pixels.width) / source.width,

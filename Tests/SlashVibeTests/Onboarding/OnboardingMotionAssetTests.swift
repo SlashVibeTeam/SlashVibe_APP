@@ -47,14 +47,26 @@ struct OnboardingMotionAssetTests {
         }
     }
 
-    @Test func controllerPostersDoNotReuseTheSplitEndpoint() throws {
+    // Scripts/README.md, render_onboarding_blender.py: the split ends on the rest frame every controller lesson starts from.
+    @Test func controllerLessonsShareTheSplitRestPoster() throws {
         let endpoint = try Data(contentsOf: resource("split", "jpg"))
         let rest = try resource("button1", "jpg")
         for name in Self.names where name != "collection" && name != "split" {
             #expect(try resource(name, "jpg") == rest)
-            #expect(try Data(contentsOf: resource(name, "jpg")) != endpoint)
+            #expect(try Data(contentsOf: resource(name, "jpg")) == endpoint)
             #expect(Bundle.main.url(forResource: "OnboardingMotion-\(name)", withExtension: "jpg") == nil)
         }
+    }
+
+    // OnboardingSwitchMask and OnboardingPostureStill read these at first use and stop the App when one is missing.
+    @Test(.bug(id: "onboarding-render-drops-demo-geometry", "A re-render shipped without the agent-transfer bounds and switch mask"))
+    func everyPlayedClipAndPostureStillResolves() {
+        let frame = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        for name in Self.names + ["agent-transfer"] {
+            _ = OnboardingSwitchMask.path(resource: name, seconds: 0, holdingPoster: true, in: frame)
+        }
+        #expect(OnboardingMotionGeometry.agentTransferBounds.width > 0)
+        #expect(OnboardingPostureStill.expandedScreen.size == OnboardingMotionGeometry.postureExpandedBounds.size)
     }
 
 }

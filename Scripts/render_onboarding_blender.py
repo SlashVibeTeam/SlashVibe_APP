@@ -1,648 +1,95 @@
-"""Render the supplied Blender master at the macOS window's 2x backing size.
+"""Render every onboarding device asset from the approved v6 silver studio scene.
 
-Blender -b MASTER.blend --python Scripts/render_onboarding_blender.py -- --output DIR
-Original blend files are never overwritten. All clips share camera, light, model
-and color management; posters are exact frames from the rendered PNG sequence.
+Blender -b SlashVibe-261209-Silver-Bright-v6.blend --python Scripts/render_onboarding_blender.py -- \
+    --output DIR --color white|black [--stage sample|all] [--samples 512]
+
+The 261209 scene (render pack 2026-12-09, final) supplies the 261209 structure CAD
+with the v6 studio and part materials. Frames are transparent RGBA PNGs at 2560x1600 (2x of the
+1280x800 window). Geometry JSON is projected from the CAD, in logical points.
+Package movies and posters with Scripts/package_onboarding_motion.py.
 """
 import argparse
-import hashlib
 import json
 import math
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 
 import bpy
+import mathutils
+import numpy as np
 from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Vector
 
 PARSER = argparse.ArgumentParser()
 PARSER.add_argument('--output', required=True)
-PARSER.add_argument('--stage', choices=['all', 'intro', 'actions', 'sample', 'lighting-check', 'action-sample'], default='all')
-PARSER.add_argument('--samples', type=int, default=128)
-PARSER.add_argument('--look', choices=['fine-plated-reflection', 'reference-soft-touch', 'original-softlight', 'studio'], default='reference-soft-touch')
-PARSER.add_argument('--screen', choices=['black-center', 'original'], default='black-center')
+PARSER.add_argument('--color', choices=['white', 'black'], required=True)
+PARSER.add_argument('--stage', choices=['sample', 'all'], default='all')
+PARSER.add_argument('--samples', type=int, default=512)
+PARSER.add_argument('--shipped', help='All stage: the App\'s Resources/OnboardingMotion folder')
+PARSER.add_argument('--only', nargs='*', help='Sample stage: render only these sample names')
 ARGS = PARSER.parse_args(sys.argv[sys.argv.index('--') + 1:])
-OUT = Path(ARGS.output).resolve()
+OUT = Path(ARGS.output).resolve() / ARGS.color
 OUT.mkdir(parents=True, exist_ok=True)
-SOURCE = Path(bpy.data.filepath)
 SCENE = bpy.context.scene
-FFMPEG = '/opt/homebrew/bin/ffmpeg'
+
 FPS = 25
-END = 152
-BOUNDARY = 33
-ICONS = [['43D715EB'], ['09FBDF24'], ['D88E0F56', '49CCDF13', 'A5FDF913', 'BF9B6147', '4E22E091']]
-CAPS = ['B544B805', 'D094FF85', 'E9A6D916']
-WORDMARKS = ['41C0C5DB','73DE81C8','F9156EC5','19573F82','0AEBB50D','829E741A','B622739C','30073D23','6A4CEFDB','F96131DA','59CDE11E','02238020']
-
-def close_speaker_opening():
-    grille = bpy.data.objects['Default(668176A4-B082-42F0-AE56-8B4C60133305)']
-    original = grille.data
-    # Clip each original face with its CAD corner normals intact. Generic BMesh
-    # conversions discard those split normals and alter the approved reflections.
-    original_normals = [n.vector.copy() for n in original.corner_normals]
-    vertices=[]; faces=[]; normals=[]; smooth=[]; materials=[]; indices={}
-    def vertex_id(co):
-        key=tuple(round(v,7) for v in co)
-        if key not in indices: indices[key]=len(vertices);vertices.append(tuple(co))
-        return indices[key]
-    def add_face(corners, poly, mirrored):
-        if mirrored:
-            corners=[(Vector((-co.x,co.y,co.z)),Vector((-n.x,n.y,n.z))) for co,n in reversed(corners)]
-        ids=[vertex_id(co) for co,n in corners]
-        if len(set(ids))<3:return
-        faces.append(ids);normals.extend([tuple(n) for co,n in corners])
-        smooth.append(poly.use_smooth);materials.append(poly.material_index)
-    for poly in original.polygons:
-        corners=[(original.vertices[original.loops[i].vertex_index].co.copy(),original_normals[i]) for i in poly.loop_indices]
-        clipped=[]
-        for i,(co,n) in enumerate(corners):
-            before,bn=corners[i-1]
-            inside=co.x<=0; was_inside=before.x<=0
-            if inside!=was_inside:
-                t=-before.x/(co.x-before.x)
-                point=before.lerp(co,t);point.x=0
-                clipped.append((point,bn.lerp(n,t).normalized()))
-            if inside:clipped.append((co,n))
-        if len(clipped)>=3:
-            add_face(clipped,poly,False)
-            if any(abs(co.x)>1e-7 for co,n in clipped):add_face(clipped,poly,True)
-    mesh=bpy.data.meshes.new('Grille continuous ribs mirrored from left')
-    mesh.from_pydata(vertices,[],faces)
-    for material in original.materials:mesh.materials.append(material)
-    for i,poly in enumerate(mesh.polygons):poly.use_smooth=smooth[i];poly.material_index=materials[i]
-    mesh.update()
-    mesh.normals_split_custom_set(normals)
-    grille.data=mesh
-    from mathutils.kdtree import KDTree
-    tree=KDTree(len(mesh.vertices))
-    for v in mesh.vertices:tree.insert(v.co,v.index)
-    tree.balance()
-    error=max(tree.find(Vector((-v.co.x,v.co.y,v.co.z)))[2] for v in mesh.vertices)
-    assert error < 0.0001,error
-    (OUT/'grille-geometry-verification.json').write_text(json.dumps({
-        'object':grille.name,'originalVertexCount':len(original.vertices),'newVertexCount':len(mesh.vertices),
-        'maxMirrorErrorLocalMM':error,'method':'face clipping at X0; original left CAD corner normals; mirrored right rib geometry and normals',
-        'materials':[m.name for m in mesh.materials]},indent=2))
-
-def configure():
-    # Never apply this production setup twice to an already derived scene.
-    if SCENE.get('onboardingRenderConfigured') or 'Studio Base Fill' in bpy.data.objects:
-        raise RuntimeError('Use the original Onboarding_Master.blend, not a derived production scene')
-    SCENE['onboardingRenderConfigured'] = True
-    SCENE.render.engine = 'CYCLES'
-    SCENE.cycles.samples = ARGS.samples
-    SCENE.cycles.use_denoising = True
-    SCENE.cycles.adaptive_threshold = .02
-    SCENE.cycles.seed = 0
-    SCENE.cycles.use_animated_seed = False
-    prefs = bpy.context.preferences.addons['cycles'].preferences
-    prefs.compute_device_type = 'METAL'
-    prefs.get_devices()
-    if not any(d.type == 'METAL' for d in prefs.devices):
-        raise RuntimeError('Metal GPU unavailable; choose render hardware explicitly')
-    for device in prefs.devices:
-        device.use = device.type == 'METAL'
-    SCENE.cycles.device = 'GPU'
-    SCENE.render.use_persistent_data = True
-    SCENE.render.resolution_x = 2560
-    SCENE.render.resolution_y = 1600
-    SCENE.render.resolution_percentage = 100
-    SCENE.render.fps = FPS
-    SCENE.render.image_settings.file_format = 'PNG'
-    SCENE.render.image_settings.color_mode = 'RGB'
-    SCENE.render.film_transparent = False
-    SCENE.render.use_compositing = False
-    SCENE.render.use_sequencer = False
-    SCENE.view_settings.view_transform = 'AgX'
-    SCENE.view_settings.look = 'AgX - Medium High Contrast'
-    SCENE.camera.data.dof.use_dof = False
-    if ARGS.look in ['original-softlight', 'reference-soft-touch', 'fine-plated-reflection']: soften_original_lighting()
-    if ARGS.screen == 'black-center': configure_black_screen()
-    if ARGS.look in ['original-softlight', 'reference-soft-touch', 'fine-plated-reflection']: configure_grille_lighting()
-    if ARGS.look in ['reference-soft-touch', 'fine-plated-reflection']: configure_reference_finish()
-    if ARGS.look == 'fine-plated-reflection': configure_granular_plating()
-    # User-specified brand green on the physical micro-switch, not an indicator light.
-    switch = bpy.data.materials['Indicator green']
-    shader = next(n for n in switch.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
-    shader.inputs['Base Color'].default_value = (0.16826940018969075, 1, 0.06301001765316767, 1)  # Scene-linear encoding of user brand sRGB #72FF47.
-    shader.inputs['Specular IOR Level'].default_value = .18
-    shader.inputs['Emission Strength'].default_value = 0
-
-    # Keep existing embossed wordmark geometry; make it legible on its front face.
-    for obj in SCENE.objects:
-        if obj.type == 'MESH' and any(token in obj.name for token in WORDMARKS):
-            obj.data.materials.clear()
-            obj.data.materials.append(bpy.data.materials['Icons white'])
+LOGICAL = (1280.0, 800.0)
+RENDER = (2560, 1600)
+OPEN_ANGLE = math.radians(-111)  # Reference front view: lens 21° above level, square to the screen.
+LENS = 96.5
+# Teaching slots of the existing window layout (logical points): center x, center y, width.
+COLLECTION_FIT = (640.0, 394.25, 439.0)
+CONTROLLER_FIT = (640.0, 400.0, 439.0)
+EXPANDED_FIT = (640.0, 400.0, 439.0)
+TOP_TILT = math.radians(5)
+EXTRACTION = .16          # Controller travel along -Y onto the desk (m).
+EXPANDED_OFFSET = .045    # Posture still: controller set down in front of the base (m).
+KEY_STROKE, KEY_SHRINK = .0012, .035
+STICK_TRAVEL = .002
+BEAD_BLAST_SCALE = 15000.0  # Black edition grain cells per metre, object space.
+BEAD_BLAST_RANGE = (.87, 1.26)  # Reflectance multiplier across the grain cells (mean 1).
+KEY_GRAZING_SHEEN = 6.0
+KEY_SOFT_BOX_ENERGY = 1.5
+KEY_ROUGHNESS = (.22, .32)
+PLASTIC_GRAZING_SHEEN = 2.0
+KEY_SHEEN_FALLOFF = (.8, 1.25)  # Sheen multiplier at the key cap's front and back edge.
+PLASTIC_TOP_ENERGY = .3
+PLASTIC_RIM_ENERGY = 1.5
+PLASTIC_FRONT_ENERGY = .8
+KEY_SLOPE_FILL = 2.5              # Emission strength on the key caps' front slope.
+UNDERSIDE_FILL = 2.5               # Emission strength on the down-facing display surround.
+FRONT_TOP_ELEVATION, FRONT_TOP_ENERGY = 45, 1.2
+BLACK_PIXEL_FILTER = .8          # Cycles pixel filter width (px), black edition.
+# Device key numbers are semantic: button1 voice (right), button2 Enter, button3 cancel (left).
+KEYS = {'button1': 'Voice key', 'button2': 'Enter key', 'button3': 'Cancel key'}
+STICK = {'up': (0, 1), 'down': (0, -1), 'left': (-1, 0), 'right': (1, 0)}
+# The 261209 structure model names its parts by CAD id (P00-P75); the render works in
+# product terms. Source: render pack 2026-12-09 final, SlashVibe-261209-Silver-Bright-v6.blend.
+PARTS = {'Lid pivot': 'Lid_Pivot', 'Rear chassis': 'P75 •', 'Lid enclosure': 'P65 •',
+         'Inner display frame': 'P18 •', 'Display glass': 'P11 •', 'Display UI': 'Display UI •',
+         'Hinge barrel': 'P19 •', 'Hinge end cap left': 'P73 •', 'Hinge end cap right': 'P74 •',
+         'Controller shell': 'P28 •', 'Cancel key': 'P26 •', 'Enter key': 'P27 •', 'Voice key': 'P43 •',
+         'Microphone dial': 'P01 •', 'Green indicator': 'P10 •'}
+JOYSTICK_DOTS = [f'P0{i} •' for i in range(2, 9)]  # Printed dots on the dial: they move with it.
 
 
-def configure_black_screen():
-    material = bpy.data.materials['Live screen from reference']
-    screen = next(o for o in SCENE.objects if o.type == 'MESH'
-                  and any(s.material == material for s in o.material_slots))
-    tree = material.node_tree
-    glass = next(n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED')
-    destinations = [link.to_socket for link in glass.outputs['BSDF'].links]
-    black = tree.nodes.new('ShaderNodeEmission')
-    black.name = 'Unlit black display'
-    black.inputs['Color'].default_value = (0, 0, 0, 1)
-    black.inputs['Strength'].default_value = 1
-    coordinates = tree.nodes.new('ShaderNodeTexCoord')
-    split = tree.nodes.new('ShaderNodeSeparateXYZ')
-    tree.links.new(coordinates.outputs['UV'], split.inputs[0])
-    edges = []
-    for axis, start, end, low, high in [('X', 0, .010, 1, 0), ('X', .990, 1, 0, 1),
-                                       ('Y', 0, .015, 1, 0), ('Y', .985, 1, 0, 1)]:
-        node = tree.nodes.new('ShaderNodeMapRange')
-        node.interpolation_type = 'SMOOTHERSTEP'
-        node.clamp = True
-        node.inputs['From Min'].default_value = start
-        node.inputs['From Max'].default_value = end
-        node.inputs['To Min'].default_value = low
-        node.inputs['To Max'].default_value = high
-        tree.links.new(split.outputs[axis], node.inputs['Value'])
-        edges.append(node.outputs['Result'])
-    edge = edges[0]
-    for socket in edges[1:]:
-        node = tree.nodes.new('ShaderNodeMath')
-        node.operation = 'MAXIMUM'
-        tree.links.new(edge, node.inputs[0])
-        tree.links.new(socket, node.inputs[1])
-        edge = node.outputs[0]
-    surface = tree.nodes.new('ShaderNodeMixShader')
-    surface.name = 'Black display with glass perimeter'
-    tree.links.new(edge, surface.inputs[0])
-    tree.links.new(black.outputs[0], surface.inputs[1])
-    tree.links.new(glass.outputs['BSDF'], surface.inputs[2])
-    for destination in destinations: tree.links.new(surface.outputs[0], destination)
-    # Flag the body lights off the display; a centred softbox only lights its
-    # glass perimeter. Body materials and lighting remain exactly as reviewed.
-    body_receivers = bpy.data.collections.new('Body light receivers')
-    for obj in SCENE.objects:
-        if obj.type == 'MESH' and obj != screen: body_receivers.objects.link(obj)
-    for obj in SCENE.objects:
-        if obj.type == 'LIGHT': obj.light_linking.receiver_collection = body_receivers
-    screen_receivers = bpy.data.collections.new('Display light receivers')
-    screen_receivers.objects.link(screen)
-    light = bpy.data.lights.new('Display centred softbox', 'AREA')
-    light.energy = .12
-    light.size = .20
-    lamp = bpy.data.objects.new('Display centred softbox', light)
-    SCENE.collection.objects.link(lamp)
-    lamp.light_linking.receiver_collection = screen_receivers
-    SCENE.frame_set(BOUNDARY)
-    bpy.context.view_layer.update()
-    points = [screen.matrix_world @ Vector(c) for c in screen.bound_box]
-    target = Vector(tuple((min(v[i] for v in points)+max(v[i] for v in points))/2 for i in range(3)))
-    lamp.location = target + (SCENE.camera.location-target).normalized()*.24
-    lamp.rotation_euler = (target-lamp.location).to_track_quat('-Z', 'Y').to_euler()
-    bpy.context.view_layer.update()
-    reparent(lamp, screen.parent)
+def smootherstep(t):
+    t = min(max(t, 0.0), 1.0)
+    return t * t * t * (t * (t * 6 - 15) + 10)
 
 
-def configure_grille_lighting():
-    grille = bpy.data.objects['Default(668176A4-B082-42F0-AE56-8B4C60133305)']
-    # Keep the existing metal shader. Flag off broad body softboxes, whose
-    # reflection washes out the ribs, and illuminate the relief from the front.
-    for obj in SCENE.objects:
-        if obj.type != 'LIGHT': continue
-        receivers = obj.light_linking.receiver_collection
-        if receivers is None:
-            receivers = bpy.data.collections.new('Body without grille receivers')
-            for mesh in SCENE.objects:
-                if mesh.type == 'MESH' and mesh != grille: receivers.objects.link(mesh)
-            obj.light_linking.receiver_collection = receivers
-        elif grille.name in receivers.objects:
-            receivers.objects.unlink(grille)
-    receivers = bpy.data.collections.new('Grille relief receivers')
-    receivers.objects.link(grille)
-    light = bpy.data.lights.new('Grille raking softbox', 'AREA')
-    light.energy = 1.2
-    light.shape = 'RECTANGLE'
-    light.size = .18
-    light.size_y = .10
-    lamp = bpy.data.objects.new('Grille raking softbox', light)
-    SCENE.collection.objects.link(lamp)
-    lamp.light_linking.receiver_collection = receivers
-    SCENE.frame_set(BOUNDARY)
-    bpy.context.view_layer.update()
-    points = [grille.matrix_world @ Vector(c) for c in grille.bound_box]
-    target = Vector(tuple((min(v[i] for v in points)+max(v[i] for v in points))/2 for i in range(3)))
-    lamp.location = target + Vector((-.035, -.14, .085))
-    lamp.rotation_euler = (target-lamp.location).to_track_quat('-Z', 'Y').to_euler()
-    bpy.context.view_layer.update()
-    reparent(lamp, grille.parent)
+def named(prefix):
+    matches = [o for o in SCENE.objects if o.name.startswith(prefix)]
+    if len(matches) != 1:
+        raise RuntimeError(f'Expected one object named {prefix!r}, found {[o.name for o in matches]}')
+    return matches[0]
 
 
-def soften_original_lighting():
-    # User prefers the first render's materials. Leave every shader untouched;
-    # only reduce concentrated light reflections and reveal the lower front wall.
-    for name, energy, size in [('Studio Key', 1.10, .22),
-                               ('Studio Fill', .56, .22),
-                               ('Studio Rim', .90, .26)]:
-        light = bpy.data.objects[name].data
-        light.energy = energy
-        light.size = size
-    light = bpy.data.lights.new('Studio Base Fill', 'AREA')
-    light.energy = .22
-    light.shape = 'RECTANGLE'
-    light.size = .22
-    light.size_y = .08
-    lamp = bpy.data.objects.new('Studio Base Fill', light)
-    SCENE.collection.objects.link(lamp)
-    SCENE.frame_set(BOUNDARY)
-    bpy.context.view_layer.update()
-    controls = [o for o in bpy.data.objects['Control_Extraction'].children_recursive if o.type == 'MESH']
-    points = [o.matrix_world @ Vector(c) for o in controls for c in o.bound_box]
-    target = Vector(((min(v.x for v in points)+max(v.x for v in points))/2,
-                     min(v.y for v in points), .006))
-    lamp.location = target + Vector((-.08, -.14, -.002))
-    lamp.rotation_euler = (target-lamp.location).to_track_quat('-Z', 'Y').to_euler()
-    bpy.context.view_layer.update()
-    reparent(lamp, bpy.data.objects['Control_Extraction'])
-
-
-def configure_reference_finish():
-    # Explicit physical part mapping: the former Control graphite material was
-    # shared by enclosure, fasteners, joystick and hidden key mechanisms.
-    SCENE.frame_set(BOUNDARY)
-    bpy.context.view_layer.update()
-    for name, energy, size in [('Studio Key', 1.10, .22), ('Studio Fill', .48, .22), ('Studio Rim', 1.10, .16)]:
-        light = bpy.data.objects[name].data
-        light.energy, light.size = energy, size
-    lamp = bpy.data.objects['Studio Base Fill']
-    lamp.data.energy = .60
-    lamp.data.size = .28
-    lamp.data.size_y = .10
-    world = lamp.matrix_world.copy()
-    world.translation = Vector((-.055, -.19, .018))
-    lamp.matrix_world = world
-    lamp.rotation_euler = (Vector((-.035, -.06, .012)) - lamp.matrix_world.translation).to_track_quat('-Z', 'Y').to_euler()
-    matte = bpy.data.materials.new('Reference black soft-touch enclosure')
-    matte.use_nodes = True
-    tree = matte.node_tree
-    shader = next(n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED')
-    shader.inputs['Base Color'].default_value = (.0035, .0035, .0035, 1)
-    shader.inputs['Metallic'].default_value = 0
-    shader.inputs['Specular IOR Level'].default_value = .12
-    position = tree.nodes.new('ShaderNodeTexCoord')
-    noise = tree.nodes.new('ShaderNodeTexNoise')
-    # Imported CAD object coordinates are millimetres; keep grain fixed to parts.
-    noise.inputs['Scale'].default_value = 3.5
-    noise.inputs['Detail'].default_value = 2
-    tree.links.new(position.outputs['Object'], noise.inputs['Vector'])
-    roughness = tree.nodes.new('ShaderNodeMapRange')
-    roughness.inputs['To Min'].default_value = .65
-    roughness.inputs['To Max'].default_value = .76
-    tree.links.new(noise.outputs['Fac'], roughness.inputs['Value'])
-    tree.links.new(roughness.outputs['Result'], shader.inputs['Roughness'])
-    bump = tree.nodes.new('ShaderNodeBump')
-    bump.inputs['Strength'].default_value = .3
-    bump.inputs['Distance'].default_value = .000035
-    tree.links.new(noise.outputs['Fac'], bump.inputs['Height'])
-    tree.links.new(bump.outputs['Normal'], shader.inputs['Normal'])
-    black_parts = ['CFEE75BE', '7F34A894', '57844EE2', '7B57EC9F', 'FF16A8BF', '4D9E37CD']
-    receivers = bpy.data.collections.new('Reference black enclosure fill receivers')
-    mapping = []
-    for obj in SCENE.objects:
-        if obj.type == 'MESH' and (obj.name == 'Joystick' or any(token in obj.name for token in black_parts)):
-            obj.data.materials.clear()
-            obj.data.materials.append(matte)
-            receivers.objects.link(obj)
-            mapping.append({'object': obj.name, 'material': matte.name})
-    # The thumb contact pad has a little more broad reflection to show its dimples.
-    rubber = matte.copy()
-    rubber.name = 'Reference black thumb pad'
-    node = next(n for n in rubber.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
-    node.inputs['Specular IOR Level'].default_value = .19
-    ramp = next(n for n in rubber.node_tree.nodes if n.type == 'MAP_RANGE')
-    ramp.inputs['To Min'].default_value = .58
-    ramp.inputs['To Max'].default_value = .70
-    bpy.data.objects['Joystick'].data.materials.clear()
-    bpy.data.objects['Joystick'].data.materials.append(rubber)
-    mapping.append({'object': 'Joystick', 'material': rubber.name})
-    lamp.light_linking.receiver_collection = receivers
-    # The moulded circular well has a smoother inner finish than the outer grip.
-    bowl = matte.copy()
-    bowl.name = 'Reference black joystick well'
-    node = next(n for n in bowl.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
-    node.inputs['Specular IOR Level'].default_value = .38
-    ramp = next(n for n in bowl.node_tree.nodes if n.type == 'MAP_RANGE')
-    ramp.inputs['To Min'].default_value = .30
-    ramp.inputs['To Max'].default_value = .42
-    obj = bpy.data.objects['Default(57844EE2-C69A-4FE8-9266-3F79F24E06A6)']
-    joy = bpy.data.objects['Joystick']
-    center = sum((Vector(c) for c in joy.bound_box), Vector())/8
-    local = obj.matrix_world.inverted() @ (joy.matrix_world @ center)
-    obj.data.materials.append(bowl)
-    assigned = 0
-    for poly in obj.data.polygons:
-        delta = poly.center - local
-        if math.hypot(delta.x, delta.y) < 17 and poly.normal.z < .85 and poly.center.z > 5:
-            poly.material_index = 1
-            assigned += 1
-    mapping.append({'object': obj.name, 'material': bowl.name, 'polygons': assigned})
-    # Plated aluminium must retain a coherent highlight, unlike the handgrip.
-    for name, color, roughness in [('Rear graphite anodized', .085, .23), ('Key graphite satin', .065, .36)]:
-        material = bpy.data.materials[name]
-        node = next(n for n in material.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
-        node.inputs['Base Color'].default_value = (color, color, color, 1)
-        node.inputs['Metallic'].default_value = .95
-        node.inputs['Roughness'].default_value = roughness
-        mapping.append({'material': name, 'finish': 'plated aluminium', 'metallic': .95, 'roughness': roughness})
-    # A close, broad strip creates a continuous reflected gradient on key tops.
-    # It is linked only to aluminium keycaps, never to the black handgrip.
-    cap_objects = [obj for obj in SCENE.objects if obj.type == 'MESH' and any(token in obj.name for token in CAPS)]
-    # Remove broad front softboxes from keycaps: they made the entire lower bevel white.
-    for name in ['Studio Key', 'Studio Fill']:
-        lamp = bpy.data.objects[name]
-        old = lamp.light_linking.receiver_collection
-        receivers = bpy.data.collections.new(name + ' excluding keycaps')
-        for obj in old.objects:
-            if obj not in cap_objects: receivers.objects.link(obj)
-        lamp.light_linking.receiver_collection = receivers
-    cap_receivers = bpy.data.collections.new('Reference plated keycap receivers')
-    for obj in cap_objects: cap_receivers.objects.link(obj)
-    points = [obj.matrix_world @ Vector(c) for obj in cap_objects for c in obj.bound_box]
-    target = Vector(tuple((min(v[i] for v in points) + max(v[i] for v in points))/2 for i in range(3)))
-    light = bpy.data.lights.new('Keycap reflected strip', 'AREA')
-    light.energy = .15
-    light.shape = 'RECTANGLE'
-    light.size = .16
-    light.size_y = .045
-    strip = bpy.data.objects.new('Keycap reflected strip', light)
-    SCENE.collection.objects.link(strip)
-    strip.location = target + Vector((-.035, .02, .07))
-    strip.rotation_euler = (target - strip.location).to_track_quat('-Z', 'Y').to_euler()
-    strip.light_linking.receiver_collection = cap_receivers
-    bpy.context.view_layer.update()
-    reparent(strip, bpy.data.objects['Control_Extraction'])
-    grille = bpy.data.objects['Default(668176A4-B082-42F0-AE56-8B4C60133305)']
-    finish = bpy.data.materials['Rear graphite anodized'].copy()
-    finish.name = 'Reference grille plated relief'
-    node = next(n for n in finish.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
-    node.inputs['Roughness'].default_value = .34
-    node.inputs['Metallic'].default_value = .85
-    grille.data.materials.clear()
-    grille.data.materials.append(finish)
-    mapping.append({'object': grille.name, 'material': finish.name})
-    bpy.data.objects['Grille raking softbox'].data.energy = 3.6
-    (OUT/'material-mapping.json').write_text(json.dumps(mapping, indent=2))
-
-
-def configure_granular_plating():
-    """Candidate finish: fine plated reflection, with no physical surface grain.
-
-    CAD object coordinates are millimetres. Grain stays attached to each part;
-    no world-space swimming during extraction or button movement.
-    """
-    finishes = ['Rear graphite anodized', 'Key graphite satin', 'Reference grille plated relief']
-    audit = {'status': 'candidate-not-approved', 'materials': [], 'lights': []}
-    for name in finishes:
-        material = bpy.data.materials[name]
-        tree = material.node_tree
-        shader = next(n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED')
-        shader.inputs['Metallic'].default_value = 1.0
-        coordinates = tree.nodes.new('ShaderNodeTexCoord')
-        grain = tree.nodes.new('ShaderNodeTexNoise')
-        grain.name = 'Fine plated reflection variation (object mm)'
-        grain.inputs['Scale'].default_value = 8.0
-        grain.inputs['Detail'].default_value = 2.0
-        grain.inputs['Roughness'].default_value = .65
-        tree.links.new(coordinates.outputs['Object'], grain.inputs['Vector'])
-        roughness = tree.nodes.new('ShaderNodeMapRange')
-        roughness.inputs['To Min'].default_value = .38 if name == 'Key graphite satin' else .21
-        roughness.inputs['To Max'].default_value = .42 if name == 'Key graphite satin' else .24
-        if name == 'Key graphite satin':
-            shader.inputs['Base Color'].default_value = (.16, .16, .16, 1)
-        tree.links.new(grain.outputs['Fac'], roughness.inputs['Value'])
-        tree.links.new(roughness.outputs['Result'], shader.inputs['Roughness'])
-        # Plating's perceived fine grain is an optical finish, not sandblasting.
-        # Keep normals flat: no bump, displacement, geometry or colour speckles.
-        for link in list(shader.inputs['Normal'].links):
-            tree.links.remove(link)
-        audit['materials'].append({'name': name, 'metallic': 1, 'roughnessRange': [roughness.inputs['To Min'].default_value, roughness.inputs['To Max'].default_value],
-                                   'variationNominalMM': .125, 'bump': False, 'displacement': False})
-    SCENE.frame_set(BOUNDARY)
-    bpy.context.view_layer.update()
-    # Large physical emitters, placed farther away: broad reflection with a
-    # legible edge, rather than a small near-field patch flooding the key tops.
-    for name, energy in [('Studio Key', 4.4), ('Studio Fill', 1.6), ('Studio Rim', 3.6)]:
-        lamp = bpy.data.objects[name]
-        lamp.data.shape = 'RECTANGLE'
-        lamp.data.size = .48
-        lamp.data.size_y = .40
-        lamp.data.energy = energy
-    strip = bpy.data.objects['Keycap reflected strip']
-    caps = [o for o in SCENE.objects if o.type == 'MESH' and any(t in o.name for t in CAPS)]
-    # Keycaps share one reflection source; the large rim otherwise flattens
-    # their surfaces to grey and obscures the plated gradient.
-    rim = bpy.data.objects['Studio Rim']
-    old = rim.light_linking.receiver_collection
-    receivers = bpy.data.collections.new('Large rim excluding plated keycaps')
-    for obj in (old.objects if old else SCENE.objects):
-        if obj.type == 'MESH' and obj not in caps:
-            receivers.objects.link(obj)
-    rim.light_linking.receiver_collection = receivers
-    cap_rim = rim.copy()
-    cap_rim.data = rim.data.copy()
-    cap_rim.name = 'Plated keycap gentle rim'
-    SCENE.collection.objects.link(cap_rim)
-    cap_rim.data.energy = .20
-    cap_receivers = bpy.data.collections.new('Plated keycap gentle rim receivers')
-    for obj in caps:
-        cap_receivers.objects.link(obj)
-    cap_rim.light_linking.receiver_collection = cap_receivers
-    points = [o.matrix_world @ Vector(c) for o in caps for c in o.bound_box]
-    target = Vector(tuple((min(v[i] for v in points)+max(v[i] for v in points))/2 for i in range(3)))
-    world = strip.matrix_world.copy()
-    world.translation = target + Vector((0, .02, .50))
-    strip.matrix_world = world
-    strip.rotation_euler = (target-strip.matrix_world.translation).to_track_quat('-Z', 'Y').to_euler()
-    strip.data.size, strip.data.size_y, strip.data.energy = .80, .60, .65
-    # The supplied front-view animation has a broad grey-silver reflection
-    # across key tops, not only a bright bevel. Illuminate their reflected
-    # grazing direction separately so the black grip does not wash out.
-    front_data = bpy.data.lights.new('Plated keycap front reflection', 'AREA')
-    front_data.shape = 'RECTANGLE'
-    front_data.size, front_data.size_y = .80, .60
-    front_data.energy = 8.0
-    front = bpy.data.objects.new('Plated keycap front reflection', front_data)
-    SCENE.collection.objects.link(front)
-    view_direction = (SCENE.camera.matrix_world.translation-target).normalized()
-    cap = caps[0]
-    normals = [(poly.area, (cap.matrix_world.to_3x3().inverted().transposed() @ poly.normal).normalized())
-               for poly in cap.data.polygons]
-    normal = max((pair for pair in normals if pair[1].dot(view_direction) > 0), key=lambda pair: pair[0])[1]
-    reflection_direction = (2*normal.dot(view_direction)*normal-view_direction).normalized()
-    front.location = target + reflection_direction*.48
-    audit['frontReflectionDirection'] = list(reflection_direction)
-    front.rotation_euler = (target-front.location).to_track_quat('-Z', 'Y').to_euler()
-    front.light_linking.receiver_collection = cap_receivers
-    # Product-studio reflection card: keep the raised display from casting
-    # unequal shadows across the three key tops; key self-shadowing remains.
-    front.light_linking.blocker_collection = cap_receivers
-    bpy.context.view_layer.update()
-    reparent(front, bpy.data.objects['Control_Extraction'])
-    # Retain v16 black-grip and base-fill materials; metal changes reflection only.
-    for name in ['Studio Key', 'Studio Fill', 'Studio Rim', 'Keycap reflected strip', 'Plated keycap gentle rim', 'Plated keycap front reflection']:
-        lamp = bpy.data.objects[name]
-        audit['lights'].append({'name': name, 'sizeM': [lamp.data.size, lamp.data.size_y],
-                                'energyW': lamp.data.energy})
-    (OUT/'granular-finish.json').write_text(json.dumps(audit, indent=2))
-
-
-def perspective_finish():
-    camera = SCENE.camera
-    controls = [o for o in bpy.data.objects['Control_Extraction'].children_recursive if o.type == 'MESH']
-    original = []
-    for frame in range(1, END+1):
-        SCENE.frame_set(frame)
-        bpy.context.view_layer.update()
-        original.append((frame,camera.location.copy(),camera.rotation_euler.copy(),camera.data.lens))
-    for frame,location,rotation,lens in original:
-        SCENE.frame_set(frame)
-        bpy.context.view_layer.update()
-        camera.location = location
-        camera.rotation_euler = rotation
-        camera.data.lens = lens
-        if frame < 70:
-            camera.keyframe_insert('location', frame=frame)
-            camera.keyframe_insert('rotation_euler', frame=frame)
-            camera.data.keyframe_insert('lens', frame=frame)
-            continue
-        points = [o.matrix_world @ Vector(c) for o in controls for c in o.bound_box]
-        target = Vector(tuple((min(v[i] for v in points)+max(v[i] for v in points))/2 for i in range(3)))
-        amount = (frame-70)/(END-70)
-        amount = amount**3*(amount*(amount*6-15)+10)
-        tilt = math.radians(5)
-        distance = (location-target).length
-        desired = target + Vector((0,-math.sin(tilt)*distance,math.cos(tilt)*distance))
-        camera.location = location.lerp(desired,amount)
-        camera.rotation_euler = (rotation.x*(1-amount)+tilt*amount,rotation.y*(1-amount),rotation.z*(1-amount))
-        camera.data.lens = lens
-        bpy.context.view_layer.update()
-        # Ease framing corrections with the orbit. Applying centering at full
-        # strength on frame 70 used to cause a 118pt jump despite eased rotation.
-        box = projected_bounds(controls)
-        width_correction = (493.415/1440*1280)/box[2]
-        camera.data.lens *= 1 + (width_correction - 1)*amount
-        bpy.context.view_layer.update()
-        box = projected_bounds(controls)
-        right = camera.matrix_world.to_quaternion() @ Vector((1,0,0))
-        up = camera.matrix_world.to_quaternion() @ Vector((0,1,0))
-        span = distance*camera.data.sensor_width/camera.data.lens
-        camera.location += right*((box[0]+box[2]/2)/1280-.5)*span*amount
-        camera.location += up*(.5-(box[1]+box[3]/2)/800)*span/1.6*amount
-        camera.keyframe_insert('location',frame=frame)
-        camera.keyframe_insert('rotation_euler',frame=frame)
-        camera.data.keyframe_insert('lens',frame=frame)
-    # Bake every sampled camera pose. Original Bezier handles must not change
-    # the lead-in when the later orbit keys are inserted.
-    for owner in (camera, camera.data):
-        animation = owner.animation_data
-        for layer in animation.action.layers:
-            for strip in layer.strips:
-                for bag in strip.channelbags:
-                    for curve in bag.fcurves:
-                        for key in curve.keyframe_points:
-                            key.interpolation = 'LINEAR'
-
-
-def projected_bounds(objects):
-    bpy.context.view_layer.update()
-    points = [world_to_camera_view(SCENE, SCENE.camera, obj.matrix_world @ Vector(c))
-              for obj in objects if obj.type == 'MESH' and not obj.hide_render for c in obj.bound_box]
-    # Geometry metadata uses logical 1280×800 coordinates, independent of 2x PNGs.
-    left, right = min(v.x for v in points)*1280, max(v.x for v in points)*1280
-    top, bottom = (1-max(v.y for v in points))*800, (1-min(v.y for v in points))*800
-    return [left, top, right-left, bottom-top]
-
-
-
-def validate_camera_continuity():
-    controls = [o for o in bpy.data.objects['Control_Extraction'].children_recursive if o.type == 'MESH']
-    frames = []
-    for frame in range(1, END+1):
-        SCENE.frame_set(frame)
-        box = projected_bounds(controls)
-        frames.append({'frame': frame, 'bounds': box,
-                       'center': [box[0]+box[2]/2, box[1]+box[3]/2],
-                       'lens': SCENE.camera.data.lens})
-    velocity = [(b['center'][0]-a['center'][0], b['center'][1]-a['center'][1])
-                for a, b in zip(frames, frames[1:])]
-    max_step = max(math.hypot(*v) for v in velocity)
-    max_acceleration = max(math.hypot(b[0]-a[0], b[1]-a[1])
-                           for a, b in zip(velocity, velocity[1:]))
-    max_width_step = max(abs(b['bounds'][2]-a['bounds'][2])
-                         for a, b in zip(frames, frames[1:]))
-    report = {'maxCenterStepPt': max_step, 'maxCenterAccelerationPt': max_acceleration,
-              'maxWidthStepPt': max_width_step, 'frames': frames}
-    (OUT/'camera-continuity.json').write_text(json.dumps(report, indent=2))
-    if max_step > 8 or max_acceleration > 1 or max_width_step > 1:
-        raise RuntimeError(f'Camera continuity failed: step={max_step}, acceleration={max_acceleration}, width={max_width_step}')
-    print('CAMERA CONTINUITY PASS', max_step, max_acceleration, max_width_step, flush=True)
-
-
-def collection_framing():
-    meshes = [obj for obj in SCENE.objects if obj.type == 'MESH' and not obj.hide_render]
-    frames = []
-    for frame in range(1, BOUNDARY + 1):
-        SCENE.frame_set(frame)
-        box = projected_bounds(meshes)
-        frames.append({'frame': frame, 'timeSeconds': (frame - 1) / FPS, 'bounds': box,
-                       'center': [box[0] + box[2] / 2, box[1] + box[3] / 2]})
-    end = frames[-1]['center']
-    for frame in frames:
-        frame['compensationToEndCenter'] = [end[i] - frame['center'][i] for i in range(2)]
-    return frames
-
-
-def render(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    SCENE.render.filepath = str(path)
-    bpy.ops.render.render(write_still=True)
-    print('RENDERED', path, flush=True)
-
-
-def encode(name, frames, poster_index):
-    sequence = OUT / 'sequences' / name
-    sequence.mkdir(parents=True, exist_ok=True)
-    for index, source in enumerate(frames):
-        target = sequence / f'{index:04d}.png'
-        if target.exists(): target.unlink()
-        target.hardlink_to(source)
-    destination = OUT / 'app'
-    destination.mkdir(exist_ok=True)
-    subprocess.run([FFMPEG,'-y','-loglevel','error','-framerate',str(FPS),'-i',str(sequence/'%04d.png'),
-                    '-c:v','libx264','-preset','slow','-crf','16','-pix_fmt','yuv420p',
-                    '-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709',
-                    '-movflags','+faststart',str(destination/f'OnboardingMotion-{name}.mp4')],check=True)
-    subprocess.run([FFMPEG,'-y','-loglevel','error','-i',str(frames[poster_index]),'-q:v','1',
-                    str(destination/f'OnboardingMotion-{name}.jpg')],check=True)
-    print('ENCODED',name,len(frames),flush=True)
-
-
-def intro():
-    paths = []
-    for frame in range(1, END+1):
-        SCENE.frame_set(frame)
-        path = OUT/'frames'/'intro'/f'{frame:04d}.png'
-        if not path.exists(): render(path)
-        paths.append(path)
-    encode('collection',paths[:BOUNDARY],-1)
-    subprocess.run([FFMPEG,'-y','-loglevel','error','-i',str(paths[0]),'-q:v','1',
-                    str(OUT/'app'/'OnboardingMotion-collection-start.jpg')],check=True)
-    encode('split',paths[BOUNDARY-1:],-1)
-    # Review the continuous source timeline without duplicating the shared
-    # boundary frame required by the two independently played App clips.
-    subprocess.run([FFMPEG, '-y', '-loglevel', 'error', '-framerate', str(FPS),
-                    '-start_number', '1', '-i', str(OUT/'frames'/'intro'/'%04d.png'),
-                    '-frames:v', str(END), '-c:v', 'libx264', '-preset', 'slow',
-                    '-crf', '16', '-pix_fmt', 'yuv420p', '-color_primaries', 'bt709',
-                    '-color_trc', 'bt709', '-colorspace', 'bt709', '-movflags', '+faststart',
-                    str(OUT/'onboarding-preview.mp4')], check=True)
+def material(prefix):
+    matches = [m for m in bpy.data.materials if m.name.startswith(prefix) and m.users]
+    if len(matches) != 1:
+        raise RuntimeError(f'Expected one material named {prefix!r}, found {[m.name for m in matches]}')
+    return matches[0]
 
 
 def reparent(obj, parent):
@@ -651,114 +98,808 @@ def reparent(obj, parent):
     obj.matrix_world = world
 
 
-def actions():
-    SCENE.frame_set(END)
-    bpy.context.view_layer.update()
-    control = list(bpy.data.objects['Control_Extraction'].children_recursive)
-    # Freeze exactly at the split endpoint. Camera and all visible surfaces are unchanged.
-    poses = [(obj,obj.matrix_world.copy()) for obj in SCENE.objects]
-    for obj, world in poses:
-        obj.animation_data_clear()
-        obj.parent = None
-        obj.matrix_world = world
-    SCENE.camera.data.animation_data_clear()
-    for obj in SCENE.objects:
-        if obj.type == 'MESH' and obj not in control: obj.hide_render = True
-    rigs = []
-    # Move the internal stem with its cap; otherwise it pierces the pressed face.
-    stem_tokens = ['B1F917DF', '4CDDD7C6', '148B7A86']
-    for number, cap in enumerate(CAPS):
-        rig = bpy.data.objects.new(f'Onboarding_Key_{number+1}',None)
-        SCENE.collection.objects.link(rig)
-        cap_object = next(obj for obj in control if cap in obj.name)
-        bounds = [cap_object.matrix_world @ Vector(c) for c in cap_object.bound_box]
-        rig.location = tuple((min(v[i] for v in bounds)+max(v[i] for v in bounds))/2 for i in range(3))
+def world_bounds(objects):
+    points = [o.matrix_world @ Vector(c) for o in objects for c in o.bound_box]
+    return (Vector([min(p[i] for p in points) for i in range(3)]),
+            Vector([max(p[i] for p in points) for i in range(3)]))
+
+
+def adopt_structure_model():
+    for product, cad in PARTS.items():
+        named(cad).name = product
+    for index, cad in enumerate(JOYSTICK_DOTS):
+        named(cad).name = f'Joystick dot {index}'
+    # The scene's ground sits 0.5 mm above the underside of the 261209 shells; it carries
+    # the contact shadow, so it goes where the device stands.
+    meshes = [o for o in SCENE.objects if o.type == 'MESH' and not o.hide_render
+              and not o.name.startswith('White sweep')]
+    catcher = named('White sweep')
+    catcher.location.z += world_bounds(meshes)[0].z - catcher.matrix_world.translation.z
+
+
+def configure_render():
+    SCENE.render.engine = 'CYCLES'
+    prefs = bpy.context.preferences.addons['cycles'].preferences
+    prefs.compute_device_type = 'METAL'
+    prefs.get_devices()
+    if not any(d.type == 'METAL' for d in prefs.devices):
+        raise RuntimeError('Metal GPU unavailable')
+    for device in prefs.devices:
+        device.use = device.type == 'METAL'
+    cycles = SCENE.cycles
+    cycles.device = 'GPU'
+    cycles.samples = ARGS.samples
+    cycles.use_adaptive_sampling = True
+    cycles.adaptive_threshold = .004
+    cycles.use_denoising = True
+    cycles.denoiser = 'OPENIMAGEDENOISE'
+    cycles.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
+    cycles.denoising_prefilter = 'ACCURATE'
+    cycles.denoising_quality = 'HIGH'
+    cycles.seed = 0
+    cycles.use_animated_seed = False
+    # Persistent data reuses the scene between frames; over a long sequence it left the
+    # soft-touch shell rendering black from some frame on. Every frame starts clean.
+    SCENE.render.use_persistent_data = False
+    SCENE.render.resolution_x, SCENE.render.resolution_y = RENDER
+    SCENE.render.resolution_percentage = 100
+    SCENE.render.fps = FPS
+    SCENE.render.film_transparent = True
+    settings = SCENE.render.image_settings
+    settings.file_format, settings.color_mode, settings.color_depth = 'PNG', 'RGBA', '8'
+    SCENE.timeline_markers.clear()
+    catcher = named('White sweep')
+    catcher.hide_render = False
+    catcher.is_shadow_catcher = True
+
+
+def configure_black_screen():
+    # The window composites its own UI; the panel itself stays unlit.
+    dashboard = material('09 • Dashboard beneath glass')
+    tree = dashboard.node_tree
+    shader = next(n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED')
+    shader.inputs['Emission Strength'].default_value = 0
+    # The scene also carries the 261209 dashboard as an emissive card in front of the panel.
+    named('Display UI').hide_render = True
+    output = next(n for n in tree.nodes if n.type == 'OUTPUT_MATERIAL' and n.is_active_output)
+    tree.links.new(shader.outputs['BSDF'], output.inputs['Surface'])
+
+
+def configure_display_frame():
+    # User decision 2026-12-08: the lower display surround and its exposed hinge
+    # corners share the lid's bead-blasted anodized aluminium, so the satin-only
+    # bezel reflection lamp is retired with its finish.
+    frame = named('Inner display frame')
+    shell = material('01 | 200 mesh bead-blasted anodized silver')
+    for slot in frame.material_slots:
+        slot.material = shell
+    named('Right softbox • bezel reflection').hide_render = True
+
+
+def configure_hinge():
+    # User decision 2026-12-08: the hinge barrel is mirror-polished chrome-plated
+    # stainless steel, front face and arc edge alike. On the black edition the chrome
+    # is a darker tint but still reads lighter than the aluminium around it.
+    chrome = bpy.data.materials.new('Stainless steel • mirror chrome')
+    chrome.use_nodes = True
+    tint = (.40, .40, .41) if ARGS.color == 'black' else (.60, .60, .61)
+    principled(chrome, **{'Base Color': tint, 'Metallic': 1.0, 'Roughness': .04})
+    hinge = named('Hinge barrel')
+    for slot in hinge.material_slots:
+        slot.material = chrome
+
+
+def configure_pogo():
+    # User decision 2026-12-09: the pogo contacts, the host's spring pins and the
+    # controller's pads, are gold plated. In the 261209 model they are the only parts in
+    # the contacts material; the gold matches the render pack's 24k gold pogo material.
+    principled(material('07 | Silver contacts'), **{'Base Color': (.94, .71, .22), 'Metallic': 1.0,
+                                                   'Roughness': .14})
+
+
+def mix_colors(mat, first=None, second=None, node='Mix (Legacy)'):
+    mix = mat.node_tree.nodes[node]
+    if first is not None:
+        mix.inputs['Color1'].default_value = (*first, 1)
+    if second is not None:
+        mix.inputs['Color2'].default_value = (*second, 1)
+
+
+def principled(mat, **values):
+    shader = next(n for n in mat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+    for name, value in values.items():
+        socket = shader.inputs[name]
+        if socket.links:
+            raise RuntimeError(f'{mat.name}: {name} is driven by a node')
+        socket.default_value = (*value, 1) if name == 'Base Color' else value
+
+
+def configure_black_finish():
+    """Black edition: the approved v6 finishes and lights with only the colours changed,
+    matched to the shipped KeyShot black renders."""
+    def grey(v):
+        return (v, v, v)
+
+    def cool(v, cast=1.0):
+        # Anodized aluminium carries a slight blue cast; the plastics stay neutral.
+        return (v, v * (1 + .02 * cast), v * (1 + .06 * cast))
+    for prefix in ['01 | 200 mesh bead-blasted anodized silver', 'Neutral silver • grooved deck',
+                   'Fine deck grooves • softened inner walls']:
+        mat = material(prefix)
+        principled(mat, **{'Base Color': cool(.056)})
+    # The hinge end caps sit between the lid and the display surround: on the black
+    # edition they share the lid's aluminium instead of the dark CG 2 C plastic.
+    for cap in ('Hinge end cap left', 'Hinge end cap right'):
+        for slot in named(cap).material_slots:
+            slot.material = material('01 | 200 mesh bead-blasted anodized silver')
+    principled(material('05 | Lid logo • polished laser finish'), **{'Base Color': grey(.60)})
+    principled(material('06 | CG 7 C screen print'), **{'Base Color': (.42, .42, .42)})
+    for prefix in ['02 | CG 2 C soft-touch PC+ABS', 'CG 2 C • recessed joystick well',
+                   '03 | CG 2 C joystick • matte soft-touch']:
+        mix_colors(material(prefix), grey(.043), grey(.043))
+        # Seen from the front, the soft-touch tops lie at a grazing angle and catch the
+        # studio; from above they stay black.
+        add_grazing_sheen(material(prefix), PLASTIC_GRAZING_SHEEN)
+    # Black key caps are anodized aluminium like the shell: same colour and full metal.
+    # Their faces are a little smoother than the shell's, so from the front they mirror
+    # the open screen and its frame as a soft reflection.
+    key = material('08 | Silver-painted PC+ABS')
+    principled(key, **{'Base Color': cool(.095, cast=.5), 'Metallic': 1.0,
+                       'Roughness': sum(KEY_ROUGHNESS) / 2, 'Coat Weight': 0.0})
+    # The symbols are printed in a lighter shade of the same finish: they reflect and
+    # catch the sheen with the cap instead of reading as dark plastic on it.
+    print_ = material('08.icon | CG 9 C keycap print')
+    symbol = key.copy()
+    symbol.name = 'Black edition • key symbol'
+    principled(symbol, **{'Base Color': grey(.14)})
+    for o in SCENE.objects:
+        for slot in o.material_slots:
+            if slot.material == print_:
+                slot.material = symbol
+    for prefix in ['01 | 200 mesh bead-blasted anodized silver', 'Neutral silver • grooved deck',
+                   'Fine deck grooves • softened inner walls']:
+        add_anodized_finish(material(prefix))
+    # The lid's outer corner strips and the display surround meet in the same hinge
+    # corner, so both take the underside fill; on the lid it stays at the hinge end.
+    shell = material('01 | 200 mesh bead-blasted anodized silver')
+    for part, name, hinge_end_only in [('Inner display frame', 'display surround', False),
+                                       ('Lid enclosure', 'lid', True)]:
+        finish = shell.copy()
+        finish.name = f'Black edition • {name}'
+        add_underside_fill(finish, hinge_end_only)
+        for slot in named(part).material_slots:
+            if slot.material == shell:
+                slot.material = finish
+    for finish in (key, symbol):
+        add_anodized_finish(finish)
+        level_key_slope(finish)
+        add_grazing_sheen(finish, falloff=KEY_SHEEN_FALLOFF)
+        add_slope_fill(finish)
+    # A narrower pixel filter and unfiltered denoiser guides keep the grain crisp, as in
+    # the KeyShot renders; the default prefilter smooths the albedo guide and the
+    # denoiser then removes the grain with it.
+    SCENE.cycles.filter_width = BLACK_PIXEL_FILTER
+    SCENE.cycles.denoising_prefilter = 'NONE'
+
+
+def add_anodized_finish(mat):
+    # Bead-blasted anodizing reads on black as pixel-fine bright specks in the metal's
+    # reflectance: one random value per grain cell, squared so the few bright cells stand
+    # out of a darker base. The v6 roughness noise is finer than a pixel. Same object-space
+    # scale and strength on every aluminium part.
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    shader = next(n for n in nodes if n.type == 'BSDF_PRINCIPLED')
+    coordinates = nodes.new('ShaderNodeTexCoord')
+    grain = nodes.new('ShaderNodeTexVoronoi')
+    grain.inputs['Scale'].default_value = BEAD_BLAST_SCALE
+    links.new(coordinates.outputs['Object'], grain.inputs['Vector'])
+    channel = nodes.new('ShaderNodeSeparateColor')
+    links.new(grain.outputs['Color'], channel.inputs['Color'])
+    squared = nodes.new('ShaderNodeMath')
+    squared.operation = 'POWER'
+    squared.inputs[1].default_value = 2.0
+    links.new(channel.outputs['Red'], squared.inputs[0])
+    speckle = nodes.new('ShaderNodeMapRange')
+    speckle.inputs['To Min'].default_value, speckle.inputs['To Max'].default_value = BEAD_BLAST_RANGE
+    links.new(squared.outputs['Value'], speckle.inputs['Value'])
+    multiply = nodes.new('ShaderNodeMix')
+    multiply.data_type, multiply.blend_type = 'RGBA', 'MULTIPLY'
+    multiply.inputs['Factor'].default_value = 1.0
+    base = shader.inputs['Base Color']
+    if base.links:
+        links.new(base.links[0].from_socket, multiply.inputs['A'])
+    else:
+        multiply.inputs['A'].default_value = base.default_value
+    links.new(speckle.outputs['Result'], multiply.inputs['B'])
+    links.new(multiply.outputs['Result'], base)
+
+
+def level_key_slope(mat):
+    # Shade the key caps as if their front slope were level with the top (world Y tilt
+    # removed): its true normal mirrors the overhead strip as a white band across every
+    # cap. The slope fill lifts it on its own instead.
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    shader = next(n for n in nodes if n.type == 'BSDF_PRINCIPLED')
+    geometry = nodes.new('ShaderNodeNewGeometry')
+    split = nodes.new('ShaderNodeSeparateXYZ')
+    links.new(geometry.outputs['Normal'], split.inputs['Vector'])
+    level = nodes.new('ShaderNodeCombineXYZ')
+    links.new(split.outputs['X'], level.inputs['X'])
+    links.new(split.outputs['Z'], level.inputs['Z'])
+    unit = nodes.new('ShaderNodeVectorMath')
+    unit.operation = 'NORMALIZE'
+    links.new(level.outputs['Vector'], unit.inputs[0])
+    links.new(unit.outputs['Vector'], shader.inputs['Normal'])
+
+
+def add_grazing_sheen(mat, strength=KEY_GRAZING_SHEEN, falloff=None):
+    # From the front camera the key faces mirror the open lid, so no studio light can
+    # reach them; the KeyShot front view shows them catching its bright environment at
+    # that grazing angle. A view-angle sheen in the faces' own grained colour stands in
+    # for it and fades out when the keys are seen from above.
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    shader = next(n for n in nodes if n.type == 'BSDF_PRINCIPLED')
+    facing = nodes.new('ShaderNodeLayerWeight')
+    ramp = nodes.new('ShaderNodeMapRange')
+    ramp.interpolation_type = 'SMOOTHSTEP'
+    ramp.inputs['From Min'].default_value, ramp.inputs['From Max'].default_value = .3, .75
+    ramp.inputs['To Min'].default_value, ramp.inputs['To Max'].default_value = 0.0, strength
+    links.new(facing.outputs['Facing'], ramp.inputs['Value'])
+    links.new(shader.inputs['Base Color'].links[0].from_socket, shader.inputs['Emission Color'])
+    # Only the top faces take it: on the side walls it would light the gaps between
+    # the keys, whose bright edges make the gaps look uneven.
+    geometry = nodes.new('ShaderNodeNewGeometry')
+    axes_n = nodes.new('ShaderNodeSeparateXYZ')
+    tops = nodes.new('ShaderNodeMapRange')
+    tops.interpolation_type = 'SMOOTHSTEP'
+    tops.inputs['From Min'].default_value, tops.inputs['From Max'].default_value = .6, .8
+    links.new(geometry.outputs['Normal'], axes_n.inputs['Vector'])
+    links.new(axes_n.outputs['Z'], tops.inputs['Value'])
+    on_tops = nodes.new('ShaderNodeMath')
+    on_tops.operation = 'MULTIPLY'
+    links.new(ramp.outputs['Result'], on_tops.inputs[0])
+    links.new(tops.outputs['Result'], on_tops.inputs[1])
+    sheen = on_tops.outputs['Value']
+    if falloff:
+        # As in the KeyShot front view, the reflection brightens from the cap's front
+        # edge toward the lid (generated Y runs from the front edge, 0, to the back, 1).
+        coords = nodes.new('ShaderNodeTexCoord')
+        axes = nodes.new('ShaderNodeSeparateXYZ')
+        fade = nodes.new('ShaderNodeMapRange')
+        fade.inputs['To Min'].default_value, fade.inputs['To Max'].default_value = falloff
+        links.new(coords.outputs['Generated'], axes.inputs['Vector'])
+        links.new(axes.outputs['Y'], fade.inputs['Value'])
+        scaled = nodes.new('ShaderNodeMath')
+        scaled.operation = 'MULTIPLY'
+        links.new(sheen, scaled.inputs[0])
+        links.new(fade.outputs['Result'], scaled.inputs[1])
+        sheen = scaled.outputs['Value']
+    links.new(sheen, shader.inputs['Emission Strength'])
+
+
+def add_slope_fill(mat):
+    # Each key cap's top falls away at its front edge in a 16-degree slope, 1.8 mm deep.
+    # Any light placed to catch it also floods the whole cap, so the slope is picked
+    # out by its normal (tilted toward -Y, still facing up) and lifted on its own.
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    shader = next(n for n in nodes if n.type == 'BSDF_PRINCIPLED')
+    geometry = nodes.new('ShaderNodeNewGeometry')
+    axes = nodes.new('ShaderNodeSeparateXYZ')
+    links.new(geometry.outputs['Normal'], axes.inputs['Vector'])
+    tilt = nodes.new('ShaderNodeMapRange')
+    tilt.interpolation_type = 'SMOOTHSTEP'
+    tilt.inputs['From Min'].default_value, tilt.inputs['From Max'].default_value = -.12, -.22
+    tilt.inputs['To Min'].default_value, tilt.inputs['To Max'].default_value = 0.0, KEY_SLOPE_FILL
+    links.new(axes.outputs['Y'], tilt.inputs['Value'])
+    upward = nodes.new('ShaderNodeMapRange')
+    upward.interpolation_type = 'SMOOTHSTEP'
+    upward.inputs['From Min'].default_value, upward.inputs['From Max'].default_value = .85, .92
+    links.new(axes.outputs['Z'], upward.inputs['Value'])
+    slope = nodes.new('ShaderNodeMath')
+    slope.operation = 'MULTIPLY'
+    links.new(tilt.outputs['Result'], slope.inputs[0])
+    links.new(upward.outputs['Result'], slope.inputs[1])
+    total = nodes.new('ShaderNodeMath')
+    total.operation = 'ADD'
+    links.new(shader.inputs['Emission Strength'].links[0].from_socket, total.inputs[0])
+    links.new(slope.outputs['Value'], total.inputs[1])
+    links.new(total.outputs['Value'], shader.inputs['Emission Strength'])
+
+
+def add_underside_fill(mat, hinge_end_only):
+    # The display surround curls under the screen into the hinge corners. Seen from the
+    # front, that curve mirrors the dark desk instead of a studio light, so black
+    # aluminium there would fall from the surround's grey to black. A fill that rises as
+    # the surface turns from the camera toward the desk, in the surface's own grained
+    # colour, keeps the curve one finish.
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    shader = next(n for n in nodes if n.type == 'BSDF_PRINCIPLED')
+    geometry = nodes.new('ShaderNodeNewGeometry')
+    axes = nodes.new('ShaderNodeSeparateXYZ')
+    ramp = nodes.new('ShaderNodeMapRange')
+    ramp.interpolation_type = 'SMOOTHSTEP'
+    ramp.inputs['From Min'].default_value, ramp.inputs['From Max'].default_value = .30, -.10
+    ramp.inputs['To Min'].default_value, ramp.inputs['To Max'].default_value = 0.0, UNDERSIDE_FILL
+    links.new(geometry.outputs['Normal'], axes.inputs['Vector'])
+    links.new(axes.outputs['Z'], ramp.inputs['Value'])
+    links.new(shader.inputs['Base Color'].links[0].from_socket, shader.inputs['Emission Color'])
+    fill = ramp.outputs['Result']
+    if hinge_end_only:
+        # Generated Y runs along the lid to its hinge end at 1.
+        coordinates = nodes.new('ShaderNodeTexCoord')
+        along = nodes.new('ShaderNodeSeparateXYZ')
+        end = nodes.new('ShaderNodeMapRange')
+        end.inputs['From Min'].default_value, end.inputs['From Max'].default_value = .93, .96
+        masked = nodes.new('ShaderNodeMath')
+        masked.operation = 'MULTIPLY'
+        links.new(coordinates.outputs['Generated'], along.inputs['Vector'])
+        links.new(along.outputs['Y'], end.inputs['Value'])
+        links.new(fill, masked.inputs[0])
+        links.new(end.outputs['Result'], masked.inputs[1])
+        fill = masked.outputs['Value']
+    links.new(fill, shader.inputs['Emission Strength'])
+
+
+def configure_black_reflections():
+    # Black aluminium shows the studio only through its reflections. An overhead strip
+    # linked to the aluminium parts draws the gradient across the lid and the hinge-side
+    # edges. The key faces mirror a light outright where the split camera passes its
+    # reflection angle, so instead of the strip they take a large, dim soft box behind
+    # and above: from the front, through the split and from the top they catch one
+    # even reflection rather than a flash. A strip in front, linked to the lid and display surround, draws
+    # their front chamfers. No light is aimed at the key edges: lit edges along the gaps
+    # make the gaps look uneven.
+    def receivers(name, objects):
+        collection = bpy.data.collections.new(f'Black edition • {name}')
+        for o in objects:
+            collection.objects.link(named(o))
+        return collection
+    aluminium = receivers('aluminium', ['Lid enclosure', 'Rear chassis', 'Inner display frame'])
+    keys = receivers('keys', list(KEYS.values()))
+    for o in SCENE.objects:
+        if any(slot.material and slot.material.name == 'Black edition • key symbol' for slot in o.material_slots):
+            keys.objects.link(o)
+    chamfers = receivers('chamfers', ['Lid enclosure', 'Inner display frame'])
+    body = receivers('body', ['Lid enclosure', 'Rear chassis', 'Inner display frame'])
+    plastic = bpy.data.collections.new('Black edition • soft-touch plastic')
+    for o in SCENE.objects:
+        # The plastic shell with what is printed or set into it: the prints and the
+        # indicator would go dark without the soft box.
+        finishes = ('CG 2 C', 'screen print', '2286 C', 'CG 1 C')
+        if o.type == 'MESH' and any(slot.material and any(f in slot.material.name for f in finishes)
+                                    for slot in o.material_slots):
+            plastic.objects.link(o)
+    target = mathutils.Vector((0, 0, .02))
+    # The v6 key light sits front right; the black edition lights the aluminium body
+    # symmetrically from a centred soft box above the front instead. It skips the key
+    # caps, which it would lift far above the KeyShot top view, the mirror hinge, which
+    # would show it as a hard reflection, and the soft-touch plastic, whose front faces
+    # it would flatten. The plastic takes a weak light from straight above, so its tops
+    # stay dark in the top view, and a low one from the front for its front faces. As
+    # in the KeyShot renders, a low strip on the right draws the joystick well's rim.
+    named('Right soft key').hide_render = True
+    for name, size, azimuth, elevation, distance, energy, linked in [
+            ('front top soft box', (.26, .27), 270, FRONT_TOP_ELEVATION, .30, FRONT_TOP_ENERGY, body),
+            ('plastic top light', (.26, .27), 270, 89.9, .30, PLASTIC_TOP_ENERGY, plastic),
+            ('plastic front fill', (.26, .27), 270, 15, .30, PLASTIC_FRONT_ENERGY, plastic),
+            ('plastic rim strip', (.40, .04), 0, 20, .30, PLASTIC_RIM_ENERGY, plastic),
+            ('overhead edge strip', (.40, .06), 90, 75, .30, 10.0, aluminium),
+            ('key soft box', (.60, .60), 90, 70, .30, KEY_SOFT_BOX_ENERGY, keys),
+            ('front chamfer strip', (.40, .04), 270, 64, .30, 6.0, chamfers)]:
+        light = bpy.data.lights.new(f'Black edition • {name}', 'AREA')
+        light.shape = 'RECTANGLE'
+        light.size, light.size_y = size
+        light.energy = energy
+        lamp = bpy.data.objects.new(light.name, light)
+        a, e = math.radians(azimuth), math.radians(elevation)
+        lamp.location = target + mathutils.Vector((math.cos(a) * math.cos(e), math.sin(a) * math.cos(e),
+                                                   math.sin(e))) * distance
+        lamp.rotation_euler = (target - lamp.location).to_track_quat('-Z', 'Y').to_euler()
+        lamp.visible_camera = False
+        lamp.light_linking.receiver_collection = linked
+        SCENE.collection.objects.link(lamp)
+
+
+class Rig:
+    def __init__(self):
+        pivot = named('Lid pivot')
+        # The pivot's own animation starts closed (frame 1); lid poses count from there.
+        SCENE.frame_set(SCENE.frame_start)
+        self.closed = pivot.rotation_euler.x
+        pivot.animation_data_clear()
+        pivot.rotation_euler = (self.closed, 0, 0)
         bpy.context.view_layer.update()
-        for obj in control:
-            if cap in obj.name or stem_tokens[number] in obj.name or obj.name == f'Key_{number+1}' or any(token in obj.name for token in ICONS[number]):
-                reparent(obj,rig)
-        rigs.append(rig)
-    joy = bpy.data.objects['Joystick']
-    bounds = [joy.matrix_world @ Vector(c) for c in joy.bound_box]
-    pivot = bpy.data.objects.new('Onboarding_Joystick_Pivot',None)
-    SCENE.collection.objects.link(pivot)
-    pivot.location = ((min(v.x for v in bounds)+max(v.x for v in bounds))/2,
-                      (min(v.y for v in bounds)+max(v.y for v in bounds))/2,
-                      min(v.z for v in bounds))
+        self.lid_pivot = pivot
+        self.meshes = [o for o in SCENE.objects if o.type == 'MESH' and not o.hide_render and not o.is_shadow_catcher]
+        # The scene groups the controller's parts under its own root; the host's front
+        # tongue and print reach in front of the chassis without belonging to it.
+        parts = set(named('Controller_Root').children_recursive)
+        self.controller = [o for o in self.meshes if o in parts]
+        for required in ['Controller shell', 'Cancel key', 'Enter key', 'Voice key', 'Microphone dial', 'Green indicator']:
+            if named(required) not in self.controller:
+                raise RuntimeError(f'{required} is not part of the controller')
+        self.body = [o for o in self.meshes if o not in self.controller]
+        lo, hi = world_bounds(self.controller)
+        self.root = self.empty('Onboarding controller', ((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
+        for o in self.controller:
+            reparent(o, self.root)
+        self.keys = {}
+        for motion, name in KEYS.items():
+            cap = named(name)
+            clo, chi = world_bounds([cap])
+            rig = self.empty(f'Onboarding {motion}', tuple((clo + chi) / 2))
+            reparent(rig, self.root)
+            for o in self.controller:
+                olo, ohi = world_bounds([o])
+                inside = clo.x <= (olo.x + ohi.x) / 2 <= chi.x and clo.y <= (olo.y + ohi.y) / 2 <= chi.y
+                if o is cap or (inside and olo.z > .008 and 'key' not in o.name):
+                    reparent(o, rig)
+            self.keys[motion] = rig
+        dial = named('Microphone dial')
+        dlo, dhi = world_bounds([dial])
+        self.stick = self.empty('Onboarding joystick', ((dlo.x + dhi.x) / 2, (dlo.y + dhi.y) / 2, dlo.z))
+        reparent(self.stick, self.root)
+        reparent(dial, self.stick)
+        for o in self.controller:
+            if o.name.startswith('Joystick dot'):
+                reparent(o, self.stick)
+        self.stick_radius = (dhi.x - dlo.x) / 2
+        self.stick_top = dhi.z
+        self.indicator = named('Green indicator')
+        self.vertices = {o.name: local_vertices(o) for o in self.meshes}
+
+    @staticmethod
+    def empty(name, location):
+        obj = bpy.data.objects.new(name, None)
+        SCENE.collection.objects.link(obj)
+        obj.location = location
+        bpy.context.view_layer.update()
+        return obj
+
+    def pose(self, lid=1.0, extraction=0.0, key=None, key_amount=0.0, stick=(0, 0)):
+        self.lid_pivot.rotation_euler = (self.closed + OPEN_ANGLE * lid, 0, 0)
+        self.root.delta_location = (0, -extraction, 0)
+        for motion, rig in self.keys.items():
+            amount = key_amount if motion == key else 0.0
+            rig.delta_location = (0, 0, -KEY_STROKE * amount)
+            rig.scale = (1 - KEY_SHRINK * amount,) * 3
+        self.stick.delta_location = (STICK_TRAVEL * stick[0], STICK_TRAVEL * stick[1], 0)
+        bpy.context.view_layer.update()
+
+
+def local_vertices(obj):
+    coords = np.empty(len(obj.data.vertices) * 3)
+    obj.data.vertices.foreach_get('co', coords)
+    return np.hstack([coords.reshape(-1, 3), np.ones((len(obj.data.vertices), 1))])
+
+
+def world_points(rig, obj):
+    return (rig.vertices[obj.name] @ np.array(obj.matrix_world).T)[:, :3]
+
+
+def project_array(points):
+    """World points (N×3) to logical window points (N×2); camera looks down −Z."""
+    camera = SCENE.camera
+    data = camera.data
+    if data.sensor_fit not in ('AUTO', 'HORIZONTAL'):
+        raise RuntimeError('Projection assumes a horizontal sensor fit')
+    inverse = np.array(camera.matrix_world.inverted())
+    local = np.hstack([points, np.ones((len(points), 1))]) @ inverse.T
+    depth = -local[:, 2]
+    scale = data.lens / data.sensor_width
+    u = .5 + scale * local[:, 0] / depth - data.shift_x
+    v = .5 + (scale * local[:, 1] / depth - data.shift_y) * (LOGICAL[0] / LOGICAL[1])
+    return np.stack([u * LOGICAL[0], (1 - v) * LOGICAL[1]], axis=1)
+
+
+def project(point):
+    x, y = project_array(np.array([tuple(point)]))[0]
+    return float(x), float(y)
+
+
+def projected(rig, objects):
+    return project_array(np.vstack([world_points(rig, o) for o in objects]))
+
+
+def bounds(points):
+    points = np.asarray(points, dtype=float)
+    lo, hi = points.min(axis=0), points.max(axis=0)
+    return [float(lo[0]), float(lo[1]), float(hi[0] - lo[0]), float(hi[1] - lo[1])]
+
+
+def place_camera(rig, objects, direction, fit, distance=.8):
+    """Aim along -direction, then solve distance and lens shift for a slot."""
+    camera = SCENE.camera
+    camera.data.lens = LENS
+    camera.data.sensor_width = 36
+    camera.data.sensor_fit = 'HORIZONTAL'
+    camera.data.shift_x = camera.data.shift_y = 0
+    lo, hi = world_bounds(objects)
+    target = (lo + hi) / 2
+    camera.rotation_euler = (-direction).to_track_quat('-Z', 'Y').to_euler()
+    for _ in range(12):
+        camera.location = target + direction * distance
+        bpy.context.view_layer.update()
+        box = bounds(projected(rig, objects))
+        distance *= box[2] / fit[2]
+        camera.location = target + direction * distance
+        bpy.context.view_layer.update()
+        box = bounds(projected(rig, objects))
+        camera.data.shift_x += (box[0] + box[2] / 2 - fit[0]) / LOGICAL[0]
+        camera.data.shift_y -= (box[1] + box[3] / 2 - fit[1]) / LOGICAL[0]
     bpy.context.view_layer.update()
-    reparent(joy,pivot)
-    neutral = OUT/'frames'/'intro'/f'{END:04d}.png'
-    if not neutral.exists(): render(neutral)
-    # The first/last rests are shared, with a smooth 0→1→0 physical stroke.
-    order = [0]*5 + list(range(1,11)) + [10]*3 + list(range(9,-1,-1)) + [0]*5
-    # CAD rigs are left(cancel), centre(Enter), right(voice). Device key numbers
-    # are semantic: button1 voice, button2 Enter, button3 cancel.
-    clips = [('button1',2,0,0),('button2',1,0,0),('button3',0,0,0),
-             ('up',None,0,1),('down',None,0,-1),('left',None,-1,0),('right',None,1,0)]
-    (OUT/'motion-mapping.json').write_text(json.dumps({'button1': {'rigIndex': 2, 'cap': CAPS[2], 'icons': ICONS[2], 'role': 'voice'}, 'button2': {'rigIndex': 1, 'cap': CAPS[1], 'icons': ICONS[1], 'role': 'enter'}, 'button3': {'rigIndex': 0, 'cap': CAPS[0], 'icons': ICONS[0], 'role': 'cancel'}}, indent=2))
-    paths_by_name = {}
-    for name,key,x,y in clips:
-        if ARGS.stage == 'action-sample' and name not in ['button2','up']: continue
-        poses = [neutral]
-        for index in ([10] if ARGS.stage == 'action-sample' else range(1,11)):
-            amount = .5 - .5*math.cos(math.pi*index/10)
-            for rig in rigs:
-                rig.delta_location.z = 0
-                rig.scale = (1,1,1)
-            pivot.rotation_euler = (0,0,0)
-            pivot.delta_location = (0,0,0)
-            if key is not None:
-                rigs[key].delta_location.z = -.0012*amount
-                rigs[key].scale = (1-.035*amount,)*3  # Uniform shrink about this keycap center; cap and icons descend together.
-            else:
-                # Directional travel stays parallel to the control face, then returns
-                # to the shared neutral frame. 1mm is an illustrative stroke.
-                pivot.delta_location = (.001*x*amount, .001*y*amount, 0)
-            bpy.context.view_layer.update()
-            path = OUT/'frames'/name/f'{index:04d}.png'
-            if not path.exists():render(path)
-            poses.append(path)
-        if ARGS.stage == 'action-sample': continue
-        clip = [poses[i] for i in order]
-        encode(name,clip,0)
-        paths_by_name[name] = clip
-    if ARGS.stage == 'action-sample': return
-    for name,sequence in [('scroll',['up','down']),('request',['left','right','button2']),('result',['left','right'])]:
-        encode(name,[frame for action in sequence for frame in paths_by_name[action]],0)
-    for rig in rigs:
-        rig.delta_location.z = 0
-        rig.scale = (1,1,1)
-    pivot.rotation_euler = (0,0,0)
-    pivot.delta_location = (0,0,0)
-    bpy.ops.wm.save_as_mainfile(filepath=str(OUT/'Onboarding_Actions.blend'))
+    probe = Vector(world_points(rig, objects[0])[0])
+    ndc = world_to_camera_view(SCENE, camera, probe)
+    mine = project(probe)
+    if abs(mine[0] - ndc.x * LOGICAL[0]) > .01 or abs(mine[1] - (1 - ndc.y) * LOGICAL[1]) > .01:
+        raise RuntimeError(f'Projection disagrees with Blender: {mine} vs {tuple(ndc)}')
+    box = bounds(projected(rig, objects))
+    if abs(box[2] - fit[2]) > .25 or abs(box[0] + box[2] / 2 - fit[0]) > .25 or abs(box[1] + box[3] / 2 - fit[1]) > .25:
+        raise RuntimeError(f'Camera fit did not converge: {box}')
+    return {'target': target, 'direction': direction.copy(), 'distance': distance,
+            'shift': (camera.data.shift_x, camera.data.shift_y)}
 
 
-configure()
-close_speaker_opening()
-perspective_finish()
-validate_camera_continuity()
-SCENE.frame_set(BOUNDARY)
-all_meshes = [o for o in SCENE.objects if o.type=='MESH' and not o.hide_render]
-collection = projected_bounds(all_meshes)
-SCENE.frame_set(END)
-controller = projected_bounds(bpy.data.objects['Control_Extraction'].children_recursive)
-layout = {'sourceSize':[1280,800], 'renderSize':[2560,1600], 'windowPoints':[1280,800],
-          'collectionBounds':collection, 'controllerBounds':controller, 'collectionFrames':collection_framing(), 'fps':FPS,
-          'source':str(SOURCE),'sourceSHA256':hashlib.sha256(SOURCE.read_bytes()).hexdigest(),
-          'samples':ARGS.samples,'look':ARGS.look,'screen':ARGS.screen,
-          'grilleLighting':'raking-softbox' if ARGS.look in ['original-softlight', 'reference-soft-touch', 'fine-plated-reflection'] else 'studio',
-          'cameraMotion':'continuous-quintic-baked','engine':'Cycles / Metal','viewTransform':'AgX'}
-(OUT/'layout.json').write_text(json.dumps(layout,indent=2))
-bpy.ops.wm.save_as_mainfile(filepath=str(OUT/'Onboarding_Production.blend'))
-if ARGS.stage == 'sample':
-    SCENE.frame_set(BOUNDARY);render(OUT/'sample-front-2x.png')
-    SCENE.frame_set(END);render(OUT/'sample-controller-2x.png')
-elif ARGS.stage == 'lighting-check':
-    for frame in [1, 18, BOUNDARY, 75, END]:
-        SCENE.frame_set(frame)
-        path = OUT/'frames'/'intro'/f'{frame:04d}.png'
-        if not path.exists(): render(path)
-else:
-    if ARGS.stage in ['all','intro']:intro()
-    if ARGS.stage in ['all','actions','action-sample']:actions()
-print('COMPLETE', ARGS.stage, flush=True)
+def apply_camera(state):
+    camera = SCENE.camera
+    camera.data.lens = LENS
+    camera.location = state['target'] + state['direction'] * state['distance']
+    camera.rotation_euler = (-state['direction']).to_track_quat('-Z', 'Y').to_euler()
+    camera.data.shift_x, camera.data.shift_y = state['shift']
+    bpy.context.view_layer.update()
+
+
+def blend_camera(a, b, t):
+    da = a['direction'].to_track_quat('Z', 'Y')
+    db = b['direction'].to_track_quat('Z', 'Y')
+    direction = (da.slerp(db, t) @ Vector((0, 0, 1))).normalized()
+    return {'target': a['target'].lerp(b['target'], t), 'direction': direction,
+            'distance': a['distance'] + (b['distance'] - a['distance']) * t,
+            'shift': tuple(x + (y - x) * t for x, y in zip(a['shift'], b['shift']))}
+
+
+def screen_normal():
+    glass = named('Display glass')
+    face = max(glass.data.polygons, key=lambda p: p.area)
+    normal = (glass.matrix_world.to_3x3() @ face.normal).normalized()
+    return -normal if normal.y > 0 else normal
+
+
+def round_points(points):
+    return [[round(x, 4), round(y, 4)] for x, y in points]
+
+
+def key_outline(rig, motion):
+    cap = named(KEYS[motion])
+    points = world_points(rig, cap)
+    box = bounds(project_array(points[points[:, 2] > points[:, 2].max() - .0025]))
+    l, t, w, h = box
+    return round_points([(l, t), (l + w, t), (l + w, t + h), (l, t + h)])
+
+
+def stick_outline(rig):
+    centre = rig.stick.matrix_world.translation
+    angles = np.arange(96) * math.tau / 96
+    rim = np.stack([centre.x + rig.stick_radius * np.cos(angles), centre.y + rig.stick_radius * np.sin(angles),
+                    np.full(96, rig.stick_top)], axis=1)
+    return round_points(project_array(rim).tolist())
+
+
+def hull2d(points):
+    points = sorted(set(points))
+    if len(points) < 3:
+        return points
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lower, upper = [], []
+    for p in points:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(points):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def switch_mask(rig):
+    """Visible outline of the green switch's top face; empty while the lid hides it."""
+    indicator = rig.indicator
+    points = world_points(rig, indicator)
+    top = points[points[:, 2] > points[:, 2].max() - .0002]
+    top = top[::max(1, len(top) // 160)]
+    origin = SCENE.camera.matrix_world.translation
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    visible = []
+    for point in map(Vector, top):
+        ray = point - origin
+        hit, _, _, _, obj, _ = SCENE.ray_cast(depsgraph, origin, ray.normalized(), distance=ray.length + .0005)
+        if hit and obj.original == indicator:
+            visible.append(tuple(round(c, 4) for c in project(point)))
+    outline = hull2d(visible)
+    return [list(p) for p in outline] if len(outline) >= 3 else []
+
+
+class Renderer:
+    def __init__(self, rig):
+        self.rig = rig
+        self.rendered = {}
+
+    def frame(self, key, path):
+        """Render each distinct pose once; repeated poses reuse the same PNG."""
+        if key in self.rendered:
+            return self.rendered[key]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            SCENE.render.filepath = str(path)
+            bpy.ops.render.render(write_still=True)
+            print('RENDERED', path, flush=True)
+        self.rendered[key] = path
+        return path
+
+
+def collection_schedule():
+    # 34 frames: closed rest, eased opening, open rest (shared boundary with split).
+    return [smootherstep((i - 1) / 22) for i in range(34)]
+
+
+def split_schedule():
+    frames = []
+    for i in range(67):
+        frames.append((smootherstep((i - 2) / 40), smootherstep((i - 6) / 44)))
+    return frames
+
+
+def key_schedule():
+    ramp = [.5 - .5 * math.cos(math.pi * k / 4) for k in range(1, 5)]
+    return [0.0] * 22 + ramp + [1.0] * 24 + ramp[::-1][1:] + [0.0] * 11
+
+
+def stick_schedule():
+    out = [.5 - .5 * math.cos(math.pi * k / 12) for k in range(1, 13)]
+    return [0.0] * 20 + out + out[::-1][1:] + [0.0] * 29
+
+
+def main():
+    if ARGS.stage == 'all' and not (ARGS.shipped and (Path(ARGS.shipped) / 'OnboardingMotion-switch-mask.json').exists()):
+        raise SystemExit('--stage all needs --shipped pointing at Resources/OnboardingMotion')
+    adopt_structure_model()
+    configure_render()
+    configure_black_screen()
+    configure_display_frame()
+    configure_hinge()
+    configure_pogo()
+    if ARGS.color == 'black':
+        configure_black_finish()
+        configure_black_reflections()
+    rig = Rig()
+    rig.pose(lid=1.0)
+    front = place_camera(rig, rig.meshes, screen_normal(), COLLECTION_FIT)
+    collection_end = bounds(projected(rig, rig.meshes))
+    collection_guidance = {name: key_outline(rig, name) for name in KEYS}
+    collection_guidance['joystick'] = stick_outline(rig)
+    rig.pose(lid=1.0, extraction=EXTRACTION)
+    top_direction = Vector((0, -math.sin(TOP_TILT), math.cos(TOP_TILT)))
+    top = place_camera(rig, rig.controller, top_direction, CONTROLLER_FIT)
+    controller_bounds = bounds(projected(rig, rig.controller))
+    controller_guidance = {name: key_outline(rig, name) for name in KEYS}
+    controller_guidance['joystick'] = stick_outline(rig)
+    rig.pose(lid=1.0, extraction=EXPANDED_OFFSET)
+    expanded = place_camera(rig, rig.meshes, front['direction'], EXPANDED_FIT)
+    expanded_bounds = bounds(projected(rig, rig.meshes))
+
+    renderer = Renderer(rig)
+    frames = OUT / 'frames'
+    clips, masks, guidance = {}, {}, {}
+    collection_frames = []
+
+    def front_pose(amount):
+        rig.pose(lid=amount)
+        apply_camera(front)
+
+    def split_pose(move, view):
+        rig.pose(lid=1.0, extraction=EXTRACTION * move)
+        apply_camera(blend_camera(front, top, view))
+
+    def action_pose(motion, amount):
+        if motion in KEYS:
+            rig.pose(lid=1.0, extraction=EXTRACTION, key=motion, key_amount=amount)
+        else:
+            x, y = STICK[motion]
+            rig.pose(lid=1.0, extraction=EXTRACTION, stick=(x * amount, y * amount))
+        apply_camera(top)
+
+    if ARGS.stage == 'sample':
+        samples = OUT / 'samples'
+        for name, setter in [('collection-start', lambda: front_pose(0)),
+                             ('collection-end', lambda: front_pose(1)),
+                             ('split-middle', lambda: split_pose(*split_schedule()[26])),
+                             ('controller-rest', lambda: action_pose('button1', 0)),
+                             ('button2-pressed', lambda: action_pose('button2', 1)),
+                             ('posture-expanded', lambda: (rig.pose(lid=1.0, extraction=EXPANDED_OFFSET), apply_camera(expanded)))]:
+            if ARGS.only and name not in ARGS.only:
+                continue
+            setter()
+            renderer.frame(name, samples / f'{name}.png')
+        print('COMPLETE sample', flush=True)
+        return
+
+    # Collection: lid opening, fixed front camera (screen faces the lens when open).
+    sequence, mask = [], []
+    for index, amount in enumerate(collection_schedule()):
+        front_pose(amount)
+        sequence.append(renderer.frame(('lid', round(amount, 6)), frames / 'collection' / f'{index:04d}.png'))
+        mask.append(switch_mask(rig))
+        box = bounds(projected(rig, rig.meshes))
+        collection_frames.append({'frame': index + 1, 'timeSeconds': index / FPS,
+                                  'bounds': [round(v, 4) for v in box],
+                                  'center': [round(box[0] + box[2] / 2, 4), round(box[1] + box[3] / 2, 4)]})
+    end = collection_frames[-1]['center']
+    for frame in collection_frames:
+        frame['compensationToEndCenter'] = [round(end[i] - frame['center'][i], 4) for i in range(2)]
+    clips['collection'], masks['collection'] = sequence, mask
+
+    # Split: controller slides out onto the desk while the camera settles above it.
+    sequence, mask = [], []
+    for index, (move, view) in enumerate(split_schedule()):
+        if index == 0:
+            sequence.append(clips['collection'][-1])
+            mask.append(masks['collection'][-1])
+            continue
+        split_pose(move, view)
+        key = ('rest',) if move == 1 and view == 1 else ('split', round(move, 6), round(view, 6))
+        sequence.append(renderer.frame(key, frames / 'split' / f'{index:04d}.png'))
+        mask.append(switch_mask(rig))
+    clips['split'], masks['split'] = sequence, mask
+    rest = renderer.frame(('rest',), frames / 'split' / '0066.png')
+
+    for motion in list(KEYS) + list(STICK):
+        schedule = key_schedule() if motion in KEYS else stick_schedule()
+        sequence, mask, samples = [], [], []
+        for index, amount in enumerate(schedule):
+            action_pose(motion, amount)
+            key = ('rest',) if amount == 0 else (motion, round(amount, 6))
+            sequence.append(rest if amount == 0 else renderer.frame(key, frames / motion / f'{index:04d}.png'))
+            mask.append(switch_mask(rig))
+            points = key_outline(rig, motion) if motion in KEYS else stick_outline(rig)
+            samples.append({'motion': motion, 'amount': round(amount, 5), 'points': points})
+        clips[motion], masks[motion], guidance[motion] = sequence, mask, samples
+    for name, parts in [('scroll', ['down', 'up']), ('request', ['left', 'right', 'button2']), ('result', ['left', 'right'])]:
+        clips[name] = sum((clips[p] for p in parts), [])
+        masks[name] = sum((masks[p] for p in parts), [])
+        guidance[name] = sum((guidance[p] for p in parts), [])
+
+    rig.pose(lid=1.0, extraction=EXPANDED_OFFSET)
+    apply_camera(expanded)
+    posture = renderer.frame('posture-expanded', frames / 'posture-expanded' / '0000.png')
+
+    # The agent-transfer clip comes from the HTML demo, not this scene: its bounds and switch mask are carried from the shipped resources.
+    shipped = Path(ARGS.shipped)
+    carried = json.loads((shipped / 'OnboardingMotion-layout.json').read_text())
+    masks['agent-transfer'] = json.loads((shipped / 'OnboardingMotion-switch-mask.json').read_text())['agent-transfer']
+    layout = {'sourceSize': list(LOGICAL), 'renderSize': list(RENDER), 'windowPoints': list(LOGICAL), 'fps': FPS,
+              'collectionBounds': [round(v, 4) for v in collection_end],
+              'controllerBounds': [round(v, 4) for v in controller_bounds],
+              'postureExpandedBounds': [round(v, 4) for v in expanded_bounds],
+              'collectionFrames': collection_frames,
+              'agentTransferBounds': carried['agentTransferBounds'],
+              'source': 'SlashVibe-261209-Silver-Bright-v6.blend (render pack 2026-12-09, final), 261209 CAD',
+              'cameraMotion': 'fixed front view normal to the open screen; eased orbit to 5° top view',
+              'engine': f'Blender {bpy.app.version_string} Cycles Metal, {ARGS.samples} samples',
+              'viewTransform': f'{SCENE.view_settings.view_transform} / {SCENE.view_settings.look} / exposure {SCENE.view_settings.exposure:.2f}'}
+    manifest = {'color': ARGS.color, 'fps': FPS,
+                'clips': {name: [str(p) for p in seq] for name, seq in clips.items()},
+                'posters': {'collection-start': str(clips['collection'][0]),
+                            'collection': str(clips['collection'][-1]),
+                            'split': str(rest), 'controller-rest': str(rest),
+                            'posture-expanded': str(posture)}}
+    for name, data in [('layout', layout),
+                       ('guidance', {'controller': controller_guidance, 'collection': collection_guidance}),
+                       ('guidance-frames', guidance), ('switch-mask', masks), ('manifest', manifest)]:
+        (OUT / f'OnboardingMotion-{name}.json').write_text(json.dumps(data, separators=(',', ':'), ensure_ascii=False) + '\n')
+    print('COMPLETE all', flush=True)
+
+
+main()

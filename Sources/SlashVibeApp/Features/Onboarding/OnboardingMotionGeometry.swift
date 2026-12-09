@@ -22,6 +22,7 @@ enum OnboardingMotionGeometry {
         let collectionBounds: [Double]
         let agentTransferBounds: [Double]
         let controllerBounds: [Double]
+        let postureExpandedBounds: [Double]
         let collectionFrames: [CollectionFrame]
     }
 
@@ -32,7 +33,7 @@ enum OnboardingMotionGeometry {
         do {
             let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: url))
             precondition(manifest.sourceSize.count == 2 && manifest.sourceSize.allSatisfy { $0 > 0 && $0.isFinite })
-            for bounds in [manifest.collectionBounds, manifest.agentTransferBounds, manifest.controllerBounds] {
+            for bounds in [manifest.collectionBounds, manifest.agentTransferBounds, manifest.controllerBounds, manifest.postureExpandedBounds] {
                 precondition(bounds.count == 4 && bounds.allSatisfy(\.isFinite) && bounds[2] > 0 && bounds[3] > 0)
             }
             precondition(manifest.collectionFrames.count > 1)
@@ -64,6 +65,7 @@ enum OnboardingMotionGeometry {
     // HTML_Demo/ae-motion-samples.json: frame 114 is the first after all windows close.
     static let agentCollapseDuration: TimeInterval = 114.0 / 30
     static var controllerBounds: CGRect { rect(manifest.controllerBounds) }
+    static var postureExpandedBounds: CGRect { rect(manifest.postureExpandedBounds) }
     static var collectionDuration: TimeInterval { manifest.collectionFrames.last!.timeSeconds }
     /// Continuous translation only: preserve device scale and the common endpoint.
     static func collectionVerticalOffset(at seconds: TimeInterval) -> CGFloat {
