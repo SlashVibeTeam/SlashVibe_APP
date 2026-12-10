@@ -9,7 +9,7 @@ Entry points:
 
 The dropdown also has "SlashVibe Cloud", which is built in and not a plugin, available after signing in (the same for the open-source build you build yourself); when not signed in it is marked "(sign-in required)", and pressing the dictation key prompts you to sign in or connect a recognition plugin.
 
-> Polish and scene awareness are SlashVibe Cloud features. When a recognition plugin is selected, the App currently skips the polish step, so these two items are unavailable for now; this is not a limitation of recognition plugins themselves. Screen context can still be used: once enabled, the text on screen is handed to the adapter, which can decide whether to use it.
+> With a recognition plugin selected, the App does not polish the recognized text and does not send it to SlashVibe Cloud for polishing. If you want polishing, do it in your adapter, for example with a local language model. Scene awareness is a SlashVibe Cloud feature and is unavailable with a recognition plugin for now; this is not a limitation of recognition plugins themselves. Screen context can still be used: once enabled, the text on screen is handed to the adapter, which can decide whether to use it.
 
 ## Fastest start: use the ready-made examples
 
