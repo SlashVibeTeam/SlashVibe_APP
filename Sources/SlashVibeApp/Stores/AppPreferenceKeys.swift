@@ -110,6 +110,7 @@ enum AppPreferenceKeys {
         static let accessibilityPrompted = "onboarding.accessibilityPrompted"
         static let tutorial = "onboarding.tutorial"
         static let outcome = "onboarding.outcome"
+        static let accountSkipped = "onboarding.accountSkipped"
     }
 
     /// AgentIsland panel preferences.

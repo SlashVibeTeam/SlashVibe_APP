@@ -34,12 +34,16 @@ final class OnboardingStateStore: ObservableObject {
     static let completionStorageKey = AppPreferenceKeys.Onboarding.completed
     static let pendingStepStorageKey = AppPreferenceKeys.Onboarding.pendingStep
     static let accessibilityPromptedStorageKey = AppPreferenceKeys.Onboarding.accessibilityPrompted
+    static let accountSkippedStorageKey = AppPreferenceKeys.Onboarding.accountSkipped
 
     @Published private(set) var isCompleted: Bool
     @Published private(set) var pendingStep: OnboardingStep?
     /// The Accessibility authorization dialog is one-shot: after it has been requested (regardless of result) the system no longer shows it, and the onboarding card switches
     /// to the "Open System Settings" path accordingly. Persisted with the same lifetime as the TCC record; rerunning onboarding does not clear it.
     @Published private(set) var accessibilityPrompted: Bool
+    /// Passing the account page signed out. Persisted because granting Screen Recording relaunches the app mid-onboarding,
+    /// and the relaunched flow must continue past the account page instead of showing it again.
+    @Published private(set) var accountSkipped: Bool
     /// Snapshot of Screen Recording authorization at the start of the onboarding session (not written to disk): authorization does not take effect live, and only
     /// "authorization newly obtained within this session" needs a restart prompt; after the restart the new instance's snapshot is already authorized, and the prompt disappears.
     private(set) var screenRecordingGrantedAtLaunch: Bool
@@ -56,6 +60,7 @@ final class OnboardingStateStore: ObservableObject {
             .string(forKey: Self.pendingStepStorageKey)
             .flatMap(OnboardingStep.init(rawValue:))
         self.accessibilityPrompted = defaults.bool(forKey: Self.accessibilityPromptedStorageKey)
+        self.accountSkipped = defaults.bool(forKey: Self.accountSkippedStorageKey)
         self.screenRecordingGrantedAtLaunch = screenRecordingGrantedAtLaunch
     }
 
@@ -63,6 +68,12 @@ final class OnboardingStateStore: ObservableObject {
         guard !accessibilityPrompted else { return }
         defaults.set(true, forKey: Self.accessibilityPromptedStorageKey)
         accessibilityPrompted = true
+    }
+
+    func setAccountSkipped(_ skipped: Bool) {
+        guard accountSkipped != skipped else { return }
+        defaults.set(skipped, forKey: Self.accountSkippedStorageKey)
+        accountSkipped = skipped
     }
 
     /// Record the interrupted step: written by the restart button on the permissions page and by every step advance, and restored from it after a cold start.
@@ -97,6 +108,7 @@ final class OnboardingStateStore: ObservableObject {
         defaults.set(false, forKey: Self.completionStorageKey)
         defaults.removeObject(forKey: Self.pendingStepStorageKey)
         pendingStep = nil
+        setAccountSkipped(false)
         isCompleted = false
         screenRecordingGrantedAtLaunch = ScreenRecordingPermissionManager.preflight()
     }
@@ -106,6 +118,7 @@ final class OnboardingStateStore: ObservableObject {
         defaults.set(true, forKey: Self.completionStorageKey)
         defaults.removeObject(forKey: Self.pendingStepStorageKey)
         pendingStep = nil
+        setAccountSkipped(false)
         isCompleted = true
     }
 }

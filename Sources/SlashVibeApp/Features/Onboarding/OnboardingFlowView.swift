@@ -17,7 +17,6 @@ struct OnboardingFlowView: View {
     @State private var finishing = false
     @State private var started = false
     @State private var connectionAdmitted = false
-    @State private var accountPassed = false
     @State private var tutorialAdmitted = false
     @State private var confirmsPermissionSkip = false
     @State private var relaunchGraceEnded = false
@@ -29,13 +28,13 @@ struct OnboardingFlowView: View {
     /// The device does not report its focused list row, so finding a session shows both moves in turn.
     @State private var findingSessionMotion = "scroll"
     @FocusState private var inputFocused: Bool
-    private let store: OnboardingStateStore
+    @ObservedObject private var store: OnboardingStateStore
     private var isPreview = false
     private let green = Theme.Colors.logoAccent
-    init(store: OnboardingStateStore) { self.store = store }
+    init(store: OnboardingStateStore) { _store = ObservedObject(wrappedValue: store) }
     #if DEBUG
     init(store: OnboardingStateStore, previewStep: DeviceTutorialCoordinator.Step) {
-        self.store = store
+        _store = ObservedObject(wrappedValue: store)
         isPreview = true
         let coordinator = DeviceTutorialCoordinator()
         coordinator.prepareVisualPreview(step: previewStep)
@@ -53,7 +52,7 @@ struct OnboardingFlowView: View {
     }
     private var showsAccount: Bool {
         OnboardingFlowGate.showsAccount(step: step, isPreview: isPreview,
-            signedIn: appServices.credentials.isLoggedIn, passed: accountPassed)
+            signedIn: appServices.credentials.isLoggedIn, passed: store.accountSkipped)
     }
     private var showsConnection: Bool {
         store.isFirstRun && !isPreview && allPermissions && !connectionAdmitted && !showsAccount
@@ -197,7 +196,7 @@ struct OnboardingFlowView: View {
                     if showsAccount { appServices.credentials.beginBrowserSignIn() }
                 }
                 Button(OnboardingCopy.skipPermissionsContinue) {
-                    if showsAccount { accountPassed = true } else { continueFromPreparation() }
+                    if showsAccount { store.setAccountSkipped(true) } else { continueFromPreparation() }
                 }
             } message: {
                 Text((showsAccount ? [OnboardingCopy.accountOff] : missingPermissionEffects).joined(separator: "\n"))
@@ -408,11 +407,11 @@ struct OnboardingFlowView: View {
             return
         }
         #endif
-        if returnsToAccount { accountPassed = false } else { tutorial.back() }
+        if returnsToAccount { store.setAccountSkipped(false) } else { tutorial.back() }
     }
     /// Back on the permission page reopens an account page that Next left signed out.
     private var returnsToAccount: Bool {
-        step == .preparation && accountPassed && !appServices.credentials.isLoggedIn
+        step == .preparation && store.accountSkipped && !appServices.credentials.isLoggedIn
     }
 
     @ViewBuilder private var leftContent: some View {
