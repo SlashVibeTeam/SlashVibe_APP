@@ -92,15 +92,75 @@ public final class UserDictionaryCoordinator: ObservableObject {
         snapshot = makeSnapshot(entries: entries)
     }
 
-    /// Auto-add to dictionary: learn words from the user's corrections to a transcription result and add them at the head of the dictionary.
-    /// A word already in the dictionary is counted as one use (being misheard again shows it matters); a learned word the
-    /// user deleted is not added; when the dictionary is full, a learned word unused for long makes room
+    /// Auto-add to dictionary: learn from the user's correction to a transcription result.
+    /// A learned word the user corrected away (`DictationCorrectionLearner.revertedEntries`) is demoted the first time and
+    /// removed the second, recorded as rejected so it is not learned back. New words go to the head of the dictionary; a
+    /// word already in it is counted as one use (being misheard again shows it matters); a learned word the user deleted is
+    /// not added; when the dictionary is full, a learned word unused for long makes room
     /// (`UserDictionaryHotWords.evictionCandidate`), and with nothing to make room nothing is added.
-    /// Returns the words added this time (possibly none).
+    /// Publishes at most one snapshot, and none when the entries did not change.
     @discardableResult
     public func learn(from correction: DictationCorrection,
-                      language: any DictationLanguageSource) async throws -> [UserDictionaryEntry] {
+                      language: any DictationLanguageSource) async throws -> UserDictionaryLearning {
         var entries = try await store.fetchEntries()
+        var changed = false
+
+        let reverted = DictationCorrectionLearner.revertedEntries(by: correction, in: entries, language: language)
+        var demoted: [UserDictionaryEntry] = [], removed: [UserDictionaryEntry] = []
+        if !reverted.isEmpty {
+            let usage = try await store.fetchUsage()
+            for entry in reverted {
+                guard usage.reverts(of: entry) + 1 >= UserDictionaryHotWords.revertsBeforeRemoval else {
+                    demoted.append(entry)
+                    continue
+                }
+                _ = try await store.deleteWord(id: entry.id)
+                try await store.rejectLearnedWord(key: UserDictionaryWord.duplicateKey(for: entry.word))
+                entries.removeAll { $0.id == entry.id }
+                removed.append(entry)
+                changed = true
+            }
+            if !demoted.isEmpty {
+                try await store.recordReverts(entryIDs: Set(demoted.map(\.id)))
+            }
+        }
+
+        let learned = try await addLearnedWords(from: correction, language: language, entries: &entries, changed: &changed)
+        if changed {
+            lastDeleted = nil
+            lastImported = nil
+            // One commit: the store is the source of truth (the user may have edited the dictionary page meanwhile); learned words are already at the head.
+            snapshot = makeSnapshot(entries: try await store.fetchEntries())
+        }
+        return UserDictionaryLearning(added: learned, demoted: demoted, removed: removed)
+    }
+
+    /// Takes back what one learning run did, as the notice's Undo: words it added are deleted and rejected, words it
+    /// removed are restored with their revert count cleared and taken off the rejected list. A word the user already
+    /// deleted, or added again by hand, is left as it is. Publishes one snapshot.
+    public func undo(_ learning: UserDictionaryLearning) async throws {
+        for entry in learning.removed {
+            do {
+                _ = try await store.restoreLearnedWord(entry.word)
+            } catch UserDictionaryError.duplicateWord {
+                continue
+            }
+        }
+        for entry in learning.added {
+            do {
+                let deleted = try await store.deleteWord(id: entry.id)
+                try await store.rejectLearnedWord(key: UserDictionaryWord.duplicateKey(for: deleted.word))
+            } catch UserDictionaryError.entryNotFound {
+                continue
+            }
+        }
+        lastDeleted = nil
+        lastImported = nil
+        snapshot = makeSnapshot(entries: try await store.fetchEntries())
+    }
+
+    private func addLearnedWords(from correction: DictationCorrection, language: any DictationLanguageSource,
+                                 entries: inout [UserDictionaryEntry], changed: inout Bool) async throws -> [UserDictionaryEntry] {
         guard !UserDictionaryHotWords.isEcho(correction.original, words: entries.map(\.word)) else { return [] }
         let words = DictationCorrectionLearner.learnedWords(
             from: correction, language: language, rejectedKeys: try await store.rejectedLearnedKeys())
@@ -110,7 +170,6 @@ public final class UserDictionaryCoordinator: ObservableObject {
                                   uniquingKeysWith: { first, _ in first })
         var usedIDs = Set(words.compactMap { existing[UserDictionaryWord.duplicateKey(for: $0)] })
         var learned: [UserDictionaryEntry] = []
-        var changed = false
         for word in words where existing[UserDictionaryWord.duplicateKey(for: word)] == nil {
             if entries.count >= UserDictionaryLimit.maxWords {
                 guard let evicted = UserDictionaryHotWords.evictionCandidate(in: entries, usage: try await store.fetchUsage())
@@ -133,11 +192,6 @@ public final class UserDictionaryCoordinator: ObservableObject {
         if !usedIDs.isEmpty {
             try await store.recordUsage(entryIDs: usedIDs, advancingClock: false)
         }
-        guard changed else { return learned }
-        lastDeleted = nil
-        lastImported = nil
-        // One commit: the store is the source of truth (the user may have edited the dictionary page meanwhile); learned words are already at the head.
-        snapshot = makeSnapshot(entries: try await store.fetchEntries())
         return learned
     }
 
@@ -185,4 +239,23 @@ public final class UserDictionaryCoordinator: ObservableObject {
             maxCharactersPerWord: UserDictionaryLimit.maxCharactersPerWord
         )
     }
+}
+
+/// What one learning run changed in the dictionary.
+public struct UserDictionaryLearning: Sendable, Equatable {
+    /// Words learned from the correction and added.
+    public let added: [UserDictionaryEntry]
+    /// Learned words the user corrected away for the first time: still in the dictionary, lower in the upload order.
+    public let demoted: [UserDictionaryEntry]
+    /// Learned words the user corrected away again: removed and rejected.
+    public let removed: [UserDictionaryEntry]
+
+    public init(added: [UserDictionaryEntry] = [], demoted: [UserDictionaryEntry] = [], removed: [UserDictionaryEntry] = []) {
+        self.added = added
+        self.demoted = demoted
+        self.removed = removed
+    }
+
+    /// Whether the user has anything to see: demotion alone changes no entry and shows nothing.
+    public var changesEntries: Bool { !added.isEmpty || !removed.isEmpty }
 }

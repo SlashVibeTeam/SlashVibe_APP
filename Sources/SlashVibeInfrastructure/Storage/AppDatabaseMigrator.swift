@@ -98,6 +98,15 @@ enum AppDatabaseMigrator {
                 "INSERT OR IGNORE INTO dictionary_usage_clock (id, tick) VALUES (1, 0);",
             ]
         ),
+        Migration(
+            version: 11,
+            name: "dictionary revert count",
+            // How many times the user corrected a learned word away after recognition put it in; the second time removes it.
+            // It lives on the entry, so it goes with a deleted entry and a restored one starts again at 0.
+            statements: [
+                "ALTER TABLE dictionary_entries ADD COLUMN revert_count INTEGER NOT NULL DEFAULT 0;",
+            ]
+        ),
     ]
 
     /// The schema version the current database has reached (`PRAGMA user_version`). 0 for a brand-new database.

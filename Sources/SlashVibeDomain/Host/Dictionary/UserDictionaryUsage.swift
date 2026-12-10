@@ -7,14 +7,17 @@ public struct UserDictionaryUsage: Sendable, Equatable {
     public let weight: Double
     /// Dictation counter at the last use.
     public let lastUsedTick: Int64
+    /// How many times the user corrected this word away after recognition put it in (`DictationCorrectionLearner.revertedEntries`).
+    public let reverts: Int
 
     public static let unused = UserDictionaryUsage(weight: 0, lastUsedTick: 0)
     /// Every this many dictations the weight drops to 1/e (it halves in about 139).
     public static let decayTicks = 200.0
 
-    public init(weight: Double, lastUsedTick: Int64) {
+    public init(weight: Double, lastUsedTick: Int64, reverts: Int = 0) {
         self.weight = weight
         self.lastUsedTick = lastUsedTick
+        self.reverts = reverts
     }
 
     public func weight(at tick: Int64) -> Double {
@@ -22,7 +25,13 @@ public struct UserDictionaryUsage: Sendable, Equatable {
     }
 
     public func recordingUse(at tick: Int64) -> UserDictionaryUsage {
-        UserDictionaryUsage(weight: weight(at: tick) + 1, lastUsedTick: tick)
+        UserDictionaryUsage(weight: weight(at: tick) + 1, lastUsedTick: tick, reverts: reverts)
+    }
+
+    /// The user corrected the word away: the use counted when the text was delivered was not one, and what remains is
+    /// halved, so the word drops down the upload order.
+    public func recordingRevert(at tick: Int64) -> UserDictionaryUsage {
+        UserDictionaryUsage(weight: max(0, weight(at: tick) - 1) / 2, lastUsedTick: tick, reverts: reverts + 1)
     }
 }
 
@@ -43,12 +52,18 @@ public struct UserDictionaryUsageSnapshot: Sendable, Equatable {
     public func lastUsedTick(of entry: UserDictionaryEntry) -> Int64 {
         (byEntryID[entry.id] ?? .unused).lastUsedTick
     }
+
+    public func reverts(of entry: UserDictionaryEntry) -> Int {
+        (byEntryID[entry.id] ?? .unused).reverts
+    }
 }
 
 /// Hot-word ordering, counting and eviction rules (stateless).
 public enum UserDictionaryHotWords {
     /// A learned word must go unused for at least this many dictations before it may make room in a full dictionary.
     public static let evictionIdleTicks: Int64 = 200
+    /// A learned word the user corrects away this many times leaves the dictionary; fewer times only lowers its weight.
+    public static let revertsBeforeRemoval = 2
 
     /// Upload order: manual words first, the rest by weight from high to low, ties keeping dictionary order.
     /// The recognition service truncates from the end at its count limit, so earlier words are the last to be cut.
@@ -87,18 +102,25 @@ public enum UserDictionaryHotWords {
     }
 
     static func occurs(_ word: String, in text: String) -> Bool {
-        guard !word.isEmpty else { return false }
-        if word.contains(where: DictationCorrectionLearner.isCJK) {
-            return text.range(of: word, options: .caseInsensitive) != nil
-        }
+        !occurrences(of: word, in: text).isEmpty
+    }
+
+    /// Where the word appears in the text, by the same matching as `occurs`, as Character offsets.
+    static func occurrences(of word: String, in text: String) -> [Range<Int>] {
+        guard !word.isEmpty else { return [] }
+        let isCJK = word.contains(where: DictationCorrectionLearner.isCJK)
+        let isBoundary = { (c: Character?) in c.map { !DictationCorrectionLearner.isLatinWordCharacter($0) } ?? true }
+        var found: [Range<Int>] = []
         var searchStart = text.startIndex
         while let range = text.range(of: word, options: .caseInsensitive, range: searchStart..<text.endIndex) {
             let before = range.lowerBound > text.startIndex ? text[text.index(before: range.lowerBound)] : nil
             let after = range.upperBound < text.endIndex ? text[range.upperBound] : nil
-            let isBoundary = { (c: Character?) in c.map { !DictationCorrectionLearner.isLatinWordCharacter($0) } ?? true }
-            if isBoundary(before), isBoundary(after) { return true }
+            if isCJK || isBoundary(before) && isBoundary(after) {
+                let start = text.distance(from: text.startIndex, to: range.lowerBound)
+                found.append(start..<(start + text.distance(from: range.lowerBound, to: range.upperBound)))
+            }
             searchStart = text.index(after: range.lowerBound)
         }
-        return false
+        return found
     }
 }

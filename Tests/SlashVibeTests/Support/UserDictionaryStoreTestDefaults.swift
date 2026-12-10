@@ -10,4 +10,6 @@ extension UserDictionaryStore {
     func rejectLearnedWord(key: String) async throws {}
     func fetchUsage() async throws -> UserDictionaryUsageSnapshot { UserDictionaryUsageSnapshot(tick: 0, byEntryID: [:]) }
     func recordUsage(entryIDs: Set<Int64>, advancingClock: Bool) async throws {}
+    func restoreLearnedWord(_ word: String) async throws -> UserDictionaryEntry { try await addWord(word) }
+    func recordReverts(entryIDs: Set<Int64>) async throws {}
 }

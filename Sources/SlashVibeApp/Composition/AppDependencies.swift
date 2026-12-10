@@ -180,11 +180,12 @@ struct AppDependencies {
             },
             learnFromCorrection: { [coordinator = dictionary.coordinator, language = dictionary.language, learnedWordToast] correction in
                 do {
-                    let learned = try await coordinator.learn(from: correction, language: language)
-                    if !learned.isEmpty {
-                        SlashVibeLog.log("auto-learn added \(learned.count) word(s) to the dictionary", category: .voice)
-                        await learnedWordToast.show(learned)
+                    let learning = try await coordinator.learn(from: correction, language: language)
+                    if !learning.added.isEmpty || !learning.demoted.isEmpty || !learning.removed.isEmpty {
+                        SlashVibeLog.log("auto-learn added \(learning.added.count), demoted \(learning.demoted.count), "
+                                         + "removed \(learning.removed.count) word(s)", category: .voice)
                     }
+                    await learnedWordToast.show(learning)
                 } catch {
                     SlashVibeLog.log("auto-learn failed; dictionary unchanged: \(error)", category: .voice, level: .warning)
                 }

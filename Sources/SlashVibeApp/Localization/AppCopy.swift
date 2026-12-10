@@ -479,6 +479,7 @@ enum AppCopy {
     static var recordsRetention: String { L10n.string("recordsRetention", table: "AppUI") }
     static var recordsRetentionHint: String { L10n.string("recordsRetentionHint", table: "AppUI") }
     static var remove: String { L10n.string("remove", table: "AppUI") }
+    static func removedLearnedWords(_ a0: String) -> String { L10n.string("removedLearnedWords", table: "AppUI", arguments: [a0]) }
     static var renewalChangeNotShownYet: String { L10n.string("renewalChangeNotShownYet", table: "AppUI") }
     static var renewalUpdating: String { L10n.string("renewalUpdating", table: "AppUI") }
     static func renews(_ a0: String, _ a1: String) -> String { L10n.string("renews", table: "AppUI", arguments: [a0, a1]) }

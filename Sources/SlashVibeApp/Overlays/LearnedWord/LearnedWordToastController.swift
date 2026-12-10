@@ -5,8 +5,9 @@ import SlashVibeDomain
 import SlashVibeInfrastructure
 import SwiftUI
 
-/// On-the-spot notice for automatic word learning: above the position of the recording capsule, a line pops up "Added to dictionary: …  Undo", and disappears after a few seconds.
-/// A standalone overlay that does not go through the dictation session state; undo = delete the word learned this time (the dictionary remembers not to add it back automatically).
+/// On-the-spot notice for automatic word learning: above the position of the recording capsule, a line pops up "Added to dictionary: …",
+/// "Removed from dictionary: …" or both, with Undo, and disappears after a few seconds.
+/// A standalone overlay that does not go through the dictation session state; Undo takes back that learning run (`UserDictionaryCoordinator.undo`).
 @MainActor
 final class LearnedWordToastController {
     private let model = LearnedWordToastModel()
@@ -32,27 +33,25 @@ final class LearnedWordToastController {
             },
             reposition: { panel in Self.reposition(panel) }
         )
-        undo = { [weak self] in self?.undoLastLearned() }
+        undo = { [weak self] in self?.undoLastLearning() }
     }
 
-    func show(_ learned: [UserDictionaryEntry]) {
-        guard !learned.isEmpty else { return }
-        model.entries = learned
+    func show(_ learning: UserDictionaryLearning) {
+        guard learning.changesEntries else { return }
+        model.learning = learning
         panelHost.prepareForDisplay()
         panelHost.panel.orderFrontRegardless()
         scheduleDismissal(after: 5)
     }
 
-    private func undoLastLearned() {
-        let entries = model.entries
+    private func undoLastLearning() {
+        let learning = model.learning
         hide()
         Task {
-            for entry in entries {
-                do {
-                    try await dictionary.deleteWord(id: entry.id)
-                } catch {
-                    SlashVibeLog.log("auto-learn undo failed for one word: \(error)", category: .voice, level: .warning)
-                }
+            do {
+                try await dictionary.undo(learning)
+            } catch {
+                SlashVibeLog.log("auto-learn undo failed; dictionary may be partly restored: \(error)", category: .voice, level: .warning)
             }
         }
     }
@@ -81,7 +80,7 @@ final class LearnedWordToastController {
 
 @MainActor
 final class LearnedWordToastModel: ObservableObject {
-    @Published var entries: [UserDictionaryEntry] = []
+    @Published var learning = UserDictionaryLearning()
 }
 
 struct LearnedWordToastView: View {
@@ -92,7 +91,7 @@ struct LearnedWordToastView: View {
     var body: some View {
         let _ = interfaceLocale
         HStack(spacing: Theme.Spacing.md) {
-            Text(AppCopy.learnedWords(model.entries.map(\.word).joined(separator: "\u{3001}"))) // separator is the Chinese enumeration comma
+            Text(Self.message(for: model.learning))
                 .font(Typography.Compact.caption())
                 .foregroundStyle(Color.white)
                 .lineLimit(1).truncationMode(.tail)
@@ -106,5 +105,13 @@ struct LearnedWordToastView: View {
         .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 1))
         .fixedSize()
         .padding(8)
+    }
+
+    static func message(for learning: UserDictionaryLearning) -> String {
+        let words = { (entries: [UserDictionaryEntry]) in entries.map(\.word).joined(separator: AppCopy.listSeparator) }
+        var parts: [String] = []
+        if !learning.added.isEmpty { parts.append(AppCopy.learnedWords(words(learning.added))) }
+        if !learning.removed.isEmpty { parts.append(AppCopy.removedLearnedWords(words(learning.removed))) }
+        return parts.joined(separator: " \u{00B7} ") // middle dot between the two notices
     }
 }

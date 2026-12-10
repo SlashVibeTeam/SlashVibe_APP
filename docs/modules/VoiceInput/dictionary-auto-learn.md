@@ -13,7 +13,7 @@ After voice text is pasted into another app, users often fix misheard names and 
 4. **Wait for the user's edit**: read every 0.15 seconds, and locate the segment in each reading as in step 5. The watch ends when focus leaves the field, the value can no longer be read, 60 seconds pass, the next delivery settles it, the field turns blank (pressing Return to send clears it, sometimes leaving a line break), or a reading no longer locates the segment (the field was sent and shows other text, or the user edited the context). It settles on the last reading in which the segment was located, so an edit sent right away is still learned, and nothing read after the segment was lost is used.
 5. **Find the edited segment**: the last 16 characters before the paste position and the first 16 after it are anchors that locate the segment in a reading. When the paste sits at the start or the end of the field, the missing side is not required. Each anchor must occur exactly once, compared character for character with case; a reading with a missing or ambiguous anchor does not count, and nothing is guessed. When the segment starts or ends inside a Latin word of the final content (letters typed right against letters that were already there), the glued letters of the anchor are added to both the pasted and the edited text, so the word rules see the whole word: "C" before the paste and "laude" typed into it gives Claude, not laude.
 6. **Extract words**: `DictationCorrectionLearner`, a pure function in the domain layer. Pronunciations, common words and name recognition come in through `DictationLanguageSource`, implemented by `BundledDictationLanguageSource` in Infrastructure. The rules are in the next section.
-7. **Store**: `UserDictionaryCoordinator.learn(from:language:)`; see [Adding and making room](#adding-and-making-room). One learning run publishes at most one snapshot, and none when nothing changed.
+7. **Store**: `UserDictionaryCoordinator.learn(from:language:)`; see [Adding and making room](#adding-and-making-room). The same edit is also checked for learned words the user corrected away (see [Corrected away](#corrected-away)). One learning run publishes at most one snapshot, and none when no entry changed.
 
 Each watch ends with one notice-level log line, `auto-learn observation outcome=<outcome> app=<bundle id>`, which carries no text. The outcome is one of `corrected`, `correctedBeforeNextDelivery`, `unchanged`, `notTrusted`, `noTextField`, `pasteNotFound` or `cancelled`; it shows afterwards in which apps nothing is learned.
 
@@ -118,9 +118,29 @@ All are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionLearnerT
 - Deleting a learned word writes it to `dictionary_rejected_learned`, and it is not learned again; adding it by hand is unaffected.
 - **Echo guard**: when the pasted text contains at least 3 dictionary words and they make up over 75% of its characters, the recognition model was most likely echoing the hot-word list on silence, and nothing is learned from it.
 
+### Corrected away
+
+A hot word can be forced into text where the user said something close to it: after Claude is learned, "cloud" may come back as Claude. When the user puts it back, the learned word is working against them.
+
+- **What counts** (`DictationCorrectionLearner.revertedEntries`): a replacement touches an occurrence of a learned entry in the pasted text (matched as in [Hot-word order](#hot-word-order)), the replaced text no longer holds the entry, and old and new pass the mishearing check: Han by pronunciation (≤ 0.34), otherwise by spelling (≤ 0.65). A replacement that fails it is the user changing their mind, and does not count. Manual entries never count.
+- **First time**: the entry is demoted. The use counted when the text was delivered is taken back and the rest of the weight is halved, `w ← max(0, w − 1) / 2`, so it drops down the upload order. Nothing is shown.
+- **Second time** (`UserDictionaryHotWords.revertsBeforeRemoval`): the entry is deleted and written to `dictionary_rejected_learned`, so it is not learned back.
+- The count is `dictionary_entries.revert_count` (schema version 11). It goes with a deleted entry; a word restored by Undo starts again at 0.
+- One edit can remove a word and learn another; both happen, with one snapshot.
+
+| # | Pasted → corrected | Learned entry |
+|---|---|---|
+| X1 | I keep the backups in the Claude → cloud | Claude counts |
+| X2 | 我在飞书上看到了 → 飞速 | 飞书 counts |
+| X3, X4 | Claude → Gemini, 飞书 → 微信 | Nothing (a different word) |
+| X5, X6 | Claude → claude, an edit elsewhere in the sentence | Nothing (the word stays) |
+| X7 | Grafana → Graphana, Grafana added by hand | Nothing |
+
+The examples are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionRevertTests.swift`, under the same ids.
+
 ## Hot-word order
 
-- Each entry stores `use_weight` (decayed use weight) and `last_used_tick` (the dictation counter at its last use); the counter lives in `dictionary_usage_clock`. Schema version 10; existing words start at weight 0.
+- Each entry stores `use_weight` (decayed use weight) and `last_used_tick` (the dictation counter at its last use); the counter lives in `dictionary_usage_clock`. Schema version 10; existing words start at weight 0. A learned word the user corrects away loses weight ([Corrected away](#corrected-away)).
 - The clock counts dictations, not days: a month away from the app does not age any word.
 - **Counting**: every delivered text in which an entry appears (Han entries as substrings, Latin entries at word boundaries, case-insensitive) counts one use, and the clock advances one step; learning a word that is already in the dictionary also counts one use (the clock does not move). The weight accumulates as `w ← w·e^(-Δ/200) + 1`, halving in about 139 dictations. Only counts are stored, never text.
 - **Upload** (`UserDictionaryStore.fetchHotWords()`): words added by hand first, the rest by weight from high to low. The count and length limits are unchanged ([dictionary](dictionary.md#sending-hot-words)); what the recognition service's limit cuts are the least-used learned words.
@@ -128,7 +148,7 @@ All are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionLearnerT
 
 ## What the user sees
 
-- **Notice**: when words are learned, "Added to dictionary: …" appears at the bottom center of the screen, above the recording capsule, with an Undo button; it disappears after 5 seconds. Undo deletes the words learned in that run; because their origin is `learned`, they are not auto-added again.
+- **Notice**: when words are learned or removed, "Added to dictionary: …", "Removed from dictionary: …" or both appear at the bottom center of the screen, above the recording capsule, with an Undo button; it disappears after 5 seconds. Undo takes back that run (`UserDictionaryCoordinator.undo`): learned words are deleted and, because their origin is `learned`, not auto-added again; removed words come back as learned, with their revert count cleared and off the rejected list. A demotion alone shows no notice.
 - **Dictionary page**: the "Auto-added" filter shows the `learned` words. While there are none, the page explains where the words come from; when the switch is off, it says to turn it on in Settings › Voice.
 
 ## Sources
@@ -158,6 +178,7 @@ The code is this project's own; nothing was copied. The open-source tools below 
 
 - Some apps do not expose their input fields through Accessibility (some Electron apps, web editors, terminals), and nothing is learned there. Whether web and Electron fields are wrongly seen as "focus left" is not yet verified; the outcome log is the way to check.
 - An edit made after 60 seconds is not seen; the content at 60 seconds stands.
+- Only a replacement close to the learned word counts as correcting it away: a forced-in word the user deletes outright, or replaces with text it does not resemble, keeps its place and the use counted for it.
 - An edit typed less than 0.15 seconds before Return sends the field is not seen. If the user changes the context around the paste while still correcting, the watch settles on the last reading before that change, which can be a half-finished edit.
 - When the paste is the whole field there are no anchors, so any non-blank reading is taken as the edit; a field that shows other text in `AXValue` after sending (not observed so far) would be read as the user's edit and passed to the word rules.
 - A short all-Latin sentence (one or two words) is not reliably recognized and gets the English rules: changing only Spanish casa to cosa, when that is the whole text, may still be learned.
@@ -168,5 +189,5 @@ The code is this project's own; nothing was copied. The open-source tools below 
 
 - Related: [[modules/VoiceInput/dictionary]]
 - Related: [[modules/VoiceInput/text-delivery]]
-- Implemented by: `Sources/SlashVibeApp/Composition/AutoLearningTranscriptPublisher.swift`, `Sources/SlashVibeInfrastructure/Dictionary/AXDictationEditObserver.swift`, `Sources/SlashVibeInfrastructure/Dictionary/BundledDictationLanguageSource.swift`, `Sources/SlashVibeDomain/Host/Dictionary/DictationCorrectionLearner.swift` (with `+Chinese`, `+Latin`, `+OtherLanguages`), `Sources/SlashVibeDomain/Host/Dictionary/UserDictionaryUsage.swift`, `Sources/SlashVibeApp/Overlays/LearnedWord/LearnedWordToastController.swift`; wired in `Sources/SlashVibeApp/Composition/SpeechComposition.swift` and `Sources/SlashVibeApp/Composition/AppDependencies.swift`
-- Tests: `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionLearnerTests.swift`, `Tests/SlashVibeLogicTests/App/Dictionary/AXDictationEditObserverTests.swift`, `Tests/SlashVibeLogicTests/App/Dictionary/UserDictionaryAutoLearnTests.swift`, `Tests/SlashVibeLogicTests/App/Dictionary/UserDictionaryHotWordsTests.swift`, `Tests/SlashVibeTests/Dictionary/AutoLearningTranscriptPublisherTests.swift`
+- Implemented by: `Sources/SlashVibeApp/Composition/AutoLearningTranscriptPublisher.swift`, `Sources/SlashVibeInfrastructure/Dictionary/AXDictationEditObserver.swift`, `Sources/SlashVibeInfrastructure/Dictionary/BundledDictationLanguageSource.swift`, `Sources/SlashVibeDomain/Host/Dictionary/DictationCorrectionLearner.swift` (with `+Chinese`, `+Latin`, `+OtherLanguages`, `+Reverts`), `Sources/SlashVibeDomain/Host/Dictionary/UserDictionaryUsage.swift`, `Sources/SlashVibeApp/Overlays/LearnedWord/LearnedWordToastController.swift`; wired in `Sources/SlashVibeApp/Composition/SpeechComposition.swift` and `Sources/SlashVibeApp/Composition/AppDependencies.swift`
+- Tests: `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionLearnerTests.swift`, `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionRevertTests.swift`, `Tests/SlashVibeLogicTests/App/Dictionary/AXDictationEditObserverTests.swift`, `Tests/SlashVibeLogicTests/App/Dictionary/UserDictionaryAutoLearnTests.swift`, `Tests/SlashVibeLogicTests/App/Dictionary/UserDictionaryHotWordsTests.swift`, `Tests/SlashVibeTests/Dictionary/AutoLearningTranscriptPublisherTests.swift`

@@ -80,11 +80,16 @@ public protocol UserDictionaryStore: Sendable {
     /// Dedup keys of auto words the user has deleted: these words are not automatically added back (manual additions by the user are unaffected).
     func rejectedLearnedKeys() async throws -> Set<String>
     func rejectLearnedWord(key: String) async throws
+    /// Puts back a learned word that left the dictionary: added as learned at the front with no use or revert yet, and
+    /// taken off the rejected list. Validation and limits are the same as `addWord`.
+    func restoreLearnedWord(_ word: String) async throws -> UserDictionaryEntry
     /// The current dictation counter and the use weight of each entry.
     func fetchUsage() async throws -> UserDictionaryUsageSnapshot
     /// Counts one use for each of these entries (weights add up by `UserDictionaryUsage.recordingUse(at:)`).
     /// `advancingClock` true means a new dictation: the counter advances by one before the uses are counted.
     func recordUsage(entryIDs: Set<Int64>, advancingClock: Bool) async throws
+    /// Counts one revert for each of these entries (`UserDictionaryUsage.recordingRevert(at:)`).
+    func recordReverts(entryIDs: Set<Int64>) async throws
 }
 
 public extension UserDictionaryStore {

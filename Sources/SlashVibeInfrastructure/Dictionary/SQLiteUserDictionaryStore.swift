@@ -58,13 +58,25 @@ public actor SQLiteUserDictionaryStore: UserDictionaryStore {
         }
     }
 
+    public func restoreLearnedWord(_ word: String) async throws -> UserDictionaryEntry {
+        let entry = try await insertWord(word, at: 0, source: .learned)
+        do {
+            _ = try await database.execute("DELETE FROM dictionary_rejected_learned WHERE word_key = ?;",
+                                           bindings: [.text(UserDictionaryWord.duplicateKey(for: entry.word))])
+            return entry
+        } catch {
+            throw map(error)
+        }
+    }
+
     public func fetchUsage() async throws -> UserDictionaryUsageSnapshot {
         do {
-            let rows = try await database.query("SELECT id, use_weight, last_used_tick FROM dictionary_entries;")
+            let rows = try await database.query("SELECT id, use_weight, last_used_tick, revert_count FROM dictionary_entries;")
             var usage: [Int64: UserDictionaryUsage] = [:]
             for row in rows {
                 guard let id = row.int64Value(at: 0) else { continue }
-                usage[id] = UserDictionaryUsage(weight: row.doubleValue(at: 1) ?? 0, lastUsedTick: row.int64Value(at: 2) ?? 0)
+                usage[id] = UserDictionaryUsage(weight: row.doubleValue(at: 1) ?? 0, lastUsedTick: row.int64Value(at: 2) ?? 0,
+                                                reverts: row.intValue(at: 3) ?? 0)
             }
             return UserDictionaryUsageSnapshot(tick: try await currentTick(), byEntryID: usage)
         } catch let error as UserDictionaryError {
@@ -88,6 +100,24 @@ public actor SQLiteUserDictionaryStore: UserDictionaryStore {
                 statements.append(AppSQLiteStatement(
                     "UPDATE dictionary_entries SET use_weight = ?, last_used_tick = ? WHERE id = ?;",
                     bindings: [.double(updated.weight), .int(updated.lastUsedTick), .int(id)]))
+            }
+            guard !statements.isEmpty else { return }
+            try await database.runTransaction(statements)
+        } catch let error as UserDictionaryError {
+            throw error
+        } catch {
+            throw map(error)
+        }
+    }
+
+    public func recordReverts(entryIDs: Set<Int64>) async throws {
+        do {
+            let usage = try await fetchUsage()
+            let statements = entryIDs.map { id in
+                let updated = (usage.byEntryID[id] ?? .unused).recordingRevert(at: usage.tick)
+                return AppSQLiteStatement(
+                    "UPDATE dictionary_entries SET use_weight = ?, last_used_tick = ?, revert_count = ? WHERE id = ?;",
+                    bindings: [.double(updated.weight), .int(updated.lastUsedTick), .int(Int64(updated.reverts)), .int(id)])
             }
             guard !statements.isEmpty else { return }
             try await database.runTransaction(statements)

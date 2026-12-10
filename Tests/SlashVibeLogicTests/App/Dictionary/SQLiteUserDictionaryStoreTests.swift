@@ -116,6 +116,25 @@ struct SQLiteUserDictionaryStoreTests {
         #expect(try await fixture.store.fetchHotWords() == ["Manual", "Cold", "Hot"])
     }
 
+    @Test
+    func keepsRevertsWithTheEntryAndRestoresARejectedLearnedWordAfresh() async throws {
+        let fixture = try makeFixture()
+        let word = try await fixture.store.addLearnedWord("Claude")
+        try await fixture.store.recordUsage(entryIDs: [word.id], advancingClock: true)
+        try await fixture.store.recordReverts(entryIDs: [word.id])
+        #expect(try await fixture.store.fetchUsage().byEntryID[word.id] == UserDictionaryUsage(weight: 0, lastUsedTick: 1, reverts: 1))
+        // A later use keeps the count.
+        try await fixture.store.recordUsage(entryIDs: [word.id], advancingClock: false)
+        #expect(try await fixture.store.fetchUsage().byEntryID[word.id]?.reverts == 1)
+
+        _ = try await fixture.store.deleteWord(id: word.id)
+        try await fixture.store.rejectLearnedWord(key: UserDictionaryWord.duplicateKey(for: "Claude"))
+        let restored = try await fixture.store.restoreLearnedWord("Claude")
+        #expect(restored.source == .learned)
+        #expect(try await fixture.store.rejectedLearnedKeys().isEmpty)
+        #expect(try await fixture.store.fetchUsage().byEntryID[restored.id] == .unused)
+    }
+
     private func makeFixture() throws -> (database: AppSQLiteDatabase, store: SQLiteUserDictionaryStore) {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("dictionary-\(UUID().uuidString).sqlite")

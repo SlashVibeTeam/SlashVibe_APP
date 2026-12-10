@@ -17,7 +17,7 @@ struct UserDictionaryAutoLearnTests {
         try await coordinator.addWord("manual")
         var publishes = 0
         let cancellable = coordinator.$snapshot.dropFirst().sink { _ in publishes += 1 }
-        let learned = try await coordinator.learn(from: sinead, language: language)
+        let learned = try await coordinator.learn(from: sinead, language: language).added
         cancellable.cancel()
         #expect(learned.map(\.word) == ["Sinead"])
         #expect(coordinator.snapshot.entries.map(\.word) == ["Sinead", "manual"])
@@ -28,9 +28,9 @@ struct UserDictionaryAutoLearnTests {
     @Test func deletingALearnedWordStopsItComingBack() async throws {
         let store = LearningStore()
         let coordinator = UserDictionaryCoordinator(store: store)
-        let id = try #require(try await coordinator.learn(from: sinead, language: language).first?.id)
+        let id = try #require(try await coordinator.learn(from: sinead, language: language).added.first?.id)
         try await coordinator.deleteWord(id: id)
-        #expect(try await coordinator.learn(from: sinead, language: language).isEmpty)
+        #expect(try await coordinator.learn(from: sinead, language: language).added.isEmpty)
         // Manual add is unaffected.
         try await coordinator.addWord("Sinead")
         #expect(coordinator.snapshot.entries.map(\.word) == ["Sinead"])
@@ -40,7 +40,7 @@ struct UserDictionaryAutoLearnTests {
         let store = LearningStore()
         let coordinator = UserDictionaryCoordinator(store: store)
         let entry = try await store.addWord("Sinead")
-        #expect(try await coordinator.learn(from: sinead, language: language).isEmpty)
+        #expect(try await coordinator.learn(from: sinead, language: language).added.isEmpty)
         #expect(try await store.fetchUsage().byEntryID[entry.id]?.weight == 1)
     }
 
@@ -50,7 +50,7 @@ struct UserDictionaryAutoLearnTests {
         for index in 1..<UserDictionaryLimit.maxWords { _ = try await store.addWord("word\(index)") }
         await store.setTick(UserDictionaryHotWords.evictionIdleTicks)
         let coordinator = UserDictionaryCoordinator(store: store)
-        let learned = try await coordinator.learn(from: sinead, language: language)
+        let learned = try await coordinator.learn(from: sinead, language: language).added
         #expect(learned.map(\.word) == ["Sinead"])
         let words = try await store.fetchEntries().map(\.word)
         #expect(words.count == UserDictionaryLimit.maxWords)
@@ -64,7 +64,7 @@ struct UserDictionaryAutoLearnTests {
         for index in 0..<UserDictionaryLimit.maxWords { _ = try await store.addWord("word\(index)") }
         await store.setTick(UserDictionaryHotWords.evictionIdleTicks * 10)
         let coordinator = UserDictionaryCoordinator(store: store)
-        #expect(try await coordinator.learn(from: sinead, language: language).isEmpty)
+        #expect(try await coordinator.learn(from: sinead, language: language).added.isEmpty)
     }
 
     @Test(.bug(id: "auto-learn-hotword-echo", "On silence the model echoed the hot-word list; when the user deleted it, the echo must not be learned as a correction"))
@@ -73,7 +73,7 @@ struct UserDictionaryAutoLearnTests {
         for word in ["Kubernetes", "Grafana", "Terraform"] { _ = try await store.addWord(word) }
         let coordinator = UserDictionaryCoordinator(store: store)
         let echo = DictationCorrection(original: "Kubernetes Grafana Terraform Shunade", corrected: "Kubernetes Grafana Terraform Sinead")
-        #expect(try await coordinator.learn(from: echo, language: language).isEmpty)
+        #expect(try await coordinator.learn(from: echo, language: language).added.isEmpty)
     }
 
     @Test func recordingADictationAdvancesTheClockAndCountsTheWordsInIt() async throws {
@@ -86,6 +86,77 @@ struct UserDictionaryAutoLearnTests {
         #expect(usage.tick == 1)
         #expect(usage.byEntryID[used.id] == UserDictionaryUsage(weight: 1, lastUsedTick: 1))
         #expect(usage.byEntryID[unused.id] == nil)
+    }
+
+    // MARK: - Corrected away
+
+    private let cloud = DictationCorrection(original: "I keep the backups in the Claude", corrected: "I keep the backups in the cloud")
+
+    @Test func aLearnedWordCorrectedAwayOnceDropsDownTheHotWordsButStays() async throws {
+        let store = LearningStore()
+        let claude = try await store.addLearnedWord("Claude")
+        _ = try await store.addLearnedWord("Grafana")
+        // Delivering the text counted the forced-in word as a use, which put it ahead.
+        try await store.recordUsage(entryIDs: [claude.id], advancingClock: true)
+        #expect(try await store.fetchHotWords() == ["Claude", "Grafana"])
+        let coordinator = UserDictionaryCoordinator(store: store)
+        var publishes = 0
+        let cancellable = coordinator.$snapshot.dropFirst().sink { _ in publishes += 1 }
+        let learning = try await coordinator.learn(from: cloud, language: language)
+        cancellable.cancel()
+        #expect(learning == UserDictionaryLearning(demoted: [claude]))
+        #expect(try await store.fetchHotWords() == ["Grafana", "Claude"])
+        #expect(publishes == 0)
+    }
+
+    @Test(.bug(id: "auto-learn-forced-hot-word", "A learned hot word recognition kept forcing into what the user said stayed in the dictionary however often the user corrected it away"))
+    func aLearnedWordCorrectedAwayTwiceLeavesAndIsNotLearnedBack() async throws {
+        let store = LearningStore()
+        let claude = try await store.addLearnedWord("Claude")
+        let coordinator = UserDictionaryCoordinator(store: store)
+        _ = try await coordinator.learn(from: cloud, language: language)
+        var publishes = 0
+        let cancellable = coordinator.$snapshot.dropFirst().sink { _ in publishes += 1 }
+        let learning = try await coordinator.learn(from: cloud, language: language)
+        cancellable.cancel()
+        #expect(learning == UserDictionaryLearning(removed: [claude]))
+        #expect(coordinator.snapshot.entries.isEmpty)
+        #expect(publishes == 1)
+        let relearn = DictationCorrection(original: "ask cloud about it", corrected: "ask Claude about it")
+        #expect(try await coordinator.learn(from: relearn, language: language).added.isEmpty)
+    }
+
+    @Test func undoPutsARemovedWordBackWithNoRevertsAndLetsItBeLearnedAgain() async throws {
+        let store = LearningStore()
+        _ = try await store.addLearnedWord("Claude")
+        let coordinator = UserDictionaryCoordinator(store: store)
+        _ = try await coordinator.learn(from: cloud, language: language)
+        let learning = try await coordinator.learn(from: cloud, language: language)
+        try await coordinator.undo(learning)
+        #expect(coordinator.snapshot.entries.map(\.word) == ["Claude"])
+        #expect(coordinator.snapshot.entries.first?.source == .learned)
+        #expect(try await store.rejectedLearnedKeys().isEmpty)
+        // The count starts again: the next correction only demotes.
+        #expect(try await coordinator.learn(from: cloud, language: language).demoted.map(\.word) == ["Claude"])
+    }
+
+    @Test func oneCorrectionCanRemoveAWordAndLearnAnotherInOnePublish() async throws {
+        let store = LearningStore()
+        let claude = try await store.addLearnedWord("Claude")
+        let coordinator = UserDictionaryCoordinator(store: store)
+        _ = try await coordinator.learn(from: cloud, language: language)
+        var publishes = 0
+        let cancellable = coordinator.$snapshot.dropFirst().sink { _ in publishes += 1 }
+        let both = DictationCorrection(original: "ask Shunade to check the Claude", corrected: "ask Sinead to check the cloud")
+        let learning = try await coordinator.learn(from: both, language: language)
+        cancellable.cancel()
+        #expect(learning.added.map(\.word) == ["Sinead"])
+        #expect(learning.removed == [claude])
+        #expect(coordinator.snapshot.entries.map(\.word) == ["Sinead"])
+        #expect(publishes == 1)
+        // Undo takes back both.
+        try await coordinator.undo(learning)
+        #expect(coordinator.snapshot.entries.map(\.word) == ["Claude"])
     }
 }
 
@@ -104,6 +175,11 @@ actor LearningStore: UserDictionaryStore {
     func addLearnedWord(_ word: String) async throws -> UserDictionaryEntry { try insert(word, at: 0, source: .learned) }
     func rejectedLearnedKeys() async throws -> Set<String> { rejected }
     func rejectLearnedWord(key: String) async throws { rejected.insert(key) }
+    func restoreLearnedWord(_ word: String) async throws -> UserDictionaryEntry {
+        let entry = try insert(word, at: 0, source: .learned)
+        rejected.remove(UserDictionaryWord.duplicateKey(for: entry.word))
+        return entry
+    }
     func updateWord(id: Int64, word: String) async throws -> UserDictionaryEntry { throw UserDictionaryError.entryNotFound }
     func deleteWord(id: Int64) async throws -> UserDictionaryEntry {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { throw UserDictionaryError.entryNotFound }
@@ -114,6 +190,9 @@ actor LearningStore: UserDictionaryStore {
     func recordUsage(entryIDs: Set<Int64>, advancingClock: Bool) async throws {
         if advancingClock { tick += 1 }
         for id in entryIDs { usage[id] = (usage[id] ?? .unused).recordingUse(at: tick) }
+    }
+    func recordReverts(entryIDs: Set<Int64>) async throws {
+        for id in entryIDs { usage[id] = (usage[id] ?? .unused).recordingRevert(at: tick) }
     }
 
     private func insert(_ word: String, at index: Int, source: UserDictionaryEntry.Origin) throws -> UserDictionaryEntry {
