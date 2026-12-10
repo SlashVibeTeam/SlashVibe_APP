@@ -26,7 +26,7 @@ Steps:
 2. Select it under **Settings › Voice › Recognition service**, and fill in the config per the table above.
 3. Say a sentence to try it. If an error occurs, first see "What you see on errors" below; the adapter's errors are written to this plugin's "Output" tab in Plugins.
 
-> **Where Python comes from**: the example manifest declares `"engine": {"type": "python", "version": "3.9"}`, and SlashVibe looks for Python on your Mac (first the login shell's `PATH`, then common install locations), so a Homebrew-installed Python also works. If there is only the system `/usr/bin/python3`, install the Xcode command line tools first (`xcode-select --install`). When no suitable Python is found, Plugins shows "Can’t start" with the reason.
+> **Where Python comes from**: the example manifest declares `"engine": {"type": "python", "version": "3.9"}`, and SlashVibe looks for Python on your Mac (first your terminal's `PATH`, `~/.zshrc` included, then common install locations), so a Homebrew-installed Python also works. If there is only the system `/usr/bin/python3`, install the Xcode command line tools first (`xcode-select --install`). When no suitable Python is found, Plugins shows "Can’t start" with the reason.
 
 ## Write your own
 

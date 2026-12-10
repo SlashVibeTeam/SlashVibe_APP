@@ -50,7 +50,7 @@ Injected values win over inherited ones.
 | `SLASHVIBE_PLUGIN_CONFIG` | Absolute path of your config file (section 3.1) |
 | `SLASHVIBE_PLUGIN_LANGUAGE` | App interface language: `en` or `zh-Hans` |
 | `SLASHVIBE_PLUGIN_DATA` | Absolute path of your data directory (section 3.2) |
-| `PATH` | The login shell's `PATH`, so tools installed with Homebrew and version managers are found |
+| `PATH` | Your terminal's `PATH` (from your shell, `~/.zshrc` included), so tools installed with Homebrew and version managers are found |
 
 The token changes on every launch. Never cache it.
 

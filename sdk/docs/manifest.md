@@ -196,17 +196,18 @@ With an `engine`, the app runs the runtime itself and reads `entry` as a script:
 
 How the runtime is found, and what follows from it:
 
-- The app looks along the `PATH` of your login shell, then in
-  `/opt/homebrew/bin` and `/usr/local/bin`. A runtime installed with Homebrew or
-  a version manager is found; one that is only on the `PATH` inside an editor is
-  not.
+- The app looks along the `PATH` your terminal has (it runs your shell as an
+  interactive login shell, so `~/.zshrc` counts), then in `/opt/homebrew/bin`,
+  `/usr/local/bin` and `~/.local/bin`. A runtime installed with Homebrew, the
+  official installer or a version manager is found; one that is only on the
+  `PATH` inside an editor is not.
 - The runtime must be on the machine **before the app starts it**. When it is
   missing or too old, the plugin shows **Can’t start** with the requirement on
   **Manage plugins**, writes a `[SlashVibe] engine not ready` note to its
   **Output** tab, and posts a notice with a copyable install command.
 - The plugin process gets that `PATH` too, so tools your code calls with a bare
   name are found the same way.
-- The login shell `PATH` is harvested once per app run; when `engine.version` is
+- That `PATH` is harvested once per app run; when `engine.version` is
   set, `<engine> --version` is run at launch (with a 3 s timeout) to check the
   minimum. A runtime that hangs on `--version` counts as missing.
 
