@@ -104,6 +104,34 @@ import SlashVibeApplication
         }
     }
 
+    /// A retraction belongs to the change in the display set, not to the content disposition
+    /// of the input (design/perception.md A2.1, user-visible effects are separate from
+    /// bookkeeping): an ignored input still advances the logical clock, and when that pushes
+    /// another session out of display, the gate's retraction travels with the ignored reduction.
+    @Test(.bug(id: "ignored-observation-display-retraction-crash",
+               "An ignored input advancing the clock made the gate retract another session's completion and tripped the reducer's precondition"))
+    func ignoredObservationStillCarriesRetractionOfSessionLeavingDisplay() throws {
+        var registry = AgentPresenceIndex()
+        // B is contacted first and stops being present once its activity window passes;
+        // A then completes a turn and is shown.
+        _ = reduce([obs(sessionB, turnStarted("b1"), at: 1)], into: &registry)
+        _ = reduce(
+            [obs(sessionA, turnStarted("t1"), at: 400), obs(sessionA, turnCompleted("t1"), at: 401)],
+            into: &registry)
+        #expect(registry.shownPresences[sessionA] != nil)
+        #expect(registry.shownPresences[sessionB] == nil)
+        let mainTurn = try #require(registry.presentPresences[sessionA]?.currentMainTurn)
+
+        // A persisted replay for B cannot reopen an ended record, so it is ignored, yet it
+        // advances the logical clock past A's activity window.
+        let replay = obs(sessionB, turnStarted("b2"), at: 1_000, evidence: .persistedRecord)
+        let reduction = AgentObservationReducer.reduce(replay, in: registry)
+
+        #expect(reduction.disposition == .ignored(.duplicate))
+        #expect(reduction.effects == [.removeCompletion(turnID: mainTurn.id)])
+        #expect(reduction.registry.shownPresences[sessionA] == nil)
+    }
+
     @Test
     func directCompletionOnHiddenCandidateIsNews() {
         var registry = AgentPresenceIndex()
