@@ -33,7 +33,7 @@ enum OnboardingCopy {
     static func openFromListSubtitle(sessionTitle: String) -> String { L10n.string("onboarding.tutorial.openFromListSubtitle", table: "AppOnboarding", arguments: [sessionTitle]) }
     static var clarificationEmpty: String { L10n.string("onboarding.tutorial.clarificationEmpty", table: "AppOnboarding") }
     static var clarificationFailure: String { L10n.string("onboarding.tutorial.clarificationFailure", table: "AppOnboarding") }
-    static var clarificationBoth: String { L10n.string("onboarding.tutorial.clarificationBoth", table: "AppOnboarding") }
+    static var clarificationTimeout: String { L10n.string("onboarding.tutorial.clarificationTimeout", table: "AppOnboarding") }
     static var returnListTitle: String { L10n.string("onboarding.tutorial.returnListTitle", table: "AppOnboarding") }
     static func returnListSubtitle(sessionTitle: String) -> String { L10n.string("onboarding.tutorial.returnListSubtitle", table: "AppOnboarding", arguments: [sessionTitle]) }
     static var waitingPriorityTitle: String { L10n.string("onboarding.tutorial.waitingPriorityTitle", table: "AppOnboarding") }

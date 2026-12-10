@@ -624,7 +624,7 @@ struct OnboardingFlowView: View {
               waitingTitle: OnboardingCopy.waitingTitle, waitingPrompt: OnboardingCopy.waitingPrompt,
               waitingContext: OnboardingCopy.waitingContext,
               clarificationOptions: [OnboardingCopy.clarificationEmpty, OnboardingCopy.clarificationFailure,
-                                     OnboardingCopy.clarificationBoth])
+                                     OnboardingCopy.clarificationTimeout])
     }
     private var practiceCard: TaskCardSnapshot { tutorial.board.cards[1] }
     private var scenarioGuidance: some View {

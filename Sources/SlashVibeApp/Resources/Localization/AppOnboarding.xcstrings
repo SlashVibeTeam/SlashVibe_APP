@@ -2007,23 +2007,6 @@
         }
       }
     },
-    "onboarding.tutorial.clarificationBoth" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cover both"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cover both"
-          }
-        }
-      }
-    },
     "onboarding.tutorial.clarificationEmpty" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2064,13 +2047,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Move down to an option, press KEY2 to tick it, then move right to send the answer to the agent."
+            "value" : "Move down to an option and press KEY2 to tick it. Tick as many as apply, then move right to send them to the agent."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "向下拨选中一个选项，按 KEY2 勾选，再向右拨把答案发给 Agent。"
+            "value" : "向下拨选中选项，按 KEY2 勾选，可以勾多项；再向右拨把答案发给 Agent。"
           }
         }
       }
@@ -2109,19 +2092,36 @@
         }
       }
     },
+    "onboarding.tutorial.clarificationTimeout" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Timeout"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Timeout"
+          }
+        }
+      }
+    },
     "onboarding.tutorial.clarificationTitle" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Make one clear choice."
+            "value" : "Tick the cases to cover."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "补充一个明确的选择。"
+            "value" : "勾选要覆盖的情况。"
           }
         }
       }
@@ -4410,13 +4410,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Which error case should be covered first?"
+            "value" : "Which error cases should the tests cover?"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Which error case should be covered first?"
+            "value" : "Which error cases should the tests cover?"
           }
         }
       }

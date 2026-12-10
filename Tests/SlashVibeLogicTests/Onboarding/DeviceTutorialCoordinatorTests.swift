@@ -313,12 +313,50 @@ struct DeviceTutorialCoordinatorTests {
         #expect(subject.teachingMotion == "button2")
         #expect(subject.consume(event(.pressSecondary))) // A device fact; nothing reaches the Mac.
         #expect(subject.teachingMotion == "right")
-        subject.joystickDirection(.switchBoardNext) // The tick stays on the earlier option; ask for KEY2 again.
+        func move(_ direction: PhysicalControlEventKind) {
+            subject.joystickDirection(direction)
+            subject.joystickDirection(nil)
+        }
+        move(.switchBoardNext) // Ticks stay where they are, so the answer can still be sent.
+        #expect(subject.teachingMotion == "right")
+        #expect(subject.consume(event(.pressSecondary))) // A second tick joins the first.
+        #expect(subject.snapshot.clarificationCheckedOptionIDs == [9001, 9002])
+        move(.switchBoardPrevious)
+        #expect(subject.consume(event(.pressSecondary))) // KEY2 on a ticked option unticks it.
+        #expect(subject.snapshot.clarificationCheckedOptionIDs == [9002])
+        #expect(subject.teachingMotion == "right")
+        move(.switchBoardNext)
+        #expect(subject.consume(event(.pressSecondary)))
+        #expect(subject.teachingMotion == "button2") // Nothing ticked: ask for a tick before the send.
+        move(.switchBoardPrevious)
+        move(.switchBoardPrevious) // Up from the first option returns to the question.
+        #expect(subject.teachingMotion == "down")
+        // The Screen starts the question over when it is opened again or its text changes; so does the guidance.
+        move(.switchBoardNext)
+        #expect(subject.consume(event(.pressSecondary)))
+        #expect(subject.teachingMotion == "right")
+        subject.navigation(.init(page: .list))
+        subject.navigation(detail(Self.otherB))
+        #expect(subject.teachingMotion == "down")
+        move(.switchBoardNext)
+        #expect(subject.consume(event(.pressSecondary)))
+        subject.setPracticeContent(OnboardingPracticeContent(
+            title: "T", prompt: "P", context: "C", suggestedPrompt: "S", received: "R", confirmed: "D",
+            waitingContext: "Another question?"))
+        #expect(subject.teachingMotion == "down")
+        #expect(subject.lastListFocus == 0) // The open card is still known.
+        move(.switchBoardNext) // The Screen kept its page, so the cursor is still followed.
         #expect(subject.teachingMotion == "button2")
-        subject.joystickDirection(nil)
-        subject.joystickDirection(.switchBoardPrevious)
-        subject.joystickDirection(nil)
-        subject.joystickDirection(.switchBoardPrevious) // Up from the first option returns to the question.
+        #expect(subject.consume(event(.pressSecondary)))
+        #expect(subject.teachingMotion == "right")
+        // A relaunch closes the question on the Screen before the practice board returns.
+        let saved = subject.snapshot
+        subject.restore(saved)
+        #expect(subject.snapshot.clarificationCheckedOptionIDs == nil)
+        #expect(subject.snapshot.clarificationSelectionMade != true)
+        subject.setReady(true)
+        subject.navigation(.init(page: .list))
+        subject.navigation(detail(Self.otherB))
         #expect(subject.teachingMotion == "down")
         practiceDetail(subject) // Voice card is not the clarification card.
         #expect(subject.teachingMotion == "left")
@@ -546,12 +584,13 @@ struct DeviceTutorialCoordinatorTests {
         let card = subject.board.cards[0]
         #expect(card.progressText == "WAITING")
         #expect(card.interaction?.kind == .waiting)
-        #expect(card.interaction?.options.map(\.label) == ["Empty result", "Failed request", "Cover both"])
+        #expect(card.interaction?.options.map(\.label) == ["Empty result", "Failed request", "Timeout"])
+        #expect(card.interaction?.waiting?.questionType == .multipleChoice)
         #expect(subject.snapshot.clarificationSelectionMade != true)
         subject.navigation(detail(Self.otherB))
         #expect(subject.clarificationPhase == .answer)
         #expect(subject.consume(event(.pressSecondary))) // KEY2 without a chosen option checks nothing.
-        #expect(subject.snapshot.clarificationChecked != true)
+        #expect(subject.snapshot.clarificationCheckedOptionIDs?.isEmpty != false)
         for direction in [PhysicalControlEventKind.switchBoardPrevious] + Array(repeating: .switchBoardNext, count: 4) {
             subject.joystickDirection(direction)
             subject.joystickDirection(nil) // One report per deflection; centering ends it.
@@ -561,37 +600,32 @@ struct DeviceTutorialCoordinatorTests {
         }
         #expect(subject.snapshot.selectedOptionID == 9003) // The last option does not wrap.
         #expect(subject.consume(event(.pressSecondary)))
-        #expect(subject.snapshot.clarificationChecked == true)
+        #expect(subject.snapshot.clarificationCheckedOptionIDs == [9003])
         #expect(!subject.snapshot.confirmedRequest) // Checking is not submitting.
-        subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 99,
-            waitingID: card.interaction!.waitingID, optionID: 9003))
+        subject.answer([9003], taskID: Self.otherB, waitingID: card.interaction!.waitingID)
         #expect(subject.snapshot.confirmedRequest)
         #expect(subject.board.cards[0].interaction?.options.isEmpty == true)
         #expect(!subject.board.cards[1].replyText.contains("polish"))
     }
-    @Test(.bug(id: "onboarding-answer-ignores-device-submit", "Following the device's own move-right-to-submit prompt did not pass the question"))
-    func theOptionSubmittedOnTheDeviceAnswersTheQuestion() {
+    @Test(.bug(id: "onboarding-answer-ignores-device-submit", "Following the device's own move-right-to-submit prompt did not pass the question"),
+          .bug(id: "onboarding-answer-single-choice", "A second KEY2 on the device moved the tick instead of adding one"))
+    func theOptionsTickedOnTheDeviceAnswerTheQuestion() {
         let subject = subject(.request)
         defer { subject.stop() }
         subject.navigation(.init(page: .list))
         subject.navigation(detail(Self.otherB))
         let question = subject.board.cards[0].interaction!
-        _ = subject.consume(event(.switchBoardNext)) // The Mac's own guess of the cursor is 9001.
-        #expect(!subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 99,
-            waitingID: question.waitingID, optionID: 9999))) // Not an option of this question.
-        #expect(!subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.practiceA, snapshotSequence: 99,
-            waitingID: question.waitingID, optionID: 9001))) // Not the waiting card.
+        #expect(question.waiting?.questionType == .multipleChoice) // The device lets KEY2 tick more than one.
+        #expect(!subject.answer([9001, 9999], taskID: Self.otherB, waitingID: question.waitingID)) // Not this question's.
+        #expect(!subject.answer([9001], taskID: Self.practiceA, waitingID: question.waitingID)) // Not the waiting card.
+        #expect(!subject.answer([], taskID: Self.otherB, waitingID: question.waitingID))
         #expect(!subject.snapshot.confirmedRequest)
-        #expect(subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 99,
-            waitingID: question.waitingID, optionID: 9002)))
+        #expect(subject.answer([9001, 9003], taskID: Self.otherB, waitingID: question.waitingID))
         #expect(subject.snapshot.confirmedRequest)
-        #expect(subject.snapshot.selectedOptionID == 9002)
         #expect(subject.board.selectedCardID == "onboarding-B")
         #expect(subject.board.cards[0].progressText == "WORKING")
         #expect(subject.board.cards[1].replyText == OnboardingPracticeContent.english.context)
-        #expect(!subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 100,
-            waitingID: question.waitingID, optionID: 9001))) // The answered question is gone.
-        #expect(subject.snapshot.selectedOptionID == 9002)
+        #expect(!subject.answer([9002], taskID: Self.otherB, waitingID: question.waitingID)) // The answered question is gone.
     }
     #if DEBUG
     @Test func visualPreviewSuppliesGuidanceWithoutStartingTheTutorial() {
@@ -632,7 +666,7 @@ struct DeviceTutorialPollPlanTests {
     }
 
     @Test
-    func deviceBitmapSelectionNormalizesToThePublishedOption() {
+    func deviceTicksResolveToThePublishedOptions() {
         let rendered = TaskCardInteractionSnapshot(
             kind: .waiting, waitingID: 7, question: "Which?",
             options: [
@@ -640,18 +674,16 @@ struct DeviceTutorialPollPlanTests {
                 TaskCardInteractionOptionSnapshot(id: 9002, label: "B", kind: .normal),
             ],
             waiting: TaskCardWaitingPresentation(
-                questionType: .singleChoice, rightAction: .submitGroup))
+                questionType: .multipleChoice, rightAction: .submitGroup))
         func action(_ choices: UInt8) -> ScreenSemanticInteractionAction {
             ScreenSemanticInteractionAction(
                 kind: .submitWaitingOption, taskID: 1, snapshotSequence: 2, waitingID: 7,
                 choices: choices, operationNumber: 3)
         }
 
-        let normalized = DisplayCoordinator.tutorialSelectionAction(action(0x02), rendered: rendered)
-        #expect(normalized?.optionID == 9002)
-        #expect(normalized?.choices == nil)
-        // The tutorial question is single-choice: two or more do not belong to it.
-        #expect(DisplayCoordinator.tutorialSelectionAction(action(0x03), rendered: rendered) == nil)
-        #expect(DisplayCoordinator.tutorialSelectionAction(action(0), rendered: rendered) == nil)
+        #expect(DisplayCoordinator.selection(from: action(0x02), rendered: rendered) == [9002])
+        #expect(DisplayCoordinator.selection(from: action(0x03), rendered: rendered) == [9001, 9002])
+        #expect(DisplayCoordinator.selection(from: action(0x04), rendered: rendered) == nil) // No third option.
+        #expect(DisplayCoordinator.selection(from: action(0), rendered: rendered) == nil)
     }
 }
