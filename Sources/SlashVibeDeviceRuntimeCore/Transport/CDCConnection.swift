@@ -190,6 +190,7 @@ public final class POSIXCDCConnection: CDCConnection, CDCWriteTelemetry, CDCCall
     private let writeQueue = DispatchQueue(label: "com.slashvibe.screen.link.write", qos: .userInitiated)
     private var readSource: DispatchSourceRead?
     private var readPollTimer: DispatchSourceTimer?
+    private var descriptorTeardown: CDCDescriptorTeardown?
     private var pendingWriteJobs: [CDCPendingWrite] = []
     private var activeWriteJob: CDCPendingWrite?
 
@@ -260,43 +261,70 @@ public final class POSIXCDCConnection: CDCConnection, CDCWriteTelemetry, CDCCall
         systemCalls.flushInput(descriptor)
         // If the serial port re-enumerates during open, the USB node cannot be matched to the file descriptor.
         let confirmedUSBRegistryID = openingUSBRegistryID == resolveUSBRegistryID(path) ? openingUSBRegistryID : nil
+        let teardown = CDCDescriptorTeardown()
+        let readLoop = startsReadLoop ? makeReadLoop(descriptor, teardown: teardown) : nil
         lock.withLock {
             connectionGeneration &+= 1
             fileDescriptor = descriptor
             openedUSBRegistryID = confirmedUSBRegistryID
+            descriptorTeardown = teardown
+            readSource = readLoop?.source
+            readPollTimer = readLoop?.pollTimer
             self.ownershipLease = ownershipLease
             releasesOwnershipLease = preparedLease.releasesOnClose
         }
-        if startsReadLoop {
-            startReadLoop(descriptor)
-        }
+        readLoop?.source.resume()
+        readLoop?.pollTimer.resume()
     }
 
+    /// Returns once the descriptor is closed: exclusive access and DTR are released, so the same path can be reopened at once.
     public func close() async {
-        // Close only settles state: after fd is cleared the write loop sees notOpen on its next round, so there is no need to wait for it.
-        lock.withLock { closeLocked(cause: .explicitClose) }
+        let teardown = lock.withLock { () -> CDCDescriptorTeardown? in
+            closeLocked(cause: .explicitClose)
+            return descriptorTeardown
+        }
+        await teardown?.wait()
     }
 
     private func closeLocked(cause: CDCConnectionCloseCause) {
         let wasOpen = fileDescriptor >= 0
         let generation = connectionGeneration
         let detail = terminalError.map { String(describing: $0) } ?? ""
-        readSource?.cancel()
+        let descriptor = fileDescriptor
+        let lease = ownershipLease
+        let releasesLease = releasesOwnershipLease
+        let source = readSource
+        fileDescriptor = -1
+        ownershipLease = nil
+        releasesOwnershipLease = true
         readSource = nil
         readPollTimer?.cancel()
         readPollTimer = nil
-        byteContinuation.finish()
-        if fileDescriptor >= 0 {
-            systemCalls.close(fileDescriptor)
-            fileDescriptor = -1
+        let releaseLease = {
+            if releasesLease {
+                lease?.release()
+            } else {
+                lease?.endBorrowing()
+            }
         }
-        if releasesOwnershipLease {
-            ownershipLease?.release()
+        if wasOpen, let descriptorTeardown {
+            // The descriptor must stay open while the read source is registered; its cancel handler closes it.
+            // Without a read source the teardown runs here.
+            descriptorTeardown.arm { [systemCalls, byteContinuation] in
+                systemCalls.close(descriptor)
+                releaseLease()
+                byteContinuation.finish()
+            }
+            if let source {
+                source.cancel()
+            } else {
+                descriptorTeardown.run()
+            }
         } else {
-            ownershipLease?.endBorrowing()
+            releaseLease()
+            // A connection that was opened ends its byte stream through the descriptor teardown.
+            if descriptorTeardown == nil { byteContinuation.finish() }
         }
-        ownershipLease = nil
-        releasesOwnershipLease = true
         if wasOpen {
             Self.logger.notice(
                 "link.close gen=\(generation) cause=\(cause.rawValue, privacy: .public) detail=\(detail, privacy: .public)"
@@ -478,12 +506,19 @@ public final class POSIXCDCConnection: CDCConnection, CDCWriteTelemetry, CDCCall
         }
     }
 
-    private func startReadLoop(_ descriptor: Int32) {
+    /// A read loop that is built but not started. The descriptor is closed only in the read source's cancel handler:
+    /// closing it before cancelling makes libdispatch report "monitored resource vanished before the source cancel
+    /// handler was invoked", and when the next open reuses the same descriptor number the new source can sit on a stale
+    /// registration, leaving only the fallback poll to read.
+    private func makeReadLoop(
+        _ descriptor: Int32,
+        teardown: CDCDescriptorTeardown
+    ) -> (source: DispatchSourceRead, pollTimer: DispatchSourceTimer) {
         let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: readQueue)
         source.setEventHandler { [weak self] in
             self?.drainReads(descriptor)
         }
-        source.resume()
+        source.setCancelHandler { teardown.run() }
         // Fallback polling: neither a tty's EOF nor a test double's fake fd is guaranteed to trigger the read source.
         // Polling likewise runs on the read queue and does not occupy the cooperative pool; normal data is still woken immediately by the source.
         let pollTimer = DispatchSource.makeTimerSource(queue: readQueue)
@@ -495,11 +530,7 @@ public final class POSIXCDCConnection: CDCConnection, CDCWriteTelemetry, CDCCall
         pollTimer.setEventHandler { [weak self] in
             self?.drainReads(descriptor)
         }
-        pollTimer.resume()
-        lock.withLock {
-            readSource = source
-            readPollTimer = pollTimer
-        }
+        return (source, pollTimer)
     }
     private func drainReads(_ descriptor: Int32) {
         for _ in 0..<16 {

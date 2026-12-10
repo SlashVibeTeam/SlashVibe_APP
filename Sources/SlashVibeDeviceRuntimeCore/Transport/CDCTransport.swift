@@ -55,6 +55,9 @@ public final class CDCTransport: @unchecked Sendable {
     private let makeConnection: @Sendable (String) -> any CDCConnection
     /// Frame decoder dedicated to the read loop; advanced or reset only inside `stateLock`.
     private var frameDecoder = USBHDLCFrameDecoder()
+    /// Bytes received on the current connection, reset together with `frameDecoder`. Logged on a handshake
+    /// timeout to tell a device that sends nothing from one that sends but never answers hello.
+    private var receivedByteCount = 0
     private let writer = CDCWriter()
     private let ownershipTransitionLock = CDCAsyncLock()
     private let stateLock = NSLock()
@@ -688,7 +691,10 @@ public final class CDCTransport: @unchecked Sendable {
         discoveryTask = nil
         handshakeTask = nil
         controlClient.reset()
-        stateLock.withLock { frameDecoder.reset() }
+        stateLock.withLock {
+            frameDecoder.reset()
+            receivedByteCount = 0
+        }
         _ = await writer.invalidate(
             lifecycleEpoch: stopped.lifecycleEpoch,
             ownershipEpoch: stopped.ownershipEpoch,
@@ -1327,6 +1333,7 @@ public final class CDCTransport: @unchecked Sendable {
     private func handleBytes(_ data: Data, from connection: any CDCConnection) async {
         let decoded = stateLock.withLock { () -> (generation: UInt64, frames: [USBHDLCFrame], rejected: UInt)? in
             guard self.connection === connection else { return nil }
+            receivedByteCount += data.count
             let rejectedBefore = frameDecoder.rejectedFrameCount
             let frames = frameDecoder.append(data)
             return (connectionGeneration, frames, frameDecoder.rejectedFrameCount - rejectedBefore)
@@ -1859,7 +1866,10 @@ public final class CDCTransport: @unchecked Sendable {
             generation: reset.generation
         )
         // The half frame of the old connection must not enter the new connection.
-        stateLock.withLock { frameDecoder.reset() }
+        stateLock.withLock {
+            frameDecoder.reset()
+            receivedByteCount = 0
+        }
         await reset.connection?.close()
         if let reservation = reset.reservation,
            !(await publishMaintenanceEvent(
@@ -2059,7 +2069,7 @@ public final class CDCTransport: @unchecked Sendable {
     ) async {
         let reason = "Screen handshake timed out: \(detail)"
         let delays = [250, 500, 1_000, 2_000, 5_000]
-        let delay = stateLock.withLock { () -> Int? in
+        let timedOut = stateLock.withLock { () -> (delay: Int, receivedBytes: Int)? in
             guard running,
                   connection === failed,
                   connectionGeneration == generation,
@@ -2069,9 +2079,11 @@ public final class CDCTransport: @unchecked Sendable {
             let value = delays[min(reconnectBackoffIndex, delays.count - 1)]
             reconnectBackoffIndex = min(reconnectBackoffIndex + 1, delays.count - 1)
             self.sessionID = 0
-            return value
+            return (value, receivedByteCount)
         }
-        guard let delay else { return }
+        guard let (delay, receivedBytes) = timedOut else { return }
+        Self.transportLogger.notice(
+            "Screen handshake timeout generation=\(generation) rx_bytes=\(receivedBytes)")
         connectionStateBroadcaster.publish(ScreenConnectionState(
             phase: .disconnected,
             bindingGeneration: EndpointBindingGeneration(rawValue: generation),
