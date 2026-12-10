@@ -122,7 +122,7 @@ All are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionLearnerT
 
 A hot word can be forced into text where the user said something close to it: after Claude is learned, "cloud" may come back as Claude. When the user puts it back, the learned word is working against them.
 
-- **What counts** (`DictationCorrectionLearner.revertedEntries`): replacements touch an occurrence of a learned entry in the pasted text (matched as in [Hot-word order](#hot-word-order)); the text they leave there no longer holds the entry, not even inside a longer word (LLM → LLMs, Docker file → Dockerfile: the word grew, it was not wrong); and each of them passes the mishearing check on the replaced and replacing tokens alone, as in the word rules: Han by pronunciation (≤ 0.34), otherwise by spelling (≤ 0.65). Unchanged characters of the entry are left out of the check, so 飞书 → 飞机 compares 书 with 机 only. A replacement that fails it is the user changing their mind, and does not count. Manual entries never count.
+- **What counts** (`DictationCorrectionLearner.revertedEntries`): replacements touch an occurrence of a learned entry in the pasted text (matched as in [Hot-word order](#hot-word-order)); no word of the text they leave there starts with the entry (LLM → LLMs, Docker → Dockerfile: the word grew, it was not wrong), while an entry inside or at the end of the new word does not stop it (Rust → trust still counts); and each replacement passes the mishearing check on the replaced and replacing tokens alone, as in the word rules: Han by pronunciation (≤ 0.34), otherwise by spelling (≤ 0.65). Unchanged characters of the entry are left out of the check, so 飞书 → 飞机 compares 书 with 机 only. Latin text that differs only in case, spaces, dots or hyphens is the same word spelled another way and does not count (Docker file → Dockerfile, Next.js → NextJS). A replacement that fails it is the user changing their mind, and does not count. Manual entries never count.
 - **First time**: the entry is demoted. The use counted when the text was delivered is taken back and the rest of the weight is halved, `w ← max(0, w − 1) / 2`, so it drops down the upload order. Nothing is shown.
 - **Second time** (`UserDictionaryHotWords.revertsBeforeRemoval`): the entry is deleted and written to `dictionary_rejected_learned`, so it is not learned back.
 - The count is `dictionary_entries.revert_count` (schema version 11). It goes with a deleted entry; a word restored by Undo starts again at 0.
@@ -137,7 +137,9 @@ A hot word can be forced into text where the user said something close to it: af
 | X7 | Grafana → Graphana, Grafana added by hand | Nothing |
 | X8, X9 | 我在飞书上看到了 → 飞机, Claude Code → Claude Opus | Nothing (only part changed, to a different word) |
 | X10 | ask Claude Code → cloud code | Claude and Claude Code count |
-| X11, X12 | LLM → LLMs, Docker file → Dockerfile | Nothing (the word grew) |
+| X11, X12 | LLM → LLMs, Docker file → Dockerfile | Nothing (the word grew, or was respelled) |
+| X13 | we can Rust the team → trust | Rust counts |
+| X14, X15 | Next.js → NextJS, Claude Code → Claude-Code | Nothing (respelled) |
 
 The examples are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionRevertTests.swift`, under the same ids.
 
@@ -181,6 +183,7 @@ The code is this project's own; nothing was copied. The open-source tools below 
 
 - Some apps do not expose their input fields through Accessibility (some Electron apps, web editors, terminals), and nothing is learned there. Whether web and Electron fields are wrongly seen as "focus left" is not yet verified; the outcome log is the way to check.
 - An edit made after 60 seconds is not seen; the content at 60 seconds stands.
+- A change of case alone never counts as correcting a learned word away, so a hot word that keeps capitalizing a common word (Cursor for "cursor") is not demoted when the user lowercases it.
 - Only a replacement close to the learned word counts as correcting it away: a forced-in word the user deletes outright, or replaces with text it does not resemble, keeps its place and the use counted for it.
 - An edit typed less than 0.15 seconds before Return sends the field is not seen. If the user changes the context around the paste while still correcting, the watch settles on the last reading before that change, which can be a half-finished edit.
 - When the paste is the whole field there are no anchors, so any non-blank reading is taken as the edit; a field that shows other text in `AXValue` after sending (not observed so far) would be read as the user's edit and passed to the word rules.

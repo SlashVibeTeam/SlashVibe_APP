@@ -14,6 +14,9 @@ struct DictationCorrectionRevertTests {
         UserDictionaryEntry(id: 4, word: "Claude Code", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
         UserDictionaryEntry(id: 5, word: "LLM", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
         UserDictionaryEntry(id: 6, word: "Docker", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 7, word: "Rust", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 8, word: "Docker file", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 9, word: "Next.js", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
     ]
 
     private func reverted(_ original: String, _ corrected: String) -> [String] {
@@ -40,6 +43,11 @@ struct DictationCorrectionRevertTests {
         // The word grew, it was not wrong.
         ("X11", "ask the LLM", "ask the LLMs", []),
         ("X12", "edit the Docker file", "edit the Dockerfile", []),
+        // The word the user said holds the entry inside or at its end: it is still put back.
+        ("X13", "we can Rust the team", "we can trust the team", ["Rust"]),
+        // The same word spelled another way: only spaces, dots, hyphens or case changed.
+        ("X14", "build it with Next.js", "build it with NextJS", []),
+        ("X15", "ask Claude Code to do it", "ask Claude-Code to do it", []),
     ])
     func takesOutOnlyLearnedWordsCorrectedBackToWhatWasSaid(_ id: String, _ original: String, _ corrected: String, _ expected: [String]) {
         #expect(reverted(original, corrected) == expected, "\(id)")

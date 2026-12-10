@@ -4,11 +4,10 @@ import Foundation
 /// like it (a hot word forced in), and the user changed it back.
 extension DictationCorrectionLearner {
     /// The learned entries this correction took out of the text. An entry counts when replacements touch one of its
-    /// occurrences in the original, the text they leave there no longer holds the entry, not even inside a longer word
-    /// (LLM → LLMs, Docker → Dockerfile: the word grew, it was not wrong), and each of those replacements, compared on
-    /// the changed part alone, passes the same closeness check as a mishearing (Han by pronunciation, otherwise by
-    /// spelling). A replacement that fails it is the user changing their mind, not undoing recognition. Manual entries
-    /// never count.
+    /// occurrences in the original, no word of the text they leave there starts with the entry (`beginsAWord`), and each
+    /// of those replacements, compared on the changed part alone, passes the same closeness check as a mishearing (Han
+    /// by pronunciation, otherwise by spelling) without being the same spelling (`soundsOrLooksAlike`). A replacement
+    /// that fails it is the user changing their mind, not undoing recognition. Manual entries never count.
     public static func revertedEntries(by correction: DictationCorrection,
                                        in entries: [UserDictionaryEntry],
                                        language: any DictationLanguageSource) -> [UserDictionaryEntry] {
@@ -25,7 +24,7 @@ extension DictationCorrectionLearner {
                 }
                 guard !touching.isEmpty else { return false }
                 let left = textLeft(at: occurrence, by: touching, original: original, corrected: corrected)
-                return left.range(of: entry.word, options: .caseInsensitive) == nil
+                return !beginsAWord(entry.word, in: left)
                     && touching.allSatisfy { soundsOrLooksAlike($0, language) }
             }
         }
@@ -49,13 +48,30 @@ extension DictationCorrectionLearner {
         return left + String(original[cursor..<upper])
     }
 
+    /// Whether the entry still starts a word of the text: it stayed, or the word only grew (LLM → LLMs, Docker →
+    /// Dockerfile). Inside or at the end of a longer word it does not (Rust in trust): that word is what the user said.
+    /// Han entries have no word boundaries and count anywhere, case is ignored.
+    static func beginsAWord(_ word: String, in text: String) -> Bool {
+        guard !word.contains(where: isCJK) else { return text.range(of: word, options: .caseInsensitive) != nil }
+        var searchStart = text.startIndex
+        while let range = text.range(of: word, options: .caseInsensitive, range: searchStart..<text.endIndex) {
+            if range.lowerBound == text.startIndex || !isLatinWordCharacter(text[text.index(before: range.lowerBound)]) {
+                return true
+            }
+            searchStart = text.index(after: range.lowerBound)
+        }
+        return false
+    }
+
     /// The closeness check the word rules use, on the replaced and replacing tokens only: unchanged neighbours would add
-    /// length without distance and let a different word pass (Feishu → Feiji: one of two syllables changed).
+    /// length without distance and let a different word pass (Feishu → Feiji: one of two syllables changed). Latin text
+    /// that differs only in case, spaces, dots or hyphens (Docker file → Dockerfile, Next.js → NextJS) is the same word
+    /// spelled another way, not a correction back.
     static func soundsOrLooksAlike(_ hunk: Hunk, _ language: any DictationLanguageSource) -> Bool {
         if (hunk.removed + hunk.inserted).contains(where: { $0.kind == .cjk }) {
             return soundsAlike(removed: hunk.removed, inserted: hunk.inserted, language)
         }
-        let old = hunk.removed.map(\.text).joined(), new = hunk.inserted.map(\.text).joined()
-        return distanceRatio(squashed(old), squashed(new)) <= latinDistanceRatio
+        let old = squashed(hunk.removed.map(\.text).joined()), new = squashed(hunk.inserted.map(\.text).joined())
+        return old != new && distanceRatio(old, new) <= latinDistanceRatio
     }
 }
