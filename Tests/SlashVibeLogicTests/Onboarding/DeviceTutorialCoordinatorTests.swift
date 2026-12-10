@@ -296,21 +296,29 @@ struct DeviceTutorialCoordinatorTests {
         #expect(subject.snapshot.step == .voice)
     }
 
-    @Test func clarificationDemonstratesChoosingCheckingThenSubmittingAndRecoversWrongCard() {
+    // Real run 2026-12-10: the Screen reports its joystick as directions, never as physical controls,
+    // so the answer guidance never moved past up/down and KEY2 was ignored.
+    @Test(.bug(id: "onboarding-answer-cursor-unseen", "The answer guidance waited for cursor moves the Screen never reports that way"))
+    func answeringFollowsTheDeviceCursorFromDownToKeyTwoToRight() {
         let subject = subject(.request)
         defer { subject.stop() }
         subject.guidanceHold = .zero
         subject.advanceManually() // Priority explanation.
         subject.advanceManually() // Device question.
         subject.navigation(detail(Self.otherB))
-        #expect(subject.teachingMotion == "scroll")
-        _ = subject.consume(event(.switchBoardNext))
+        #expect(subject.teachingMotion == "down")
+        subject.joystickDirection(.switchBoardNext)
+        subject.joystickDirection(nil)
         #expect(subject.teachingMotion == "button2")
-        #expect(!subject.consume(event(.pressSecondary)))
-        subject.receivePracticeReturn()
+        #expect(subject.consume(event(.pressSecondary))) // A device fact; nothing reaches the Mac.
         #expect(subject.teachingMotion == "right")
-        _ = subject.consume(event(.switchBoardNext)) // The check stays on the earlier option; ask for KEY2 again.
+        subject.joystickDirection(.switchBoardNext) // The tick stays on the earlier option; ask for KEY2 again.
         #expect(subject.teachingMotion == "button2")
+        subject.joystickDirection(nil)
+        subject.joystickDirection(.switchBoardPrevious)
+        subject.joystickDirection(nil)
+        subject.joystickDirection(.switchBoardPrevious) // Up from the first option returns to the question.
+        #expect(subject.teachingMotion == "down")
         practiceDetail(subject) // Voice card is not the clarification card.
         #expect(subject.teachingMotion == "left")
         #expect(!subject.snapshot.confirmedRequest)
@@ -544,8 +552,7 @@ struct DeviceTutorialCoordinatorTests {
         #expect(subject.snapshot.clarificationSelectionMade != true)
         subject.navigation(detail(Self.otherB))
         #expect(subject.clarificationPhase == .answer)
-        #expect(!subject.consume(event(.pressSecondary))) // KEY2 without a chosen option checks nothing.
-        subject.receivePracticeReturn()
+        #expect(subject.consume(event(.pressSecondary))) // KEY2 without a chosen option checks nothing.
         #expect(subject.snapshot.clarificationChecked != true)
         _ = subject.consume(event(.switchBoardPrevious)) // Only a move down enters the options.
         #expect(subject.snapshot.clarificationSelectionMade != true)
@@ -555,8 +562,7 @@ struct DeviceTutorialCoordinatorTests {
         _ = subject.consume(event(.switchBoardNext))
         _ = subject.consume(event(.switchBoardNext)) // The last option does not wrap.
         #expect(subject.snapshot.selectedOptionID == 9003)
-        #expect(!subject.consume(event(.pressSecondary)))
-        subject.receivePracticeReturn()
+        #expect(subject.consume(event(.pressSecondary)))
         #expect(subject.snapshot.clarificationChecked == true)
         #expect(!subject.snapshot.confirmedRequest) // Checking is not submitting.
         subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 99,

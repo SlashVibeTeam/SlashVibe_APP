@@ -2064,13 +2064,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Move up or down to choose, press KEY2 to check it, then move right to submit."
+            "value" : "Move down to an option, press KEY2 to tick it, then move right to send the answer to the agent."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "上下选择，KEY2 选中，再向右拨提交。"
+            "value" : "向下拨选中一个选项，按 KEY2 勾选，再向右拨把答案发给 Agent。"
           }
         }
       }

@@ -87,24 +87,37 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     }
     /// Follows the device cursor: only a move down enters the options, the ends do not wrap,
     /// and a move up from the first option returns to the question.
+    /// The device moves its own cursor, so mirroring it sends no board: a new board would wait for an
+    /// acknowledgement and drop the next move.
     private func moveClarificationSelection(down: Bool) {
+        guard !snapshot.confirmedRequest else { return }
         let options = clarificationOptions
         let current = snapshot.clarificationSelectionMade == true
             ? options.firstIndex(where: { $0.id == snapshot.selectedOptionID }) : nil
-        guard let current else {
-            if down, let first = options.first { selectClarificationOption(first.id) }
-            return
+        var next = snapshot
+        if let current {
+            if down {
+                next.selectedOptionID = options[min(current + 1, options.count - 1)].id
+            } else if current > 0 {
+                next.selectedOptionID = options[current - 1].id
+            } else {
+                next.clarificationSelectionMade = false
+            }
+        } else if down, let first = options.first {
+            next.selectedOptionID = first.id
+            next.clarificationSelectionMade = true
         }
-        if down {
-            selectClarificationOption(options[min(current + 1, options.count - 1)].id)
-        } else if current > 0 {
-            selectClarificationOption(options[current - 1].id)
-        } else {
-            var next = snapshot
-            next.clarificationSelectionMade = false; next.clarificationChecked = false
-            snapshot = next
-            publishPracticeBoard()
-        }
+        guard next != snapshot else { return }
+        // The tick stays on the earlier option; KEY2 ticks the one now under the cursor.
+        next.clarificationChecked = false
+        snapshot = next
+    }
+
+    private var isAnsweringOnDevice: Bool {
+        guard snapshot.step == .request, clarificationPhase == .answer, !snapshot.confirmedRequest,
+              let state = previousNavigation else { return false }
+        return state.page == .detail
+            && state.detailTaskID == TaskCardInteractionIdentifiers.taskID(for: "onboarding-B")
     }
     public var practiceTargetIsFocused: () -> Bool = { false }
     public var focusPractice: (() -> Void)?
@@ -167,14 +180,8 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         guard active, snapshot.ready, practiceTargetIsFocused(),
               let armed = returnArmedAt, Date().timeIntervalSince(armed) < 1 else { return }
         returnArmedAt = nil
-        if snapshot.step == .request, clarificationPhase == .answer, !snapshot.confirmedRequest {
-            // KEY2 checks the option under the device cursor; the device submits it on a move right.
-            guard snapshot.clarificationSelectionMade == true, snapshot.clarificationChecked != true else { return }
-            var next = snapshot
-            next.clarificationChecked = true
-            snapshot = next
-        } else if snapshot.step == .voice, voiceExercise == .submit, snapshot.requestID != nil,
-                  captureStartedAt == nil, !snapshot.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if snapshot.step == .voice, voiceExercise == .submit, snapshot.requestID != nil,
+           captureStartedAt == nil, !snapshot.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var next = snapshot
             next.submitted = next.draft
             var proof = evidence; proof.entered = true; next.practice = proof
@@ -573,6 +580,15 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         switch event.kind {
         case .pressSecondary:
             if isFindingSession { pressedKeyTwoOnList = true }
+            if isAnsweringOnDevice {
+                // KEY2 ticks the option under the device cursor; it has no Mac-side effect here.
+                if snapshot.clarificationSelectionMade == true, snapshot.clarificationChecked != true {
+                    var next = snapshot
+                    next.clarificationChecked = true
+                    snapshot = next
+                }
+                return true
+            }
             if snapshot.step == .complete {
                 finishRequested?()
                 return true
@@ -696,6 +712,14 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         sourceChanged: Bool = false,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Bool {
+        if active, snapshot.ready, isAnsweringOnDevice {
+            // The device reports a direction once per deflection; centering ends it.
+            if let direction, direction != lastJoystickDirection {
+                moveClarificationSelection(down: direction == .switchBoardNext)
+            }
+            lastJoystickDirection = direction
+            return true
+        }
         let context = navigation ?? previousNavigation
         guard active, snapshot.ready, boardIsAcknowledged(), snapshot.step == .scroll,
               let context, isPracticeDetail(context) else {
@@ -979,7 +1003,8 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             case .answer:
                 guard devicePage.lowercased().contains("detail") else { return "scroll" }
                 if snapshot.clarificationChecked == true { return "right" }
-                return snapshot.clarificationSelectionMade == true ? "button2" : "scroll"
+                // The device cursor starts on the question; only a move down reaches the options.
+                return snapshot.clarificationSelectionMade == true ? "button2" : "down"
             }
         }
         if snapshot.step == .voice {

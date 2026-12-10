@@ -65,25 +65,6 @@ struct OnboardingPracticeInputTests {
         #expect(editor.string == "Practice answer")
     }
 
-    @Test func armedNativeReturnChecksTheChosenOptionWithoutSubmittingIt() throws {
-        let coordinator = coordinator()
-        defer { coordinator.stop() }
-        let editor = OnboardingPracticeInput.PracticeTextView()
-        editor.coordinator = coordinator
-        let window = window(with: editor)
-        #expect(window.makeFirstResponder(editor))
-        // Replace only the OS foreground prerequisite; test the native receipt,
-        // not global event delivery or actual window activation.
-        coordinator.practiceTargetIsFocused = { window.firstResponder === editor }
-        #expect(!coordinator.consume(.init(source: .screen, kind: .pressSecondary, occurredAt: Date())))
-        #expect(coordinator.snapshot.clarificationChecked != true)
-        editor.keyDown(with: try returnEvent(keyCode: 36))
-        #expect(coordinator.snapshot.clarificationChecked == true)
-        #expect(!coordinator.snapshot.confirmedRequest)
-        #expect(coordinator.snapshot.step == .request)
-        window.makeFirstResponder(nil)
-    }
-
     @Test func nativeTextChangeUpdatesDraftWithoutCreatingVoiceEvidence() {
         let coordinator = coordinator(step: .voice)
         defer { coordinator.stop() }
