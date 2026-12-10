@@ -123,7 +123,7 @@ All are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionLearnerT
 A hot word can be forced into text where the user said something close to it: after Claude is learned, "cloud" may come back as Claude. When the user puts it back, the learned word is working against them.
 
 - **What counts** (`DictationCorrectionLearner.revertedEntries`): replacements touch an occurrence of a learned entry in the pasted text (matched as in [Hot-word order](#hot-word-order)), and all of the following hold.
-  - **The entry is gone** from the text they leave there. Latin entries are compared without case, spaces, dots or hyphens, and a word that starts with the entry still holds it: the word grew, it was not wrong (LLM → LLMs, Docker file → Dockerfiles, Next.js → NextJS's). A single word that starts with the entry but is a common English word is what the user said, so the entry is gone (Go → good). A word with the entry inside or at its end does not hold it (Rust → trust). Han entries have no word boundaries: a Han entry anywhere in the new text still holds it (飞书 → 飞书群).
+  - **The entry is gone** from the text they leave there. Latin entries are compared without case, spaces, dots or hyphens, and a word that starts with the entry still holds it: the word grew, it was not wrong (LLM → LLMs, Docker file → Dockerfiles, Next.js → NextJS's). The entry with a plural or possessive ending (s, es, 's, s') is always the same word, even when the common-word table knows it (Rust's, cursors). Any other single word that starts with the entry but is a common English word is what the user said, so the entry is gone (Go → good, Go → going, Rust → rusty). A word with the entry inside or at its end does not hold it (Rust → trust). Han entries have no word boundaries: a Han entry anywhere in the new text still holds it (飞书 → 飞书群).
   - **Something really changed**: a replacement that differs only in case, spaces, dots or hyphens is the same word spelled another way (Docker file → Dockerfile, Next.js → NextJS). It is set aside, and at least one other replacement must remain.
   - **It was a mishearing**: each remaining replacement passes the check of the word rules on its replaced and replacing tokens alone: Han by pronunciation (≤ 0.34), otherwise by spelling (≤ 0.65). Unchanged characters of the entry are left out, so 飞书 → 飞机 compares 书 with 机 only. A replacement that fails this check is the user changing their mind.
   - Manual entries never count.
@@ -147,6 +147,9 @@ A hot word can be forced into text where the user said something close to it: af
 | X16, X17 | this looks Go to me → good, please Vite them → invite | Go, Vite count |
 | X18, X19 | Docker file → Dockerfiles, Next.js → NextJS's | Nothing (grew and respelled) |
 | X20 | open Visual Studio Code → virtual Studio code | Visual Studio Code counts |
+| X21–X24 | Rust → Rust's, Claude → Claude’s, Go → Go's, Cursor → cursors | Nothing (plural or possessive) |
+| X25, X26 | keep it Go → going, the pipe is Rust → rusty | Go, Rust count |
+| X27–X29 | iPhone → iPhones, Swift → SwiftUI, Python → Python3 | Nothing (the word grew) |
 
 The examples are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionRevertTests.swift`, under the same ids.
 

@@ -20,6 +20,10 @@ struct DictationCorrectionRevertTests {
         UserDictionaryEntry(id: 10, word: "Go", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
         UserDictionaryEntry(id: 11, word: "Vite", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
         UserDictionaryEntry(id: 12, word: "Visual Studio Code", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 13, word: "Cursor", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 14, word: "iPhone", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 15, word: "Swift", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 16, word: "Python", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
     ]
 
     private func reverted(_ original: String, _ corrected: String) -> [String] {
@@ -59,6 +63,18 @@ struct DictationCorrectionRevertTests {
         ("X19", "build it with Next.js", "build it with NextJS's", []),
         // A respelled part does not hide a real correction back in the same place.
         ("X20", "open Visual Studio Code now", "open virtual Studio code now", ["Visual Studio Code"]),
+        // A plural or possessive is the same word, even when the table knows it as a common word.
+        ("X21", "check Rust docs", "check Rust's docs", []),
+        ("X22", "read Claude notes", "read Claude\u{2019}s notes", []),
+        ("X23", "read the Go docs", "read the Go's docs", []),
+        ("X24", "move the Cursor", "move the cursors", []),
+        // Other common words grown from the entry are what the user said.
+        ("X25", "keep it Go", "keep it going", ["Go"]),
+        ("X26", "the pipe is Rust", "the pipe is rusty", ["Rust"]),
+        // Names grown from the entry are the entry grown.
+        ("X27", "buy two iPhone", "buy two iPhones", []),
+        ("X28", "build it in Swift", "build it in SwiftUI", []),
+        ("X29", "run Python", "run Python3", []),
     ])
     func takesOutOnlyLearnedWordsCorrectedBackToWhatWasSaid(_ id: String, _ original: String, _ corrected: String, _ expected: [String]) {
         #expect(reverted(original, corrected) == expected, "\(id)")

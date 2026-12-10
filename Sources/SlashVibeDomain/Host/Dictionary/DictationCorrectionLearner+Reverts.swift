@@ -50,10 +50,11 @@ extension DictationCorrectionLearner {
     }
 
     /// Whether the text still holds the entry, compared without case, spaces, dots or hyphens: it stayed (respelled
-    /// or not), or a word grew from it (LLM → LLMs, Docker file → Dockerfiles, Next.js → NextJS's). A single word that
-    /// grew from it but is a common English word (Go → good) is what the user said, so it does not hold the entry; nor
-    /// does a word that has the entry inside or at its end (Rust → trust). Han entries have no word boundaries and are
-    /// held wherever they appear.
+    /// or not), or a word grew from it (LLM → LLMs, Docker file → Dockerfiles, Next.js → NextJS's). The entry with a
+    /// plural or possessive ending is always held (Rust's, cursors), even when the common-word table knows it. Any other
+    /// single word that grew from it but is a common English word (Go → good, Rust → rusty) is what the user said, so it
+    /// does not hold the entry; nor does a word that has the entry inside or at its end (Rust → trust). Han entries have
+    /// no word boundaries and are held wherever they appear.
     static func stillHolds(_ entry: String, in text: String, _ language: any DictationLanguageSource) -> Bool {
         guard !entry.contains(where: isCJK) else { return text.range(of: entry, options: .caseInsensitive) != nil }
         let key = squashed(entry)
@@ -66,11 +67,15 @@ extension DictationCorrectionLearner {
                     if key.hasPrefix(joined) { continue } else { return false }
                 }
                 guard joined.hasPrefix(key) else { return false }
-                return joined == key || end > start || !isCommonWord(words[start].text, language)
+                return joined == key || end > start || pluralOrPossessive.contains(String(joined.dropFirst(key.count)))
+                    || !isCommonWord(words[start].text, language)
             }
             return false
         }
     }
+
+    /// Endings that keep the entry the same word: plural and possessive, compared after `squashed` (lowercased).
+    static let pluralOrPossessive: Set<String> = ["s", "es", "'s", "\u{2019}s", "s'", "s\u{2019}"]
 
     /// Latin text that differs only in case, spaces, dots or hyphens (Docker file → Dockerfile, Next.js → NextJS): the
     /// same word spelled another way, not a correction back.
