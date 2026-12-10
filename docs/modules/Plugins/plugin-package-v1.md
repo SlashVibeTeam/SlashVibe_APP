@@ -95,13 +95,20 @@ A plugin is a self-contained executable (a compiled artifact or a script with a 
 - manifest `engine`: `type` is a closed set (current values `node` / `python`), and `version` is the minimum
   version as a dotted numeric string (`"22"`, `"22.4"`), unlimited by default. Comparison has dedicated semantics: segment-by-segment numbers,
   missing segments padded with zero, and a higher earlier segment is already satisfied (22.11 covers `22.4`).
-- **Candidate order**: the harvested login shell PATH (captured with `$SHELL -l` sentinel clamping, harvested once per host run
-  and cached) → common install directories (`/opt/homebrew/bin`, `/usr/local/bin`).
+- **Candidate order**: the PATH harvested from the user's shell (sentinel-clamped, harvested once per host run and cached)
+  → common install directories (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`).
   Harvesting is the standard practice for aligning with the terminal environment (isomorphic with VS Code): the PATH inherited by a GUI app does not include the
   Homebrew location, and resolving `PATH` directly would miss the engines most users installed.
-- **Version probing**: `<engine> --version` with a hard timeout (3 s) and terminate — hang scenarios such as a bad rc file or
+- **Harvest steps**: `$SHELL -i -l -c` (10 s) → `$SHELL -l -c` (3 s) → the host PATH, each step down logged with its reason.
+  The interactive shell comes first because nvm, fnm, volta, conda and the Node tarball's `~/.local/bin` are usually added in
+  `~/.zshrc`, which a non-interactive zsh never reads. The shell runs in a new session with stdin and stderr on `/dev/null`:
+  with a controlling terminal an interactive zsh is suspended on terminal access, and an rc that reads input gets EOF at once.
+  A timeout kills the shell's whole process group, because an interactive shell ignores SIGTERM. When an enabled recognition
+  plugin is installed, host startup begins the harvest in the background, so the first dictation does not wait for the rc files;
+  long-running plugins harvest at their own launch, and a run with neither spawns no shell.
+- **Version probing**: `<engine> --version` with a hard timeout (3 s) and kill — hang scenarios such as a bad rc file or
   the Rosetta first-launch dialog are closed off by it; with no version declaration there is no probing (avoiding needless subprocess overhead).
-- **PATH injection**: the plugin subprocess's env gets the harvested login PATH injected — the plugin's own script dependencies
+- **PATH injection**: the plugin subprocess's env gets the harvested PATH injected — the plugin's own script dependencies
   (`#!/usr/bin/env node` and the like) work out of the box as a result.
 - **Engine health is a first-class state**: a structured diagnosis of resolution failure (notFound / versionUnmet,
   carrying the requirement and the measured version) enters the snapshot and stays on the plugin page, with a copyable fix command
@@ -155,7 +162,9 @@ Each plugin's enablement state persists across host restarts, and new installs a
   manifest/missing version rejection, quarantine stripping, `+x` normalization, entry symlink escape
   and missing rejection, same-id directory swap, directory name clash avoidance, uninstall clearing the install directory and managed config).
 - Engine resolver: `DevicePluginEngineResolverTests` (PATH-ordered candidates, no probing without
-  a version declaration, version satisfied/too low, successor after a hung probe times out).
+  a version declaration, version satisfied/too low, successor after a hung probe times out; with a stand-in shell: an engine
+  added only by the interactive rc is found, a broken interactive rc falls back to the login PATH, the harvest shell has no
+  controlling terminal).
 - Enablement state store: `DevicePluginEnablementStoreTests` (a missing file means all enabled, list
   read/write and file form, bad file errors and keeps the original file); runtime truth: `DevicePluginAssetCoordinatorTests`
   (disable/enable lands on disk first, write failure leaves state unchanged, uninstall removes from the list, and when unreadable all are disabled for this run and

@@ -38,12 +38,12 @@ public struct DevicePluginLaunchCommand: Sendable, Equatable {
     }
 }
 
-/// Engine resolution port (BYOR): candidate order is user-configurable path → harvested login PATH →
-/// common install directories; version probing has a timeout. pathEnvironment is for plugin subprocess injection -- the PATH
-/// inherited by GUI apps does not contain user-installed locations such as Homebrew, and plugin-bundled script dependencies are filled in this way.
+/// Engine resolution port (BYOR): candidate order is the PATH harvested from the user's shell → common install directories;
+/// version probing has a timeout. pathEnvironment is for plugin subprocess injection -- the PATH inherited by GUI apps does
+/// not contain user-installed locations such as Homebrew, and plugin-bundled script dependencies are filled in this way.
 public protocol DevicePluginEngineResolverPort: Sendable {
     /// Resolves and probes the version per declaration; returns a structured issue when not found or the version is not satisfied.
     func resolve(_ requirement: DevicePluginEngineRequirement) async -> DevicePluginEngineResolution
-    /// PATH value for plugin process injection (login shell harvest result; on failure falls back to the host PATH).
+    /// PATH value for plugin process injection (shell harvest result; on failure falls back to the host PATH).
     func pathEnvironment() async -> String
 }

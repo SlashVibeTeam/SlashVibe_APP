@@ -229,6 +229,27 @@ struct DevicePluginCoordinatorTests {
         await environment.coordinator.stop()
     }
 
+    /// The first dictation with a recognition plugin must not wait for the shell PATH harvest: host startup starts it while the
+    /// plugin is still on demand. A run whose only recognition plugin is disabled spawns no harvest.
+    @Test
+    func hostStartHarvestsEnginePathBeforeTheFirstDictation() async throws {
+        let environment = makeEnvironment()
+        await environment.manifests.setOutcomes([.loaded(try makeSpeechPlugin(id: "a.asr"))])
+        await environment.coordinator.start()
+        #expect(await eventuallyHolds("startup asks for the PATH with no plugin launched") {
+            await environment.engineResolver.pathEnvironmentRequests == 1
+        })
+        #expect(await environment.processHost.launchCount() == 0)
+        await environment.coordinator.stop()
+
+        let disabled = makeEnvironment()
+        await disabled.manifests.setOutcomes([.loaded(try makeSpeechPlugin(id: "a.asr"))])
+        await disabled.enablement.setDisabled(["a.asr"])
+        await disabled.coordinator.start()
+        #expect(await disabled.engineResolver.pathEnvironmentRequests == 0)
+        await disabled.coordinator.stop()
+    }
+
     /// Plugins disabled at host startup are not launched, and all enabled ones are launched.
     @Test
     func hostStartLaunchesEnabledPluginsAndLeavesDisabledOnesAlone() async throws {

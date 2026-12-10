@@ -100,7 +100,7 @@ App                          Adapter
 - The adapter runs as the current user, and the App has no sandbox, so it can access everything you can access in the terminal. **Only import plugins you wrote yourself or whose code you have reviewed.**
 - The App only runs the recognition plugins already installed in the plugin directory and never downloads programs automatically.
 - What you say is handed to the adapter as audio, hotwords are handed to it too, and if the "App Structure (AX)" or "Screen Text (OCR)" switch is on, the text on the screen is handed to it as well. Where the adapter sends this data is the responsibility of its author.
-- `PATH` is the `PATH` the App obtains from your login shell (the App's own when it cannot be obtained), the same as device plugins, so tools installed by Homebrew and the like can generally be found by name. The interpreter declared in `engine` is resolved by the App as "the login shell's PATH → common install locations", and when the version is not satisfied the reason is shown in Plugins.
+- `PATH` is the `PATH` the App obtains from your shell, `~/.zshrc` included (the App's own when it cannot be obtained), the same as device plugins, so tools installed by Homebrew and the like can generally be found by name. The interpreter declared in `engine` is resolved by the App as "the shell's PATH → common install locations", and when the version is not satisfied the reason is shown in Plugins.
 - The working directory is not guaranteed to be any particular directory, so use absolute paths in the adapter.
 
 ## 7. Versions and compatibility

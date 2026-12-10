@@ -34,7 +34,7 @@ names the rule that was broken.
 
 | What you see | Cause | Fix |
 |---|---|---|
-| **Can’t start**, and **Manage plugins** names a runtime, as `Node.js ≥22.4` (and a floating notice offers **Copy install command**, e.g. `brew install node`) | The runtime is missing, or older than `engine.version` | Install or upgrade it, then click **Restart Plugin**. The app looks along the `PATH` of your login shell and in the Homebrew directories. |
+| **Can’t start**, and **Manage plugins** names a runtime, as `Node.js ≥22.4` (and a floating notice offers **Copy install command**, e.g. `brew install node`) | The runtime is missing, or older than `engine.version` | Install or upgrade it, then click **Restart Plugin**. The app looks along your terminal's `PATH` (`~/.zshrc` included), in the Homebrew directories and in `~/.local/bin`. |
 | **Can’t start**, and the Overview banner / **Output** tab says it could not start | The entry file is missing or not executable, or the process could not be spawned | Check the Overview banner, **Output** tab (`[SlashVibe]` note), and host log (`plugin.launch failed id=… error=…`). A plugin without an `engine` needs the executable bit on its entry file: `chmod +x <entry>`. |
 | **Can’t start · quit 5 times in a row** | The process crashed 5 consecutive times without becoming ready | Check the **Output** tab and host log for the crash, fix it, then click **Restart Plugin**. |
 | **Can’t start · not responding** | The process did not send `ready` within 15 seconds of launch | See section 3 below, fix `activate` / readiness, then click **Restart Plugin**. |
