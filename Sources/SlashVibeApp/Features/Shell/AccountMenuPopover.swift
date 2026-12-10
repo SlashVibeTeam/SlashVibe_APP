@@ -1,3 +1,4 @@
+import SlashVibeApplication
 import SwiftUI
 
 /// Avatar menu (design mock "Avatar menu expanded"): expands in place on the account row, width 238, left-aligned with the sidebar content.
@@ -5,6 +6,7 @@ import SwiftUI
 struct AccountMenuPopover: View {
     let name: String
     let email: String?
+    var badge: AccountDisplay.Badge?
     let onClose: () -> Void
     let onSettings: () -> Void
     let onContact: () -> Void
@@ -32,6 +34,7 @@ struct AccountMenuPopover: View {
                         LogoMark(size: n(26))
                         Text(name).font(Typography.sectionTitle()).tracking(n(0.4))
                             .lineLimit(1)
+                        if let badge { PlanBadge(badge: badge, size: 14) }
                         Spacer(minLength: 0)
                         // Overlaps the sidebar account row's arrow at the same position: rotates from pointing down to pointing up by expansion progress, and reverses on collapse.
                         SVIcon(asset: "V2ChevronDown", size: n(20))
@@ -95,6 +98,124 @@ struct AccountMenuPopover: View {
             SVPopoverMenuItem(title: signIn.sessionExpired ? AppCopy.signInAgain : AppCopy.signIn, icon: "V2User",
                        action: signInActions.begin)
         }
+    }
+}
+
+/// Status panel: expands upward in place from the sidebar bottom, 320 wide, on the same floating surface as the avatar
+/// menu (corner radius 12, padding 6, row text 13, captions 12). Two sections: updates and credits.
+struct StatusPanelPopover: View {
+    let account: AccountDisplay
+    let updateBadge: UpdateBadgeKind?
+    /// The available app version; empty when the update service has not reported one.
+    let appVersion: String
+    /// A firmware update installs only with the device connected: while disconnected there is no Update button, and
+    /// the caption asks to connect first.
+    @ObservedObject var device: DisplayCoordinator
+    let onUpdate: (UpdateBadgeKind) -> Void
+    let onOpenPlans: () -> Void
+    let onClose: () -> Void
+
+    static let width: CGFloat = nightScaled(320)
+    /// Distance from the panel's bottom status row to the panel's leading and bottom edges.
+    static let rowLeadingInset: CGFloat = nightScaled(10)
+    static let rowBottomInset: CGFloat = nightScaled(11)
+    /// The panel's bottom status row sits exactly over the sidebar's bottom status row, so expanding does not jump:
+    /// same width (sidebar width minus xxl on each side). The outer layer places the panel at the sidebar's xxl
+    /// margin minus the two insets above (see `ShellOverlayLayer`).
+    static let rowWidth: CGFloat = Theme.Layout.sidebarWidth - 2 * Theme.Spacing.xxl
+
+    var body: some View {
+        VStack(spacing: nightScaled(0)) {
+            VStack(alignment: .leading, spacing: nightScaled(0)) {
+                if let updateBadge {
+                    sectionHeader(AppCopy.updates)
+                    row(icon: updateBadge == .app ? "V2Download" : "V2Chip") {
+                        Text(updateTitle(updateBadge))
+                    } trailing: {
+                        if UpdateEntryAttention.isActionable(
+                            badge: updateBadge, deviceConnected: device.connectionState.acceptsFirmwareUpdate) {
+                            SVButton(title: updateBadge == .app ? AppCopy.restart : AppCopy.update, size: .compact) {
+                                onUpdate(updateBadge)
+                            }
+                        } else {
+                            Text(AppCopy.firmwareConnectToUpdate).font(Typography.caption())
+                                .foregroundStyle(Theme.Colors.textMuted).fixedSize()
+                        }
+                    }
+                    SVPopoverMenuSeparator()
+                }
+                sectionHeader(AppCopy.credits)
+                row(icon: "V2Gauge", alignTop: true) {
+                    if let credits = account.credits {
+                        VStack(alignment: .leading, spacing: nightScaled(0)) {
+                            Text(AppCopy.creditsFraction(credits.remaining, credits.total)).monospacedDigit()
+                            GeometryReader { proxy in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Theme.Colors.popoverLine)
+                                    Capsule().fill(Theme.Colors.logoAccent)
+                                        .frame(width: proxy.size.width * account.creditsFraction)
+                                }
+                            }
+                            .frame(height: nightScaled(4))
+                            .padding(.top, nightScaled(5)).padding(.bottom, nightScaled(4))
+                            Text(AppCopy.resets(AppFormat.shortDateTime(credits.nextResetAt)))
+                                .font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted)
+                        }
+                    } else {
+                        Text(account.creditsLabel).foregroundStyle(Theme.Colors.textMuted)
+                    }
+                } trailing: {
+                    SVButton(title: AppCopy.viewPlans, size: .compact, action: onOpenPlans)
+                }
+            }
+            .padding(nightScaled(6))
+            Rectangle().fill(Theme.Colors.popoverLine).frame(height: 1).padding(.top, Theme.Spacing.xs)
+            SidebarStatusRow(account: account, updateBadge: updateBadge, device: device, onOpen: onClose)
+                .frame(width: Self.rowWidth)
+                .padding(.leading, Self.rowLeadingInset)
+                .padding(.top, Theme.Spacing.sm).padding(.bottom, Self.rowBottomInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(width: Self.width)
+        .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L10n.StatusBar.status)
+    }
+
+    /// The firmware row names no version: the firmware set has no single version to show.
+    private func updateTitle(_ badge: UpdateBadgeKind) -> String {
+        switch badge {
+        case .app: appVersion.isEmpty ? CreatorCopy.softwareUpdateSection : AppCopy.appVersion(appVersion)
+        case .firmware: CreatorCopy.firmwareUpdateAvailableTitle
+        }
+    }
+
+    /// Section header (`.ib-h`): height 28, muted text 12, horizontal padding 10.
+    private func sectionHeader(_ title: String) -> some View {
+        HStack {
+            Text(title).font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted)
+            Spacer()
+        }
+        .padding(.horizontal, nightScaled(10)).frame(height: nightScaled(28))
+    }
+
+    /// One row (`.ib-r`): 16-wide icon, body text 13, trailing button; at least 36 tall.
+    private func row<C: View, T: View>(icon: String, alignTop: Bool = false,
+                                       @ViewBuilder content: () -> C, @ViewBuilder trailing: () -> T) -> some View {
+        HStack(alignment: alignTop ? .top : .center, spacing: nightScaled(10)) {
+            SVIcon(asset: icon, size: nightScaled(13))
+                .foregroundStyle(Theme.Colors.textMuted)
+                .frame(width: nightScaled(16))
+                .padding(.top, alignTop ? nightScaled(3) : 0)
+            content()
+                .font(Typography.control()).foregroundStyle(Theme.Colors.textPrimary)
+                .lineLimit(2).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            trailing()
+        }
+        .padding(.horizontal, nightScaled(10)).padding(.vertical, nightScaled(6))
+        .frame(minHeight: nightScaled(36))
+        .contentShape(Rectangle())
     }
 }
 

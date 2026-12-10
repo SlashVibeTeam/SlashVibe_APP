@@ -79,10 +79,17 @@ public final class VoiceSessionCoordinator: ObservableObject {
     /// The event source is an `AsyncStream` (cancelling terminates it permanently), so the consumer task is resident and start/stop only toggles this switch.
     private var isEventRoutingEnabled = false
     private let completionSubject = PassthroughSubject<VoiceSessionCompletion, Never>()
+    private let quotaRefusalSubject = PassthroughSubject<Void, Never>()
     private let usageDidPersistSubject = PassthroughSubject<Void, Never>()
 
     public var usageDidPersistPublisher: AnyPublisher<Void, Never> {
         usageDidPersistSubject.eraseToAnyPublisher()
+    }
+
+    /// A session the backend's quota gate refused (`SpeechFailure.isQuotaExhausted`), the device tutorial's included
+    /// (docs/modules/Account/account-api.md "Speech quota gate").
+    public var quotaRefusalPublisher: AnyPublisher<Void, Never> {
+        quotaRefusalSubject.eraseToAnyPublisher()
     }
     private var ownedCapture: OwnedCapture?
     private var foregroundOperations = 0
@@ -332,6 +339,7 @@ extension VoiceSessionCoordinator: VoiceCaptureSessionRunnerDelegate {
         let capture = ownedCapture
         ownedCapture = nil
         foregroundSessionInFlight = false
+        if case .failed(let failure) = completion.kind, failure.isQuotaExhausted { quotaRefusalSubject.send() }
         if let tutorialCompletionHandler {
             tutorialCompletionHandler(completion)
             return

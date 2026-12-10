@@ -1,9 +1,12 @@
 import SlashVibeApplication
+import SlashVibeDomain
 import SwiftUI
 
-/// Top layer of the main window: the avatar menu and all kinds of dialogs. Overlays close on a click outside and do not dim; dialogs dim and close with Esc.
+/// Top layer of the main window: avatar menu, status panel and dialogs. Popovers close on an outside click without
+/// dimming; dialogs dim the window and close on Esc.
 struct ShellOverlayLayer: View {
     @EnvironmentObject private var appServices: AppServices
+    @ObservedObject var account: AccountCoordinator
     @ObservedObject var router: ShellRouter
     let accountName: String
     let accountEmail: String?
@@ -24,7 +27,7 @@ struct ShellOverlayLayer: View {
             case .accountMenu:
                 popoverScrim
                 AccountMenuPopover(
-                    name: accountName, email: accountEmail,
+                    name: accountName, email: accountEmail, badge: AccountDisplay(account.snapshot).badge,
                     onClose: router.dismiss, onSettings: onSettings,
                     onContact: { router.present(.contact) }, onHelp: onHelp,
                     onGettingStarted: { router.present(.rerunGuide) },
@@ -37,6 +40,48 @@ struct ShellOverlayLayer: View {
                     // Esc closes, consistent with the dropdown menu (the transparent hit layer cannot get keyboard focus, so onExitCommand does not fire).
                     .background(SVModalEscapeAnchor(onEscape: router.dismiss))
                     .transition(OverlayMotion.popover(from: .top, reduceMotion: reduceMotion))
+            case .statusPanel:
+                popoverScrim
+                VStack {
+                    Spacer()
+                    StatusPanelPopover(
+                        account: AccountDisplay(account.snapshot),
+                        updateBadge: appServices.updateBadgeStore.badge,
+                        appVersion: appServices.updateBadgeStore.softwareSummary.availableVersionText,
+                        device: appServices.displayCoordinator,
+                        onUpdate: onUpdate, onOpenPlans: { router.present(.plans) }, onClose: router.dismiss)
+                }
+                // The panel's bottom status row must match the sidebar's to the pixel so it does not jump on expanding:
+                // the sidebar row's bottom-left corner is at (xxl, xxl), the panel row's at (outer margin + row leading
+                // inset, outer margin + row bottom inset).
+                .padding(.leading, Theme.Spacing.xxl - StatusPanelPopover.rowLeadingInset)
+                .padding(.bottom, Theme.Spacing.xxl - StatusPanelPopover.rowBottomInset)
+                .background(SVModalEscapeAnchor(onEscape: router.dismiss))
+                .transition(OverlayMotion.popover(from: .bottom, reduceMotion: reduceMotion))
+            case .plans:
+                PlansDialog(account: account, router: router, onClose: router.dismiss)
+                    .transition(dialogTransition)
+            case .upgradeConfirm(let sku):
+                AccountUpgradePage(sku: sku, account: account, onBack: { router.present(.plans) },
+                                   onVerify: { router.present(.paymentVerification($0)) },
+                                   onFinished: finishPayment(from: .upgradeConfirm(sku: sku)))
+                    .transition(.opacity)
+            case .paymentPage(let request):
+                AccountCheckoutPage(request: request, account: account,
+                                    onBack: { request.isCheckout ? router.present(.plans) : router.dismiss() },
+                                    onVerify: { router.present(.paymentVerification($0)) },
+                                    onFinished: finishPayment(from: .paymentPage(request)))
+                    .id(request.form.clientSecret.hashValue)
+                    .transition(.opacity)
+            case .paymentVerification(let request):
+                AccountPaymentDialog(request: request, account: account, onClose: router.dismiss,
+                                     onFinished: finishPayment(from: .paymentVerification(request)))
+                    .id(request.form.clientSecret.hashValue)
+                    .transition(dialogTransition)
+            case .billingAddress:
+                BillingAddressDialog(account: account, onClose: router.dismiss,
+                                     onFinished: finishPayment(from: .billingAddress))
+                    .transition(dialogTransition)
             case .contact:
                 SVDialog(title: CreatorCopy.contactUs, onClose: router.dismiss) {
                     ContactLinksView(onOpen: router.dismiss)
@@ -78,6 +123,17 @@ struct ShellOverlayLayer: View {
     private var popoverScrim: some View {
         Color.clear.contentShape(Rectangle())
             .onTapGesture { router.dismiss() }
+    }
+
+    /// The result of a payment page or dialog: closes it only while it is still the open overlay (the result may
+    /// arrive after the user moved on), and posts the message as a notice either way.
+    private func finishPayment(from origin: ShellRouter.Overlay) -> (String) -> Void {
+        { message in
+            if router.overlay == origin { router.dismiss() }
+            appServices.notices.post(key: "account.payment.\(UUID().uuidString)", page: "",
+                                     NoticeCenter.Content(level: .info, icon: .asset("V2Card"), sourceName: AppCopy.plan,
+                                                          sourceKind: AppCopy.plan, title: message))
+        }
     }
 
     private func signOut() {

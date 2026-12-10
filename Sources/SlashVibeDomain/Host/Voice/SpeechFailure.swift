@@ -19,4 +19,11 @@ public enum SpeechFailure: Sendable, Equatable {
         if case .server(let code, _) = self, code == "WS_NO_SPEECH" { return true }
         return false
     }
+
+    /// The backend's quota gate refused the session (`QUOTA_EXHAUSTED`,
+    /// docs/modules/VoiceInput/speech-websocket-protocol.md "Errors and timeouts"): the account has no credits left.
+    public var isQuotaExhausted: Bool {
+        if case .server(let code, _) = self, code == "QUOTA_EXHAUSTED" { return true }
+        return false
+    }
 }

@@ -1,0 +1,245 @@
+import SlashVibeApplication
+import SlashVibeDomain
+import SwiftUI
+
+/// Full-window checkout page: amount breakdown in the left column (drawn by us), card form in the right column
+/// (Stripe Elements, card payments only). A first purchase, a routine card change, and a card change that charges
+/// the open bill after a failed payment all share this page; the skeleton is shared with the upgrade page
+/// (`AccountPaymentPageLayout`).
+/// Amounts come from the Stripe session and the backend; a figure that cannot be read shows "calculated from the
+/// billing address" or "temporarily unavailable", never a default.
+struct AccountCheckoutPage: View {
+    let request: AccountPaymentPageRequest
+    @ObservedObject var account: AccountCoordinator
+    let onBack: () -> Void
+    let onVerify: (AccountVerificationRequest) -> Void
+    let onFinished: (String) -> Void
+
+    @State private var phase = AccountPaymentPhase.loading
+    @State private var totals: AccountStripeFormView.Totals?
+
+    private typealias Row = AccountPaymentSummaryRow
+
+    var body: some View {
+        AccountPaymentPageLayout(backTitle: backTitle, onBack: onBack, headline: headline, bigValue: bigValue,
+                                 bigSuffix: bigSuffix, rows: rows, phase: phase, backDisabled: phase == .finishing) {
+            formColumn
+        }
+    }
+
+    // MARK: - Right column
+
+    private var formColumn: some View {
+        let inset = AccountStripeFormView.Inset.paymentPage
+        return ZStack(alignment: .topLeading) {
+            AccountStripeFormView(mode: request.isCheckout ? .checkout : .setup, form: request.form, copy: formCopy,
+                                  inset: inset, onEvent: handle)
+                .opacity(phase == .loading ? 0 : 1)
+            if phase == .loading {
+                SVBusyIndicator().frame(width: inset.width).padding(.leading, inset.leading)
+                    .padding(.top, inset.top + Theme.Layout.night(120))
+            }
+        }
+        .disabled(phase.locksForm)
+    }
+
+    private var formCopy: AccountStripeFormView.Copy {
+        switch request {
+        case .checkout:
+            AccountStripeFormView.Copy(title: AppCopy.checkoutFormTitle, addressTitle: AppCopy.billingAddress,
+                                       submitLabel: AppCopy.checkoutSubmit, footnote: checkoutFootnote)
+        case .cardSetup(_, _, let recovering):
+            AccountStripeFormView.Copy(
+                title: AppCopy.cardNewTitle,
+                submitLabel: recovering ? AppCopy.cardSaveAndPay : AppCopy.cardSave,
+                footnote: recovering ? AppCopy.cardFootnoteRecover : AppCopy.cardFootnoteReplace)
+        }
+    }
+
+    /// The terms name the billing interval only when the price is read; an unread price promises no interval.
+    private var checkoutFootnote: String {
+        switch checkoutPrice?.price.isYearly {
+        case true?: AppCopy.checkoutFootnoteYearly
+        case false?: AppCopy.checkoutFootnoteMonthly
+        case nil: AppCopy.checkoutFootnoteNoInterval
+        }
+    }
+
+    private func handle(_ event: AccountStripeFormView.Event) {
+        switch event {
+        case .ready:
+            if phase == .loading { phase = .ready }
+        case .totals(let next):
+            totals = next
+        case .error(let message):
+            phase = .failed(AppCopy.paymentFormFailed(message))
+        case .complete:
+            phase = .finishing
+            Task { phase = await finish() }
+        }
+    }
+
+    /// After the form reports completion: check the result and wait for the backend to activate the plan, or move on
+    /// to bank verification (docs/modules/Account/account-api.md, sections "Checkout and activation" and
+    /// "Change card and failed renewals"). Returns `.finishing` once the page is closed and the user notified; a
+    /// result the user must stay on the page to see returns the matching phase.
+    private func finish() async -> AccountPaymentPhase {
+        do throws(AccountClientError) {
+            switch request {
+            case .checkout(_, let sessionId, _):
+                let activated: Bool
+                do {
+                    activated = try await account.completeCheckout(sessionId: sessionId)
+                } catch AccountClientError.resultUnknown {
+                    return .pending(AppCopy.paymentResultUnknown)
+                }
+                guard activated else { return .pending(AppCopy.paymentActivationDelayed) }
+                onFinished(AppCopy.paymentSucceeded)
+            case .cardSetup(let setupIntentId, let form, _):
+                let retry: AccountInvoiceRetry
+                do {
+                    retry = try await account.confirmCardSetup(setupIntentId: setupIntentId)
+                } catch AccountClientError.resultUnknown {
+                    return .pending(AppCopy.paymentResultUnknown)
+                }
+                // Card setup confirmation (account-api.md "Change card and failed renewals") carries no publishable
+                // key; when the re-charge needs verification, use the card form's own key.
+                switch AccountInvoiceRetryOutcome(retry, fallbackKey: form.publishableKey) {
+                case .verify(let next, let othersOutstanding):
+                    onVerify(.invoice(form: next, othersOutstanding: othersOutstanding))
+                case .declined: onFinished(AppCopy.paymentCardUpdatedRetryFailed)
+                case .unknown: return .pending(AppCopy.paymentCardUpdatedResultUnknown)
+                case .verificationUnavailable: return .failed(AppCopy.paymentNotConfigured)
+                case .nothingToRetry: onFinished(AppCopy.paymentCardUpdated)
+                case .paid: onFinished(AppCopy.paymentSucceeded)
+                }
+            }
+            return .finishing
+        } catch {
+            return .failed(AccountActionError.message(error))
+        }
+    }
+
+    // MARK: - Left column content
+
+    private var summary: AccountSummary? { account.snapshot.summary.value }
+
+    private var checkoutPrice: (plan: AccountCatalog.Plan, price: AccountCatalog.Price)? {
+        guard case .checkout(let sku, _, _) = request else { return nil }
+        return account.snapshot.catalog.value?.price(sku: sku)
+    }
+
+    private var backTitle: String {
+        request.isCheckout ? AppCopy.checkoutBackToPlans : AppCopy.checkoutBackToBilling
+    }
+
+    private var headline: String {
+        switch request {
+        case .checkout:
+            AppCopy.checkoutSubscribeTo(checkoutPrice?.plan.name ?? AppCopy.planUnknown)
+        case .cardSetup(_, _, let recovering):
+            recovering ? AppCopy.cardRecoverTitle : AppCopy.cardChangeTitle
+        }
+    }
+
+    private var bigValue: String {
+        switch request {
+        case .checkout:
+            guard let price = checkoutPrice?.price else { return AppCopy.accountUnavailable }
+            return AppFormat.money(price.unitAmount, currency: price.currency)
+        case .cardSetup(_, _, true):
+            // Which invoices the backend charges again is its rule and it sends no total, so the page names the plan
+            // and shows no amount (account-api.md "Change card and failed renewals").
+            return AccountDisplay.pausedPlanName(summary?.subscription, catalog: account.snapshot.catalog.value)
+        case .cardSetup:
+            return AccountDisplay.cardTitle(summary?.subscription)
+        }
+    }
+
+    private var bigSuffix: String? {
+        switch request {
+        case .checkout:
+            guard let price = checkoutPrice?.price else { return nil }
+            return price.isYearly ? AppCopy.checkoutPerYear : AppCopy.checkoutPerMonth
+        case .cardSetup(_, _, true):
+            return AppCopy.cardRecoverDue
+        case .cardSetup:
+            return AccountDisplay.cardExpiry(summary?.subscription)
+        }
+    }
+
+    private var rows: [Row] {
+        switch request {
+        case .checkout: checkoutRows
+        case .cardSetup(_, _, let recovering): recovering ? recoverRows : replaceRows
+        }
+    }
+
+    private var checkoutRows: [Row] {
+        guard let (plan, price) = checkoutPrice else {
+            return [Row(title: AppCopy.checkoutPlanMissing, value: "", muted: true)]
+        }
+        let currency = totals?.currency ?? price.currency
+        let taxReady = totals?.taxReady == true
+        let taxTitle = totals?.taxName.map { name in
+            AppCopy.checkoutTaxNamed(totals?.taxPercentage.map { "\(name) \(AccountDisplay.percent($0))" } ?? name)
+        } ?? AppCopy.checkoutTax
+        return [
+            // l10n-exempt: product name plus plan name
+            Row(title: "SlashVibe \(plan.name)",
+                detail: price.isYearly ? AppCopy.checkoutBilledYearly : AppCopy.checkoutBilledMonthly,
+                value: AppFormat.money(totals?.subtotal ?? price.unitAmount, currency: currency)),
+            Row(title: taxReady ? taxTitle : AppCopy.checkoutTax,
+                value: taxReady ? (totals?.tax.map { AppFormat.money($0, currency: currency) } ?? AppCopy.accountUnavailable)
+                    : AppCopy.checkoutTaxPending,
+                muted: true),
+            Row(title: AppCopy.checkoutDueToday,
+                value: taxReady ? (totals?.total.map { AppFormat.money($0, currency: currency) } ?? AppCopy.accountUnavailable)
+                    : AppCopy.checkoutTaxPending,
+                emphasized: true),
+        ]
+    }
+
+    private var replaceRows: [Row] {
+        guard let subscription = summary?.subscription else { return [] }
+        let price = subscription.sku.flatMap { account.snapshot.catalog.value?.price(sku: $0) }
+        var rows = [Row(title: AppCopy.plan, value: AccountDisplay.planWithInterval(summary, price: price?.price))]
+        if !subscription.cancelAtPeriodEnd {
+            rows.append(Row(title: AppCopy.cardNextCharge(subscription.currentPeriodEnd.map(AppFormat.shortDate)
+                                                          ?? AppCopy.accountUnavailable),
+                            value: price.map { AppCopy.pricePlusTax(AppFormat.money($0.price.unitAmount,
+                                                                                    currency: $0.price.currency)) }
+                                ?? AppCopy.accountUnavailable))
+        }
+        rows.append(Row(title: AppCopy.cardNoChargeToday,
+                        value: price.map { AppFormat.money(0, currency: $0.price.currency) } ?? "",
+                        emphasized: true))
+        return rows
+    }
+
+    private var recoverRows: [Row] {
+        [Row(title: AppCopy.cardCurrentCard(AccountDisplay.cardTitle(summary?.subscription)),
+             value: AppCopy.cardChargeFailed, valueIsError: true),
+         Row(title: AppCopy.cardRecoverOnSave, emphasized: true)]
+    }
+}
+
+/// A full-window payment page: first purchase or card change (amount on the left, card form on the right).
+enum AccountPaymentPageRequest: Equatable {
+    /// First purchase (Checkout Elements).
+    case checkout(sku: String, sessionId: String, form: AccountStripeForm)
+    /// Card change. `recovering` is a card change after a failed charge; once it is saved the backend charges again
+    /// right away.
+    case cardSetup(setupIntentId: String, form: AccountStripeForm, recovering: Bool)
+
+    var form: AccountStripeForm {
+        switch self {
+        case .checkout(_, _, let form), .cardSetup(_, let form, _): form
+        }
+    }
+
+    var isCheckout: Bool {
+        if case .checkout = self { return true }
+        return false
+    }
+}

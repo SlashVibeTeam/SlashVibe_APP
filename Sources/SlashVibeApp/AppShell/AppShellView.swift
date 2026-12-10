@@ -51,7 +51,7 @@ struct AppShellView: View {
         .onAppear { appServices.notices.setVisiblePage(noticePage) }
         .onChange(of: noticePage) { appServices.notices.setVisiblePage($0) }
         .overlay {
-            ShellOverlayLayer(router: router, accountName: accountName,
+            ShellOverlayLayer(account: appServices.account, router: router, accountName: accountName,
                 accountEmail: appServices.credentials.accountEmail,
                 isSignedIn: appServices.credentials.isLoggedIn,
                 signIn: appServices.credentials.signIn,
@@ -78,6 +78,7 @@ struct AppShellView: View {
         HStack(spacing: 0) {
             ShellSidebar(
                 router: router,
+                account: appServices.account,
                 plugins: appServices.devicePluginStore,
                 accountDisplayName: accountName,
                 isSigningIn: appServices.credentials.signIn.status.isInProgress,
@@ -267,9 +268,10 @@ private struct PluginPageRoute: View {
     }
 }
 
-/// Only the sidebar refreshes with the avatar menu toggle (arrow direction); the rest of the shell does not redraw.
+/// Only the sidebar refreshes with the avatar menu toggle and membership state; the rest of the shell does not redraw.
 private struct ShellSidebar: View {
     @ObservedObject var router: ShellRouter
+    @ObservedObject var account: AccountCoordinator
     let plugins: DevicePluginStore
     let accountDisplayName: String
     let isSigningIn: Bool
@@ -278,13 +280,16 @@ private struct ShellSidebar: View {
 
     var body: some View {
         Sidebar(
+            account: AccountDisplay(account.snapshot),
             plugins: plugins,
             accountDisplayName: accountDisplayName,
             isSigningIn: isSigningIn,
             selectedNavItem: $selectedNavItem,
             selectedPlugin: $selectedPlugin,
             isAccountMenuOpen: router.overlay == .accountMenu,
-            onAccountMenu: { router.toggle(.accountMenu) }
+            onAccountMenu: { router.toggle(.accountMenu) },
+            onStatusPanel: { router.toggle(.statusPanel) },
+            onUpgrade: { router.present(.plans) }
         )
     }
 }

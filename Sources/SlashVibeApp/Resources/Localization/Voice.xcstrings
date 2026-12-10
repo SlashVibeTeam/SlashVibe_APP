@@ -239,6 +239,23 @@
         }
       }
     },
+    "voice.error.quotaExhausted" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credits used up"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "额度已用完"
+          }
+        }
+      }
+    },
     "voice.error.requiresLogin" : {
       "extractionState" : "manual",
       "localizations" : {

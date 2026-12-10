@@ -274,6 +274,9 @@ public struct ScreenConnectionState: Sendable, Equatable, Codable {
 
     /// Loopback endpoint: the device lives inside the host process (simulated device), and has no controller, battery or firmware to read.
     public var isLoopback: Bool { deviceInfo?.transportKind == .loopback }
+
+    /// A real device is ready: the loopback endpoint has no firmware, so it never takes a firmware update.
+    public var acceptsFirmwareUpdate: Bool { phase == .ready && !isLoopback }
 }
 
 /// Embedded display connection snapshot consumed by UI such as the status bar.

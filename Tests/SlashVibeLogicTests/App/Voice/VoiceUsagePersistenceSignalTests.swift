@@ -42,6 +42,23 @@ struct VoiceUsagePersistenceSignalTests {
         #expect(await store.writeCount == 0)
     }
 
+    /// docs/modules/Account/account-api.md "Speech quota gate": a refused session makes the account reread, the
+    /// device tutorial's included; any other failure does not.
+    @Test("a QUOTA_EXHAUSTED session publishes a quota refusal in normal and tutorial sessions; other failures do not",
+          arguments: [(SpeechFailure.server(code: "QUOTA_EXHAUSTED", message: "no credits"), false, 1),
+                      (.server(code: "QUOTA_EXHAUSTED", message: "no credits"), true, 1),
+                      (.server(code: "WS_ASR_UPSTREAM", message: "upstream"), false, 0)])
+    func quotaRefusalIsPublished(failure: SpeechFailure, tutorial: Bool, expected: Int) async {
+        let coordinator = makeCoordinator(store: DelayedUsageStore(writeFails: false))
+        if tutorial { coordinator.tutorialCompletionHandler = { _ in } }
+        var refusals = 0
+        let subscription = coordinator.quotaRefusalPublisher.sink { refusals += 1 }
+        defer { subscription.cancel() }
+        _ = await coordinator.captureRunnerDidCompleteFailure(VoiceSessionCompletion(
+            kind: .failed(failure: failure), startedAt: Date(), sessionDuration: 1, audio: nil))
+        #expect(refusals == expected)
+    }
+
     private func makeCoordinator(store: any UsageStatsStore) -> VoiceSessionCoordinator {
         VoiceSessionCoordinator(
             physicalControlSource: MockPhysicalControlEventSource(), audioInputSource: MockAudioInputSource(),

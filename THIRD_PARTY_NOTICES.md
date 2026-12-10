@@ -26,6 +26,16 @@ swift-syntax and swift-testing are used at build and test time only and are not 
 
 The App shows the icons of some third-party products (Google Chrome, Gmail and other Google Workspace apps, Gemini, ChatGPT, Slack) to identify where text was dictated or which app a session belongs to. These icons are trademarks of their respective owners, are not covered by this repository's license, and are used only to refer to those products.
 
+Settings › API Keys shows the logos of OpenAI, Anthropic and ElevenLabs to mark which service an API key belongs to. They are bundled as `V2ProviderOpenAI`, `V2ProviderAnthropic` and `V2ProviderElevenLabs` under `Sources/SlashVibeApp/Resources/Assets.xcassets/V2Icons/`. These logos are trademarks of OpenAI, Anthropic and ElevenLabs respectively, are not covered by this repository's license, and are used only to refer to those services.
+
+## Scripts loaded at runtime
+
+| Component | Loaded by | Loaded from | Terms |
+|---|---|---|---|
+| Stripe.js | `Sources/SlashVibeApp/Resources/Account/AccountStripeForm.html` (the in-app payment form) | `https://js.stripe.com/endive/stripe.js` | Stripe Services Agreement, https://stripe.com/legal/ssa |
+
+Stripe.js is provided by Stripe, Inc. The App does not bundle or redistribute it: the payment form loads it from Stripe's servers each time it opens. Stripe is a trademark of Stripe, Inc.
+
 ## Device firmware
 
 The App can update the firmware on a SlashVibe device. The source code of the screen firmware is in the [SlashVibe_Screen](https://github.com/SlashVibeTeam/SlashVibe_Screen) repository, which has its own third-party notices.

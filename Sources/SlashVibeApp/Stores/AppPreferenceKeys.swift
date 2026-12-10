@@ -41,6 +41,16 @@ enum AppPreferenceKeys {
         static let defaultApplied = "app.launchAtLogin.defaultApplied"
     }
 
+    /// State selection for the fake membership and quota client (`PreviewAccountClient`). `useFake` works only in Debug
+    /// builds: when on, the app does not call `/v1/account/*` and draws the UI from fake data.
+    enum AccountPreview {
+        static let useFake = "account.preview.useFake"
+        static let plan = "account.preview.plan"
+        static let billing = "account.preview.billing"
+        static let creditsOut = "account.preview.creditsOut"
+        static let unavailable = "account.preview.unavailable"
+    }
+
     /// Identity of the update reminder bubble that was dismissed (UpdateBadgeNotice.identity); the same identity no longer pops up automatically.
     enum Update {
         static let snoozedNoticeIdentity = "update.notice.snoozedIdentity"

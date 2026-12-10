@@ -55,6 +55,8 @@ struct SettingsContinuousView: View {
                         // One column all the way, no grouping: Account at the top; plugin management and each plugin's own settings at the bottom.
                         VStack(spacing: Theme.Spacing.md) {
                             navItem(.account, proxy: proxy)
+                            navItem(.billing, proxy: proxy)
+                            navItem(.apiKeys, proxy: proxy)
                             navItem(.general, proxy: proxy)
                             navItem(.voice, proxy: proxy)
                             navItem(.buttons, proxy: proxy)
@@ -77,6 +79,8 @@ struct SettingsContinuousView: View {
                         VStack(alignment: .leading, spacing: 48) {
                             switch selected {
                             case .account: chapter(.account, hint: AppCopy.accountSubtitle) { SettingsAccountChapter() }
+                            case .billing: chapter(.billing, hint: AppCopy.billingSubtitle) { SettingsBillingChapter() }
+                            case .apiKeys: chapter(.apiKeys, hint: AppCopy.apiKeysSubtitle) { SettingsAPIKeysChapter() }
                             case .voice: chapter(.voice, hint: CreatorCopy.voiceHint) { voiceContent }
                             case .software: chapter(.software, hint: AppCopy.agentsChapterHint) { softwareContent }
                             case .device: chapter(.device, hint: AppCopy.deviceChapterHint) {

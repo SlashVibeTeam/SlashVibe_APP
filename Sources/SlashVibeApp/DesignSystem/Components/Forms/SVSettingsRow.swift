@@ -6,6 +6,8 @@ struct SVSettingsRow<Leading: View, Trailing: View>: View {
     var hint: String? = nil
     var hintBelow = false
     var showsDivider = true
+    /// Title color; nil uses the body text color.
+    var titleColor: Color? = nil
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
 
@@ -15,12 +17,12 @@ struct SVSettingsRow<Leading: View, Trailing: View>: View {
             Group {
                 if hintBelow {
                     VStack(alignment: .leading, spacing: nightScaled(0)) {
-                        Text(title)
+                        titleText
                         if let hint { hintText(hint) }
                     }
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) {
-                        Text(title)
+                        titleText
                         if let hint { hintText(hint) }
                     }
                 }
@@ -38,6 +40,10 @@ struct SVSettingsRow<Leading: View, Trailing: View>: View {
         }
     }
 
+    private var titleText: some View {
+        Text(title).foregroundStyle(titleColor ?? Theme.Colors.textPrimary)
+    }
+
     private func hintText(_ text: String) -> some View {
         Text(text).font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted)
     }
@@ -46,8 +52,8 @@ struct SVSettingsRow<Leading: View, Trailing: View>: View {
 
 extension SVSettingsRow where Leading == EmptyView {
     init(title: String, hint: String? = nil, hintBelow: Bool = false, showsDivider: Bool = true,
-         @ViewBuilder trailing: () -> Trailing) {
-        self.init(title: title, hint: hint, hintBelow: hintBelow, showsDivider: showsDivider,
+         titleColor: Color? = nil, @ViewBuilder trailing: () -> Trailing) {
+        self.init(title: title, hint: hint, hintBelow: hintBelow, showsDivider: showsDivider, titleColor: titleColor,
                   leading: { EmptyView() }, trailing: trailing)
     }
 }

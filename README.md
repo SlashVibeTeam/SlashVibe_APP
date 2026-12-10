@@ -34,6 +34,7 @@ The macOS companion app for the SlashVibe device. It connects to the device over
 
 - **Device service** — talks to the SlashVibe screen over USB-C: sends frames, receives button, joystick and audio input, updates firmware.
 - **Voice input** — records from the device microphones and types the text at your cursor. Choose the recognition service in Settings: SlashVibe Cloud (requires signing in with a SlashVibe account), or a speech recognition plugin that connects to a service of your choice (no sign-in needed). See [`docs/modules/VoiceInput/custom-speech-guide.md`](docs/modules/VoiceInput/custom-speech-guide.md) and the examples in [`Examples/speech-plugins/`](Examples/speech-plugins/).
+- **Account** — shows your SlashVibe plan and credits, and lets you buy or change a plan, update the card and download receipts in the app. See [`docs/modules/Account/account-api.md`](docs/modules/Account/account-api.md).
 - **AI session monitor** — follows sessions from Claude Code, Codex and other coding agents on your Mac and shows what needs your attention on the device.
 - **Plugins** — runs plugins that use the screen, buttons, joystick and audio. The plugin interface is a **preview** and may change. See [`sdk/README.md`](sdk/README.md) for the SDK, guide and templates.
 

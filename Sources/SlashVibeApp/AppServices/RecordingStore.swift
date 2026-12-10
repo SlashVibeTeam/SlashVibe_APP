@@ -44,6 +44,11 @@ final class RecordingStore: ObservableObject {
 
     var failureMessage: UserFacingMessage? { coordinator.snapshot.userMessage }
 
+    /// A session the backend's quota gate refused.
+    var quotaRefusalPublisher: AnyPublisher<Void, Never> {
+        coordinator.quotaRefusalPublisher
+    }
+
     var isBusyWithoutStopAction: Bool {
         coordinator.snapshot.state == .finalizing
     }

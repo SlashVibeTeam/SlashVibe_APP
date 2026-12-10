@@ -562,7 +562,23 @@ struct VoiceCaptureSessionRunnerTests {
         #expect(delegate.lastSnapshot?.userMessage?.key == "voice.error.internal")
     }
 
-    // MARK: - Class A preflight (locally determined fact: fail immediately without starting the microphone)
+    /// Source: docs/modules/Account/account-api.md "Speech quota gate": when the quota gate refuses, the message says
+    /// credits are used up, and the app layer offers an upgrade from it.
+    @Test
+    func quotaExhaustedStartFailureSaysCreditsUsedUp() async throws {
+        let starter = MockSpeechSessionStarter(
+            startError: SpeechSessionStartError.server(code: "QUOTA_EXHAUSTED", message: "quota exhausted"))
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let runner = makeTestVoiceRunner(starter: starter, delegate: delegate)
+
+        await runner.handleKeyDown(source: .onScreenButton)
+        try await eventually { delegate.lastSnapshot?.state == .connecting }
+        await runner.handleKeyUp()
+        try await eventually { delegate.lastSnapshot?.state == .failed }
+        #expect(delegate.lastSnapshot?.userMessage?.key == "voice.error.quotaExhausted")
+    }
+
+    // MARK: - Class A prechecks (locally certain facts: fail at once without opening the mic)
 
     /// Network interface precheck: unsatisfied = locally certain there is no network, fail on key down and do not open the mic; notReady (the monitor has no verdict yet)
     /// is let through — a false kill costs more than a missed one, and a real outage is caught by the class-B fallback.
