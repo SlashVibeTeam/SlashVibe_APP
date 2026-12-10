@@ -48,8 +48,8 @@ struct OnboardingMotionAssetTests {
         }
     }
 
-    // Scripts/README.md, render_onboarding_blender.py: the split ends on the rest frame every controller lesson starts from,
-    // and has settled on it by teachingRevealTime, when the postures page hands over to the lessons.
+    // render_onboarding_blender.py (the split and controller-rest posters share one rest frame) and
+    // OnboardingSplitFraming.teachingRevealTime: the split has settled on that frame when the lessons take over.
     @Test func controllerLessonsShareTheSplitRestPoster() async throws {
         let endpoint = try Data(contentsOf: resource("split", "jpg"))
         let rest = try resource("button1", "jpg")

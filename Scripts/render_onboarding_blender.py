@@ -1,6 +1,6 @@
 """Render every onboarding device asset from the v6 silver studio scene.
 
-Blender -b SlashVibe-261209-Silver-Bright-v6.blend --python Scripts/render_onboarding_blender.py -- \
+/Applications/Blender.app/Contents/MacOS/Blender -b SlashVibe-261209-Silver-Bright-v6.blend --python Scripts/render_onboarding_blender.py -- \
     --output DIR --color white|black --shipped Sources/SlashVibeApp/Resources/OnboardingMotion \
     [--stage sample|all] [--samples 512]
 

@@ -26,7 +26,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         public var confirmedRequest = false
         public var clarificationPhase: ClarificationPhase?
         public var clarificationSelectionMade: Bool?
-        // Optional so checkpoints from before the check-then-submit answer still decode.
+        // Optional: persisted checkpoints that lack this field must still decode.
         public var clarificationChecked: Bool?
         public var scenarioIndex = 0
         public var seenScenarioMask = 1
@@ -607,12 +607,11 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             }
             if snapshot.step == .statuses { move(.select); return true }
             if snapshot.step == .result { move(.scenarios); return true }
-            guard [.voice, .request].contains(snapshot.step), practiceTargetIsFocused(),
-                  captureStartedAt == nil, !isHoldingResponse else { return true }
-            if snapshot.step == .voice && (voiceExercise != .submit || snapshot.requestID == nil) { return true }
-            if snapshot.step == .request && clarificationPhase != .answer { return true }
+            guard snapshot.step == .voice, practiceTargetIsFocused(),
+                  captureStartedAt == nil, !isHoldingResponse,
+                  voiceExercise == .submit, snapshot.requestID != nil else { return true }
             returnArmedAt = Date()
-            return false // Existing global Return path; only the focused control can confirm receipt.
+            return false // KEY2 types Return; only the focused practice editor can confirm it arrived.
         case .dismissSelected:
             if snapshot.step == .voice, captureStartedAt != nil {
                 // Always stop preparing/connecting capture. Only observed active

@@ -4,7 +4,10 @@
 The terminal motion comes from the base recording (the HTML demo recording, 166 frames at 30fps);
 the device is the rendered collection endpoint at the base device's width, its screen bezel placed on the base bezel, and the
 screen board is the firmware screen library's own rendering of the practice board.
-Usage: see Scripts/README.md, compose_agent_transfer.py.
+Usage (see Scripts/README.md for where each input comes from):
+    python3 Scripts/compose_agent_transfer.py --base BASE.mp4 --device COLLECTION.png \
+        --resources Sources/SlashVibeApp/Resources/OnboardingMotion --screen-bounds X Y W H \
+        --firmware-library LIB.dylib --board BOARD.json --output NEW_DIR
 """
 import argparse
 import glob
