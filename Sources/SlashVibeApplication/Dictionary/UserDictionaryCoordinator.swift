@@ -135,28 +135,44 @@ public final class UserDictionaryCoordinator: ObservableObject {
         return UserDictionaryLearning(added: learned, demoted: demoted, removed: removed)
     }
 
-    /// Takes back what one learning run did, as the notice's Undo: words it added are deleted and rejected, words it
-    /// removed are restored with their revert count cleared and taken off the rejected list. A word the user already
-    /// deleted, or added again by hand, is left as it is. Publishes one snapshot.
+    /// Takes back what one learning run did, as the notice's Undo: words it added are deleted and rejected first, which
+    /// frees their places in a full dictionary; then words it removed are restored with their revert count cleared, taken
+    /// off the rejected list and counted as one use, like a newly learned word. A word the user already deleted, or added
+    /// again by hand, is left as it is. Every step is tried and one snapshot is published; the first failure is thrown
+    /// afterwards.
     public func undo(_ learning: UserDictionaryLearning) async throws {
-        for entry in learning.removed {
-            do {
-                _ = try await store.restoreLearnedWord(entry.word)
-            } catch UserDictionaryError.duplicateWord {
-                continue
-            }
-        }
+        var failure: Error?
         for entry in learning.added {
             do {
                 let deleted = try await store.deleteWord(id: entry.id)
                 try await store.rejectLearnedWord(key: UserDictionaryWord.duplicateKey(for: deleted.word))
             } catch UserDictionaryError.entryNotFound {
                 continue
+            } catch {
+                failure = failure ?? error
+            }
+        }
+        var restoredIDs = Set<Int64>()
+        for entry in learning.removed {
+            do {
+                restoredIDs.insert(try await store.restoreLearnedWord(entry.word).id)
+            } catch UserDictionaryError.duplicateWord {
+                continue
+            } catch {
+                failure = failure ?? error
+            }
+        }
+        if !restoredIDs.isEmpty {
+            do {
+                try await store.recordUsage(entryIDs: restoredIDs, advancingClock: false)
+            } catch {
+                failure = failure ?? error
             }
         }
         lastDeleted = nil
         lastImported = nil
         snapshot = makeSnapshot(entries: try await store.fetchEntries())
+        if let failure { throw failure }
     }
 
     private func addLearnedWords(from correction: DictationCorrection, language: any DictationLanguageSource,

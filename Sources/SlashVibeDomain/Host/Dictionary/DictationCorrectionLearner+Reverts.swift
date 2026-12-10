@@ -3,10 +3,12 @@ import Foundation
 /// A learned word the user corrected away: recognition put it in where the user said something that sounds or is spelled
 /// like it (a hot word forced in), and the user changed it back.
 extension DictationCorrectionLearner {
-    /// The learned entries this correction took out of the text. An entry counts when one of its occurrences in the
-    /// original was touched by a replacement, the replaced text no longer holds the entry, and old and new pass the same
-    /// closeness check as a mishearing (Han by pronunciation, otherwise by spelling). A replacement that fails it is the
-    /// user changing their mind, not undoing recognition. Manual entries never count.
+    /// The learned entries this correction took out of the text. An entry counts when replacements touch one of its
+    /// occurrences in the original, the text they leave there no longer holds the entry, not even inside a longer word
+    /// (LLM → LLMs, Docker → Dockerfile: the word grew, it was not wrong), and each of those replacements, compared on
+    /// the changed part alone, passes the same closeness check as a mishearing (Han by pronunciation, otherwise by
+    /// spelling). A replacement that fails it is the user changing their mind, not undoing recognition. Manual entries
+    /// never count.
     public static func revertedEntries(by correction: DictationCorrection,
                                        in entries: [UserDictionaryEntry],
                                        language: any DictationLanguageSource) -> [UserDictionaryEntry] {
@@ -17,41 +19,43 @@ extension DictationCorrectionLearner {
         guard !hunks.isEmpty else { return [] }
         return learned.filter { entry in
             UserDictionaryHotWords.occurrences(of: entry.word, in: correction.original).contains { occurrence in
-                guard let replaced = replacement(of: occurrence, by: hunks, original: original, corrected: corrected)
-                else { return false }
-                return !UserDictionaryHotWords.occurs(entry.word, in: replaced.new)
-                    && soundsOrLooksAlike(replaced.old, replaced.new, language)
+                let touching = hunks.filter { hunk in
+                    guard let first = hunk.removed.first, let last = hunk.removed.last else { return false }
+                    return (first.start..<last.end).overlaps(occurrence)
+                }
+                guard !touching.isEmpty else { return false }
+                let left = textLeft(at: occurrence, by: touching, original: original, corrected: corrected)
+                return left.range(of: entry.word, options: .caseInsensitive) == nil
+                    && touching.allSatisfy { soundsOrLooksAlike($0, language) }
             }
         }
     }
 
-    /// The original text around an occurrence and what the replacements touching it turned it into; nil when none touches it.
-    static func replacement(of occurrence: Range<Int>, by hunks: [Hunk],
-                            original: [Character], corrected: [Character]) -> (old: String, new: String)? {
-        let spans = hunks.compactMap { hunk -> (removed: Range<Int>, inserted: Range<Int>)? in
+    /// What the replacements touching an occurrence turned it into, over the occurrence widened to cover them.
+    static func textLeft(at occurrence: Range<Int>, by touching: [Hunk],
+                         original: [Character], corrected: [Character]) -> String {
+        let spans = touching.compactMap { hunk -> (removed: Range<Int>, inserted: Range<Int>)? in
             guard let removedFirst = hunk.removed.first, let removedLast = hunk.removed.last,
                   let insertedFirst = hunk.inserted.first, let insertedLast = hunk.inserted.last else { return nil }
-            let removed = removedFirst.start..<removedLast.end
-            return removed.overlaps(occurrence) ? (removed, insertedFirst.start..<insertedLast.end) : nil
+            return (removedFirst.start..<removedLast.end, insertedFirst.start..<insertedLast.end)
         }
-        guard let first = spans.first, let last = spans.last else { return nil }
-        let lower = min(occurrence.lowerBound, first.removed.lowerBound)
+        guard let first = spans.first, let last = spans.last else { return String(original[occurrence]) }
         let upper = max(occurrence.upperBound, last.removed.upperBound)
-        var new = "", cursor = lower
+        var left = "", cursor = min(occurrence.lowerBound, first.removed.lowerBound)
         for span in spans {
-            new += String(original[cursor..<span.removed.lowerBound]) + String(corrected[span.inserted])
+            left += String(original[cursor..<span.removed.lowerBound]) + String(corrected[span.inserted])
             cursor = span.removed.upperBound
         }
-        new += String(original[cursor..<upper])
-        return (String(original[lower..<upper]), new)
+        return left + String(original[cursor..<upper])
     }
 
-    static func soundsOrLooksAlike(_ old: String, _ new: String, _ language: any DictationLanguageSource) -> Bool {
-        let a = tokens(in: old).filter(\.isWord), b = tokens(in: new).filter(\.isWord)
-        guard !a.isEmpty, !b.isEmpty else { return false }
-        if (a + b).contains(where: { $0.kind == .cjk }) {
-            return soundsAlike(removed: a, inserted: b, language)
+    /// The closeness check the word rules use, on the replaced and replacing tokens only: unchanged neighbours would add
+    /// length without distance and let a different word pass (Feishu → Feiji: one of two syllables changed).
+    static func soundsOrLooksAlike(_ hunk: Hunk, _ language: any DictationLanguageSource) -> Bool {
+        if (hunk.removed + hunk.inserted).contains(where: { $0.kind == .cjk }) {
+            return soundsAlike(removed: hunk.removed, inserted: hunk.inserted, language)
         }
+        let old = hunk.removed.map(\.text).joined(), new = hunk.inserted.map(\.text).joined()
         return distanceRatio(squashed(old), squashed(new)) <= latinDistanceRatio
     }
 }

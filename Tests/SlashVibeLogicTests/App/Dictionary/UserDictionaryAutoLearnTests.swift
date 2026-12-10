@@ -134,8 +134,11 @@ struct UserDictionaryAutoLearnTests {
         let learning = try await coordinator.learn(from: cloud, language: language)
         try await coordinator.undo(learning)
         #expect(coordinator.snapshot.entries.map(\.word) == ["Claude"])
-        #expect(coordinator.snapshot.entries.first?.source == .learned)
+        let restored = try #require(coordinator.snapshot.entries.first)
+        #expect(restored.source == .learned)
         #expect(try await store.rejectedLearnedKeys().isEmpty)
+        // Counted as one use, like a newly learned word, so a full dictionary does not drop it first.
+        #expect(try await store.fetchUsage().byEntryID[restored.id]?.weight == 1)
         // The count starts again: the next correction only demotes.
         #expect(try await coordinator.learn(from: cloud, language: language).demoted.map(\.word) == ["Claude"])
     }
@@ -157,6 +160,22 @@ struct UserDictionaryAutoLearnTests {
         // Undo takes back both.
         try await coordinator.undo(learning)
         #expect(coordinator.snapshot.entries.map(\.word) == ["Claude"])
+    }
+
+    @Test func undoInAFullDictionaryPutsTheRemovedWordBackInPlaceOfTheLearnedOne() async throws {
+        let store = LearningStore()
+        _ = try await store.addLearnedWord("Claude")
+        for index in 1..<UserDictionaryLimit.maxWords { _ = try await store.addWord("word\(index)") }
+        let coordinator = UserDictionaryCoordinator(store: store)
+        _ = try await coordinator.learn(from: cloud, language: language)
+        let both = DictationCorrection(original: "ask Shunade to check the Claude", corrected: "ask Sinead to check the cloud")
+        let learning = try await coordinator.learn(from: both, language: language)
+        #expect(learning.added.map(\.word) == ["Sinead"])
+        try await coordinator.undo(learning)
+        let words = coordinator.snapshot.entries.map(\.word)
+        #expect(words.count == UserDictionaryLimit.maxWords)
+        #expect(words.contains("Claude"))
+        #expect(!words.contains("Sinead"))
     }
 }
 

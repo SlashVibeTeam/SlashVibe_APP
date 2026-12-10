@@ -11,6 +11,9 @@ struct DictationCorrectionRevertTests {
         UserDictionaryEntry(id: 1, word: "Claude", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
         UserDictionaryEntry(id: 2, word: feishu, createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
         UserDictionaryEntry(id: 3, word: "Grafana", createdAt: .distantPast, updatedAt: .distantPast, source: .manual),
+        UserDictionaryEntry(id: 4, word: "Claude Code", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 5, word: "LLM", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 6, word: "Docker", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
     ]
 
     private func reverted(_ original: String, _ corrected: String) -> [String] {
@@ -30,6 +33,13 @@ struct DictationCorrectionRevertTests {
         ("X6", "ask Claude about Shunade", "ask Claude about Sinead", []),
         // Words added by hand are the user's own choice and are never taken out.
         ("X7", "set up Grafana today", "set up Graphana today", []),
+        // Only part of the word changed, and that part is a different word: judged on the change alone.
+        ("X8", "\u{6211}\u{5728}\u{98DE}\u{4E66}\u{4E0A}\u{770B}\u{5230}\u{4E86}", "\u{6211}\u{5728}\u{98DE}\u{673A}\u{4E0A}\u{770B}\u{5230}\u{4E86}", []),
+        ("X9", "ask Claude Code to do it", "ask Claude Opus to do it", []),
+        ("X10", "ask Claude Code to do it", "ask cloud code to do it", ["Claude", "Claude Code"]),
+        // The word grew, it was not wrong.
+        ("X11", "ask the LLM", "ask the LLMs", []),
+        ("X12", "edit the Docker file", "edit the Dockerfile", []),
     ])
     func takesOutOnlyLearnedWordsCorrectedBackToWhatWasSaid(_ id: String, _ original: String, _ corrected: String, _ expected: [String]) {
         #expect(reverted(original, corrected) == expected, "\(id)")

@@ -122,7 +122,7 @@ All are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionLearnerT
 
 A hot word can be forced into text where the user said something close to it: after Claude is learned, "cloud" may come back as Claude. When the user puts it back, the learned word is working against them.
 
-- **What counts** (`DictationCorrectionLearner.revertedEntries`): a replacement touches an occurrence of a learned entry in the pasted text (matched as in [Hot-word order](#hot-word-order)), the replaced text no longer holds the entry, and old and new pass the mishearing check: Han by pronunciation (≤ 0.34), otherwise by spelling (≤ 0.65). A replacement that fails it is the user changing their mind, and does not count. Manual entries never count.
+- **What counts** (`DictationCorrectionLearner.revertedEntries`): replacements touch an occurrence of a learned entry in the pasted text (matched as in [Hot-word order](#hot-word-order)); the text they leave there no longer holds the entry, not even inside a longer word (LLM → LLMs, Docker file → Dockerfile: the word grew, it was not wrong); and each of them passes the mishearing check on the replaced and replacing tokens alone, as in the word rules: Han by pronunciation (≤ 0.34), otherwise by spelling (≤ 0.65). Unchanged characters of the entry are left out of the check, so 飞书 → 飞机 compares 书 with 机 only. A replacement that fails it is the user changing their mind, and does not count. Manual entries never count.
 - **First time**: the entry is demoted. The use counted when the text was delivered is taken back and the rest of the weight is halved, `w ← max(0, w − 1) / 2`, so it drops down the upload order. Nothing is shown.
 - **Second time** (`UserDictionaryHotWords.revertsBeforeRemoval`): the entry is deleted and written to `dictionary_rejected_learned`, so it is not learned back.
 - The count is `dictionary_entries.revert_count` (schema version 11). It goes with a deleted entry; a word restored by Undo starts again at 0.
@@ -135,6 +135,9 @@ A hot word can be forced into text where the user said something close to it: af
 | X3, X4 | Claude → Gemini, 飞书 → 微信 | Nothing (a different word) |
 | X5, X6 | Claude → claude, an edit elsewhere in the sentence | Nothing (the word stays) |
 | X7 | Grafana → Graphana, Grafana added by hand | Nothing |
+| X8, X9 | 我在飞书上看到了 → 飞机, Claude Code → Claude Opus | Nothing (only part changed, to a different word) |
+| X10 | ask Claude Code → cloud code | Claude and Claude Code count |
+| X11, X12 | LLM → LLMs, Docker file → Dockerfile | Nothing (the word grew) |
 
 The examples are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionRevertTests.swift`, under the same ids.
 
@@ -148,7 +151,7 @@ The examples are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectio
 
 ## What the user sees
 
-- **Notice**: when words are learned or removed, "Added to dictionary: …", "Removed from dictionary: …" or both appear at the bottom center of the screen, above the recording capsule, with an Undo button; it disappears after 5 seconds. Undo takes back that run (`UserDictionaryCoordinator.undo`): learned words are deleted and, because their origin is `learned`, not auto-added again; removed words come back as learned, with their revert count cleared and off the rejected list. A demotion alone shows no notice.
+- **Notice**: when words are learned or removed, "Added to dictionary: …", "Removed from dictionary: …" or both appear at the bottom center of the screen, above the recording capsule, with an Undo button; it disappears after 5 seconds. Undo takes back that run (`UserDictionaryCoordinator.undo`): learned words are deleted and, because their origin is `learned`, not auto-added again; removed words come back as learned, with their revert count cleared, off the rejected list, and counted as one use like a newly learned word (otherwise a full dictionary would drop them first). Undo deletes the learned words before restoring, so a full dictionary has room for the restored ones. Every step is tried; a step that fails (the user filled the dictionary in the meantime) is logged and the rest still applies. A demotion alone shows no notice.
 - **Dictionary page**: the "Auto-added" filter shows the `learned` words. While there are none, the page explains where the words come from; when the switch is off, it says to turn it on in Settings › Voice.
 
 ## Sources
