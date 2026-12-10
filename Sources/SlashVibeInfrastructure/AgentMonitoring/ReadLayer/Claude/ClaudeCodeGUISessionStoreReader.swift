@@ -25,6 +25,10 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
     /// GUI session file path (`local_*.json`) — shared by transcript tailing and location for GUI-only discovery
     /// and the session→file mapping of the liveness evidence source.
     public let fileURL: URL
+    /// GUI store `priorCliSessionIds`: the CLI sessions this conversation has left. A rewind continues the conversation in a
+    /// new CLI session from the fork point and moves the old `cliSessionId` here; its transcript stays on disk at the round
+    /// the conversation left it.
+    public let priorCliSessionIDs: [String]
 
     public init(
         sessionID: String,
@@ -35,7 +39,8 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
         lastActivityAt: Date? = nil,
         createdAt: Date? = nil,
         isArchived: Bool,
-        fileURL: URL
+        fileURL: URL,
+        priorCliSessionIDs: [String] = []
     ) {
         self.sessionID = sessionID
         self.cliSessionID = cliSessionID
@@ -46,6 +51,7 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
         self.createdAt = createdAt
         self.isArchived = isArchived
         self.fileURL = fileURL
+        self.priorCliSessionIDs = priorCliSessionIDs
     }
 }
 
@@ -158,7 +164,9 @@ public struct ClaudeCodeGUISessionStoreReader: @unchecked Sendable {
             lastActivityAt: Self.epochMilliseconds(object["lastActivityAt"]),
             createdAt: Self.epochMilliseconds(object["createdAt"]),
             isArchived: object["isArchived"] as? Bool ?? false,
-            fileURL: url
+            fileURL: url,
+            priorCliSessionIDs: (object["priorCliSessionIds"] as? [Any] ?? [])
+                .compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
         )
     }
 

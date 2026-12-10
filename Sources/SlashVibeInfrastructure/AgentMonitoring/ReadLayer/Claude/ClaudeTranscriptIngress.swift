@@ -202,6 +202,21 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         case .discover:
             await discover(entry, sessionKey: sessionKey, origin: origin, now: now)
         }
+        if origin == .gui {
+            await endSessionsLeft(byConversationOf: sessionKey, now: now)
+        }
+    }
+
+    /// A rewind in the desktop app continues the conversation in a new CLI session and lists the old one in
+    /// `priorCliSessionIds` (design/agents/claude.md "Follow"). The list is the source's declaration that the old session
+    /// left the visible session set, so it ends like a vanished transcript; otherwise its card would stay beside the new one,
+    /// at an earlier round, until its activity validity runs out. A rewind needs earlier turns, so the session it left has a
+    /// transcript: GUI-only sessions are not concerned.
+    private func endSessionsLeft(byConversationOf sessionKey: String, now: Date) async {
+        guard let guiEntry = await guiSessionEntry(forCliSessionID: sessionKey) else { return }
+        for prior in guiEntry.priorCliSessionIDs where prior != sessionKey {
+            endTrackedSession(sessionKey: prior, now: now)
+        }
     }
 
     /// The gate does not apply to a tracked transcript: the title is a live value, and a rename that had not arrived before the
