@@ -48,8 +48,9 @@ struct OnboardingMotionAssetTests {
         }
     }
 
-    // Scripts/README.md, render_onboarding_blender.py: the split ends on the rest frame every controller lesson starts from.
-    @Test func controllerLessonsShareTheSplitRestPoster() throws {
+    // Scripts/README.md, render_onboarding_blender.py: the split ends on the rest frame every controller lesson starts from,
+    // and has settled on it by teachingRevealTime, when the postures page hands over to the lessons.
+    @Test func controllerLessonsShareTheSplitRestPoster() async throws {
         let endpoint = try Data(contentsOf: resource("split", "jpg"))
         let rest = try resource("button1", "jpg")
         for name in Self.names where name != "collection" && name != "split" {
@@ -57,11 +58,6 @@ struct OnboardingMotionAssetTests {
             #expect(try Data(contentsOf: resource(name, "jpg")) == endpoint)
             #expect(Bundle.main.url(forResource: "OnboardingMotion-\(name)", withExtension: "jpg") == nil)
         }
-    }
-
-    // The postures page hands the split movie over to the controller lessons at teachingRevealTime.
-    @Test(.bug(id: "onboarding-split-jumps-at-handover", "A re-render settled later than the handover, so the controller jumped up when the lesson appeared"))
-    func theSplitMovieHasSettledOnItsEndPosterWhenTheLessonTakesOver() async throws {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: try resource("split", "mp4")))
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
@@ -85,8 +81,7 @@ struct OnboardingMotionAssetTests {
     }
 
     // OnboardingSwitchMask and OnboardingPostureStill read these at first use and stop the App when one is missing.
-    @Test(.bug(id: "onboarding-render-drops-demo-geometry", "A re-render shipped without the agent-transfer bounds and switch mask"))
-    func everyPlayedClipAndPostureStillResolves() {
+    @Test func everyPlayedClipAndPostureStillResolves() {
         let frame = CGRect(x: 0, y: 0, width: 1280, height: 800)
         for name in Self.names + ["agent-transfer"] {
             _ = OnboardingSwitchMask.path(resource: name, seconds: 0, holdingPoster: true, in: frame)

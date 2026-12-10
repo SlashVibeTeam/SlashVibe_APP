@@ -716,8 +716,8 @@ struct OnboardingFlowView: View {
     private func font(_ size: CGFloat, weight: String = "Regular") -> Font { Typography.onboarding(size: size, weight: weight == "Light" ? .light : weight == "Medium" ? .medium : weight == "Bold" ? .bold : .regular) }
     private var presentationMotion: String? {
         if step == .voice, appServices.recording.isBusyWithoutStopAction { return nil }
-        // The packaged scroll clip contains down then up in one continuous loop.
-        // Use it for both context browsing and clarification option selection.
+        // The packaged scroll clip contains down then up in one continuous loop, for context
+        // browsing and finding a session on the list; answering the question starts with the down clip.
         if step == .scenarios { return "result" } // Packaged left/right demonstration.
         if tutorial.isFindingSession { return findingSessionMotion }
         return tutorial.teachingMotion

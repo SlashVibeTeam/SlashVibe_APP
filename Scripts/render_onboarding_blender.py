@@ -1,9 +1,10 @@
-"""Render every onboarding device asset from the approved v6 silver studio scene.
+"""Render every onboarding device asset from the v6 silver studio scene.
 
 Blender -b SlashVibe-261209-Silver-Bright-v6.blend --python Scripts/render_onboarding_blender.py -- \
-    --output DIR --color white|black [--stage sample|all] [--samples 512]
+    --output DIR --color white|black --shipped Sources/SlashVibeApp/Resources/OnboardingMotion \
+    [--stage sample|all] [--samples 512]
 
-The 261209 scene (render pack 2026-12-09, final) supplies the 261209 structure CAD
+The 261209 scene (render pack 2026-12-09) supplies the 261209 structure CAD
 with the v6 studio and part materials. Frames are transparent RGBA PNGs at 2560x1600 (2x of the
 1280x800 window). Geometry JSON is projected from the CAD, in logical points.
 Package movies and posters with Scripts/package_onboarding_motion.py.
@@ -64,7 +65,7 @@ BLACK_PIXEL_FILTER = .8          # Cycles pixel filter width (px), black edition
 KEYS = {'button1': 'Voice key', 'button2': 'Enter key', 'button3': 'Cancel key'}
 STICK = {'up': (0, 1), 'down': (0, -1), 'left': (-1, 0), 'right': (1, 0)}
 # The 261209 structure model names its parts by CAD id (P00-P75); the render works in
-# product terms. Source: render pack 2026-12-09 final, SlashVibe-261209-Silver-Bright-v6.blend.
+# product terms. Source: render pack 2026-12-09, SlashVibe-261209-Silver-Bright-v6.blend.
 PARTS = {'Lid pivot': 'Lid_Pivot', 'Rear chassis': 'P75 •', 'Lid enclosure': 'P65 •',
          'Inner display frame': 'P18 •', 'Display glass': 'P11 •', 'Display UI': 'Display UI •',
          'Hinge barrel': 'P19 •', 'Hinge end cap left': 'P73 •', 'Hinge end cap right': 'P74 •',
@@ -166,9 +167,9 @@ def configure_black_screen():
 
 
 def configure_display_frame():
-    # User decision 2026-12-08: the lower display surround and its exposed hinge
-    # corners share the lid's bead-blasted anodized aluminium, so the satin-only
-    # bezel reflection lamp is retired with its finish.
+    # Product finish: the lower display surround and its exposed hinge corners share the
+    # lid's bead-blasted anodized aluminium. The bezel reflection lamp only suits a satin
+    # finish, so it stays off.
     frame = named('Inner display frame')
     shell = material('01 | 200 mesh bead-blasted anodized silver')
     for slot in frame.material_slots:
@@ -177,8 +178,8 @@ def configure_display_frame():
 
 
 def configure_hinge():
-    # User decision 2026-12-08: the hinge barrel is mirror-polished chrome-plated
-    # stainless steel, front face and arc edge alike. On the black edition the chrome
+    # Product finish: the hinge barrel is mirror-polished chrome-plated stainless steel,
+    # front face and arc edge alike. On the black edition the chrome
     # is a darker tint but still reads lighter than the aluminium around it.
     chrome = bpy.data.materials.new('Stainless steel • mirror chrome')
     chrome.use_nodes = True
@@ -190,8 +191,8 @@ def configure_hinge():
 
 
 def configure_pogo():
-    # User decision 2026-12-09: the pogo contacts, the host's spring pins and the
-    # controller's pads, are gold plated. In the 261209 model they are the only parts in
+    # Product finish: the pogo contacts, the host's spring pins and the controller's pads,
+    # are gold plated. In the 261209 model they are the only parts in
     # the contacts material; the gold matches the render pack's 24k gold pogo material.
     principled(material('07 | Silver contacts'), **{'Base Color': (.94, .71, .22), 'Metallic': 1.0,
                                                    'Roughness': .14})
@@ -215,7 +216,7 @@ def principled(mat, **values):
 
 
 def configure_black_finish():
-    """Black edition: the approved v6 finishes and lights with only the colours changed,
+    """Black edition: the v6 finishes and lights with only the colours changed,
     matched to the shipped KeyShot black renders."""
     def grey(v):
         return (v, v, v)
@@ -885,7 +886,7 @@ def main():
               'postureExpandedBounds': [round(v, 4) for v in expanded_bounds],
               'collectionFrames': collection_frames,
               'agentTransferBounds': carried['agentTransferBounds'],
-              'source': 'SlashVibe-261209-Silver-Bright-v6.blend (render pack 2026-12-09, final), 261209 CAD',
+              'source': 'SlashVibe-261209-Silver-Bright-v6.blend (render pack 2026-12-09), 261209 CAD',
               'cameraMotion': 'fixed front view normal to the open screen; eased orbit to 5° top view',
               'engine': f'Blender {bpy.app.version_string} Cycles Metal, {ARGS.samples} samples',
               'viewTransform': f'{SCENE.view_settings.view_transform} / {SCENE.view_settings.look} / exposure {SCENE.view_settings.exposure:.2f}'}

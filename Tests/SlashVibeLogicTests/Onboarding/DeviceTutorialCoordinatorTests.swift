@@ -296,8 +296,7 @@ struct DeviceTutorialCoordinatorTests {
         #expect(subject.snapshot.step == .voice)
     }
 
-    // Real run 2026-12-10: the Screen reports its joystick as directions, never as physical controls,
-    // so the answer guidance never moved past up/down and KEY2 was ignored.
+    // The Screen reports its joystick as directions, not as physical controls, and ticks with KEY2 itself.
     @Test(.bug(id: "onboarding-answer-cursor-unseen", "The answer guidance waited for cursor moves the Screen never reports that way"))
     func answeringFollowsTheDeviceCursorFromDownToKeyTwoToRight() {
         let subject = subject(.request)
@@ -348,26 +347,23 @@ struct DeviceTutorialCoordinatorTests {
         #expect(subject.isFindingSession)
         subject.navigation(detail(Self.otherB))
         #expect(!subject.isFindingSession)
+
+        // The Screen opens a session only with a move right, so KEY2 on the list is answered until one opens.
+        let selecting = self.subject(.select)
+        defer { selecting.stop() }
+        selecting.guidanceHold = .zero
+        selecting.navigation(.init(page: .list))
+        _ = selecting.consume(event(.pressSecondary))
+        #expect(selecting.pressedKeyTwoOnList)
+        selecting.navigation(detail(Self.practiceA))
+        #expect(selecting.snapshot.step == .scroll)
+        #expect(!selecting.pressedKeyTwoOnList)
+        selecting.navigation(.init(page: .list))
+        #expect(selecting.snapshot.step == .scroll) // Leaving the session keeps the lesson it reached.
+        #expect(selecting.isFindingSession)
     }
 
-    // Real run 2026-12-10: KEY2 on the list after "KEY2: continue" pages; the Screen opens a session only with right.
-    @Test(.bug(id: "onboarding-key2-on-list-ignored", "KEY2 on the session list did nothing and the guidance did not say so"))
-    func keyTwoOnTheListIsAnsweredUntilTheSessionOpens() {
-        let subject = subject(.select)
-        defer { subject.stop() }
-        subject.guidanceHold = .zero
-        subject.navigation(.init(page: .list))
-        _ = subject.consume(event(.pressSecondary))
-        #expect(subject.pressedKeyTwoOnList)
-        subject.navigation(detail(Self.practiceA))
-        #expect(subject.snapshot.step == .scroll)
-        #expect(!subject.pressedKeyTwoOnList)
-        subject.navigation(.init(page: .list))
-        #expect(subject.snapshot.step == .scroll) // Leaving the session keeps the lesson it reached.
-        #expect(subject.isFindingSession)
-    }
-
-    // Real run 2026-12-10: back on the list after the voice lesson, "Check test coverage" still read WORKING.
+    // The device shows a card as WAITING only once a board saying so reaches it.
     @Test(.bug(id: "onboarding-waiting-card-not-republished", "The waiting lesson began without sending the device a board that shows the card as WAITING"))
     func theDeviceSeesTheWaitingCardAsWaitingOnceTheListIsReached() {
         let subject = subject(.request)
@@ -579,6 +575,11 @@ struct DeviceTutorialCoordinatorTests {
         subject.navigation(detail(Self.otherB))
         let question = subject.board.cards[0].interaction!
         _ = subject.consume(event(.switchBoardNext)) // The Mac's own guess of the cursor is 9001.
+        #expect(!subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 99,
+            waitingID: question.waitingID, optionID: 9999))) // Not an option of this question.
+        #expect(!subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.practiceA, snapshotSequence: 99,
+            waitingID: question.waitingID, optionID: 9001))) // Not the waiting card.
+        #expect(!subject.snapshot.confirmedRequest)
         #expect(subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 99,
             waitingID: question.waitingID, optionID: 9002)))
         #expect(subject.snapshot.confirmedRequest)
@@ -589,18 +590,6 @@ struct DeviceTutorialCoordinatorTests {
         #expect(!subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 100,
             waitingID: question.waitingID, optionID: 9001))) // The answered question is gone.
         #expect(subject.snapshot.selectedOptionID == 9002)
-    }
-    @Test func aSubmittedOptionOutsideTheQuestionIsRefused() {
-        let subject = subject(.request)
-        defer { subject.stop() }
-        subject.navigation(.init(page: .list))
-        subject.navigation(detail(Self.otherB))
-        let question = subject.board.cards[0].interaction!
-        #expect(!subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.otherB, snapshotSequence: 99,
-            waitingID: question.waitingID, optionID: 9999)))
-        #expect(!subject.semantic(.init(kind: .submitWaitingOption, taskID: Self.practiceA, snapshotSequence: 99,
-            waitingID: question.waitingID, optionID: 9001)))
-        #expect(!subject.snapshot.confirmedRequest)
     }
     #if DEBUG
     @Test func visualPreviewSuppliesGuidanceWithoutStartingTheTutorial() {
