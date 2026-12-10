@@ -2687,6 +2687,23 @@
         }
       }
     },
+    "onboarding.tutorial.keyTwoOnListSubtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KEY2 doesn’t open a session. Select “%@”, then move right to open it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KEY2 不会打开会话。选中“%@”后，向右拨进入。"
+          }
+        }
+      }
+    },
     "onboarding.tutorial.keysSubtitle" : {
       "extractionState" : "manual",
       "localizations" : {

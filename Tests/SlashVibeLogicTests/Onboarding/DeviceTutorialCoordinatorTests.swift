@@ -342,6 +342,23 @@ struct DeviceTutorialCoordinatorTests {
         #expect(!subject.isFindingSession)
     }
 
+    // Real run 2026-12-10: KEY2 on the list after "KEY2: continue" pages; the Screen opens a session only with right.
+    @Test(.bug(id: "onboarding-key2-on-list-ignored", "KEY2 on the session list did nothing and the guidance did not say so"))
+    func keyTwoOnTheListIsAnsweredUntilTheSessionOpens() {
+        let subject = subject(.select)
+        defer { subject.stop() }
+        subject.guidanceHold = .zero
+        subject.navigation(.init(page: .list))
+        _ = subject.consume(event(.pressSecondary))
+        #expect(subject.pressedKeyTwoOnList)
+        subject.navigation(detail(Self.practiceA))
+        #expect(subject.snapshot.step == .scroll)
+        #expect(!subject.pressedKeyTwoOnList)
+        subject.navigation(.init(page: .list))
+        #expect(subject.snapshot.step == .scroll) // Leaving the session keeps the lesson it reached.
+        #expect(subject.isFindingSession)
+    }
+
     @Test func disconnectPausesCurrentLessonAndResumesInPlace() {
         let subject = subject(.request)
         defer { subject.stop() }

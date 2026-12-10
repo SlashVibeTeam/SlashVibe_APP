@@ -29,6 +29,7 @@ enum OnboardingCopy {
     static var accessibilityOff: String { L10n.string("onboarding.tutorial.accessibilityOff", table: "AppOnboarding") }
     static var screenOff: String { L10n.string("onboarding.tutorial.screenOff", table: "AppOnboarding") }
     static var submittedFeedback: String { L10n.string("onboarding.tutorial.submittedFeedback", table: "AppOnboarding") }
+    static func keyTwoOnListSubtitle(sessionTitle: String) -> String { L10n.string("onboarding.tutorial.keyTwoOnListSubtitle", table: "AppOnboarding", arguments: [sessionTitle]) }
     static func openFromListSubtitle(sessionTitle: String) -> String { L10n.string("onboarding.tutorial.openFromListSubtitle", table: "AppOnboarding", arguments: [sessionTitle]) }
     static var clarificationEmpty: String { L10n.string("onboarding.tutorial.clarificationEmpty", table: "AppOnboarding") }
     static var clarificationFailure: String { L10n.string("onboarding.tutorial.clarificationFailure", table: "AppOnboarding") }

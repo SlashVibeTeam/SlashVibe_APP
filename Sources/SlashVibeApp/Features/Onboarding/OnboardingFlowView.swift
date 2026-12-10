@@ -737,7 +737,8 @@ struct OnboardingFlowView: View {
         case .select: return OnboardingCopy.selectTitle
         case .detail: return OnboardingCopy.detailTitle
         case .scroll:
-            if tutorial.isFindingSession { return OnboardingCopy.selectTitle }
+            // The session was already opened once; back on the list the lesson keeps its title.
+            if tutorial.isFindingSession { return OnboardingCopy.scrollTitle }
             switch tutorial.teachingMotion {
             case "left": return OnboardingCopy.returnToPracticeTitle
             case "scroll": return OnboardingCopy.scrollTitle
@@ -760,8 +761,12 @@ struct OnboardingFlowView: View {
         if [.detail, .scroll].contains(step), tutorial.teachingMotion == nil { return "" }
         // Recovery/navigation instructions must describe the same action as the
         // cue and movie, even when the user has returned to the device list.
-        if step == .openConversation, tutorial.isFindingSession {
-            // The title still asks to open the conversation; the device is on the list.
+        if tutorial.isFindingSession, tutorial.pressedKeyTwoOnList {
+            return OnboardingCopy.keyTwoOnListSubtitle(
+                sessionTitle: step == .request ? tutorial.board.cards[0].title : practiceCard.title)
+        }
+        if [.detail, .scroll, .openConversation].contains(step), tutorial.isFindingSession {
+            // The lesson keeps its title; the device is back on the list.
             return OnboardingCopy.openFromListSubtitle(sessionTitle: practiceCard.title)
         }
         if [.select, .detail, .scroll, .openConversation].contains(step) {

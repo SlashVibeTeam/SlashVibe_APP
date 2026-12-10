@@ -225,6 +225,9 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     @Published public private(set) var holdsPackingEnd = false
     @Published public private(set) var devicePage = ""
     @Published public private(set) var lastListFocus = 0
+    /// KEY2 was pressed while the guidance asked for a session on the list. The Screen ignores KEY2 there;
+    /// cleared when the device reports another page or task.
+    @Published public private(set) var pressedKeyTwoOnList = false
     @Published public private(set) var displayedMotion: String?
     @Published public private(set) var isRecoveringPath = false
     public var guidanceHold: Duration = .milliseconds(600)
@@ -569,6 +572,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         }
         switch event.kind {
         case .pressSecondary:
+            if isFindingSession { pressedKeyTwoOnList = true }
             if snapshot.step == .complete {
                 finishRequested?()
                 return true
@@ -796,6 +800,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         guard active else { return }
         observedNavigation = state
         if previousNavigation?.page != state.page || previousNavigation?.detailTaskID != state.detailTaskID {
+            pressedKeyTwoOnList = false
             joystickHold = nil
             scrollGesture = nil
             rawInputHold = nil
@@ -1138,6 +1143,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     }
 
     private func move(_ step: Step, selectedIndex: Int? = nil) {
+        pressedKeyTwoOnList = false
         let resolved = step
         if resolved == .openConversation, snapshot.step != .openConversation {
             previousInputDiagnostics = nil
