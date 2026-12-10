@@ -25,6 +25,8 @@ struct OnboardingFlowView: View {
     @State private var posturesDeparting = false
     @State private var previousStep: DeviceTutorialCoordinator.Step = .preparation
     @State private var collectionPresentationReady = false
+    /// The device does not report its focused list row, so finding a session shows both moves in turn.
+    @State private var findingSessionMotion = "scroll"
     @FocusState private var inputFocused: Bool
     private let store: OnboardingStateStore
     private var isPreview = false
@@ -104,7 +106,12 @@ struct OnboardingFlowView: View {
                                     entersFromSplit: step == .statuses,
                                     reduceMotion: reduceMotion,
                                     step: step, pageName: tutorial.devicePage,
-                                    lastListFocus: tutorial.lastListFocus, displayedMotion: presentationMotion
+                                    lastListFocus: tutorial.lastListFocus, displayedMotion: presentationMotion,
+                                    loopsMotion: !tutorial.isFindingSession,
+                                    onMotionFinished: { finished in
+                                        guard tutorial.isFindingSession else { return }
+                                        findingSessionMotion = finished == "scroll" ? "right" : "scroll"
+                                    }
                                 )
                                 .mask { Path { $0.addRect(geometry[viewport]) } }
                             }
@@ -176,6 +183,7 @@ struct OnboardingFlowView: View {
                 inputFocused = next == .voice
                 collectionPresentationReady = false
             }
+            .onChange(of: tutorial.isFindingSession) { _ in findingSessionMotion = "scroll" }
             .onChange(of: tutorial.replayToken) { _ in
                 if step == .collection || step == .split {
                     posturesEntering = step == .split
@@ -711,6 +719,7 @@ struct OnboardingFlowView: View {
         // The packaged scroll clip contains down then up in one continuous loop.
         // Use it for both context browsing and clarification option selection.
         if step == .scenarios { return "result" } // Packaged left/right demonstration.
+        if tutorial.isFindingSession { return findingSessionMotion }
         return tutorial.teachingMotion
     }
     private var action: String {
