@@ -2,6 +2,7 @@ import SwiftUI
 import SlashVibeApplication
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
+import SlashVibeInfrastructure
 
 /// Onboarding composition adapted to the approved 1280 × 800 desktop canvas.
 struct OnboardingFlowView: View {
@@ -204,7 +205,7 @@ struct OnboardingFlowView: View {
             .onDisappear {
                 tutorial.finishRequested = nil
                 permissions.stopPolling()
-                if !finishing && !isPreview { Task { await appServices.onboardingVoicePreview.finishTutorial() } }
+                if !finishing && !isPreview { Task { await appServices.onboardingVoicePreview.finishTutorial(false) } }
             }
         }.debugUIHotReloadable()
     }
@@ -817,8 +818,11 @@ struct OnboardingFlowView: View {
         guard !finishing, !isPreview else { return }
         guard skipped || tutorial.canCompleteFormally else { return }
         finishing = true
+        if skipped {
+            SlashVibeLog.log("onboarding finished as skipped missing=\(tutorial.formalCompletionGaps.joined(separator: ","))", category: .ui)
+        }
         Task {
-            await appServices.onboardingVoicePreview.finishTutorial()
+            await appServices.onboardingVoicePreview.finishTutorial(true)
             store.finishTutorial(skipped: skipped)
         }
     }

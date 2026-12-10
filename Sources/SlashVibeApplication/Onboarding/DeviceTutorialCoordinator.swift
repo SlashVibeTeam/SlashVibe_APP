@@ -50,9 +50,17 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     public var voiceExercise: VoiceExercise {
         (evidence.tapped || evidence.held) ? .submit : .tap
     }
-    public var canCompleteFormally: Bool {
-        snapshot.step == .complete && snapshot.scrollCount >= 1 && (evidence.tapped || evidence.held)
-            && evidence.entered && !evidence.debugBypass && snapshot.confirmedRequest
+    public var canCompleteFormally: Bool { formalCompletionGaps.isEmpty }
+    /// The practice evidence still missing for a formal completion, named for the finish log.
+    public var formalCompletionGaps: [String] {
+        var gaps: [String] = []
+        if snapshot.step != .complete { gaps.append("step=\(snapshot.step)") }
+        if snapshot.scrollCount < 1 { gaps.append("scroll") }
+        if !(evidence.tapped || evidence.held) { gaps.append("dictation") }
+        if !evidence.entered { gaps.append("enter") }
+        if evidence.debugBypass { gaps.append("debugBypass") }
+        if !snapshot.confirmedRequest { gaps.append("answer") }
+        return gaps
     }
 
     /// Source-of-truth mapping from tutorial step → device polling request. The composition root calls transport according to this description;

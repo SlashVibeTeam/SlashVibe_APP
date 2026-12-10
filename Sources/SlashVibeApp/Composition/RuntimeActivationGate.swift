@@ -138,6 +138,16 @@ final class RuntimeActivationGate {
         )
     }
 
+    /// Leaving the onboarding tutorial. When onboarding is completed right after, the activation that completion triggers
+    /// takes over the preview's running Screen runtime: closing and at once reopening the Screen's serial link can leave the
+    /// device not answering the handshake for up to a minute, showing the practice board meanwhile. Leaving without
+    /// completing winds everything down.
+    func endTutorialPreview(completing: Bool) async {
+        endVoicePreview()
+        guard !completing else { return }
+        await deactivateAll()
+    }
+
     func endVoicePreview() {
         guard isVoicePreviewActive else { return }
         isVoicePreviewActive = false

@@ -421,14 +421,13 @@ struct AppDependencies {
                     tutorial.start()
                     await activationGate.beginTutorialPreview()
                 },
-                finishTutorial: { [activationGate, speech, agent] in
+                finishTutorial: { [activationGate, speech, agent] completing in
                     tutorialInputDiagnosticsBinding.stop()
                     await speech.coordinator.cancelCaptureAndWait()
                     agent.displayCoordinator.tutorial?.stop()
                     agent.displayCoordinator.tutorial = nil
                     speech.coordinator.tutorialCompletionHandler = nil
-                    activationGate.endVoicePreview()
-                    await activationGate.deactivateAll()
+                    await activationGate.endTutorialPreview(completing: completing)
                 },
                 pollTutorialDevice: { [weak endpoint = agent.deviceEndpoint, weak display = agent.displayCoordinator] in
                     // The source of truth for step → request composition is DeviceTutorialCoordinator.devicePollPlan; here only a mechanical plan → transport translation is done.

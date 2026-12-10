@@ -9,7 +9,8 @@ struct OnboardingVoicePreview {
     let begin: @MainActor () -> Void
     let end: @MainActor () -> Void
     var prepareTutorial: @MainActor (DeviceTutorialCoordinator) async -> Void = { _ in }
-    var finishTutorial: @MainActor () async -> Void = {}
+    /// `completing`: onboarding is being marked complete right after, so full activation takes over the running runtime.
+    var finishTutorial: @MainActor (_ completing: Bool) async -> Void = { _ in }
     var pollTutorialDevice: @MainActor () async -> Void = {}
     var cancelTutorialVoice: @MainActor () -> Void = {}
 
