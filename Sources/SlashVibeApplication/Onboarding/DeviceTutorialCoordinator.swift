@@ -817,12 +817,15 @@ public final class DeviceTutorialCoordinator: ObservableObject {
                 var next = snapshot
                 next.clarificationPhase = .priority
                 snapshot = next
+                // The waiting card turns WAITING only on the device's next board.
+                publishPracticeBoard()
                 commitGuidance(immediate: true)
             } else if state.page == .detail, clarificationPhase == .priority, lastListFocus == 0 {
                 var next = snapshot
                 next.clarificationPhase = .answer
                 next.selectedIndex = 0
                 snapshot = next
+                publishPracticeBoard()
                 commitGuidance(immediate: true)
             }
         }

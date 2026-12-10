@@ -359,6 +359,20 @@ struct DeviceTutorialCoordinatorTests {
         #expect(subject.isFindingSession)
     }
 
+    // Real run 2026-12-10: back on the list after the voice lesson, "Check test coverage" still read WORKING.
+    @Test(.bug(id: "onboarding-waiting-card-not-republished", "The waiting lesson began without sending the device a board that shows the card as WAITING"))
+    func theDeviceSeesTheWaitingCardAsWaitingOnceTheListIsReached() {
+        let subject = subject(.request)
+        defer { subject.stop() }
+        var boards: [TaskBoardSnapshot?] = []
+        subject.boardChanged = { boards.append($0) }
+        subject.navigation(.init(page: .list))
+        #expect(subject.clarificationPhase == .priority)
+        let waiting = boards.last??.cards.first { $0.id == "onboarding-B" }
+        #expect(waiting?.boardState == .input)
+        #expect(waiting?.interaction?.kind == .waiting)
+    }
+
     @Test func disconnectPausesCurrentLessonAndResumesInPlace() {
         let subject = subject(.request)
         defer { subject.stop() }
