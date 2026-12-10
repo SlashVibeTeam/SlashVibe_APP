@@ -152,7 +152,10 @@ actor StubEngineResolver: DevicePluginEngineResolverPort {
         return resolution
     }
 
+    private(set) var pathEnvironmentRequests = 0
+
     func pathEnvironment() async -> String {
-        searchPath
+        pathEnvironmentRequests += 1
+        return searchPath
     }
 }

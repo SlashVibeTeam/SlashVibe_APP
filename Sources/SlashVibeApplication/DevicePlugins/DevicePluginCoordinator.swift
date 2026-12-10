@@ -232,6 +232,7 @@ public actor DevicePluginCoordinator {
         started = true
         await logBuffer.start(processHost.outputEvents)
         await assets.start()
+        await warmEnginePathForOneShotPlugins()
         do {
             _ = try await linkServer.start()
         } catch {
@@ -244,6 +245,19 @@ public actor DevicePluginCoordinator {
         await consumePageEvents()
         await consumeInventory()
         publishSnapshot()
+    }
+
+    /// A one-shot plugin (a recognition plugin) is launched when the dictation key is pressed, and the first launch of a run waits for the
+    /// engine resolver's shell PATH harvest, which runs the user's interactive rc. Starting the harvest here keeps that wait off the first
+    /// dictation. Long-running plugins harvest at their own launch during startup, and a run with no enabled one-shot plugin spawns no shell.
+    /// The harvest is bounded by the resolver's timeouts, and its result is cached there, so the task needs no owner.
+    private func warmEnginePathForOneShotPlugins() async {
+        let hasEnabledOneShotPlugin = await assets.installedPlugins().contains { plugin in
+            plugin.manifest.kind.attributes.lifecycle == .oneShot && assets.isEnabled(plugin.manifest.id)
+        }
+        guard hasEnabledOneShotPlugin else { return }
+        let engineResolver = engineResolver
+        Task { _ = await engineResolver.pathEnvironment() }
     }
 
     /// Host-exit linkage: stop processes first (wait for exit), then stop the server, and finally terminate the snapshot stream and log buffer.

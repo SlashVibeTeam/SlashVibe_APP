@@ -103,7 +103,9 @@ A plugin is a self-contained executable (a compiled artifact or a script with a 
   The interactive shell comes first because nvm, fnm, volta, conda and the Node tarball's `~/.local/bin` are usually added in
   `~/.zshrc`, which a non-interactive zsh never reads. The shell runs in a new session with stdin and stderr on `/dev/null`:
   with a controlling terminal an interactive zsh is suspended on terminal access, and an rc that reads input gets EOF at once.
-  A timeout kills the shell's whole process group, because an interactive shell ignores SIGTERM.
+  A timeout kills the shell's whole process group, because an interactive shell ignores SIGTERM. When an enabled recognition
+  plugin is installed, host startup begins the harvest in the background, so the first dictation does not wait for the rc files;
+  long-running plugins harvest at their own launch, and a run with neither spawns no shell.
 - **Version probing**: `<engine> --version` with a hard timeout (3 s) and kill — hang scenarios such as a bad rc file or
   the Rosetta first-launch dialog are closed off by it; with no version declaration there is no probing (avoiding needless subprocess overhead).
 - **PATH injection**: the plugin subprocess's env gets the harvested PATH injected — the plugin's own script dependencies
