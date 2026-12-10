@@ -4019,13 +4019,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Controller unfolded"
+            "value" : "Controller detached"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "控制器展开"
+            "value" : "取下控制器"
           }
         }
       }
