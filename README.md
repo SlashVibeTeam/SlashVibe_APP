@@ -1,12 +1,41 @@
+<div align="center">
+
+<img src="docs/assets/hero.jpg" alt="SlashVibe on a desk, its screen listing coding agent sessions" width="100%">
+
 # SlashVibe App
 
-> **SlashVibe is on Kickstarter.** Back the device before the campaign ends on December 10: [https://www.kickstarter.com/projects/loda/slashvibe](https://www.kickstarter.com/projects/loda/slashvibe) <!-- TODO(marketing): add the GitHub referral tag to this link; after Dec 10 point it to late pledges or the website -->
+🌐 [slashvibe.ai](https://slashvibe.ai) · 💬 [Discord](https://discord.com/invite/VXBQ4wPphY) · 🛒 [Get a device](https://www.kickstarter.com/projects/loda/slashvibe)
+
+<sub>Works with 20+ AI agents</sub><br>
+<img src="docs/assets/logos/claude-code_light-bg.png#gh-light-mode-only" alt="Claude Code" title="Claude Code" width="30"><img src="docs/assets/logos/claude-code_dark-bg.png#gh-dark-mode-only" alt="Claude Code" title="Claude Code" width="30">&nbsp;
+<img src="docs/assets/logos/codex_light-bg.png#gh-light-mode-only" alt="Codex" title="Codex" width="30"><img src="docs/assets/logos/codex_dark-bg.png#gh-dark-mode-only" alt="Codex" title="Codex" width="30">&nbsp;
+<img src="docs/assets/logos/cursor_light-bg.png#gh-light-mode-only" alt="Cursor" title="Cursor" width="30"><img src="docs/assets/logos/cursor_dark-bg.png#gh-dark-mode-only" alt="Cursor" title="Cursor" width="30">&nbsp;
+<img src="docs/assets/logos/github-copilot_light-bg.png#gh-light-mode-only" alt="GitHub Copilot" title="GitHub Copilot" width="30"><img src="docs/assets/logos/github-copilot_dark-bg.png#gh-dark-mode-only" alt="GitHub Copilot" title="GitHub Copilot" width="30">&nbsp;
+<img src="docs/assets/logos/gemini-cli_light-bg.png#gh-light-mode-only" alt="Gemini CLI" title="Gemini CLI" width="30"><img src="docs/assets/logos/gemini-cli_dark-bg.png#gh-dark-mode-only" alt="Gemini CLI" title="Gemini CLI" width="30">&nbsp;
+<img src="docs/assets/logos/opencode_light-bg.png#gh-light-mode-only" alt="OpenCode" title="OpenCode" width="30"><img src="docs/assets/logos/opencode_dark-bg.png#gh-dark-mode-only" alt="OpenCode" title="OpenCode" width="30">&nbsp;
+<img src="docs/assets/logos/kiro_light-bg.png#gh-light-mode-only" alt="Kiro" title="Kiro" width="30"><img src="docs/assets/logos/kiro_dark-bg.png#gh-dark-mode-only" alt="Kiro" title="Kiro" width="30">&nbsp;
+<img src="docs/assets/logos/antigravity_light-bg.png#gh-light-mode-only" alt="Antigravity" title="Antigravity" width="30"><img src="docs/assets/logos/antigravity_dark-bg.png#gh-dark-mode-only" alt="Antigravity" title="Antigravity" width="30">&nbsp;
+<img src="docs/assets/logos/grok-build_light-bg.png#gh-light-mode-only" alt="Grok Build" title="Grok Build" width="30"><img src="docs/assets/logos/grok-build_dark-bg.png#gh-dark-mode-only" alt="Grok Build" title="Grok Build" width="30">&nbsp;
+<img src="docs/assets/logos/chatgpt_light-bg.png#gh-light-mode-only" alt="ChatGPT" title="ChatGPT" width="30"><img src="docs/assets/logos/chatgpt_dark-bg.png#gh-dark-mode-only" alt="ChatGPT" title="ChatGPT" width="30">
+
+</div>
 
 The macOS companion app for the SlashVibe device. It connects to the device over USB, turns your voice into text, shows the status of your AI coding sessions on the device screen, and runs plugins.
 
 > **Status:** early open-source release. Interfaces may still change before 1.0.
 
 ## What it does
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/how-1.gif" alt="Agent sessions listed on one display" width="100%"></td>
+<td width="50%"><img src="docs/assets/how-2.gif" alt="Selecting a session on the device" width="100%"></td>
+</tr>
+<tr>
+<td><img src="docs/assets/how-3.gif" alt="Approving a permission request on the device" width="100%"></td>
+<td><img src="docs/assets/how-4.gif" alt="Speaking the next prompt" width="100%"></td>
+</tr>
+</table>
 
 - **Device service** — talks to the SlashVibe screen over USB-C: sends frames, receives button, joystick and audio input, updates firmware.
 - **Voice input** — records from the device microphones and types the text at your cursor. Choose the recognition service in Settings: SlashVibe Cloud (requires signing in with a SlashVibe account), or a speech recognition plugin that connects to a service of your choice (no sign-in needed). See [`docs/modules/VoiceInput/custom-speech-guide.md`](docs/modules/VoiceInput/custom-speech-guide.md) and the examples in [`Examples/speech-plugins/`](Examples/speech-plugins/).
