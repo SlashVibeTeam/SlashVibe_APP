@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import Testing
@@ -56,6 +57,31 @@ struct OnboardingMotionAssetTests {
             #expect(try Data(contentsOf: resource(name, "jpg")) == endpoint)
             #expect(Bundle.main.url(forResource: "OnboardingMotion-\(name)", withExtension: "jpg") == nil)
         }
+    }
+
+    // The postures page hands the split movie over to the controller lessons at teachingRevealTime.
+    @Test(.bug(id: "onboarding-split-jumps-at-handover", "A re-render settled later than the handover, so the controller jumped up when the lesson appeared"))
+    func theSplitMovieHasSettledOnItsEndPosterWhenTheLessonTakesOver() async throws {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: try resource("split", "mp4")))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let time = CMTime(seconds: OnboardingSplitFraming.teachingRevealTime, preferredTimescale: 600)
+        let frame = try await generator.image(at: time).image
+        let poster = try #require(NSImage(contentsOf: try resource("split", "jpg"))?
+            .cgImage(forProposedRect: nil, context: nil, hints: nil))
+        #expect(Self.meanDifference(frame, poster) < 1.5)
+    }
+
+    private static func meanDifference(_ a: CGImage, _ b: CGImage) -> Double {
+        func gray(_ image: CGImage) -> [UInt8] {
+            var pixels = [UInt8](repeating: 0, count: 320 * 200)
+            let context = CGContext(data: &pixels, width: 320, height: 200, bitsPerComponent: 8, bytesPerRow: 320,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 320, height: 200))
+            return pixels
+        }
+        let lhs = gray(a), rhs = gray(b)
+        return Double(zip(lhs, rhs).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(lhs.count)
     }
 
     // OnboardingSwitchMask and OnboardingPostureStill read these at first use and stop the App when one is missing.
