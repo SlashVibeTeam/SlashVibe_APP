@@ -63,6 +63,35 @@ struct AXDictationEditObserverTests {
             == DictationCorrection(original: pasted, corrected: "\u{8C46}\u{5305}\u{5199}\u{4EE3}\u{7801}"))
     }
 
+    /// Feeds readings to a watch the way the polling loop does, until the watch ends; returns what it hands over.
+    func settle(_ baseline: Baseline, pasted: String, readings: [String]) -> DictationCorrection? {
+        var watch = AXDictationEditObserver.Watch(baseline: baseline, pasted: pasted)
+        for reading in readings {
+            guard watch.read(reading) else { break }
+        }
+        return watch.correction
+    }
+
+    /// `dictionary-auto-learn.md`, "Flow", step 4: what the field shows after Return (cleared, a leftover line break, text
+    /// where the paste can no longer be found) does not replace the edit read before it.
+    @Test(.bug(id: "auto-learn-send-immediately", "Correcting a word and pressing Return right away learned nothing: unchanged or anchorLost"),
+          arguments: ["", "\n", " \n", "Reply to Claude"])
+    func learnsTheEditWhenTheFieldIsSentRightAfterIt(_ afterSending: String) throws {
+        let pasted = "ask Shunade today."
+        let baseline = try #require(Baseline(field: "Dear team, " + pasted, pasted: pasted, caret: nil))
+        #expect(settle(baseline, pasted: pasted, readings: ["Dear team, ask Sinead today.", afterSending])
+            == DictationCorrection(original: pasted, corrected: "ask Sinead today."))
+    }
+
+    @Test func aReadingThatLosesThePasteEndsTheWatchWithoutGuessing() throws {
+        let pasted = "ask Shunade today."
+        let baseline = try #require(Baseline(field: "Dear team, " + pasted + " Thanks", pasted: pasted, caret: nil))
+        // The context was edited: nothing after that reading counts, even if the anchors reappear later.
+        #expect(settle(baseline, pasted: pasted, readings: ["Hello all, ask Shunade today. Thanks", "Dear team, ask Sinead today. Thanks"]) == nil)
+        #expect(settle(baseline, pasted: pasted, readings: ["Dear team, ask Sinead today. Thanks", "Hello all, ask Sineady today. Thanks"])
+            == DictationCorrection(original: pasted, corrected: "ask Sinead today."))
+    }
+
     @Test func worksForChineseAndAFieldThatHoldsOnlyThePaste() throws {
         let baseline = try #require(Baseline(field: "\u{628A}\u{8FD9}\u{4E2A}\u{4EA4}\u{7ED9}\u{6597}\u{5B9D}\u{5904}\u{7406}", pasted: "\u{628A}\u{8FD9}\u{4E2A}\u{4EA4}\u{7ED9}\u{6597}\u{5B9D}\u{5904}\u{7406}", caret: 9)) // Chinese dictation text: replace a misrecognized word and correct the pasted text
         #expect(baseline.correctedPastedText(in: "\u{628A}\u{8FD9}\u{4E2A}\u{4EA4}\u{7ED9}\u{8C46}\u{5305}\u{5904}\u{7406}") == "\u{628A}\u{8FD9}\u{4E2A}\u{4EA4}\u{7ED9}\u{8C46}\u{5305}\u{5904}\u{7406}")

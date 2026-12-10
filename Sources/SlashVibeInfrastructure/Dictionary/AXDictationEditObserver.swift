@@ -5,12 +5,13 @@ import SlashVibeDomain
 
 /// Uses Accessibility to read the target input field and see what the user changed after pasting (auto-add to dictionary).
 ///
-/// Timing follows OpenWhispr `textEditMonitor` (wait a moment after pasting before reading, poll every 0.5 seconds) and VoiceInk Auto Learn
+/// Timing follows OpenWhispr `textEditMonitor` (wait a moment after pasting before reading, then poll) and VoiceInk Auto Learn
 /// (observe at most 60 seconds, end when focus leaves, locate the changed segment using 16 characters before and after the paste position as anchors).
 /// Read-only, writes no Accessibility attribute; password fields are not read.
 public struct AXDictationEditObserver: DictationEditSource {
     static let settleDelay: Duration = .milliseconds(300)
-    static let pollInterval: Duration = .milliseconds(500)
+    /// Short, because an edit made after the last reading before Return is lost: a send clears the field before it can be read.
+    static let pollInterval: Duration = .milliseconds(150)
     static let observationLimit: Duration = .seconds(60)
     static let anchorLength = 16
     static let maxPastedCharacters = 12_000
@@ -31,8 +32,6 @@ public struct AXDictationEditObserver: DictationEditSource {
         case noTextField
         /// The just-pasted segment cannot be found in the input field (mostly because the input field does not expose its content through Accessibility).
         case pasteNotFound
-        /// It was changed, but the segment could not be found again using the before/after anchors.
-        case anchorLost
         /// Cancelled by the next delivery before the pasted text was found.
         case cancelled
     }
@@ -75,7 +74,7 @@ public struct AXDictationEditObserver: DictationEditSource {
             return (.pasteNotFound, nil)
         }
 
-        var latest = baseline.field
+        var watch = Watch(baseline: baseline, pasted: pastedText)
         var settledByNextDelivery = false
         let clock = ContinuousClock(), deadline = clock.now + Self.observationLimit
         while clock.now < deadline {
@@ -85,15 +84,29 @@ public struct AXDictationEditObserver: DictationEditSource {
             // reading precedes the new paste and is at most one polling interval old.
             if Task.isCancelled { settledByNextDelivery = true; break }
             guard Self.isStillFocused(element) else { break }
-            guard let value = Self.value(of: element.element) else { break }
-            // The input field was cleared, most likely sent by pressing Return: take its pre-clear appearance as authoritative.
-            if value.isEmpty { break }
-            latest = value
+            guard let value = Self.value(of: element.element), watch.read(value) else { break }
         }
-        guard latest != baseline.field else { return (.unchanged, nil) }
-        guard let correction = baseline.correction(of: pastedText, in: latest) else { return (.anchorLost, nil) }
-        guard correction.corrected != correction.original else { return (.unchanged, nil) }
+        guard let correction = watch.correction, correction.corrected != correction.original else { return (.unchanged, nil) }
         return (settledByNextDelivery ? .correctedBeforeNextDelivery : .corrected, correction)
+    }
+
+    /// The edit as of the last reading in which the pasted segment could still be located.
+    struct Watch {
+        let baseline: Baseline
+        let pasted: String
+        /// Nil until a reading has located the segment.
+        private(set) var correction: DictationCorrection?
+
+        /// Takes one reading of the field and returns whether to keep watching. A blank reading (the field was sent with
+        /// Return and cleared, possibly down to a line break) or one in which the anchors no longer locate the segment (the
+        /// field was sent and refilled, or the user edited the context) ends the watch on the last located edit, so a send
+        /// right after the edit still learns it, and text that no longer belongs to the paste is never read as its edit.
+        mutating func read(_ field: String) -> Bool {
+            guard !field.allSatisfy(\.isWhitespace),
+                  let located = baseline.correction(of: pasted, in: field) else { return false }
+            correction = located
+            return true
+        }
     }
 
     // MARK: - Locating
