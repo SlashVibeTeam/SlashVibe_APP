@@ -4,10 +4,10 @@ import Foundation
 /// like it (a hot word forced in), and the user changed it back.
 extension DictationCorrectionLearner {
     /// The learned entries this correction took out of the text. An entry counts when replacements touch one of its
-    /// occurrences in the original, no word of the text they leave there starts with the entry (`beginsAWord`), and each
-    /// of those replacements, compared on the changed part alone, passes the same closeness check as a mishearing (Han
-    /// by pronunciation, otherwise by spelling) without being the same spelling (`soundsOrLooksAlike`). A replacement
-    /// that fails it is the user changing their mind, not undoing recognition. Manual entries never count.
+    /// occurrences in the original, the text they leave there no longer holds the entry (`stillHolds`), at least one of
+    /// those replacements is more than a respelling (`isRespelling`), and each such replacement, compared on the changed
+    /// part alone, passes the same closeness check as a mishearing (`soundsOrLooksAlike`). A replacement that fails the
+    /// check is the user changing their mind, not undoing recognition. Manual entries never count.
     public static func revertedEntries(by correction: DictationCorrection,
                                        in entries: [UserDictionaryEntry],
                                        language: any DictationLanguageSource) -> [UserDictionaryEntry] {
@@ -24,8 +24,9 @@ extension DictationCorrectionLearner {
                 }
                 guard !touching.isEmpty else { return false }
                 let left = textLeft(at: occurrence, by: touching, original: original, corrected: corrected)
-                return !beginsAWord(entry.word, in: left)
-                    && touching.allSatisfy { soundsOrLooksAlike($0, language) }
+                let changes = touching.filter { !isRespelling($0) }
+                return !changes.isEmpty && !stillHolds(entry.word, in: left, language)
+                    && changes.allSatisfy { soundsOrLooksAlike($0, language) }
             }
         }
     }
@@ -48,30 +49,43 @@ extension DictationCorrectionLearner {
         return left + String(original[cursor..<upper])
     }
 
-    /// Whether the entry still starts a word of the text: it stayed, or the word only grew (LLM → LLMs, Docker →
-    /// Dockerfile). Inside or at the end of a longer word it does not (Rust in trust): that word is what the user said.
-    /// Han entries have no word boundaries and count anywhere, case is ignored.
-    static func beginsAWord(_ word: String, in text: String) -> Bool {
-        guard !word.contains(where: isCJK) else { return text.range(of: word, options: .caseInsensitive) != nil }
-        var searchStart = text.startIndex
-        while let range = text.range(of: word, options: .caseInsensitive, range: searchStart..<text.endIndex) {
-            if range.lowerBound == text.startIndex || !isLatinWordCharacter(text[text.index(before: range.lowerBound)]) {
-                return true
+    /// Whether the text still holds the entry, compared without case, spaces, dots or hyphens: it stayed (respelled
+    /// or not), or a word grew from it (LLM → LLMs, Docker file → Dockerfiles, Next.js → NextJS's). A single word that
+    /// grew from it but is a common English word (Go → good) is what the user said, so it does not hold the entry; nor
+    /// does a word that has the entry inside or at its end (Rust → trust). Han entries have no word boundaries and are
+    /// held wherever they appear.
+    static func stillHolds(_ entry: String, in text: String, _ language: any DictationLanguageSource) -> Bool {
+        guard !entry.contains(where: isCJK) else { return text.range(of: entry, options: .caseInsensitive) != nil }
+        let key = squashed(entry)
+        let words = tokens(in: text).filter { $0.kind == .latin }
+        return words.indices.contains { start in
+            var joined = ""
+            for end in start..<words.count {
+                joined += squashed(words[end].text)
+                guard joined.count >= key.count else {
+                    if key.hasPrefix(joined) { continue } else { return false }
+                }
+                guard joined.hasPrefix(key) else { return false }
+                return joined == key || end > start || !isCommonWord(words[start].text, language)
             }
-            searchStart = text.index(after: range.lowerBound)
+            return false
         }
-        return false
+    }
+
+    /// Latin text that differs only in case, spaces, dots or hyphens (Docker file → Dockerfile, Next.js → NextJS): the
+    /// same word spelled another way, not a correction back.
+    static func isRespelling(_ hunk: Hunk) -> Bool {
+        (hunk.removed + hunk.inserted).allSatisfy { $0.kind == .latin }
+            && squashed(hunk.removed.map(\.text).joined()) == squashed(hunk.inserted.map(\.text).joined())
     }
 
     /// The closeness check the word rules use, on the replaced and replacing tokens only: unchanged neighbours would add
-    /// length without distance and let a different word pass (Feishu → Feiji: one of two syllables changed). Latin text
-    /// that differs only in case, spaces, dots or hyphens (Docker file → Dockerfile, Next.js → NextJS) is the same word
-    /// spelled another way, not a correction back.
+    /// length without distance and let a different word pass (Feishu → Feiji: one of two syllables changed).
     static func soundsOrLooksAlike(_ hunk: Hunk, _ language: any DictationLanguageSource) -> Bool {
         if (hunk.removed + hunk.inserted).contains(where: { $0.kind == .cjk }) {
             return soundsAlike(removed: hunk.removed, inserted: hunk.inserted, language)
         }
         let old = squashed(hunk.removed.map(\.text).joined()), new = squashed(hunk.inserted.map(\.text).joined())
-        return old != new && distanceRatio(old, new) <= latinDistanceRatio
+        return distanceRatio(old, new) <= latinDistanceRatio
     }
 }

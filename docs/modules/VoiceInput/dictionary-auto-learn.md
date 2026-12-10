@@ -122,7 +122,11 @@ All are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionLearnerT
 
 A hot word can be forced into text where the user said something close to it: after Claude is learned, "cloud" may come back as Claude. When the user puts it back, the learned word is working against them.
 
-- **What counts** (`DictationCorrectionLearner.revertedEntries`): replacements touch an occurrence of a learned entry in the pasted text (matched as in [Hot-word order](#hot-word-order)); no word of the text they leave there starts with the entry (LLM → LLMs, Docker → Dockerfile: the word grew, it was not wrong), while an entry inside or at the end of the new word does not stop it (Rust → trust still counts); and each replacement passes the mishearing check on the replaced and replacing tokens alone, as in the word rules: Han by pronunciation (≤ 0.34), otherwise by spelling (≤ 0.65). Unchanged characters of the entry are left out of the check, so 飞书 → 飞机 compares 书 with 机 only. Latin text that differs only in case, spaces, dots or hyphens is the same word spelled another way and does not count (Docker file → Dockerfile, Next.js → NextJS). A replacement that fails it is the user changing their mind, and does not count. Manual entries never count.
+- **What counts** (`DictationCorrectionLearner.revertedEntries`): replacements touch an occurrence of a learned entry in the pasted text (matched as in [Hot-word order](#hot-word-order)), and all of the following hold.
+  - **The entry is gone** from the text they leave there. Latin entries are compared without case, spaces, dots or hyphens, and a word that starts with the entry still holds it: the word grew, it was not wrong (LLM → LLMs, Docker file → Dockerfiles, Next.js → NextJS's). A single word that starts with the entry but is a common English word is what the user said, so the entry is gone (Go → good). A word with the entry inside or at its end does not hold it (Rust → trust). Han entries have no word boundaries: a Han entry anywhere in the new text still holds it (飞书 → 飞书群).
+  - **Something really changed**: a replacement that differs only in case, spaces, dots or hyphens is the same word spelled another way (Docker file → Dockerfile, Next.js → NextJS). It is set aside, and at least one other replacement must remain.
+  - **It was a mishearing**: each remaining replacement passes the check of the word rules on its replaced and replacing tokens alone: Han by pronunciation (≤ 0.34), otherwise by spelling (≤ 0.65). Unchanged characters of the entry are left out, so 飞书 → 飞机 compares 书 with 机 only. A replacement that fails this check is the user changing their mind.
+  - Manual entries never count.
 - **First time**: the entry is demoted. The use counted when the text was delivered is taken back and the rest of the weight is halved, `w ← max(0, w − 1) / 2`, so it drops down the upload order. Nothing is shown.
 - **Second time** (`UserDictionaryHotWords.revertsBeforeRemoval`): the entry is deleted and written to `dictionary_rejected_learned`, so it is not learned back.
 - The count is `dictionary_entries.revert_count` (schema version 11). It goes with a deleted entry; a word restored by Undo starts again at 0.
@@ -140,6 +144,9 @@ A hot word can be forced into text where the user said something close to it: af
 | X11, X12 | LLM → LLMs, Docker file → Dockerfile | Nothing (the word grew, or was respelled) |
 | X13 | we can Rust the team → trust | Rust counts |
 | X14, X15 | Next.js → NextJS, Claude Code → Claude-Code | Nothing (respelled) |
+| X16, X17 | this looks Go to me → good, please Vite them → invite | Go, Vite count |
+| X18, X19 | Docker file → Dockerfiles, Next.js → NextJS's | Nothing (grew and respelled) |
+| X20 | open Visual Studio Code → virtual Studio code | Visual Studio Code counts |
 
 The examples are in `Tests/SlashVibeLogicTests/App/Dictionary/DictationCorrectionRevertTests.swift`, under the same ids.
 

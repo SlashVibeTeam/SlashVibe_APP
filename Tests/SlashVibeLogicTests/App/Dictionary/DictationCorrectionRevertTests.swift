@@ -17,6 +17,9 @@ struct DictationCorrectionRevertTests {
         UserDictionaryEntry(id: 7, word: "Rust", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
         UserDictionaryEntry(id: 8, word: "Docker file", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
         UserDictionaryEntry(id: 9, word: "Next.js", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 10, word: "Go", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 11, word: "Vite", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
+        UserDictionaryEntry(id: 12, word: "Visual Studio Code", createdAt: .distantPast, updatedAt: .distantPast, source: .learned),
     ]
 
     private func reverted(_ original: String, _ corrected: String) -> [String] {
@@ -48,6 +51,14 @@ struct DictationCorrectionRevertTests {
         // The same word spelled another way: only spaces, dots, hyphens or case changed.
         ("X14", "build it with Next.js", "build it with NextJS", []),
         ("X15", "ask Claude Code to do it", "ask Claude-Code to do it", []),
+        // A common word that starts with the entry is what the user said, not the entry grown.
+        ("X16", "this looks Go to me", "this looks good to me", ["Go"]),
+        ("X17", "please Vite them", "please invite them", ["Vite"]),
+        // Grown and respelled at once is still the entry.
+        ("X18", "check the Docker file", "check the Dockerfiles", []),
+        ("X19", "build it with Next.js", "build it with NextJS's", []),
+        // A respelled part does not hide a real correction back in the same place.
+        ("X20", "open Visual Studio Code now", "open virtual Studio code now", ["Visual Studio Code"]),
     ])
     func takesOutOnlyLearnedWordsCorrectedBackToWhatWasSaid(_ id: String, _ original: String, _ corrected: String, _ expected: [String]) {
         #expect(reverted(original, corrected) == expected, "\(id)")
