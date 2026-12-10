@@ -302,9 +302,11 @@ struct DeviceTutorialCoordinatorTests {
         let subject = subject(.request)
         defer { subject.stop() }
         subject.guidanceHold = .zero
-        subject.advanceManually() // Priority explanation.
-        subject.advanceManually() // Device question.
-        subject.navigation(detail(Self.otherB))
+        // Like DisplayCoordinator, every new board invalidates the device navigation.
+        subject.boardChanged = { [weak subject] _ in subject?.invalidateDeviceNavigation() }
+        subject.navigation(.init(page: .list)) // Priority explanation: the waiting card turns WAITING.
+        subject.navigation(detail(Self.otherB)) // Opening the waiting card starts the answer.
+        #expect(subject.clarificationPhase == .answer)
         #expect(subject.teachingMotion == "down")
         subject.joystickDirection(.switchBoardNext)
         subject.joystickDirection(nil)
@@ -550,14 +552,14 @@ struct DeviceTutorialCoordinatorTests {
         #expect(subject.clarificationPhase == .answer)
         #expect(subject.consume(event(.pressSecondary))) // KEY2 without a chosen option checks nothing.
         #expect(subject.snapshot.clarificationChecked != true)
-        _ = subject.consume(event(.switchBoardPrevious)) // Only a move down enters the options.
-        #expect(subject.snapshot.clarificationSelectionMade != true)
-        _ = subject.consume(event(.switchBoardNext))
-        #expect(subject.snapshot.selectedOptionID == 9001)
-        _ = subject.consume(event(.switchBoardNext))
-        _ = subject.consume(event(.switchBoardNext))
-        _ = subject.consume(event(.switchBoardNext)) // The last option does not wrap.
-        #expect(subject.snapshot.selectedOptionID == 9003)
+        for direction in [PhysicalControlEventKind.switchBoardPrevious] + Array(repeating: .switchBoardNext, count: 4) {
+            subject.joystickDirection(direction)
+            subject.joystickDirection(nil) // One report per deflection; centering ends it.
+            if direction == .switchBoardPrevious {
+                #expect(subject.snapshot.clarificationSelectionMade != true) // Only a move down enters the options.
+            }
+        }
+        #expect(subject.snapshot.selectedOptionID == 9003) // The last option does not wrap.
         #expect(subject.consume(event(.pressSecondary)))
         #expect(subject.snapshot.clarificationChecked == true)
         #expect(!subject.snapshot.confirmedRequest) // Checking is not submitting.

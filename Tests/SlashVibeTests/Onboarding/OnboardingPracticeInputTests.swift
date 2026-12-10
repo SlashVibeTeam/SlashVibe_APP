@@ -24,7 +24,6 @@ struct OnboardingPracticeInputTests {
                 page: .detail,
                 detailTaskID: TaskCardInteractionIdentifiers.taskID(for: "onboarding-B"),
                 viewedSnapshotNumber: 1))
-            coordinator.selectClarificationOption(9001)
         }
         return coordinator
     }

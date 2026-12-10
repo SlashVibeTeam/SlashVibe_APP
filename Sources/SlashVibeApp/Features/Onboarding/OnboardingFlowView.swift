@@ -192,9 +192,8 @@ struct OnboardingFlowView: View {
                 collectionPresentationReady = false
             }
             .alert(OnboardingCopy.skipPermissionsTitle, isPresented: $confirmsPermissionSkip) {
-                Button(showsAccount ? AppCopy.signIn : OnboardingCopy.skipPermissionsBack, role: .cancel) {
-                    if showsAccount { appServices.credentials.beginBrowserSignIn() }
-                }
+                // Esc answers the cancel role, so it only closes the dialog; signing in stays on the account card.
+                Button(showsAccount ? OnboardingCopy.back : OnboardingCopy.skipPermissionsBack, role: .cancel) {}
                 Button(OnboardingCopy.skipPermissionsContinue) {
                     if showsAccount { store.setAccountSkipped(true) } else { continueFromPreparation() }
                 }
@@ -536,13 +535,6 @@ struct OnboardingFlowView: View {
             action: hasSoftwareWindow && step != .result ? "" : action,
             containsWindow: hasSoftwareWindow
         )
-        .background(alignment: .topLeading) {
-            if step == .request && tutorial.clarificationPhase == .answer {
-                OnboardingClarificationInput(tutorial: tutorial)
-                    .frame(width: 1, height: 1)
-                    .accessibilityHidden(true)
-            }
-        }
     }
 
     /// The three things the tutorial teaches, in the order the completion page lists them.

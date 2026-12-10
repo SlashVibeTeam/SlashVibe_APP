@@ -82,17 +82,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             .init(id: UInt64(9001 + index), label: label, kind: .normal)
         }
     }
-    public func selectClarificationOption(_ id: UInt64) {
-        guard active, snapshot.ready, snapshot.step == .request, clarificationPhase == .answer,
-              !snapshot.confirmedRequest, clarificationOptions.contains(where: { $0.id == id }) else { return }
-        guard snapshot.selectedOptionID != id || snapshot.clarificationSelectionMade != true else { return }
-        var next = snapshot
-        next.selectedOptionID = id; next.clarificationSelectionMade = true
-        // Moving on asks for KEY2 again: that always checks the option now under the device cursor.
-        next.clarificationChecked = false
-        snapshot = next
-        publishPracticeBoard()
-    }
     /// Follows the device cursor: only a move down enters the options, the ends do not wrap,
     /// and a move up from the first option returns to the question.
     /// The device moves its own cursor, so mirroring it sends no board: a new board would wait for an
@@ -651,10 +640,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
                 recordVerticalInput(path: .physicalControl)
                 return false
             }
-            if snapshot.step == .request, clarificationPhase == .answer {
-                moveClarificationSelection(down: event.kind == .switchBoardNext)
-                return false // The same gesture moves the cursor on the device question.
-            }
             if snapshot.step == .scenarios { return true }
             return false
         default: return false
@@ -857,6 +842,8 @@ public final class DeviceTutorialCoordinator: ObservableObject {
                 next.selectedIndex = 0
                 snapshot = next
                 publishPracticeBoard()
+                // A new board invalidates the device navigation, yet the open detail page still names its card.
+                noteDevice(state)
                 commitGuidance(immediate: true)
             }
         }
