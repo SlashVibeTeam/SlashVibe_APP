@@ -384,7 +384,8 @@ import SlashVibeDomain
         #expect(observations.contains { $0.payload == .session(.ended) })
     }
 
-    @Test
+    @Test(.bug(id: "claude-desktop-rewind-leaves-prior-session-card",
+               "A rewind in Claude Desktop leaves the old CLI session on the board, so the device shows the conversation twice at different rounds"))
     func rewoundDesktopConversationEndsTheSessionItLeft() async throws {
         // Claude Desktop rewinds a conversation by continuing it in a new CLI session from the fork point: the conversation's
         // list file names the new cliSessionId and moves the old one to priorCliSessionIds. The old session must end, or the
