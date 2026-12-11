@@ -74,6 +74,8 @@ Official repo automation. Keep this directory small and documented. Pass `--help
 
 | Script | Purpose |
 |--------|---------|
+| `hardware/cdc_reopen_repro.py` | Opens the Screen CDC port the way the device runtime helper does, sends `sys.protocol.hello`, closes, reopens after `--gap-ms` and repeats. When a hello goes unanswered it sends `SVDBG:ID` / `SVDBG:STATUS` and reports every byte and frame address the device sent, to tell a wedged control-message path from a device that sends nothing. `--busy-close` closes while the device is still sending a reply; `--keep-dtr` clears HUPCL so close does not drop DTR. Python 3 standard library only. Quit SlashVibe first (the helper holds the port exclusively). |
+| `hardware/cdc_reopen_hil.sh` | Runs `CDCReopenHandshakeHILTests` against a real Screen: the product `CDCTransport` is stopped while full snapshots are still going out, started again at once, and every cycle must reach ready within 12 s. Usage: `cdc_reopen_hil.sh <port> [cycles]` (default 40). Builds into `.build/xcode-derived-data`; quit SlashVibe first. |
 | `hardware/qualify_screen_config_v4.sh` | HIL qualification for V4 screen CONFIG read, save, reconnect convergence, and restore. Quit all other CDC owners before running. |
 
 ### `dev/`
