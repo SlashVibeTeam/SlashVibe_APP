@@ -87,8 +87,10 @@ final class LearnedWordToastModel: ObservableObject {
 struct LearnedWordToastView: View {
     @ObservedObject var model: LearnedWordToastModel
     let onUndo: () -> Void
+    @Environment(\.locale) private var interfaceLocale
 
     var body: some View {
+        let _ = interfaceLocale
         HStack(spacing: Theme.Spacing.md) {
             Text(AppCopy.learnedWords(model.entries.map(\.word).joined(separator: "\u{3001}"))) // separator is the Chinese enumeration comma
                 .font(Typography.Compact.caption())

@@ -5,6 +5,7 @@ import SwiftUI
 /// sequence of physical actions; the tutorial keeps its existing confirmation.
 struct OnboardingUsagePosturesView: View {
     @ObserveDebugUIHotReload private var uiHotReload
+    @Environment(\.locale) private var interfaceLocale
 
     static var directionHeading: Text {
         var title = AttributedString(CreatorCopy.directionTitle)
@@ -18,6 +19,7 @@ struct OnboardingUsagePosturesView: View {
     var hidesFirstProduct = false
 
     var body: some View {
+        let _ = interfaceLocale
         VStack(spacing: Theme.Layout.night(16)) {
             HStack(alignment: .top, spacing: Theme.Layout.night(32)) {
                 posture(.attached, title: CreatorCopy.postureAttachedScreen)

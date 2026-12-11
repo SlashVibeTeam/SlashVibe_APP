@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import SlashVibeDomain
 @testable import SlashVibeApp
@@ -17,5 +18,18 @@ struct RecordingOverlayViewTests {
             #expect(L10n.resolve(UserFacingMessage(key: "voice.error.internal")) == generic)
             #expect(L10n.resolve(UserFacingMessage(key: "voice.error.networkUnavailable")) == offline)
         }
+    }
+
+    /// The failed-state capsule is not redrawn by the recording waveform, so on a language switch only the locale dependency refreshes its copy.
+    @Test(.bug(id: "voice-capsule-failure-stale-language", "The failed-state recording capsule still shows the Chinese retry text after switching to English"))
+    @MainActor
+    func failureCapsuleFollowsLanguageSwitch() async throws {
+        let rasters = try await rasterAcrossLanguageSwitch(size: CGSize(width: 320, height: 144)) {
+            AnyView(VoiceCapsule(state: .failed, samples: [], message: nil)
+                .padding(48)
+                .frame(width: 320, height: 144)
+                .background(.black))
+        }
+        #expect(rasters.chinese != rasters.english)
     }
 }

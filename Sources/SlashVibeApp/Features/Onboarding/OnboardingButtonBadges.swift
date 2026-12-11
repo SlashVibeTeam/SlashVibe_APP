@@ -3,6 +3,7 @@ import SwiftUI
 /// Leader lines from each key up to its name and role, shown once on the keys
 /// page. Physical keys read 3 · 2 · 1 from left to right.
 struct OnboardingButtonBadges: View {
+    @Environment(\.locale) private var interfaceLocale
     let crop: CGRect
 
     private var keys: [(control: String, number: String, role: String)] {
@@ -11,6 +12,7 @@ struct OnboardingButtonBadges: View {
     }
 
     var body: some View {
+        let _ = interfaceLocale
         GeometryReader { geometry in
             let scale = min(geometry.size.width / crop.width, geometry.size.height / crop.height)
             let x = (geometry.size.width - crop.width * scale) / 2
