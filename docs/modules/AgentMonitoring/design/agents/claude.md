@@ -60,6 +60,7 @@ Other rules of the same verdict:
 **Follow.**
 
 - A transcript file that disappears ends the session. The archive flag ends only GUI-only sessions; a tracked transcript session retires by a liveness miss. A session past the window stops being tailed and is dropped without an event.
+- **Rewind.** The desktop app rewinds a conversation by continuing it in a new CLI session from the fork point: the conversation's list file names the new `cliSessionId`, moves the old one to `priorCliSessionIds`, and the old transcript stays on disk at the round the conversation left. A tracked session that a list entry names as prior ends at once, the same as a vanished transcript; a liveness miss alone would keep its card beside the new one, at that earlier round, until its activity validity runs out.
 - A tracked session that was anchorless (`heldWithoutAnchor`) and later appears in the running GUI list gets one application anchor.
 
 ### Record reading

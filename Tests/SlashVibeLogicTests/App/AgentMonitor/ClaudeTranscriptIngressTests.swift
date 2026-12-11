@@ -385,6 +385,40 @@ import SlashVibeDomain
     }
 
     @Test
+    func rewoundDesktopConversationEndsTheSessionItLeft() async throws {
+        // Claude Desktop rewinds a conversation by continuing it in a new CLI session from the fork point: the conversation's
+        // list file names the new cliSessionId and moves the old one to priorCliSessionIds. The old session must end, or the
+        // board keeps a second card of the same conversation at an earlier round.
+        let left = "aaaa2222-2222-2222-2222-222222222222"
+        let current = "bbbb3333-3333-3333-3333-333333333333"
+        let conversation = "cccc4444-4444-4444-4444-444444444444"
+        let line = humanLine
+        let world = try await ClaudeReadLayerWorld.make(
+            appRunning: MutableAppRunning(true),
+            clock: { Self.now }
+        ) { dirs in
+            for name in [left, current] {
+                _ = try ClaudeReadLayerWorld.writeTranscript(
+                    dirs: dirs, name: name, lines: [line], modifiedAt: Self.now.addingTimeInterval(-60))
+            }
+            try ClaudeReadLayerWorld.writeGuiEntry(dirs: dirs, cliSessionID: left, guiSessionID: conversation)
+        }
+        defer { Task { await world.teardown() } }
+        let leftID = SessionID(product: .claudeCode, productSessionID: left)
+        let currentID = SessionID(product: .claudeCode, productSessionID: current)
+        #expect(await world.flatBatches().contains { $0.sessionID == leftID && $0.payload == .session(.started) })
+
+        try ClaudeReadLayerWorld.writeGuiEntry(
+            dirs: world.dirs, cliSessionID: current, guiSessionID: conversation, priorCliSessionIDs: [left])
+        await world.reconcileSources()
+
+        let observations = await world.flatBatches()
+        #expect(observations.contains { $0.sessionID == leftID && $0.payload == .session(.ended) })
+        #expect(observations.contains { $0.sessionID == currentID && $0.payload == .session(.started) })
+        #expect(!observations.contains { $0.sessionID == currentID && $0.payload == .session(.ended) })
+    }
+
+    @Test
     func staleTrackedSessionIsEvictedAfterWindow() async throws {
         // Over-age stop-reading (direct drive of the engine's 10s closure): latest activity is out of the window → stop tail, remove from tracking,
         // send no events to the reducer layer (hiding falls to the display formula's freshness item). Registry entries are re-delivered by TTL continuously, and the

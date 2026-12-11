@@ -291,19 +291,23 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
         lastFocusedAt: Date? = nil,
         lastActivityAt: Date? = nil,
         createdAt: Date? = nil,
-        isArchived: Bool = false
+        isArchived: Bool = false,
+        guiSessionID: String? = nil,
+        priorCliSessionIDs: [String] = []
     ) throws -> URL {
+        let guiSessionID = guiSessionID ?? cliSessionID
         let orgDir = dirs.guiStoreDir
             .appendingPathComponent("account-uuid", isDirectory: true)
             .appendingPathComponent("org-uuid", isDirectory: true)
         try FileManager.default.createDirectory(at: orgDir, withIntermediateDirectories: true)
         var entry: [String: Any] = [
-            "sessionId": "local_\(cliSessionID)",
+            "sessionId": "local_\(guiSessionID)",
             "cliSessionId": cliSessionID,
             "cwd": cwd,
             "isArchived": isArchived,
         ]
         if let title { entry["title"] = title }
+        if !priorCliSessionIDs.isEmpty { entry["priorCliSessionIds"] = priorCliSessionIDs }
         if let lastFocusedAt {
             entry["lastFocusedAt"] = lastFocusedAt.timeIntervalSince1970 * 1_000
         }
@@ -313,7 +317,7 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
         if let createdAt {
             entry["createdAt"] = createdAt.timeIntervalSince1970 * 1_000
         }
-        let url = orgDir.appendingPathComponent("local_\(cliSessionID).json")
+        let url = orgDir.appendingPathComponent("local_\(guiSessionID).json")
         try Data(try JSONSerialization.data(withJSONObject: entry)).write(to: url)
         return url
     }
