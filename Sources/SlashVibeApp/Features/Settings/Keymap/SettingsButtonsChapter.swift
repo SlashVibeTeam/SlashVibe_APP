@@ -11,6 +11,9 @@ import UniformTypeIdentifiers
 /// When overriding a default position, the replaced core action is moved automatically to an empty slot, and a changed default cell can be restored individually.
 struct SettingsButtonsChapter: View {
     @ObservedObject var keymap: KeymapCoordinator
+    /// Decides only whether to point out which positions need Accessibility permission; editing is never restricted.
+    let accessibilityGranted: Bool
+    let openAccessibilitySettings: () -> Void
     /// Hand to the Settings page dialog for preview before import; after the user confirms, the whole file is replaced.
     var reviewImport: (KeymapImportReview) -> Void = { _ in }
     /// Edit the script at a position: the Settings page opens `KeymapScriptEditorDialog` in an in-app dialog.
@@ -218,6 +221,12 @@ struct SettingsButtonsChapter: View {
         if let importMessage {
             statusBlock(head: importMessage.head, lines: [], detail: importMessage.detail)
         }
+        let needsAccessibility = accessibilityGranted ? [] : map.triggersNeedingAccessibility(app: scopeApp)
+        if !needsAccessibility.isEmpty {
+            statusBlock(head: AppCopy.kmAccessibilityHead,
+                        lines: [AppCopy.kmAccessibilityBody(needsAccessibility.map(Self.triggerTitle).joined(separator: AppCopy.listSeparator))],
+                        actionTitle: CreatorCopy.openSystemSettings, action: openAccessibilitySettings)
+        }
         if let movedNote {
             HStack(spacing: Theme.Spacing.sm) {
                 Image(systemName: "info.circle").font(Typography.symbol(.micro))
@@ -231,7 +240,9 @@ struct SettingsButtonsChapter: View {
         }
     }
 
-    private func statusBlock(head: String, lines: [String], detail: String? = nil) -> some View {
+    /// The default button reveals the mapping file in Finder; the permission notice opens System Settings instead.
+    private func statusBlock(head: String, lines: [String], detail: String? = nil,
+                             actionTitle: String? = nil, action: (() -> Void)? = nil) -> some View {
         HStack(alignment: .top, spacing: Theme.Spacing.md) {
             Image(systemName: "exclamationmark.triangle").font(Typography.symbol(.caption))
                 .foregroundStyle(Theme.Colors.warning).padding(.top, Theme.Spacing.xxs)
@@ -246,7 +257,7 @@ struct SettingsButtonsChapter: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            linkButton(AppCopy.kmReveal, action: revealFile)
+            linkButton(actionTitle ?? AppCopy.kmReveal, action: action ?? revealFile)
         }
         .padding(.horizontal, Theme.Spacing.md).padding(.vertical, Theme.Spacing.sm)
         .background(Theme.Colors.warning.opacity(0.07), in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))

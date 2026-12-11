@@ -2179,6 +2179,40 @@
         }
       }
     },
+    "kmAccessibilityBody" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@: sending shortcuts, typing text and switching windows only work after you allow SlashVibe under Accessibility in System Settings. Until then, pressing them does nothing. You can still edit every mapping."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@：模拟快捷键、输入文字和切换窗口，要先在系统设置中允许 SlashVibe 使用辅助功能，之前按下不会有反应。映射仍可照常修改。"
+          }
+        }
+      }
+    },
+    "kmAccessibilityHead" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some buttons need Accessibility access"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分按键需要辅助功能权限才能执行"
+          }
+        }
+      }
+    },
     "kmAgentGuide" : {
       "extractionState" : "manual",
       "localizations" : {

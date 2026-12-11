@@ -1,14 +1,13 @@
 import AppKit
-import ApplicationServices
 import CoreGraphics
 import Foundation
 
 /// The execution side of "step strings" in the mapping file: simulate shortcuts, type text, open apps or URLs.
-/// Simulating keys needs Accessibility permission; without it this step is skipped and logged, with no dialog.
+/// Simulating keys needs Accessibility permission; the caller checks it before the step by `KeymapStep.needsAccessibility`
+/// (Application `KeymapStepRunner`). This type does not check: without the permission the system drops the events silently.
 public enum KeymapStepPerformer {
     public enum Outcome: Equatable, Sendable {
         case done
-        case needsAccessibility
         case failed(String)
     }
 
@@ -23,7 +22,6 @@ public enum KeymapStepPerformer {
 
     @MainActor
     public static func pressShortcut(keyCode: UInt16, modifiers: Modifiers) -> Outcome {
-        guard AXIsProcessTrusted() else { return .needsAccessibility }
         guard let source = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
@@ -44,7 +42,6 @@ public enum KeymapStepPerformer {
     /// Send Unicode characters in segments, not through the clipboard and without changing the user's clipboard content.
     @MainActor
     public static func typeText(_ text: String) -> Outcome {
-        guard AXIsProcessTrusted() else { return .needsAccessibility }
         guard let source = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState) else {
             return .failed("cannot create event source")
         }
