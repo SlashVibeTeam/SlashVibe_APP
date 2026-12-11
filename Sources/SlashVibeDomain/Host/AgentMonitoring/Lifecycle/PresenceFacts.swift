@@ -143,7 +143,7 @@ public struct PresenceFacts: Sendable, Equatable {
         )
     }
 
-    /// Probe absent: lift the freeze, and the contact decays in place (the verdict goes through the global judgment clock).
+    /// Probe absent: lift the freeze, and the contact decays in place (the verdict goes through its provider's probe clock).
     public mutating func noteProbeAbsent() {
         frozenSince = nil
     }

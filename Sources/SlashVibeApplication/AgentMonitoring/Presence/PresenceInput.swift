@@ -84,7 +84,7 @@ public enum PresenceInput {
             return .merge
         }
         let policy = PresenceWindowPolicy()
-        if row.facts.isPresent(index.judgmentClocks, policy: policy) {
+        if row.facts.isPresent(index.judgmentClocks(for: observation.sessionID.product), policy: policy) {
             return .merge
         }
         let expiry = row.facts.expiry(policy: policy) ?? .distantPast
