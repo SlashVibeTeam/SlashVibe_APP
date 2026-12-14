@@ -25,7 +25,6 @@ Official repo automation. Keep this directory small and documented. Pass `--help
 | `capture_hot_ui_commands.py` | Internal helper for `dev.sh --hot`: captures Swift frontend compile commands from a Debug build for InjectionIII. |
 | `test_app_signing.zsh` | Signing regression check: rejects local certs for distribution Release, verifies timestamp policy and library validation. |
 | `render_onboarding_blender.py` | Headless Blender 5.1+ renderer for `Onboarding_Master.blend`. Rejects already-derived `.blend` files and skips existing PNGs (use a new `--output` dir when changing visual parameters). |
-| `import_onboarding_motion.py` | Imports source JPEG sequences into staged 2560×1600@25fps onboarding assets (requires Pillow, NumPy, ffmpeg; originals stay read-only). |
 | `prepare_agent_transfer.py` | Prepares the three-terminal HTML demo for deterministic video capture (requires Pillow). Ship only the recorded MP4/JPEG, never Base64 assets or the web runtime. |
 
 ### `build/`

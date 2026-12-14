@@ -4,8 +4,9 @@ import CoreGraphics
 /// Presentation-only framing, applied directly to the movie layer. Keeping the
 /// playback clock out of SwiftUI avoids rebuilding the tutorial at video rate.
 struct OnboardingSplitFraming: Equatable {
-    /// Frame 32 is the settled controller; the remaining 1.4s is a static tail.
-    static let teachingRevealTime: TimeInterval = 1.28
+    /// Frame 50 is the first settled controller frame; the remaining 0.68s is a static tail.
+    /// Handing over earlier swaps a moving controller for the settled endpoint, a visible jump.
+    static let teachingRevealTime: TimeInterval = 50.0 / 25
 
     let origin: CGRect
     let target: CGRect

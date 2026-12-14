@@ -2,6 +2,7 @@ import SwiftUI
 import SlashVibeApplication
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
+import SlashVibeInfrastructure
 
 /// Onboarding composition adapted to the approved 1280 × 800 desktop canvas.
 struct OnboardingFlowView: View {
@@ -24,14 +25,16 @@ struct OnboardingFlowView: View {
     @State private var posturesDeparting = false
     @State private var previousStep: DeviceTutorialCoordinator.Step = .preparation
     @State private var collectionPresentationReady = false
+    /// The device does not report its focused list row, so finding a session shows both moves in turn.
+    @State private var findingSessionMotion = "scroll"
     @FocusState private var inputFocused: Bool
-    private let store: OnboardingStateStore
+    @ObservedObject private var store: OnboardingStateStore
     private var isPreview = false
     private let green = Theme.Colors.logoAccent
-    init(store: OnboardingStateStore) { self.store = store }
+    init(store: OnboardingStateStore) { _store = ObservedObject(wrappedValue: store) }
     #if DEBUG
     init(store: OnboardingStateStore, previewStep: DeviceTutorialCoordinator.Step) {
-        self.store = store
+        _store = ObservedObject(wrappedValue: store)
         isPreview = true
         let coordinator = DeviceTutorialCoordinator()
         coordinator.prepareVisualPreview(step: previewStep)
@@ -47,8 +50,12 @@ struct OnboardingFlowView: View {
         permissions.microphone == .granted && permissions.accessibilityGranted && permissions.screenRecordingGranted
             && store.screenRecordingGrantedAtLaunch
     }
+    private var showsAccount: Bool {
+        OnboardingFlowGate.showsAccount(step: step, isPreview: isPreview,
+            signedIn: appServices.credentials.isLoggedIn, passed: store.accountSkipped)
+    }
     private var showsConnection: Bool {
-        store.isFirstRun && !isPreview && allPermissions && !connectionAdmitted
+        store.isFirstRun && !isPreview && allPermissions && !connectionAdmitted && !showsAccount
     }
     private var showsPermissions: Bool { OnboardingFlowGate.showsPermissions(step: step) }
     /// After the screen-recording relaunch the checkpoint is still `.preparation`
@@ -98,8 +105,13 @@ struct OnboardingFlowView: View {
                                     viewport: geometry.size,
                                     entersFromSplit: step == .statuses,
                                     reduceMotion: reduceMotion,
-                                    step: step, pageName: tutorial.devicePage, focus: tutorial.deviceFocus,
-                                    lastListFocus: tutorial.lastListFocus, displayedMotion: presentationMotion
+                                    step: step, pageName: tutorial.devicePage,
+                                    lastListFocus: tutorial.lastListFocus, displayedMotion: presentationMotion,
+                                    loopsMotion: !tutorial.isFindingSession,
+                                    onMotionFinished: { finished in
+                                        guard tutorial.isFindingSession else { return }
+                                        findingSessionMotion = finished == "scroll" ? "right" : "scroll"
+                                    }
                                 )
                                 .mask { Path { $0.addRect(geometry[viewport]) } }
                             }
@@ -146,7 +158,7 @@ struct OnboardingFlowView: View {
                     }
                     if connectionAdmitted && allPermissions && !tutorialAdmitted { admitTutorial(saved) }
                     if step == .preparation && scenePhase == .active {
-                        tutorial.continueAfterPermissions(granted: allPermissions, deviceReady: connectionAdmitted)
+                        tutorial.continueAfterPermissions(granted: allPermissions && !showsAccount, deviceReady: connectionAdmitted)
                     } else if step != .preparation {
                         await appServices.onboardingVoicePreview.pollTutorialDevice()
                         tutorial.setReady(OnboardingFlowGate.practiceReady(step: step, deviceReady: deviceReady,
@@ -157,6 +169,10 @@ struct OnboardingFlowView: View {
                 }
             }
             .onChange(of: interfaceLocale) { _ in tutorial.setPracticeContent(localizedPracticeContent) }
+            .onChange(of: appServices.credentials.signIn) { _ in
+                // The account card shows the result; the avatar menu must not open after onboarding for it.
+                _ = appServices.credentials.takeAccountMenuRequest()
+            }
             .onChange(of: tutorial.snapshot) { state in
                 if tutorialAdmitted && !finishing && !isPreview { store.saveTutorial(state) }
             }
@@ -167,6 +183,7 @@ struct OnboardingFlowView: View {
                 inputFocused = next == .voice
                 collectionPresentationReady = false
             }
+            .onChange(of: tutorial.isFindingSession) { _ in findingSessionMotion = "scroll" }
             .onChange(of: tutorial.replayToken) { _ in
                 if step == .collection || step == .split {
                     posturesEntering = step == .split
@@ -175,15 +192,18 @@ struct OnboardingFlowView: View {
                 collectionPresentationReady = false
             }
             .alert(OnboardingCopy.skipPermissionsTitle, isPresented: $confirmsPermissionSkip) {
-                Button(OnboardingCopy.skipPermissionsBack, role: .cancel) {}
-                Button(OnboardingCopy.skipPermissionsContinue) { continueFromPreparation() }
+                // Esc answers the cancel role, so it only closes the dialog; signing in stays on the account card.
+                Button(showsAccount ? OnboardingCopy.back : OnboardingCopy.skipPermissionsBack, role: .cancel) {}
+                Button(OnboardingCopy.skipPermissionsContinue) {
+                    if showsAccount { store.setAccountSkipped(true) } else { continueFromPreparation() }
+                }
             } message: {
-                Text(missingPermissionEffects.joined(separator: "\n"))
+                Text((showsAccount ? [OnboardingCopy.accountOff] : missingPermissionEffects).joined(separator: "\n"))
             }
             .onDisappear {
                 tutorial.finishRequested = nil
                 permissions.stopPolling()
-                if !finishing && !isPreview { Task { await appServices.onboardingVoicePreview.finishTutorial() } }
+                if !finishing && !isPreview { Task { await appServices.onboardingVoicePreview.finishTutorial(false) } }
             }
         }.debugUIHotReloadable()
     }
@@ -318,7 +338,7 @@ struct OnboardingFlowView: View {
                     }
                 }
                 .buttonStyle(.svText)
-                .disabled(showsPermissions || !tutorial.canGoBack)
+                .disabled(showsPermissions ? !returnsToAccount : !tutorial.canGoBack)
                 Spacer()
                 if step != .complete {
                     if !isPreview {
@@ -339,7 +359,7 @@ struct OnboardingFlowView: View {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color(hex: 0x2E2E2E))
-                    Rectangle().fill(green).frame(width: geometry.size.width * Double(max(1, progressNumber)) / 9)
+                    Rectangle().fill(green).frame(width: geometry.size.width * OnboardingFlowGate.progress(step: step, onAccountPage: showsAccount))
                 }
             }.frame(height: n(2)).padding(.top, n(26)).padding(.bottom, n(30))
         }.padding(.horizontal, n(64)).foregroundStyle(Color(hex: 0xE8EEF1))
@@ -351,7 +371,7 @@ struct OnboardingFlowView: View {
         if isPreview { tutorial.advanceVisualPreview(); return }
         #endif
         if step == .preparation {
-            if missingPermissionEffects.isEmpty { continueFromPreparation() }
+            if !showsAccount && missingPermissionEffects.isEmpty { continueFromPreparation() }
             else { confirmsPermissionSkip = true }
         } else {
             tutorial.advanceManually()
@@ -386,15 +406,23 @@ struct OnboardingFlowView: View {
             return
         }
         #endif
-        tutorial.back()
+        if returnsToAccount { store.setAccountSkipped(false) } else { tutorial.back() }
+    }
+    /// Back on the permission page reopens an account page that Next left signed out.
+    private var returnsToAccount: Bool {
+        step == .preparation && store.accountSkipped && !appServices.credentials.isLoggedIn
     }
 
     @ViewBuilder private var leftContent: some View {
         if showsPermissions {
             VStack(alignment: .leading, spacing: n(36)) {
+                if showsAccount { heading(OnboardingCopy.accountTitle, OnboardingCopy.accountSubtitle) } else {
                 heading(showsConnection ? OnboardingCopy.connectionTitle : (permissions.screenRecordingGranted && !store.screenRecordingGrantedAtLaunch ? CreatorCopy.restartTitle : OnboardingCopy.prepareTitle),
                     showsConnection ? OnboardingCopy.connectDevice : OnboardingCopy.prepareSubtitle)
-                if store.isFirstRun && !isPreview && !connectionAdmitted {
+                }
+                if showsAccount {
+                    Text(OnboardingCopy.accountContinue).font(font(20)).foregroundStyle(green)
+                } else if store.isFirstRun && !isPreview && !connectionAdmitted {
                     OnboardingConnectionHint(device: appServices.displayCoordinator, power: appServices.txPowerCoordinator)
                         .font(font(20))
                 } else {
@@ -417,7 +445,8 @@ struct OnboardingFlowView: View {
     }
 
     @ViewBuilder private var rightContent: some View {
-        if showsConnection { deviceArtwork }
+        if showsAccount { OnboardingAccountCard(credentials: appServices.credentials) }
+        else if showsConnection { deviceArtwork }
         else if showsPermissions { permissionCards }
         else if step == .split || leavingPostures { posturesContent }
         else if step == .complete {
@@ -471,7 +500,7 @@ struct OnboardingFlowView: View {
     private var keysPanel: some View {
         VStack(alignment: .leading, spacing: n(20)) {
             OnboardingTeachingHeading(title: OnboardingCopy.keysTitle, subtitle: OnboardingCopy.keysSubtitle,
-                action: OnboardingCopy.learningConfirm)
+                action: OnboardingCopy.confirmHint)
             VStack(alignment: .leading, spacing: n(14)) {
                 ForEach([OnboardingCopy.captureHint, OnboardingCopy.sendHint, OnboardingCopy.cancelOrUndoHint], id: \.self) { line in
                     OnboardingKeyText.text(line, iconSize: n(20)).font(font(16, weight: "Medium"))
@@ -493,25 +522,27 @@ struct OnboardingFlowView: View {
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             OnboardingUsagePosturesView(hidesFirstProduct: posturesEntering || leavingPostures)
-            OnboardingKeyText.text(OnboardingCopy.learningConfirm, iconSize: n(20))
+            OnboardingKeyText.text(OnboardingCopy.confirmHint, iconSize: n(20))
                 .font(font(16)).foregroundStyle(green)
         }
     }
 
     private var instructionHeading: some View {
         OnboardingTeachingHeading(
-            eyebrow: presentsVoiceComposer ? CreatorCopy.voiceEyebrow : (step == .select ? CreatorCopy.chooseEyebrow : OnboardingCopy.reviewContext),
+            eyebrow: chapter,
             title: presentsVoiceComposer ? voiceTitle : (step == .scenarios ? OnboardingCopy.scenariosTitle : instructionTitle),
             subtitle: presentsVoiceComposer ? voiceHint : (step == .scenarios ? OnboardingCopy.scenariosSubtitle : instructionSubtitle),
             action: hasSoftwareWindow && step != .result ? "" : action,
             containsWindow: hasSoftwareWindow
         )
-        .background(alignment: .topLeading) {
-            if step == .request && tutorial.clarificationPhase == .answer {
-                OnboardingClarificationInput(tutorial: tutorial)
-                    .frame(width: 1, height: 1)
-                    .accessibilityHidden(true)
-            }
+    }
+
+    /// The three things the tutorial teaches, in the order the completion page lists them.
+    private var chapter: String {
+        switch step {
+        case .voice, .scenarios: OnboardingCopy.chapterVoice
+        case .request, .result: OnboardingCopy.chapterDecide
+        default: presentsVoiceComposer ? OnboardingCopy.chapterVoice : OnboardingCopy.chapterBrowse
         }
     }
 
@@ -583,18 +614,8 @@ struct OnboardingFlowView: View {
             }
         }
     }
-    private func permissionCard(_ title: String, _ hint: String, granted: Bool,
-                                action: @escaping () -> Void) -> some View {
-        HStack(spacing: n(24)) {
-            VStack(alignment: .leading, spacing: n(8)) {
-                Text(title).font(font(28, weight: "Medium"))
-                Text(hint).font(font(18.2, weight: "Light"))
-            }
-            Spacer()
-            Button(granted ? OnboardingCopy.enabled : OnboardingCopy.enable, action: action)
-                .font(font(16, weight: "Bold")).buttonStyle(OnboardingGlowButtonStyle(capsule: true, completed: granted))
-                .frame(width: n(120), height: n(42)).disabled(granted)
-        }.disabled(isPreview).padding(.horizontal, n(49)).frame(height: n(126)).background(Color(hex: 0x111111), in: RoundedRectangle(cornerRadius: n(20)))
+    private func permissionCard(_ title: String, _ hint: String, granted: Bool, action: @escaping () -> Void) -> some View {
+        OnboardingPermissionCard(title: title, hint: hint, granted: granted, action: action).disabled(isPreview)
     }
     private var localizedPracticeContent: OnboardingPracticeContent {
         .init(title: OnboardingCopy.practiceTitle, prompt: OnboardingCopy.practiceContextPrompt,
@@ -603,7 +624,7 @@ struct OnboardingFlowView: View {
               waitingTitle: OnboardingCopy.waitingTitle, waitingPrompt: OnboardingCopy.waitingPrompt,
               waitingContext: OnboardingCopy.waitingContext,
               clarificationOptions: [OnboardingCopy.clarificationEmpty, OnboardingCopy.clarificationFailure,
-                                     OnboardingCopy.clarificationBoth])
+                                     OnboardingCopy.clarificationTimeout])
     }
     private var practiceCard: TaskCardSnapshot { tutorial.board.cards[1] }
     private var scenarioGuidance: some View {
@@ -685,30 +706,26 @@ struct OnboardingFlowView: View {
             .frame(width: n(step == .complete ? 223 : 199), height: n(54)).disabled(disabled)
     }
     private func font(_ size: CGFloat, weight: String = "Regular") -> Font { Typography.onboarding(size: size, weight: weight == "Light" ? .light : weight == "Medium" ? .medium : weight == "Bold" ? .bold : .regular) }
-    private var progressNumber: Int {
-        if showsPermissions { return 0 }
-        return [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9][step.rawValue]
-    }
     private var presentationMotion: String? {
         if step == .voice, appServices.recording.isBusyWithoutStopAction { return nil }
-        // The packaged scroll clip contains down then up in one continuous loop.
-        // Use it for both context browsing and clarification option selection.
+        // The packaged scroll clip contains down then up in one continuous loop, for context
+        // browsing and finding a session on the list; answering the question starts with the down clip.
         if step == .scenarios { return "result" } // Packaged left/right demonstration.
+        if tutorial.isFindingSession { return findingSessionMotion }
         return tutorial.teachingMotion
     }
     private var action: String {
         if [.select, .detail, .scroll].contains(step), tutorial.teachingMotion == nil { return "" }
         if tutorial.awaitsConfirmationReply { return OnboardingCopy.submittedFeedback }
         if step == .split { return OnboardingCopy.button2 }
-        if step == .statuses { return OnboardingCopy.learningConfirm }
+        if step == .statuses { return OnboardingCopy.confirmHint }
         if step == .result { return OnboardingCopy.confirmHint }
+        if tutorial.isFindingSession { return OnboardingCopy.findSession }
         if step == .request && tutorial.clarificationPhase == .answer && !tutorial.isRecoveringPath {
             return OnboardingCopy.clarificationHint
         }
         switch tutorial.teachingMotion {
         case "left": return OnboardingCopy.left
-        case "up": return OnboardingCopy.up
-        case "down": return OnboardingCopy.down
         case "scroll": return OnboardingCopy.upDown
         case "button1": return OnboardingCopy.button1
         case "button2": return OnboardingCopy.button2
@@ -718,14 +735,13 @@ struct OnboardingFlowView: View {
     }
     private var instructionTitle: String {
         switch step {
-        case .select:
-            return tutorial.teachingMotion == "right" ? OnboardingCopy.detailTitle : OnboardingCopy.selectTitle
+        case .select: return OnboardingCopy.selectTitle
         case .detail: return OnboardingCopy.detailTitle
         case .scroll:
+            // The session was already opened once; back on the list the lesson keeps its title.
+            if tutorial.isFindingSession { return OnboardingCopy.scrollTitle }
             switch tutorial.teachingMotion {
             case "left": return OnboardingCopy.returnToPracticeTitle
-            case "up", "down": return OnboardingCopy.selectTitle
-            case "right": return OnboardingCopy.detailTitle
             case "scroll": return OnboardingCopy.scrollTitle
             default: return OnboardingCopy.detailTitle
             }
@@ -746,19 +762,17 @@ struct OnboardingFlowView: View {
         if [.detail, .scroll].contains(step), tutorial.teachingMotion == nil { return "" }
         // Recovery/navigation instructions must describe the same action as the
         // cue and movie, even when the user has returned to the device list.
-        if step == .openConversation, !tutorial.devicePage.lowercased().contains("detail"),
-           ["up", "down", "right"].contains(tutorial.teachingMotion) {
-            // The title still asks to open the conversation; the device is on the list.
+        if tutorial.isFindingSession, tutorial.pressedKeyTwoOnList {
+            return OnboardingCopy.keyTwoOnListSubtitle(
+                sessionTitle: step == .request ? tutorial.board.cards[0].title : practiceCard.title)
+        }
+        if [.detail, .scroll, .openConversation].contains(step), tutorial.isFindingSession {
+            // The lesson keeps its title; the device is back on the list.
             return OnboardingCopy.openFromListSubtitle(sessionTitle: practiceCard.title)
         }
         if [.select, .detail, .scroll, .openConversation].contains(step) {
-            switch tutorial.teachingMotion {
-            case "left": return OnboardingCopy.returnListSubtitle(sessionTitle: practiceCard.title)
-            case "up", "down": return OnboardingCopy.selectSubtitle(sessionTitle: practiceCard.title)
-            case "right" where !tutorial.devicePage.lowercased().contains("detail"):
-                return OnboardingCopy.detailSubtitle(sessionTitle: practiceCard.title)
-            default: break
-            }
+            if tutorial.isFindingSession { return OnboardingCopy.selectSubtitle(sessionTitle: practiceCard.title) }
+            if tutorial.teachingMotion == "left" { return OnboardingCopy.returnListSubtitle(sessionTitle: practiceCard.title) }
         }
         switch step {
         case .select: return OnboardingCopy.selectSubtitle(sessionTitle: practiceCard.title)
@@ -766,13 +780,11 @@ struct OnboardingFlowView: View {
         case .scroll: return OnboardingCopy.scrollSubtitle
         case .openConversation: return OnboardingCopy.openSubtitle(sessionTitle: practiceCard.title)
         case .request:
-            if tutorial.isRecoveringPath {
-                let title = tutorial.board.cards[0].title
-                switch tutorial.teachingMotion {
-                case "left": return OnboardingCopy.returnListSubtitle(sessionTitle: title)
-                case "up", "down": return OnboardingCopy.selectSubtitle(sessionTitle: title)
-                default: break
-                }
+            if tutorial.isRecoveringPath, tutorial.teachingMotion == "left" {
+                return OnboardingCopy.returnListSubtitle(sessionTitle: tutorial.board.cards[0].title)
+            }
+            if tutorial.isFindingSession, tutorial.clarificationPhase == .answer {
+                return OnboardingCopy.selectSubtitle(sessionTitle: tutorial.board.cards[0].title)
             }
             switch tutorial.clarificationPhase {
             case .returnToList: return OnboardingCopy.returnListSubtitle(sessionTitle: tutorial.board.cards[0].title)
@@ -789,49 +801,19 @@ struct OnboardingFlowView: View {
     private func sixStatesPanel(continueWithButton2: Bool) -> some View {
         VStack(alignment: .leading, spacing: n(20)) {
             OnboardingTeachingHeading(title: OnboardingCopy.statusTitle, subtitle: OnboardingCopy.statusSubtitle,
-                action: continueWithButton2 ? OnboardingCopy.learningConfirm : OnboardingCopy.statusAction)
-            LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], alignment: .leading, spacing: n(24)) {
-                ForEach(["WAITING", "READY", "WORKING", "ERROR", "UNKNOWN", "IDLE"], id: \.self) { state in
-                    HStack(spacing: n(10)) {
-                        boardStatusLamp(state)
-                        Text(state).font(font(18, weight: "Bold")).foregroundStyle(boardStatusColor(state))
-                    }
-                }
-            }
+                action: continueWithButton2 ? OnboardingCopy.confirmHint : OnboardingCopy.statusAction)
+            OnboardingStatusLegend()
         }
-    }
-    private func boardStatusColor(_ state: String) -> Color {
-        switch state {
-        case "WAITING": return Theme.Colors.boardWaiting
-        case "READY", "DONE": return Theme.Colors.boardReady
-        case "WORKING": return Theme.Colors.boardWorking
-        case "ERROR": return Theme.Colors.boardError
-        case "UNKNOWN": return Theme.Colors.boardUnknown
-        default: return Theme.Colors.boardIdle
-        }
-    }
-    private func boardStatusLamp(_ state: String) -> some View {
-        let glow: Color = {
-            switch state {
-            case "WAITING": return Theme.Colors.boardWaiting
-            case "READY", "DONE": return Theme.Colors.boardReadyLamp
-            case "WORKING": return Theme.Colors.boardWorking
-            case "ERROR": return Theme.Colors.boardError
-            default: return Theme.Colors.boardNeutralLamp
-            }
-        }()
-        return ZStack {
-            Circle().fill(glow.opacity(0.85)).frame(width: n(16), height: n(16)).blur(radius: n(5))
-            Circle().fill(Color.white.opacity(0.9)).frame(width: n(6), height: n(6)).blur(radius: n(1.2))
-        }
-        .frame(width: n(16), height: n(16))
     }
     private func finish(skipped: Bool) {
         guard !finishing, !isPreview else { return }
         guard skipped || tutorial.canCompleteFormally else { return }
         finishing = true
+        if skipped {
+            SlashVibeLog.log("onboarding finished as skipped missing=\(tutorial.formalCompletionGaps.joined(separator: ","))", category: .ui)
+        }
         Task {
-            await appServices.onboardingVoicePreview.finishTutorial()
+            await appServices.onboardingVoicePreview.finishTutorial(true)
             store.finishTutorial(skipped: skipped)
         }
     }

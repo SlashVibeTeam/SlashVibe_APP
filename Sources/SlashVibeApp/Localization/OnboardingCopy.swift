@@ -7,6 +7,20 @@ enum OnboardingCopy {
     static var keySend: String { L10n.string("onboarding.tutorial.keySend", table: "AppOnboarding") }
     static var keyCancel: String { L10n.string("onboarding.tutorial.keyCancel", table: "AppOnboarding") }
     static func keyLabel(_ number: String) -> String { L10n.string("onboarding.tutorial.keyLabel", table: "AppOnboarding", arguments: [number]) }
+    static var account: String { L10n.string("onboarding.tutorial.account", table: "AppOnboarding") }
+    static var accountOff: String { L10n.string("onboarding.tutorial.accountOff", table: "AppOnboarding") }
+    static var accountTitle: String { L10n.string("onboarding.tutorial.accountTitle", table: "AppOnboarding") }
+    static var accountSubtitle: String { L10n.string("onboarding.tutorial.accountSubtitle", table: "AppOnboarding") }
+    static var accountContinue: String { L10n.string("onboarding.tutorial.accountContinue", table: "AppOnboarding") }
+    static var chapterBrowse: String { L10n.string("onboarding.tutorial.chapterBrowse", table: "AppOnboarding") }
+    static var chapterVoice: String { L10n.string("onboarding.tutorial.chapterVoice", table: "AppOnboarding") }
+    static var chapterDecide: String { L10n.string("onboarding.tutorial.chapterDecide", table: "AppOnboarding") }
+    static var statusWaiting: String { L10n.string("onboarding.tutorial.statusWaiting", table: "AppOnboarding") }
+    static var statusReady: String { L10n.string("onboarding.tutorial.statusReady", table: "AppOnboarding") }
+    static var statusWorking: String { L10n.string("onboarding.tutorial.statusWorking", table: "AppOnboarding") }
+    static var statusError: String { L10n.string("onboarding.tutorial.statusError", table: "AppOnboarding") }
+    static var statusUnknown: String { L10n.string("onboarding.tutorial.statusUnknown", table: "AppOnboarding") }
+    static var statusIdle: String { L10n.string("onboarding.tutorial.statusIdle", table: "AppOnboarding") }
     static var skipPermissionsTitle: String { L10n.string("onboarding.tutorial.skipPermissionsTitle", table: "AppOnboarding") }
     static var skipPermissionsContinue: String { L10n.string("onboarding.tutorial.skipPermissionsContinue", table: "AppOnboarding") }
     static var skipPermissionsBack: String { L10n.string("onboarding.tutorial.skipPermissionsBack", table: "AppOnboarding") }
@@ -15,10 +29,11 @@ enum OnboardingCopy {
     static var accessibilityOff: String { L10n.string("onboarding.tutorial.accessibilityOff", table: "AppOnboarding") }
     static var screenOff: String { L10n.string("onboarding.tutorial.screenOff", table: "AppOnboarding") }
     static var submittedFeedback: String { L10n.string("onboarding.tutorial.submittedFeedback", table: "AppOnboarding") }
+    static func keyTwoOnListSubtitle(sessionTitle: String) -> String { L10n.string("onboarding.tutorial.keyTwoOnListSubtitle", table: "AppOnboarding", arguments: [sessionTitle]) }
     static func openFromListSubtitle(sessionTitle: String) -> String { L10n.string("onboarding.tutorial.openFromListSubtitle", table: "AppOnboarding", arguments: [sessionTitle]) }
     static var clarificationEmpty: String { L10n.string("onboarding.tutorial.clarificationEmpty", table: "AppOnboarding") }
     static var clarificationFailure: String { L10n.string("onboarding.tutorial.clarificationFailure", table: "AppOnboarding") }
-    static var clarificationBoth: String { L10n.string("onboarding.tutorial.clarificationBoth", table: "AppOnboarding") }
+    static var clarificationTimeout: String { L10n.string("onboarding.tutorial.clarificationTimeout", table: "AppOnboarding") }
     static var returnListTitle: String { L10n.string("onboarding.tutorial.returnListTitle", table: "AppOnboarding") }
     static func returnListSubtitle(sessionTitle: String) -> String { L10n.string("onboarding.tutorial.returnListSubtitle", table: "AppOnboarding", arguments: [sessionTitle]) }
     static var waitingPriorityTitle: String { L10n.string("onboarding.tutorial.waitingPriorityTitle", table: "AppOnboarding") }
@@ -28,6 +43,7 @@ enum OnboardingCopy {
     static var clarificationTitle: String { L10n.string("onboarding.tutorial.clarificationTitle", table: "AppOnboarding") }
     static var clarificationSubtitle: String { L10n.string("onboarding.tutorial.clarificationSubtitle", table: "AppOnboarding") }
     static var clarificationHint: String { L10n.string("onboarding.tutorial.clarificationHint", table: "AppOnboarding") }
+    static var findSession: String { L10n.string("onboarding.tutorial.findSession", table: "AppOnboarding") }
     static var waitingTitle: String { L10n.string("onboarding.tutorial.waitingTitle", table: "AppOnboarding") }
     static var waitingPrompt: String { L10n.string("onboarding.tutorial.waitingPrompt", table: "AppOnboarding") }
     static var waitingContext: String { L10n.string("onboarding.tutorial.waitingContext", table: "AppOnboarding") }
@@ -43,7 +59,6 @@ enum OnboardingCopy {
     static var sendHint: String { L10n.string("onboarding.tutorial.sendHint", table: "AppOnboarding") }
     static var cancelOrUndoHint: String { L10n.string("onboarding.tutorial.cancelOrUndoHint", table: "AppOnboarding") }
     static var originalPlaceholder: String { L10n.string("onboarding.tutorial.originalPlaceholder", table: "AppOnboarding") }
-    static var learningConfirm: String { String(localized: LocalizedStringResource("onboarding.tutorial.learningConfirm", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var anyControl: String { String(localized: LocalizedStringResource("onboarding.tutorial.anyControl", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var connectionTitle: String { String(localized: LocalizedStringResource("onboarding.tutorial.connectionTitle", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var connectController: String { String(localized: LocalizedStringResource("onboarding.tutorial.connectController", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
@@ -89,7 +104,6 @@ enum OnboardingCopy {
     static var documentText: String { String(localized: LocalizedStringResource("onboarding.tutorial.documentText", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var chatText: String { String(localized: LocalizedStringResource("onboarding.tutorial.chatText", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var scenariosHint: String { String(localized: LocalizedStringResource("onboarding.tutorial.scenariosHint", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
-    static var reviewContext: String { String(localized: LocalizedStringResource("onboarding.tutorial.reviewContext", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var onDevice: String { String(localized: LocalizedStringResource("onboarding.tutorial.onDevice", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var microphone: String { String(localized: LocalizedStringResource("onboarding.tutorial.microphone", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var microphoneHint: String { String(localized: LocalizedStringResource("onboarding.tutorial.microphoneHint", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
@@ -106,8 +120,6 @@ enum OnboardingCopy {
     static var recording: String { String(localized: LocalizedStringResource("onboarding.tutorial.recording", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var voiceAction: String { String(localized: LocalizedStringResource("onboarding.tutorial.voiceAction", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var button1: String { String(localized: LocalizedStringResource("onboarding.tutorial.button1", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
-    static var down: String { String(localized: LocalizedStringResource("onboarding.tutorial.down", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
-    static var up: String { String(localized: LocalizedStringResource("onboarding.tutorial.up", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var left: String { String(localized: LocalizedStringResource("onboarding.tutorial.left", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var upDown: String { String(localized: LocalizedStringResource("onboarding.tutorial.upDown", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }
     static var right: String { String(localized: LocalizedStringResource("onboarding.tutorial.right", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main)) }

@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import Testing
@@ -19,7 +20,9 @@ struct OnboardingMotionAssetTests {
         return try #require(Bundle.main.url(forResource: resourceName, withExtension: ext))
     }
 
-    @Test func everyMovieHasMatchingFrameMetadata() async throws {
+    // OnboardingSwitchMask, OnboardingMotionGeometry and OnboardingPostureStill load these at first use
+    // and stop the App when one is missing or malformed.
+    @Test func everyPlayedClipAndPostureStillLoadsWithMatchingFrameMetadata() async throws {
         let masks = try JSONDecoder().decode([String: [[[Double]]]].self,
             from: Data(contentsOf: resource("switch-mask", "json")))
         let guidance = try JSONDecoder().decode([String: [GuidanceFrame]].self,
@@ -45,16 +48,42 @@ struct OnboardingMotionAssetTests {
                 #expect(frames.allSatisfy { (0...1).contains($0.amount) && $0.points.count >= 3 })
             }
         }
+        _ = OnboardingSwitchMask.path(resource: "agent-transfer", seconds: 0, holdingPoster: true,
+                                      in: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        #expect(OnboardingMotionGeometry.agentTransferBounds.width > 0)
+        #expect(OnboardingPostureStill.expandedScreen.size == OnboardingMotionGeometry.postureExpandedBounds.size)
     }
 
-    @Test func controllerPostersDoNotReuseTheSplitEndpoint() throws {
+    // The pre-rendered split and controller-rest posters share one rest frame, and
+    // OnboardingSplitFraming.teachingRevealTime: the split has settled on that frame when the lessons take over.
+    @Test func controllerLessonsShareTheSplitRestPoster() async throws {
         let endpoint = try Data(contentsOf: resource("split", "jpg"))
         let rest = try resource("button1", "jpg")
         for name in Self.names where name != "collection" && name != "split" {
             #expect(try resource(name, "jpg") == rest)
-            #expect(try Data(contentsOf: resource(name, "jpg")) != endpoint)
+            #expect(try Data(contentsOf: resource(name, "jpg")) == endpoint)
             #expect(Bundle.main.url(forResource: "OnboardingMotion-\(name)", withExtension: "jpg") == nil)
         }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: try resource("split", "mp4")))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let time = CMTime(seconds: OnboardingSplitFraming.teachingRevealTime, preferredTimescale: 600)
+        let frame = try await generator.image(at: time).image
+        let poster = try #require(NSImage(contentsOf: try resource("split", "jpg"))?
+            .cgImage(forProposedRect: nil, context: nil, hints: nil))
+        #expect(Self.meanDifference(frame, poster) < 1.5)
+    }
+
+    private static func meanDifference(_ a: CGImage, _ b: CGImage) -> Double {
+        func gray(_ image: CGImage) -> [UInt8] {
+            var pixels = [UInt8](repeating: 0, count: 320 * 200)
+            let context = CGContext(data: &pixels, width: 320, height: 200, bitsPerComponent: 8, bytesPerRow: 320,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 320, height: 200))
+            return pixels
+        }
+        let lhs = gray(a), rhs = gray(b)
+        return Double(zip(lhs, rhs).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(lhs.count)
     }
 
 }

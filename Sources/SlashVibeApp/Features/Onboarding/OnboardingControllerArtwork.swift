@@ -8,7 +8,6 @@ struct OnboardingControllerArtwork: View {
     @Environment(\.locale) private var interfaceLocale
     let step: DeviceTutorialCoordinator.Step
     var pageName = ""
-    var focus = 0
     var lastListFocus = 0
     var displayedMotion: String? = nil
     var loopsMotion = true
@@ -27,7 +26,6 @@ struct OnboardingControllerArtwork: View {
         return displayedMotion ?? DeviceTutorialCoordinator.guidanceMotion(
             step: step,
             pageName: pageName,
-            focus: focus,
             lastListFocus: lastListFocus
         )
     }

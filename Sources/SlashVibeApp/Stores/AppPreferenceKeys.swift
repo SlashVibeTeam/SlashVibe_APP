@@ -100,6 +100,8 @@ enum AppPreferenceKeys {
         static let accessibilityPrompted = "onboarding.accessibilityPrompted"
         static let tutorial = "onboarding.tutorial"
         static let outcome = "onboarding.outcome"
+        /// The account page was passed signed out; survives the Screen Recording relaunch.
+        static let accountSkipped = "onboarding.accountSkipped"
     }
 
     /// AgentIsland panel preferences.
