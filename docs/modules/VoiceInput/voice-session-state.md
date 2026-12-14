@@ -84,15 +84,16 @@ Three conventions:
 
 ## Exception mapping
 
-User-facing copy is not decided one to one by `SpeechFailure`. Failure settlement first hands the terminal state to `captureRunnerDidCompleteFailure`: it writes the dictation record, re-checks that the recording is on disk (the record is in the list, has playable audio, and the file exists), then picks copy by the save result and the attribution marks. Below, `*Saved` means two variants by save result: saved uses the `*Saved` variant, not saved the base variant; "fallback" means tier 7. Priority from high to low:
+User-facing copy is not decided one to one by `SpeechFailure`. Failure settlement first hands the terminal state to `captureRunnerDidCompleteFailure`: it writes the dictation record, re-checks that the recording is on disk (the record is in the list, has playable audio, and the file exists), then picks copy by the save result and the attribution marks. Below, `*Saved` means two variants by save result: saved uses the `*Saved` variant, not saved the base variant; "fallback" means tier 8. Priority from high to low:
 
 1. `.permissionDenied` → `microphonePermissionRequired`
 2. `.loginRequired` (SlashVibe Cloud selected without local credentials, the class A preflight of `begin`, microphone not started) → `voice.error.signInOrConnectSpeech`; server `AUTH_*` (credentials present but rejected) → `voice.error.requiresLogin`
-3. Speech recognition plugin errors (`CUSTOM_ASR_*`, see [custom-speech](custom-speech.md)) → `voice.error.custom*` / `voice.error.networkUnavailable(Saved)`
-4. Device interrupt (`interrupt()`, or the audio pump ending abnormally) → `voice.error.deviceDisconnected(Saved)`
-5. `.networkUnavailable` with local offline evidence (startup preflight NWPath unsatisfied, dead-link probe, `URLError.notConnectedToInternet`) → `voice.error.networkUnavailable(Saved)`; `.networkUnavailable` without evidence (link lost mid-session) goes to fallback
-6. `WS_NO_SPEECH` → `voice.error.noAudioInput`
-7. Fallback → `voice.error.recordingSaved` / `voice.error.internal`
+3. Server `QUOTA_EXHAUSTED` (the backend's quota gate refused the session, `SpeechFailure.isQuotaExhausted`) → `voice.error.quotaExhausted`; the same failure makes the App re-read the account summary ([Account API, "Speech quota gate"](../Account/account-api.md#speech-quota-gate)), the device tutorial included
+4. Speech recognition plugin errors (`CUSTOM_ASR_*`, see [custom-speech](custom-speech.md)) → `voice.error.custom*` / `voice.error.networkUnavailable(Saved)`
+5. Device interrupt (`interrupt()`, or the audio pump ending abnormally) → `voice.error.deviceDisconnected(Saved)`
+6. `.networkUnavailable` with local offline evidence (startup preflight NWPath unsatisfied, dead-link probe, `URLError.notConnectedToInternet`) → `voice.error.networkUnavailable(Saved)`; `.networkUnavailable` without evidence (link lost mid-session) goes to fallback
+7. `WS_NO_SPEECH` → `voice.error.noAudioInput`
+8. Fallback → `voice.error.recordingSaved` / `voice.error.internal`
 
 Only `WS_NO_SPEECH` shows "No speech detected"; an empty capture does not rewrite the failure prompt. The 2.8 s dwell applies to `.loginRequired`, empty capture, `WS_NO_SPEECH` and recognition interrupted without playable audio; other failures use 1.4 s.
 
@@ -112,7 +113,8 @@ Only `WS_NO_SPEECH` shows "No speech detected"; an empty capture does not rewrit
 | Server | `error(fatal: true)` | `.server(code:message:)` | By code (rows below) |
 | Server | `WS_NO_SPEECH` | `.server(WS_NO_SPEECH)` | `voice.error.noAudioInput` |
 | Server | `AUTH_TOKEN_EXPIRED` / `AUTH_TOKEN_INVALID` / `AUTH_UNAUTHORIZED` / `AUTH_REFRESH_INVALID` | `.server(AUTH_*)` | `voice.error.requiresLogin` |
-| Server | Any other code | `.server(code:message:)` | Fallback |
+| caps / handshake | `QUOTA_EXHAUSTED` (sent before `opened`) | `.server(QUOTA_EXHAUSTED)` | `voice.error.quotaExhausted`; the App re-reads the account summary |
+| Server | Any code not listed in this table | `.server(code:message:)` | Fallback |
 | Speech recognition plugin | `CUSTOM_ASR_*` (all 9) | `.server(CUSTOM_ASR_*)` | `voice.error.custom*` / `voice.error.networkUnavailable(Saved)` |
 | Server | `error(fatal: false)` (`WS_AUDIO_IDLE`) | Does not fail | `voice.hint.audioIdle`, shown only while recording |
 | Connection | Event stream ends without `closed` | `.connectionFailed` | Fallback |

@@ -66,6 +66,7 @@ When a change involves a trade-off, these decide it.
 | touch how text is pasted into the target app | [Text delivery](docs/modules/VoiceInput/text-delivery.md) |
 | touch dictation records | [Dictation records](docs/modules/VoiceInput/dictation-records.md) |
 | touch backend auth | [Backend auth](docs/modules/Auth/backend-auth.md) |
+| touch the plan, credits, payment or billing | [Account API](docs/modules/Account/account-api.md) |
 | change app launch, permissions, or signing | [Application shell](docs/modules/App/application-shell.md), [Permissions](docs/modules/App/permissions.md), [signing pitfalls](docs/pitfalls/local-signing-and-permissions.md) |
 | hit or fix a pitfall | [pitfalls](docs/pitfalls/README.md) |
 

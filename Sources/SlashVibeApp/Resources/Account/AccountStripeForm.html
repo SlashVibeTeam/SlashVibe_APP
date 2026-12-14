@@ -1,0 +1,184 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Host page of the payment forms: the card number is entered only in Stripe's iframe and never passes through
+     this page, the app or our backend.
+     The app calls svStart(config) after loading; results come back through webkit.messageHandlers.account.
+     config: {mode: "checkout"|"setup"|"action", publishableKey, clientSecret, locale,
+              title, addressTitle, submitLabel, footnote, inset?: {top, leading, width}}
+     inset: on the full-window page the web page fills the right column and the form sits inside it by these margins,
+     so the whole form scrolls from anywhere in the column.
+     checkout: Checkout Elements (session ui_mode=elements; account-api.md "Purchase inside the App",
+     row "Checkout Elements"), card form plus billing address; tax is computed by Stripe Tax from the address.
+     setup: card replacement, Payment Element + confirmSetup; action: bank verification (3DS), handleNextAction.
+     The Stripe.js version must match the API version the backend creates sessions with
+     (account-api.md "Purchase inside the App", row "Checkout Elements").
+     The checkout page's right column is white in both light and dark mode, so the appearance is fixed to light. -->
+<style>
+  :root { color-scheme: light; }
+  html, body { margin: 0; padding: 0; background: #ffffff; color: #111111;
+               font: 13px -apple-system, "PingFang SC", system-ui, sans-serif; }
+  /* The payment page scrolls but draws no scroll bar. */
+  html { scrollbar-width: none; }
+  html::-webkit-scrollbar { display: none; }
+  /* Stripe's iframe reaches 4px past each side to draw its focus ring (margin -4px, width 100% + 8px); a side
+     padding of at least 4px keeps it from overflowing horizontally. */
+  #root { box-sizing: border-box; padding: 4px 4px 24px; }
+  h2 { font-size: 17px; font-weight: 600; margin: 0 0 16px; }
+  h3 { font-size: 14px; font-weight: 600; margin: 24px 0 12px; }
+  #submit { display: none; width: 100%; height: 44px; margin-top: 24px; border: 0; border-radius: 8px;
+            background: #72FF47; color: #111111; font: 600 14px -apple-system, "PingFang SC", system-ui, sans-serif;
+            cursor: pointer; }
+  #submit:disabled { opacity: .5; cursor: default; }
+  #message { color: #d93036; margin-top: 12px; min-height: 0; }
+  #footnote { color: #8a8a8a; font-size: 12px; margin-top: 12px; line-height: 1.5; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="root">
+  <h2 id="title"></h2>
+  <div id="card"></div>
+  <h3 id="address-title" class="hidden"></h3>
+  <div id="address"></div>
+  <button id="submit" type="button"></button>
+  <div id="message"></div>
+  <div id="footnote"></div>
+</div>
+<script src="https://js.stripe.com/endive/stripe.js"></script>
+<script>
+(function () {
+  function post(message) { window.webkit.messageHandlers.account.postMessage(message); }
+  function messageOf(error) { return (error && error.message) || String(error); }
+  function fail(error) { post({ type: "error", message: messageOf(error) }); }
+  /// Errors the user can fix and resubmit (card declined, incomplete address): shown in the form,
+  /// not treated as the form itself being broken.
+  function show(error) { document.getElementById("message").textContent = messageOf(error); }
+  function amount(value) {
+    return value && typeof value.minorUnitsAmount === "number" ? value.minorUnitsAmount : null;
+  }
+
+  var appearance = {
+    theme: "stripe",
+    labels: "above",
+    variables: {
+      colorPrimary: "#111111", colorBackground: "#ffffff", colorText: "#111111", colorDanger: "#d93036",
+      fontFamily: '-apple-system, "PingFang SC", system-ui, sans-serif', fontSizeBase: "13px",
+      borderRadius: "8px", spacingUnit: "4px"
+    }
+  };
+
+  /// Amount breakdown for the left column (drawn in Swift): subtotal / tax / total are integers in minor units,
+  /// null when unreadable.
+  function postTotals(session) {
+    var total = session && session.total;
+    var tax = null;
+    var items = (session && session.lineItems) || [];
+    for (var i = 0; i < items.length && !tax; i++) {
+      var rates = items[i].taxAmounts || [];
+      if (rates.length) { tax = rates[0]; }
+    }
+    post({
+      type: "totals",
+      currency: session && session.currency || null,
+      subtotal: amount(total && total.subtotal),
+      tax: amount(total && total.taxExclusive),
+      total: amount(total && total.total),
+      taxName: tax && tax.displayName || null,
+      taxPercentage: tax && typeof tax.percentage === "number" ? tax.percentage : null,
+      // Tax is unsettled only while Stripe waits for the address (automatic_tax on, no address yet); with
+      // automatic_tax off the total is the amount due.
+      taxReady: !!session && !(session.tax && /^requires_/.test(session.tax.status || ""))
+    });
+  }
+
+  function setUp(config) {
+    var inset = config.inset;
+    if (inset) {
+      var root = document.getElementById("root");
+      root.style.width = (inset.width + 8) + "px";
+      root.style.marginLeft = (inset.leading - 4) + "px";
+      root.style.paddingTop = inset.top + "px";
+      root.style.paddingBottom = inset.top + "px";
+    }
+    document.getElementById("title").textContent = config.title || "";
+    document.getElementById("footnote").textContent = config.footnote || "";
+    var button = document.getElementById("submit");
+    button.textContent = config.submitLabel || "";
+    return button;
+  }
+
+  window.svStart = function (config) {
+    if (typeof Stripe !== "function") { fail("stripe.js unavailable"); return; }
+    // The test assistant (the Stripe badge in the bottom-right corner) appears only in the Stripe sandbox and never in
+    // production; turning it off makes sandbox acceptance match production.
+    var stripe = Stripe(config.publishableKey, { locale: config.locale || "auto",
+                                                 developerTools: { assistant: { enabled: false } } });
+    var button;
+    if (config.mode === "checkout") {
+      button = setUp(config);
+      var heading = document.getElementById("address-title");
+      heading.textContent = config.addressTitle || "";
+      heading.classList.remove("hidden");
+      var checkout;
+      try {
+        checkout = stripe.initCheckoutElementsSdk({ clientSecret: config.clientSecret,
+                                                    elementsOptions: { appearance: appearance } });
+        checkout.createPaymentElement().mount("#card");
+        checkout.createBillingAddressElement().mount("#address");
+      } catch (error) { fail(error); return; }
+      // Once Stripe confirms the payment the button stays disabled: the app checks the result and never offers a
+      // second payment on this page (account-api.md "Checkout and activation").
+      var confirmed = false;
+      checkout.on("change", function (session) {
+        postTotals(session);
+        button.disabled = confirmed || session.canConfirm === false;
+      });
+      checkout.loadActions().then(function (result) {
+        if (result.type === "error") { fail(result.error); return; }
+        var actions = result.actions;
+        if (typeof actions.getSession === "function") { postTotals(actions.getSession()); }
+        button.style.display = "block";
+        post({ type: "ready" });
+        button.onclick = function () {
+          button.disabled = true;
+          show("");
+          actions.confirm({ redirect: "if_required" }).then(function (outcome) {
+            if (outcome.type === "error") { button.disabled = false; show(outcome.error); return; }
+            confirmed = true;
+            post({ type: "complete" });
+          }, function (error) { button.disabled = false; show(error); });
+        };
+      }, fail);
+    } else if (config.mode === "setup") {
+      button = setUp(config);
+      var elements = stripe.elements({ clientSecret: config.clientSecret, appearance: appearance });
+      var payment = elements.create("payment");
+      payment.mount("#card");
+      payment.on("ready", function () { button.style.display = "block"; post({ type: "ready" }); });
+      payment.on("loaderror", function (event) { fail(event.error); });
+      button.onclick = function () {
+        button.disabled = true;
+        show("");
+        stripe.confirmSetup({ elements: elements, redirect: "if_required" }).then(function (result) {
+          button.disabled = false;
+          if (result.error) { show(result.error); return; }
+          post({ type: "complete" });
+        }, function (error) { button.disabled = false; show(error); });
+      };
+    } else if (config.mode === "action") {
+      post({ type: "ready" });
+      stripe.handleNextAction({ clientSecret: config.clientSecret }).then(function (result) {
+        if (result.error) { fail(result.error); return; }
+        post({ type: "complete" });
+      }, fail);
+    } else {
+      fail("unknown mode");
+    }
+  };
+})();
+</script>
+</body>
+</html>

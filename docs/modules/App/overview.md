@@ -31,6 +31,7 @@ Composition is split by business capability into primary builders (plus domain-s
 | `AgentMonitorComposition` | `AgentMonitorCoordinator` and one `ProviderDataPlane` per agent, each built in that agent's branch of `AgentRegistration.make`; the hook lane and the installer, which take the machine's sockets and paths as inputs (`Inputs`); quota and token usage. One recipe for the product and for the monitoring integration tests |
 | `DisplayComposition` | The display side: `DisplayCoordinator` over the current device endpoint (`ActiveDeviceEndpoint`, real device and simulated device relayed); one recipe for the product and for the display side's integration tests |
 | `AgentComposition` | The device-side coordinators, and the display side over the monitor's coordinator, jump executor and scroll |
+| `AccountComposition` | `AccountCoordinator` over the backend account client (in a Debug build, the offline `PreviewAccountClient` when the preference `account.preview.useFake` is on) ([Account API](../Account/account-api.md)) |
 | `AppPreferenceStore` | The app's preference store: the standard domain; a Debug build opens the domain `SLASHVIBE_DEBUG_PREFERENCES_DOMAIN` names instead, for the end-to-end run |
 | `DebugDeviceInputComposition` | Debug builds only: with `SLASHVIBE_DEBUG_DEVICE_INPUT=stdin`, the device's debug keys from standard input, sent to the current device endpoint — the end-to-end run's way to press the simulated device's keys without taking the keyboard focus; under that launch the app opens no home window and does not activate itself, and the simulated device's screen keeps running while its window is covered |
 | `AppDependencies` | Chains the builders above, Combine subscriptions, starts coordinators, creates UI controllers |
@@ -41,7 +42,7 @@ App-layer models project coordinator snapshots into view state without blocking 
 
 - **Screen models**: complex screens and overlays (`RecordsPageModel`, `DictionaryImportModel`, `SoftwareUpdateModel`, `ScreenFirmwareUpdateModel`, `AgentIslandModel`) subscribe to coordinator snapshots (`@Published` or `makeSnapshotStream()`), run async effects inside a `Task`, and commit a single consolidated `uiState` per update.
 - **Effects off the layout path**: defer observable mutations triggered from callbacks or layout transitions with `Task { @MainActor in ... }` so disk, network, or diagnostic work does not cascade synchronous relayouts through `NSHostingView`.
-- **Scoped `AppServices` forwarding**: `AppServices` forwards `objectWillChange` only for cross-surface, low-churn stores (`recording`, `credentials`, `speechSettings`, `updateBadgeStore`); high-churn or screen-scoped stores and coordinators (`devicePlugins`, `deviceMicAccess`, `recordsPageModel`, `dictationHistory`, `userDictionary`, `usageStatsStore`, `notices`) are observed directly by the views that use them.
+- **Scoped `AppServices` forwarding**: `AppServices` forwards `objectWillChange` only for cross-surface, low-churn stores (`recording`, `credentials`, `speechSettings`, `updateBadgeStore`); high-churn or screen-scoped stores and coordinators (`devicePlugins`, `deviceMicAccess`, `recordsPageModel`, `dictationHistory`, `userDictionary`, `usageStatsStore`, `notices`, `account`) are observed directly by the views that use them.
 
 ## Related
 

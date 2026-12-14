@@ -18,7 +18,7 @@ flowchart TB
 ## Reading order
 
 1. Read the [knowledge-base index](../README.md) first. Its "Recommended Reading Order" names the documents to read before any capability.
-2. Find the user action in "Business Entry Points" below, then read that capability's `overview.md`: `VoiceInput/`, `AgentMonitoring/`, `Device/`, `Plugins/`, `Auth/`, or `App/`.
+2. Find the user action in "Business Entry Points" below, then read that capability's `overview.md`: `VoiceInput/`, `AgentMonitoring/`, `Device/`, `Plugins/`, `Auth/`, or `App/`; for plan, credits and payment, `Account/account-api.md`.
 3. Follow that overview's `## Related` links only as far as the change requires. For cross-layer rules and coordinator conventions across all capabilities, read [Layer guidance](../architecture/layer-guidance.md) and [State and data flow](../architecture/state-and-data-flow.md).
 
 ## Business Entry Points (Coordinator)
@@ -30,6 +30,7 @@ To understand how a feature works end to end, start from its Coordinator rather 
 | Hotkey / device voice-key recording | `VoiceSessionCoordinator` | Transcription → polish → paste into the focused input field |
 | Local Agent running | `AgentMonitorCoordinator` | Dashboard state, permission requests, state transitions |
 | Embedded screen downlink and Screen input | `DisplayCoordinator` | Screen snapshot encoding and input dispatch; production wires it over `DeviceRuntimeIPCClient` / `ActiveDeviceEndpoint` (`CDCTransport` runs inside `SlashVibeDeviceRuntime`) and calls `start()` at app launch |
+| Plan, credits, purchase and billing | `AccountCoordinator` | Plan badge, credits, plans dialog, payment pages, Settings › Billing |
 | Menu bar / workbench | `MenuBarExtra`, `Window(id: "home")` / `AppRootView` | Settings, visualization, model management |
 
 There is also the Xcode CLI helper target `SlashVibeAgentBridge` (product `agent-hook-bridge`, the hook stdin↔Unix socket helper shared by Claude / Codex / OpenCode).
@@ -54,7 +55,9 @@ There is also the Xcode CLI helper target `SlashVibeAgentBridge` (product `agent
 5. **Auth** — SlashVibe account sign-in and backend JWT authentication:
    - [backend-auth](Auth/backend-auth.md): JWT access/refresh token source, refresh single-flight, and the 401 retry boundary.
    - [browser-sign-in](Auth/browser-sign-in.md): authorization code + PKCE, 127.0.0.1 loopback callback, token host allowlist.
-6. **[App](App/overview.md)** — macOS app shell, dependency composition, UI design system, permissions, and local persistence:
+6. **Account** — plan, credits and in-app payments on top of the signed-in account:
+   - [account-api](Account/account-api.md): what the App expects from `/v1/account/*`, the speech quota gate, and the Stripe form.
+7. **[App](App/overview.md)** — macOS app shell, dependency composition, UI design system, permissions, and local persistence:
    - Shell and UI: [application-shell](App/application-shell.md), [design-system](App/design-system.md), [debug-ui-hot-reload](App/debug-ui-hot-reload.md).
    - Platform and local state: [permissions](App/permissions.md), [persistent-state](App/persistent-state.md), [usage-stats-system](App/usage-stats-system.md).
 

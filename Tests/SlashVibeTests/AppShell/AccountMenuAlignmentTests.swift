@@ -1,4 +1,5 @@
 import AppKit
+import SlashVibeApplication
 import SwiftUI
 import Testing
 @testable import SlashVibeApp
@@ -15,7 +16,9 @@ struct AccountMenuAlignmentTests {
         let router = ShellRouter()
         router.present(.accountMenu)
         let menu = try render(
-            ShellOverlayLayer(router: router, accountName: "SlashVibe", accountEmail: "someone@example.com",
+            ShellOverlayLayer(account: AccountCoordinator(client: PreviewAccountClient(
+                                  defaults: UserDefaults(suiteName: "account-menu-alignment")!)),
+                              router: router, accountName: "SlashVibe", accountEmail: "someone@example.com",
                               onSettings: {}, onHelp: {}, onUpdate: { _ in })
         )
         let rowLogo = try #require(leftmostLogoGreen(in: row))

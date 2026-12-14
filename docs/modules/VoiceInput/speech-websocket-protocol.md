@@ -239,6 +239,7 @@ Both are DEBUG observation surfaces controlled by the server environment switch 
 | `WS_ASR_LIMIT` | true | ASR upstream balance, budget, or rate limit. This code is forwarded by the specific adapter. |
 | `WS_ASR_UPSTREAM` | true | ASR connect, read/write, authentication, or other upstream error. |
 | `WS_UNKNOWN_TYPE` | true | An unknown text frame type was received in the streaming phase. |
+| `QUOTA_EXHAUSTED` | true | The account has no credits left when `session.start` arrives; sent before `opened`, then the connection closes. The Mac says the credits are used up and re-reads the account summary ([Account API, "Speech quota gate"](../Account/account-api.md#speech-quota-gate)). |
 
 All durations follow `/v1/speech/capabilities.timeouts`: `handshakeMs`, `firstAudioMs`, `audioIdleMs`, `noSpeechMs`, `maxSessionMs`, `finalizeSettleMs`, `polishMs`. Two of these timeouts do not produce an `error` event:
 
@@ -261,6 +262,7 @@ The `transport` (connection exception) and `internal` (server frame cannot be de
 - Related: [[modules/VoiceInput/overview]]
 - Related: [[modules/VoiceInput/voice-session-state]]
 - Related: [[modules/VoiceInput/scene-routing]]
+- Related: [[modules/Account/account-api]]
 - Implemented by: `Sources/SlashVibeInfrastructure/Voice/CloudSpeechSessionStarter.swift`
 - Implemented by: `Sources/SlashVibeInfrastructure/Voice/CloudSpeechSessionClient.swift`
 - Implemented by: `Sources/SlashVibeDomain/Host/Voice/SpeechSessionClient.swift`

@@ -7,6 +7,16 @@ import SwiftUI
 final class ShellRouter: ObservableObject {
     enum Overlay: Equatable {
         case accountMenu
+        case statusPanel
+        case plans
+        /// Full-window upgrade page (new price, credits, proration rule, the bound card); charges only on confirm.
+        case upgradeConfirm(sku: String)
+        /// Full-window checkout or card change, opened from the plans sheet or Settings.
+        case paymentPage(AccountPaymentPageRequest)
+        /// Bank verification dialog after an upgrade or a re-charge.
+        case paymentVerification(AccountVerificationRequest)
+        /// Edit the billing address.
+        case billingAddress
         case contact
         case signOut
         case rerunGuide

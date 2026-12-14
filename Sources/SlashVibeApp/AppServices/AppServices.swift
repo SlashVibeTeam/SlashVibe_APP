@@ -61,10 +61,15 @@ final class AppServices: ObservableObject {
     let keymap: KeymapCoordinator
     /// Launch at login (system login item). Settings › General reads and writes it.
     let loginItem: LoginItemController
+    /// Account, quota and payment (`/v1/account/*`). The sidebar, overlays and settings chapters each observe it,
+    /// not forwarded by AppServices.
+    let account: AccountCoordinator
     /// Error floating window (global errors and event notices other than the recording capsule). The main window and the menu bar each observe it, not forwarded by AppServices.
     let notices = NoticeCenter()
     /// Subscription for plugin errors into the floating window; lives as long as AppServices.
     private(set) var pluginNoticeFeed: PluginNoticeFeed?
+    /// Subscriptions that refresh the account on sign-in, voice usage and the quota gate; lives as long as AppServices.
+    private(set) var accountActivity: AccountActivityBinding?
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -102,7 +107,8 @@ final class AppServices: ObservableObject {
         onboardingVoicePreview: OnboardingVoicePreview,
         devicePluginStore: DevicePluginStore,
         keymap: KeymapCoordinator,
-        loginItem: LoginItemController
+        loginItem: LoginItemController,
+        account: AccountCoordinator
     ) {
         self.recording = recording
         self.credentials = credentials
@@ -138,7 +144,9 @@ final class AppServices: ObservableObject {
         self.devicePluginStore = devicePluginStore
         self.keymap = keymap
         self.loginItem = loginItem
+        self.account = account
         self.pluginNoticeFeed = PluginNoticeFeed(center: notices, coordinator: devicePlugins)
+        self.accountActivity = AccountActivityBinding(account: account, credentials: credentials, recording: recording)
         hookIntegration.notices = notices
 
         forwardChanges(from: recording)

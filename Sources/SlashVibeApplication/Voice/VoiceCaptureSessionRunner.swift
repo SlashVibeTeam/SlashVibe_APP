@@ -1681,6 +1681,7 @@ final class VoiceCaptureSessionRunner {
            ["AUTH_TOKEN_EXPIRED", "AUTH_TOKEN_INVALID", "AUTH_UNAUTHORIZED", "AUTH_REFRESH_INVALID"].contains(code) {
             return Self.userMessage(key: "voice.error.requiresLogin")
         }
+        if failure.isQuotaExhausted { return Self.userMessage(key: "voice.error.quotaExhausted") }
         if case .server(let code, _) = failure, let message = Self.speechPluginMessage(code: code, recordingSaved: recordingSaved) {
             return message
         }

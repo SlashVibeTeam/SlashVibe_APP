@@ -2,13 +2,13 @@
 
 ## Responsibility boundary
 
-SlashVibe Cloud APIs (speech capabilities, scene rules, ASR WebSocket, user profile, update manifest) share one membership JWT. Auth has two layers; business clients **must not** read UserDefaults themselves or implement 401 retry.
+SlashVibe Cloud APIs (speech capabilities, scene rules, ASR WebSocket, user profile, update manifest, account and billing) share one membership JWT. Auth has two layers; business clients **must not** read UserDefaults themselves or implement 401 retry.
 
 | Layer | Type | Responsibility |
 |----|------|------|
 | Token source | `SlashVibeAuthSession` (implements Domain `AuthTokenSource`) | Sign-in/sign-out, token read/write, JWT expiry check, `POST /v1/auth/refresh`, session-invalidation cleanup |
 | Transport layer | `AuthenticatedURLSession` | Bearer injection, HTTP 401 retry, WebSocket handshake auth-failure retry |
-| Business client | `SpeechCapabilitiesClient`, `CloudSpeechSessionStarter`, `RemoteSceneRulesSource`, `UpdateManifestClient` | Endpoint, payload, response parsing |
+| Business client | `SpeechCapabilitiesClient`, `CloudSpeechSessionStarter`, `RemoteSceneRulesSource`, `UpdateManifestClient`, `BackendAccountClient` | Endpoint, payload, response parsing |
 
 ```mermaid
 flowchart TB
@@ -22,6 +22,7 @@ flowchart TB
         Rules[RemoteSceneRulesSource]
         ASR[CloudSpeechSessionStarter]
         Update[UpdateManifestClient]
+        Account[BackendAccountClient]
     end
 
     AuthSession --> AuthTransport
@@ -29,11 +30,12 @@ flowchart TB
     AuthTransport --> Rules
     AuthTransport --> ASR
     AuthTransport --> Update
+    AuthTransport --> Account
 ```
 
 ## Shared instances
 
-[`SpeechComposition`](../../../Sources/SlashVibeApp/Composition/SpeechComposition.swift) creates only **one** `authSession` and one `AuthenticatedURLSession`, injected into all SlashVibe backend clients: `SpeechCapabilitiesClient`, `CloudSpeechSessionStarter`, `RemoteSceneRulesSource`, and `UpdateManifestClient` (built by `SoftwareUpdateComposition` from the same instance). Access and refresh tokens are stored in two `LocalCredentialStore` instances, one per token, both on `UserDefaults.standard`, so credentials are shared app-wide. Their `service`/`account` storage keys are a stable external boundary; assess migration before changing them. `isLoggedIn` checks whether an access token is present, while `hasLocalCredentials()` checks whether a refresh token is present (a missing access token alone is recoverable via refresh and does not count as signed out).
+[`SpeechComposition`](../../../Sources/SlashVibeApp/Composition/SpeechComposition.swift) creates only **one** `authSession` and one `AuthenticatedURLSession`, injected into all SlashVibe backend clients: `SpeechCapabilitiesClient`, `CloudSpeechSessionStarter`, `RemoteSceneRulesSource`, `UpdateManifestClient` (built by `SoftwareUpdateComposition` from the same instance) and `BackendAccountClient` (built by `AccountComposition` from the same instance; see [Account API](../Account/account-api.md)). Access and refresh tokens are stored in two `LocalCredentialStore` instances, one per token, both on `UserDefaults.standard`, so credentials are shared app-wide. Their `service`/`account` storage keys are a stable external boundary; assess migration before changing them. `isLoggedIn` checks whether an access token is present, while `hasLocalCredentials()` checks whether a refresh token is present (a missing access token alone is recoverable via refresh and does not count as signed out).
 
 ## Backend endpoint configuration
 
@@ -49,6 +51,7 @@ The origin is injected uniformly from `Config/Environments/*.xcconfig` through I
 | auth | `/v1/auth/refresh` | Refresh access token |
 | user-api | `/v1/user/me` | Current user profile (best-effort) |
 | user-api | `/v1/update/check` | Update manifest (official build only, and only while signed in) |
+| user-api | `/v1/account/*` | Plan, credits, catalog, checkout, subscription, card, invoices and billing address ([Account API](../Account/account-api.md#endpoints)) |
 
 ## Refresh strategy
 
