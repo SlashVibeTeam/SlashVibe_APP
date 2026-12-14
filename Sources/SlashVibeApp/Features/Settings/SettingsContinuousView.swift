@@ -56,6 +56,9 @@ struct SettingsContinuousView: View {
                         VStack(spacing: Theme.Spacing.md) {
                             navItem(.account, proxy: proxy)
                             navItem(.billing, proxy: proxy)
+                            #if DEBUG
+                            navItem(.apiKeys, proxy: proxy)
+                            #endif
                             navItem(.general, proxy: proxy)
                             navItem(.voice, proxy: proxy)
                             navItem(.buttons, proxy: proxy)
@@ -79,6 +82,9 @@ struct SettingsContinuousView: View {
                             switch selected {
                             case .account: chapter(.account, hint: AppCopy.accountSubtitle) { SettingsAccountChapter() }
                             case .billing: chapter(.billing, hint: AppCopy.billingSubtitle) { SettingsBillingChapter() }
+                            #if DEBUG
+                            case .apiKeys: chapter(.apiKeys, hint: AppCopy.apiKeysSubtitle) { SettingsAPIKeysChapter() }
+                            #endif
                             case .voice: chapter(.voice, hint: CreatorCopy.voiceHint) { voiceContent }
                             case .software: chapter(.software, hint: AppCopy.agentsChapterHint) { softwareContent }
                             case .device: chapter(.device, hint: AppCopy.deviceChapterHint) {

@@ -16,6 +16,7 @@ enum AppCopy {
     static var accountSignInToView: String { L10n.string("accountSignInToView", table: "AppUI") }
     static var accountSubtitle: String { L10n.string("accountSubtitle", table: "AppUI") }
     static var accountUnavailable: String { L10n.string("accountUnavailable", table: "AppUI") }
+    static var addKey: String { L10n.string("addKey", table: "AppUI") }
     static var addressCity: String { L10n.string("addressCity", table: "AppUI") }
     static var addressCountry: String { L10n.string("addressCountry", table: "AppUI") }
     static var addressCountryInvalid: String { L10n.string("addressCountryInvalid", table: "AppUI") }
@@ -38,10 +39,14 @@ enum AppCopy {
     static var agentsChapter: String { L10n.string("agentsChapter", table: "AppUI") }
     static var agentsChapterHint: String { L10n.string("agentsChapterHint", table: "AppUI") }
     static var agentsGroup: String { L10n.string("agentsGroup", table: "AppUI") }
+    static var aiWriting: String { L10n.string("aiWriting", table: "AppUI") }
     static var allTab: String { L10n.string("allTab", table: "AppUI") }
+    static var apiKeys: String { L10n.string("apiKeys", table: "AppUI") }
+    static var apiKeysSubtitle: String { L10n.string("apiKeysSubtitle", table: "AppUI") }
     static var appearance: String { L10n.string("appearance", table: "AppUI") }
     static var appearanceDark: String { L10n.string("appearanceDark", table: "AppUI") }
     static var appearanceLight: String { L10n.string("appearanceLight", table: "AppUI") }
+    static var appsSignedIn: String { L10n.string("appsSignedIn", table: "AppUI") }
     static func autoAddedCount(_ a0: Int) -> String { L10n.string("autoAddedCount", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale))]) }
     static var billing: String { L10n.string("billing", table: "AppUI") }
     static var billingAddress: String { L10n.string("billingAddress", table: "AppUI") }
@@ -139,11 +144,13 @@ enum AppCopy {
     static var deviceWindowTitle: String { L10n.string("deviceWindowTitle", table: "AppUI") }
     static var deviceWindowUp: String { L10n.string("deviceWindowUp", table: "AppUI") }
     static var deviceWindowWaiting: String { L10n.string("deviceWindowWaiting", table: "AppUI") }
+    static var dictation: String { L10n.string("dictation", table: "AppUI") }
     static var dictionaryEmptyBody: String { L10n.string("dictionaryEmptyBody", table: "AppUI") }
     static var dictionaryEmptyTitle: String { L10n.string("dictionaryEmptyTitle", table: "AppUI") }
     static var dictionaryLearnedEmptyHint: String { L10n.string("dictionaryLearnedEmptyHint", table: "AppUI") }
     static var dictionaryLearnedEmptyOff: String { L10n.string("dictionaryLearnedEmptyOff", table: "AppUI") }
     static var dictionaryLearnedEmptyTitle: String { L10n.string("dictionaryLearnedEmptyTitle", table: "AppUI") }
+    static var disconnect: String { L10n.string("disconnect", table: "AppUI") }
     static var doublePress: String { L10n.string("doublePress", table: "AppUI") }
     static func downloadReceipt(_ a0: String) -> String { L10n.string("downloadReceipt", table: "AppUI", arguments: [a0]) }
     static var entitlementCloudSync: String { L10n.string("entitlementCloudSync", table: "AppUI") }
@@ -156,6 +163,7 @@ enum AppCopy {
     static var entitlementsGroup: String { L10n.string("entitlementsGroup", table: "AppUI") }
     static var entitlementWorkBrief: String { L10n.string("entitlementWorkBrief", table: "AppUI") }
     static func expires(_ a0: String) -> String { L10n.string("expires", table: "AppUI", arguments: [a0]) }
+    static var features: String { L10n.string("features", table: "AppUI") }
     static var firmwareNeedsDevice: String { L10n.string("firmwareNeedsDevice", table: "AppUI") }
     static var firmwarePreviewOnDeviceWindow: String { L10n.string("firmwarePreviewOnDeviceWindow", table: "AppUI") }
     static var firmwarePreviewMissingHint: String { L10n.string("firmwarePreviewMissingHint", table: "AppUI") }
@@ -203,6 +211,10 @@ enum AppCopy {
     static var islandWorking: String { L10n.string("islandWorking", table: "AppUI") }
     static func islandWorkingTool(_ a0: String) -> String { L10n.string("islandWorkingTool", table: "AppUI", arguments: [a0]) }
     static func islandYou(_ a0: String) -> String { L10n.string("islandYou", table: "AppUI", arguments: [a0]) }
+    static var keyOldLaptop: String { L10n.string("keyOldLaptop", table: "AppUI") }
+    static var keyPersonal: String { L10n.string("keyPersonal", table: "AppUI") }
+    static var keyRejected: String { L10n.string("keyRejected", table: "AppUI") }
+    static var keyWork: String { L10n.string("keyWork", table: "AppUI") }
     static func kmAccessibilityBody(_ a0: String) -> String { L10n.string("kmAccessibilityBody", table: "AppUI", arguments: [a0]) }
     static var kmAccessibilityHead: String { L10n.string("kmAccessibilityHead", table: "AppUI") }
     static func kmAgentGuide(_ a0: String) -> String { L10n.string("kmAgentGuide", table: "AppUI", arguments: [a0]) }
@@ -297,8 +309,11 @@ enum AppCopy {
     static var legalGroup: String { L10n.string("legalGroup", table: "AppUI") }
     static func listJoinAnd(_ a0: String, _ a1: String) -> String { L10n.string("listJoinAnd", table: "AppUI", arguments: [a0, a1]) }
     static var listSeparator: String { L10n.string("listSeparator", table: "AppUI") }
+    static var liteAndPro: String { L10n.string("liteAndPro", table: "AppUI") }
     static var managePlugins: String { L10n.string("managePlugins", table: "AppUI") }
+    static var mockKeysNotice: String { L10n.string("mockKeysNotice", table: "AppUI") }
     static var noCreditsLeft: String { L10n.string("noCreditsLeft", table: "AppUI") }
+    static var notUsed: String { L10n.string("notUsed", table: "AppUI") }
     static var onboardingGuide: String { L10n.string("onboardingGuide", table: "AppUI") }
     static var openLink: String { L10n.string("openLink", table: "AppUI") }
     static var openSlashVibe: String { L10n.string("openSlashVibe", table: "AppUI") }
@@ -308,6 +323,7 @@ enum AppCopy {
     static var orderingNeedsYouFirstDetail: String { L10n.string("orderingNeedsYouFirstDetail", table: "AppUI") }
     static var orderingNewestResponse: String { L10n.string("orderingNewestResponse", table: "AppUI") }
     static var orderingNewestResponseDetail: String { L10n.string("orderingNewestResponseDetail", table: "AppUI") }
+    static var ownKeyNoCredits: String { L10n.string("ownKeyNoCredits", table: "AppUI") }
     static var paidCreditsUsedUp: String { L10n.string("paidCreditsUsedUp", table: "AppUI") }
     static var payment: String { L10n.string("payment", table: "AppUI") }
     static var paymentActivating: String { L10n.string("paymentActivating", table: "AppUI") }
@@ -434,6 +450,7 @@ enum AppCopy {
     static func pluginsTurnOn(_ a0: String) -> String { L10n.string("pluginsTurnOn", table: "AppUI", arguments: [a0]) }
     static var pluginsUninstallEllipsis: String { L10n.string("pluginsUninstallEllipsis", table: "AppUI") }
     static var pluginsViewFullLog: String { L10n.string("pluginsViewFullLog", table: "AppUI") }
+    static var polishAndRewrite: String { L10n.string("polishAndRewrite", table: "AppUI") }
     static var press: String { L10n.string("press", table: "AppUI") }
     static func priceMonthly(_ a0: String) -> String { L10n.string("priceMonthly", table: "AppUI", arguments: [a0]) }
     static func pricePlusTax(_ a0: String) -> String { L10n.string("pricePlusTax", table: "AppUI", arguments: [a0]) }
@@ -458,6 +475,7 @@ enum AppCopy {
     static var recordsEmptyTitle: String { L10n.string("recordsEmptyTitle", table: "AppUI") }
     static var recordsRetention: String { L10n.string("recordsRetention", table: "AppUI") }
     static var recordsRetentionHint: String { L10n.string("recordsRetentionHint", table: "AppUI") }
+    static var remove: String { L10n.string("remove", table: "AppUI") }
     static var renewalChangeNotShownYet: String { L10n.string("renewalChangeNotShownYet", table: "AppUI") }
     static var renewalUpdating: String { L10n.string("renewalUpdating", table: "AppUI") }
     static func renews(_ a0: String, _ a1: String) -> String { L10n.string("renews", table: "AppUI", arguments: [a0, a1]) }
@@ -465,6 +483,7 @@ enum AppCopy {
     static func renewsYearly(_ a0: String, _ a1: String) -> String { L10n.string("renewsYearly", table: "AppUI", arguments: [a0, a1]) }
     static var repairButton: String { L10n.string("repairButton", table: "AppUI") }
     static var repairTitle: String { L10n.string("repairTitle", table: "AppUI") }
+    static var replace: String { L10n.string("replace", table: "AppUI") }
     static func resets(_ a0: String) -> String { L10n.string("resets", table: "AppUI", arguments: [a0]) }
     static var restoreDefaultSettings: String { L10n.string("restoreDefaultSettings", table: "AppUI") }
     static var resumeRenewal: String { L10n.string("resumeRenewal", table: "AppUI") }
@@ -485,6 +504,7 @@ enum AppCopy {
     static var settingNotSet: String { L10n.string("settingNotSet", table: "AppUI") }
     static var settingSecretHide: String { L10n.string("settingSecretHide", table: "AppUI") }
     static var settingSecretReveal: String { L10n.string("settingSecretReveal", table: "AppUI") }
+    static var signInModelAccount: String { L10n.string("signInModelAccount", table: "AppUI") }
     static var signOut: String { L10n.string("signOut", table: "AppUI") }
     static var signOutEllipsis: String { L10n.string("signOutEllipsis", table: "AppUI") }
     static var signIn: String { L10n.string("signIn", table: "AppUI") }
@@ -509,6 +529,8 @@ enum AppCopy {
     static var signInNoBrowserDetail: String { L10n.string("signInNoBrowserDetail", table: "AppUI") }
     static var signInPortInUseTitle: String { L10n.string("signInPortInUseTitle", table: "AppUI") }
     static func signInPortInUseDetail(_ a0: String) -> String { L10n.string("signInPortInUseDetail", table: "AppUI", arguments: [a0]) }
+    static var slashVibeCredits: String { L10n.string("slashVibeCredits", table: "AppUI") }
+    static var speechToText: String { L10n.string("speechToText", table: "AppUI") }
     static var startupGroup: String { L10n.string("startupGroup", table: "AppUI") }
     static var topApps: String { L10n.string("topApps", table: "AppUI") }
     static var trialCreditsUsedUp: String { L10n.string("trialCreditsUsedUp", table: "AppUI") }
@@ -526,6 +548,8 @@ enum AppCopy {
     static var upgradeFormTitle: String { L10n.string("upgradeFormTitle", table: "AppUI") }
     static var upgradeThenRow: String { L10n.string("upgradeThenRow", table: "AppUI") }
     static var usage: String { L10n.string("usage", table: "AppUI") }
+    static func usedAgo(_ a0: String, _ a1: Int) -> String { L10n.string("usedAgo", table: "AppUI", arguments: [a0, a1.formatted(.number.locale(AppLocale.resolutionLocale))]) }
+    static func usedBy(_ a0: String) -> String { L10n.string("usedBy", table: "AppUI", arguments: [a0]) }
     static var viewAll: String { L10n.string("viewAll", table: "AppUI") }
     static var viewPlans: String { L10n.string("viewPlans", table: "AppUI") }
     static var voiceAutoLearn: String { L10n.string("voiceAutoLearn", table: "AppUI") }
@@ -535,4 +559,5 @@ enum AppCopy {
     static func voicePermissionOthersAllowed(_ a0: String) -> String { L10n.string("voicePermissionOthersAllowed", table: "AppUI", arguments: [a0]) }
     static var voiceWritingGroup: String { L10n.string("voiceWritingGroup", table: "AppUI") }
     static var wordsUnit: String { L10n.string("wordsUnit", table: "AppUI") }
+    static var yourProviderKeys: String { L10n.string("yourProviderKeys", table: "AppUI") }
 }
