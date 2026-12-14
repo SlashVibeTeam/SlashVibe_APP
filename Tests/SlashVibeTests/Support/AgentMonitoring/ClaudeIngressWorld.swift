@@ -5,20 +5,30 @@ import SlashVibeDomain
 
 /// Claude's entry in `IngressWorlds`: `ClaudeReadLayerWorld` in registry-held CLI mode, where an agent program is a live `claude`
 /// process or the desktop app (design/agents/claude.md "Discovery").
-struct ClaudeIngressWorld: IngressWorld {
+struct ClaudeIngressWorld: IngressWorld, LeftSessionWorld {
     let world: ClaudeReadLayerWorld
     let agentProgramRunning: MutableFlag
+    /// The Claude desktop app, the writer of the session list a rewind changes. It is closed until a rewind opens it.
+    private let appRunning: MutableAppRunning
+
+    /// The processes that hold the two sessions; each has one registry entry.
+    private static let firstSessionPID: Int32 = 6001
+    private static let secondSessionPID: Int32 = 6002
+    /// The desktop app's list entry of the conversation the two sessions belong to.
+    private static let conversationID = "gate-conversation"
 
     static func make() async throws -> ClaudeIngressWorld {
         let agentProgramRunning = MutableFlag(false)
+        let appRunning = MutableAppRunning(false)
         let world = try await ClaudeReadLayerWorld.make(
-            livePIDs: { agentProgramRunning.isSet ? [6001] : [] },
-            registryLivePIDs: { [6001, 6002] },
+            livePIDs: { agentProgramRunning.isSet ? [ClaudeIngressWorld.firstSessionPID] : [] },
+            appRunning: appRunning,
+            registryLivePIDs: { [ClaudeIngressWorld.firstSessionPID, ClaudeIngressWorld.secondSessionPID] },
             clock: { IngressWorlds.now }
         ) { dirs in
-            try writeSession(dirs: dirs, name: IngressWorlds.firstSessionID, pid: 6001)
+            try writeSession(dirs: dirs, name: IngressWorlds.firstSessionID, pid: firstSessionPID)
         }
-        return ClaudeIngressWorld(world: world, agentProgramRunning: agentProgramRunning)
+        return ClaudeIngressWorld(world: world, agentProgramRunning: agentProgramRunning, appRunning: appRunning)
     }
 
     func setAgentProgramRunning(_ running: Bool) async {
@@ -27,7 +37,23 @@ struct ClaudeIngressWorld: IngressWorld {
     }
 
     func addSecondSession() async throws {
-        try Self.writeSession(dirs: world.dirs, name: IngressWorlds.secondSessionID, pid: 6002)
+        try Self.writeSession(dirs: world.dirs, name: IngressWorlds.secondSessionID, pid: Self.secondSessionPID)
+    }
+
+    /// A rewind in the running desktop app: the conversation continues in a new CLI session, the CLI process of the session it left
+    /// has exited and taken its registry entry with it, and the conversation's list file names the new session and lists the old one
+    /// in `priorCliSessionIds` (design/agents/claude.md "Discovery").
+    func declareFirstSessionLeft() async throws {
+        appRunning.running = true
+        world.nextProbeRound()
+        try FileManager.default.removeItem(
+            at: world.dirs.sessionsDir.appendingPathComponent("\(Self.firstSessionPID).json"))
+        try ClaudeReadLayerWorld.writeGuiEntry(
+            dirs: world.dirs,
+            cliSessionID: IngressWorlds.secondSessionID,
+            guiSessionID: Self.conversationID,
+            priorCliSessionIDs: [IngressWorlds.firstSessionID]
+        )
     }
 
     func reconcile() async {

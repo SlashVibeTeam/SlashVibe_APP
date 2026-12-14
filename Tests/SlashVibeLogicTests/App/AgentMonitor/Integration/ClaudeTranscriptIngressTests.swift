@@ -28,8 +28,8 @@ import SlashVibeDomain
     }
 
     /// This suite focuses on replay / tail / eviction semantics: discovery goes through registry entries (CLI mode, isomorphic to the production discovery
-    /// predicate — registry held means discovered). The discovery gate is `IngressGateConformanceTests`; the discovery domain itself
-    /// is `ClaudeDiscoveryDomainTests`.
+    /// predicate — registry held means discovered). The discovery gate is `IngressGateConformanceTests`, the end of the session a rewind
+    /// leaves is `IngressLeftSessionConformanceTests`, and the discovery domain itself is `ClaudeDiscoveryDomainTests`.
     private func makeWorld(
         registryLivePIDs: @escaping @Sendable () -> [Int32] = { [] },
         prepare: @escaping (ClaudeReadLayerFixtureDirs) throws -> Void = { _ in }
@@ -254,41 +254,6 @@ import SlashVibeDomain
 
         let observations = await world.flatBatches()
         #expect(observations.contains { $0.payload == .session(.ended) })
-    }
-
-    @Test(.bug(id: "claude-desktop-rewind-leaves-prior-session-card",
-               "A rewind in Claude Desktop leaves the old CLI session on the board, so the device shows the conversation twice at different rounds"))
-    func rewoundDesktopConversationEndsTheSessionItLeft() async throws {
-        // Claude Desktop rewinds a conversation by continuing it in a new CLI session from the fork point: the conversation's
-        // list file names the new cliSessionId and moves the old one to priorCliSessionIds. The old session must end, or the
-        // board keeps a second card of the same conversation at an earlier round.
-        let left = "aaaa2222-2222-2222-2222-222222222222"
-        let current = "bbbb3333-3333-3333-3333-333333333333"
-        let conversation = "cccc4444-4444-4444-4444-444444444444"
-        let line = humanLine
-        let world = try await ClaudeReadLayerWorld.make(
-            appRunning: MutableAppRunning(true),
-            clock: { Self.now }
-        ) { dirs in
-            for name in [left, current] {
-                _ = try ClaudeReadLayerWorld.writeTranscript(
-                    dirs: dirs, name: name, lines: [line], modifiedAt: Self.now.addingTimeInterval(-60))
-            }
-            try ClaudeReadLayerWorld.writeGuiEntry(dirs: dirs, cliSessionID: left, guiSessionID: conversation)
-        }
-        defer { Task { await world.teardown() } }
-        let leftID = SessionID(product: .claudeCode, productSessionID: left)
-        let currentID = SessionID(product: .claudeCode, productSessionID: current)
-        #expect(await world.flatBatches().contains { $0.sessionID == leftID && $0.payload == .session(.started) })
-
-        try ClaudeReadLayerWorld.writeGuiEntry(
-            dirs: world.dirs, cliSessionID: current, guiSessionID: conversation, priorCliSessionIDs: [left])
-        await world.reconcileSources()
-
-        let observations = await world.flatBatches()
-        #expect(observations.contains { $0.sessionID == leftID && $0.payload == .session(.ended) })
-        #expect(observations.contains { $0.sessionID == currentID && $0.payload == .session(.started) })
-        #expect(!observations.contains { $0.sessionID == currentID && $0.payload == .session(.ended) })
     }
 
     @Test

@@ -56,6 +56,8 @@ Most code that treats agents differently does it in a `switch` over `AgentProduc
 
 The lists that are exhaustive switches over `AgentProduct`, where the compiler stops, are the hook specs and lanes, the data planes, the settings rows (`AgentProduct.connection`), whether the device dashboard shows an agent, which agent the two top slots can show, and `ConformanceHarness.binding`, the adapter of each agent in the shared scenarios.
 
+The read-layer scenarios hold the same way. `IngressWorlds.make` builds each agent's world, and `IngressWorlds.leftSessionDeclaration` states whether the agent's own index can name a session a conversation left ([End and presence contact](perception.md#end-and-presence-contact)); a new case compiles only after both answer it.
+
 The shared scenarios run for every agent with a hook lane. `ConformanceHarness.hookScenarioAgents` derives that list, and an agent is left out only by an entry in `hookScenarioExemptions` that states the reason; a test fails when an exemption for a missing sample set meets samples on disk.
 
 ## Onboarding criterion

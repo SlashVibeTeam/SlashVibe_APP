@@ -27,6 +27,7 @@ How OpenCode fills in the twelve steps of [the process](../process.md). OpenCode
 - **Admission gate: a live TUI exists**, including one parked on the home screen. The TUI has its own session list and can switch to sessions in any working directory: every unarchived session in the list's window is discovered and held by the TUI. With no TUI the list builds no card, and sessions come in through live frames.
 - **Missing activity time** skips the row.
 - **Child sessions** (a row with a `parent_id`) build no card; their turns hang under the parent's current turn.
+- A session keeps one id, and `session_v2` has no field that names a session a conversation left. A fork is a session of its own whose row names its origin in `fork_session_id`, and the original stays listed; a revert marks the same session. A session leaves the visible session set only by archive or when its row vanishes ([End and presence contact](../perception.md#end-and-presence-contact)).
 - **Anchor at discovery.** Re-issued on every tick (see [User actions](#user-actions)).
 - **Eviction.** Index TTL 3 seconds; over-age eviction 10 seconds, through the shared `PersistedSessionOwner` implementation ([unified read layer](../read-layer.md#unified-admission-and-lifecycle)). A live TUI is the gate: nothing is evicted for age while no TUI is open.
 

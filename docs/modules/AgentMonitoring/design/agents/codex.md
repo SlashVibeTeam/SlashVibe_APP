@@ -42,6 +42,7 @@ Codex leaves four kinds of traces: rollout files, a SQLite database that holds t
 - The eviction baseline of a tracked session is the later of the listing `recency` and the timestamp of the last turn boundary line seen in the tail (`task_started`, `turn_started`, `task_complete`, `turn_aborted`). Session context lines (`turn_context`, `thread_settings_applied`) do not renew, so a GUI reopen cannot keep a dead card alive.
 - `evictStaleSessions` runs every 10 seconds and does nothing while the gate is closed.
 - When a tracked thread delivers a new `recordPath` (resume, continue, compaction rename), the tail switches to the new file and the session is not rebuilt.
+- A thread keeps one thread id for its life, and the threads table of `state_5.sqlite` has no field that names a thread another one left. `/resume` and `/compact` continue the same thread; `/fork`, `/new` and `/clear` start a new thread and leave the original listed ([Codex CLI slash commands](https://developers.openai.com/codex/cli/slash-commands)). Both threads are in the visible session set, and a thread leaves it only by archive or deletion ([End and presence contact](../perception.md#end-and-presence-contact)).
 
 #### Known trade-offs
 

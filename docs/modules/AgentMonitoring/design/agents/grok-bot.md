@@ -20,6 +20,7 @@ None. Grok Bot has no hooks and no configuration to change.
 
 - **Index.** The roster `roster.last-roster` (v4) in `~/Library/Application Support/Grok Bot/sand-client-persistence/*.blob`, read by `GrokBotIngress` every 3 seconds (`grok.cache`). Nothing is parsed while file name, mtime and size are unchanged.
 - **Discovery condition.** Grok Bot is running, and the roster row is not hidden or removed in the sidebar.
+- **One bot, one id.** A bot keeps its id, and the roster names no session another one left ([End and presence contact](../perception.md#end-and-presence-contact)).
 - **Activity time** is `lastActivityAt`, else `updatedAt`. Only sessions inside the 24-hour window are discovered; a missing activity time skips the row.
 - **Anchor at discovery.** Every roster row gets the application anchor (see [User actions](#user-actions)); the surface is `.gui`.
 - **Cache directory absent** means not installed or never used: tracked sessions are ended, the end is logged with the number of bots it touched, and no error is raised. An app update that moves the directory while Grok Bot runs is read the same way, because the reader cannot tell the two apart; the bots are discovered again once the reader follows the new path.
