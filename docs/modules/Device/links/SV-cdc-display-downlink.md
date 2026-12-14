@@ -23,7 +23,7 @@ The wire format is `usb-pw-hdlc-v1`, implemented in `Sources/SlashVibeDeviceProt
 
 ### Port discovery and opening
 
-IOKit enumerates `IOSerialBSDClient` `/dev/cu.*` paths and walks each node's parent chain to `IOUSBHostDevice`, matching VID/PID `303A:40A2` and prioritizing the normal app (`SlashVibe V1`) ahead of standalone Recovery (`SlashVibe-Recovery`, lexicographically by path within each group). Legacy firmware whose serial filename contains `slashvibe` (case-insensitive) appends as a fallback ([port discovery and connection](../../../../Sources/SlashVibeDeviceRuntimeCore/Transport/CDCConnection.swift)).
+IOKit enumerates `IOSerialBSDClient` `/dev/cu.*` paths and walks each node's parent chain to `IOUSBHostDevice`, matching VID/PID `303A:40A2` and prioritizing the normal app (`SlashVibe V1`) ahead of standalone Recovery (`SlashVibe-Recovery`, lexicographically by path within each group). Legacy firmware whose serial filename contains `slashvibe` (case-insensitive) appends as a fallback ([port discovery](../../../../Sources/SlashVibeDeviceRuntimeCore/Transport/CDCPortDiscovery.swift) and [connection](../../../../Sources/SlashVibeDeviceRuntimeCore/Transport/POSIXCDCConnection.swift)).
 
 Port selection prefers an explicitly configured path or a still-present verified path, then rotates across remaining candidates. Opening acquires an advisory cross-process file lock (`fcntl` `F_SETLK` plus an in-process registry) on the canonical path, sets `TIOCEXCL`, configures 115200-baud raw mode, raises DTR and RTS, and flushes input; any failure closes the descriptor and releases the lock. DTR remains high across maintenance handoffs and session rebinding.
 
