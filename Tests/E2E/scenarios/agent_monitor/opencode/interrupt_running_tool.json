@@ -20,7 +20,7 @@
   ],
   "steps": [
     { "action": "start_session" },
-    { "action": "wait_screen", "contains": "esc interrupt", "timeout": 30 },
+    { "action": "wait_screen", "contains": "Running command", "timeout": 30 },
     { "action": "open_detail", "attempts": 25 },
     { "action": "sleep", "seconds": 1.5 },
     { "action": "terminal_keys", "text": "\u001b" },

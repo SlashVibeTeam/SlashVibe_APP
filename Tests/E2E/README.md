@@ -52,7 +52,7 @@ A step is `{"action": …}` with:
 | `open_detail` | Sends the device key that opens the focused session until the device is on its detail page. |
 | `device_keys` | Sends device keys, one `ScreenInputEventKind` name each: `keys`, with `delay` first and `settle` between them. |
 | `terminal_keys` | Types `text` into the agent's terminal; `session` names one of several, `delay` waits first. |
-| `wait_screen` | Waits until the agent's terminal screen holds `contains`. |
+| `wait_screen` | Waits until the agent's terminal output, with escape sequences stripped, holds `contains`. The output is text, not the laid-out screen: a string a TUI draws in separate cursor-addressed pieces, such as a key hint, appears as its pieces rather than as the visible line. |
 | `wait_log` | Waits for an app log line that holds `contains`; `category` narrows it to one log category. |
 | `wait_glob` | Waits until a path under the sandbox matches `pattern`. |
 | `assert_no_log` | Fails when an app log line holds `contains`; `after_cursor` limits it to the lines that arrived after the previous step. |
