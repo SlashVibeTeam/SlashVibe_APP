@@ -1493,8 +1493,17 @@ private final class EndpointTransportDouble: ScreenRuntimeTransport, @unchecked 
     var inboundEvents: AsyncStream<ScreenInboundObservation> {
         lock.withLock { inboundFanout.subscribeLocked(replay: [], bufferingPolicy: .bufferingNewest(256)) }
     }
+    /// The coordinator subscribes only after `start()` returns, and a test emits as soon as it sees the start, so the latest state
+    /// emitted before the first subscription is handed to that subscriber: the device endpoint keeps its latest state for a new one
+    /// (`EndpointStreamFanout` with `retainsLatest`). A later subscription, after a stop and a restart, receives nothing from before,
+    /// so a test that restarts the coordinator waits for the state it emits next.
     var connectionStates: AsyncStream<ScreenConnectionState> {
-        lock.withLock { connectionFanout.subscribeLocked(replay: [], bufferingPolicy: .bufferingNewest(32)) }
+        lock.withLock {
+            hasConnectionSubscriber = true
+            let replay = stateAwaitingFirstSubscriber.map { [$0] } ?? []
+            stateAwaitingFirstSubscriber = nil
+            return connectionFanout.subscribeLocked(replay: replay, bufferingPolicy: .bufferingNewest(32))
+        }
     }
     let supportsFragmentation = true
     let supportsBidirectionalEvents = true
@@ -1516,6 +1525,9 @@ private final class EndpointTransportDouble: ScreenRuntimeTransport, @unchecked 
     private var storedUserActionResults: [USBUserActionResult] = []
     private var storedOtherDictationResults: [USBOtherDictationResult] = []
     private var queuedInbound: [ScreenInboundObservation] = []
+    /// The latest state `emit(_:)` received before the first subscription to `connectionStates`.
+    private var stateAwaitingFirstSubscriber: ScreenConnectionState?
+    private var hasConnectionSubscriber = false
 
     func start() async {
         lock.withLock { storedStartCallCount += 1 }
@@ -1547,7 +1559,10 @@ private final class EndpointTransportDouble: ScreenRuntimeTransport, @unchecked 
                 storedCurrentDeviceInfo = state.deviceInfo ?? storedCurrentDeviceInfo
             }
         }
-        lock.withLock { connectionFanout.publishLocked(state) }
+        lock.withLock {
+            if !hasConnectionSubscriber { stateAwaitingFirstSubscriber = state }
+            connectionFanout.publishLocked(state)
+        }
     }
 
     func emit(
