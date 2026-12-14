@@ -102,9 +102,16 @@ struct AccountMenuPopover: View {
 }
 
 /// Status panel: expands upward in place from the sidebar bottom, 320 wide, on the same floating surface as the avatar
-/// menu (corner radius 12, padding 6, row text 13, captions 12). One section: credits.
+/// menu (corner radius 12, padding 6, row text 13, captions 12). Two sections: updates and credits.
 struct StatusPanelPopover: View {
     let account: AccountDisplay
+    let updateBadge: UpdateBadgeKind?
+    /// The available app version; empty when the update service has not reported one.
+    let appVersion: String
+    /// A firmware update installs only with the device connected: while disconnected there is no Update button, and
+    /// the caption asks to connect first.
+    @ObservedObject var device: DisplayCoordinator
+    let onUpdate: (UpdateBadgeKind) -> Void
     let onOpenPlans: () -> Void
     let onClose: () -> Void
 
@@ -120,6 +127,23 @@ struct StatusPanelPopover: View {
     var body: some View {
         VStack(spacing: nightScaled(0)) {
             VStack(alignment: .leading, spacing: nightScaled(0)) {
+                if let updateBadge {
+                    sectionHeader(AppCopy.updates)
+                    row(icon: updateBadge == .app ? "V2Download" : "V2Chip") {
+                        Text(updateTitle(updateBadge))
+                    } trailing: {
+                        if UpdateEntryAttention.isActionable(
+                            badge: updateBadge, deviceConnected: device.connectionState.acceptsFirmwareUpdate) {
+                            SVButton(title: updateBadge == .app ? AppCopy.restart : AppCopy.update, size: .compact) {
+                                onUpdate(updateBadge)
+                            }
+                        } else {
+                            Text(AppCopy.firmwareConnectToUpdate).font(Typography.caption())
+                                .foregroundStyle(Theme.Colors.textMuted).fixedSize()
+                        }
+                    }
+                    SVPopoverMenuSeparator()
+                }
                 sectionHeader(AppCopy.credits)
                 row(icon: "V2Gauge", alignTop: true) {
                     if let credits = account.credits {
@@ -146,7 +170,7 @@ struct StatusPanelPopover: View {
             }
             .padding(nightScaled(6))
             Rectangle().fill(Theme.Colors.popoverLine).frame(height: 1).padding(.top, Theme.Spacing.xs)
-            SidebarStatusRow(account: account, onOpen: onClose)
+            SidebarStatusRow(account: account, updateBadge: updateBadge, device: device, onOpen: onClose)
                 .frame(width: Self.rowWidth)
                 .padding(.leading, Self.rowLeadingInset)
                 .padding(.top, Theme.Spacing.sm).padding(.bottom, Self.rowBottomInset)
@@ -156,6 +180,14 @@ struct StatusPanelPopover: View {
         .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.StatusBar.status)
+    }
+
+    /// The firmware row names no version: the firmware set has no single version to show.
+    private func updateTitle(_ badge: UpdateBadgeKind) -> String {
+        switch badge {
+        case .app: appVersion.isEmpty ? CreatorCopy.softwareUpdateSection : AppCopy.appVersion(appVersion)
+        case .firmware: CreatorCopy.firmwareUpdateAvailableTitle
+        }
     }
 
     /// Section header (`.ib-h`): height 28, muted text 12, horizontal padding 10.

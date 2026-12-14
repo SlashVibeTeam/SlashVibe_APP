@@ -46,7 +46,10 @@ struct ShellOverlayLayer: View {
                     Spacer()
                     StatusPanelPopover(
                         account: AccountDisplay(account.snapshot),
-                        onOpenPlans: { router.present(.plans) }, onClose: router.dismiss)
+                        updateBadge: appServices.updateBadgeStore.badge,
+                        appVersion: appServices.updateBadgeStore.softwareSummary.availableVersionText,
+                        device: appServices.displayCoordinator,
+                        onUpdate: onUpdate, onOpenPlans: { router.present(.plans) }, onClose: router.dismiss)
                 }
                 // The panel's bottom status row must match the sidebar's to the pixel so it does not jump on expanding:
                 // the sidebar row's bottom-left corner is at (xxl, xxl), the panel row's at (outer margin + row leading

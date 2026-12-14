@@ -42,6 +42,7 @@ enum AppCopy {
     static var appearance: String { L10n.string("appearance", table: "AppUI") }
     static var appearanceDark: String { L10n.string("appearanceDark", table: "AppUI") }
     static var appearanceLight: String { L10n.string("appearanceLight", table: "AppUI") }
+    static func appVersion(_ a0: String) -> String { L10n.string("appVersion", table: "AppUI", arguments: [a0]) }
     static func autoAddedCount(_ a0: Int) -> String { L10n.string("autoAddedCount", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale))]) }
     static var billing: String { L10n.string("billing", table: "AppUI") }
     static var billingAddress: String { L10n.string("billingAddress", table: "AppUI") }
@@ -156,6 +157,7 @@ enum AppCopy {
     static var entitlementsGroup: String { L10n.string("entitlementsGroup", table: "AppUI") }
     static var entitlementWorkBrief: String { L10n.string("entitlementWorkBrief", table: "AppUI") }
     static func expires(_ a0: String) -> String { L10n.string("expires", table: "AppUI", arguments: [a0]) }
+    static var firmwareConnectToUpdate: String { L10n.string("firmwareConnectToUpdate", table: "AppUI") }
     static var firmwareNeedsDevice: String { L10n.string("firmwareNeedsDevice", table: "AppUI") }
     static var firmwarePreviewOnDeviceWindow: String { L10n.string("firmwarePreviewOnDeviceWindow", table: "AppUI") }
     static var firmwarePreviewMissingHint: String { L10n.string("firmwarePreviewMissingHint", table: "AppUI") }
@@ -299,6 +301,7 @@ enum AppCopy {
     static var listSeparator: String { L10n.string("listSeparator", table: "AppUI") }
     static var managePlugins: String { L10n.string("managePlugins", table: "AppUI") }
     static var noCreditsLeft: String { L10n.string("noCreditsLeft", table: "AppUI") }
+    static var noUpdates: String { L10n.string("noUpdates", table: "AppUI") }
     static var onboardingGuide: String { L10n.string("onboardingGuide", table: "AppUI") }
     static var openLink: String { L10n.string("openLink", table: "AppUI") }
     static var openSlashVibe: String { L10n.string("openSlashVibe", table: "AppUI") }
@@ -466,6 +469,7 @@ enum AppCopy {
     static var repairButton: String { L10n.string("repairButton", table: "AppUI") }
     static var repairTitle: String { L10n.string("repairTitle", table: "AppUI") }
     static func resets(_ a0: String) -> String { L10n.string("resets", table: "AppUI", arguments: [a0]) }
+    static var restart: String { L10n.string("restart", table: "AppUI") }
     static var restoreDefaultSettings: String { L10n.string("restoreDefaultSettings", table: "AppUI") }
     static var resumeRenewal: String { L10n.string("resumeRenewal", table: "AppUI") }
     static func retentionDays(_ a0: Int) -> String { L10n.string("retentionDays", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale))]) }
@@ -515,6 +519,9 @@ enum AppCopy {
     static var tryAgain: String { L10n.string("tryAgain", table: "AppUI") }
     static var undo: String { L10n.string("undo", table: "AppUI") }
     static var update: String { L10n.string("update", table: "AppUI") }
+    static var updateAvailable: String { L10n.string("updateAvailable", table: "AppUI") }
+    static var updateNeedsDevice: String { L10n.string("updateNeedsDevice", table: "AppUI") }
+    static var updates: String { L10n.string("updates", table: "AppUI") }
     static var upgrade: String { L10n.string("upgrade", table: "AppUI") }
     static var upgradeConfirm: String { L10n.string("upgradeConfirm", table: "AppUI") }
     static func upgradeCreditsByPlan(_ a0: String) -> String { L10n.string("upgradeCreditsByPlan", table: "AppUI", arguments: [a0]) }
