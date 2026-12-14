@@ -174,7 +174,16 @@ struct SimulatedDeviceTests {
             snapshotRebuildMinimumInterval: 0)
         await device.activate(bindingGeneration: EndpointBindingGeneration(rawValue: 1))
         coordinator.start()
-        defer { await coordinator.stop() }
+        do {
+            try await exerciseTutorial(device: device, coordinator: coordinator)
+        } catch {
+            await coordinator.stop()
+            throw error
+        }
+        await coordinator.stop()
+    }
+
+    private func exerciseTutorial(device: SimulatedDevice, coordinator: DisplayCoordinator) async throws {
         try #require(await eventuallyHolds { await MainActor.run { coordinator.connectionState.phase == .ready } })
 
         // Onboarding stays on the detail page of the practice task, waiting for the user to open a session on the screen.
