@@ -20,7 +20,7 @@ struct DictionaryPageView: View {
     @State private var sourceFilter = DictionarySourceFilter.all
     @State private var selectedWordID: Int64?
     @State private var deleteCandidate: UserDictionaryEntry?
-    @State private var editorContext: EditorContext?
+    @State private var editorContext: DictionaryEditorContext?
     @State private var editorText = ""
     @State private var editorFailure: DictionaryEditorFailure?
     @State private var isSaving = false
@@ -502,7 +502,7 @@ struct DictionaryPageView: View {
 
     // MARK: - Editor
 
-    private func editorOverlay(context: EditorContext) -> some View {
+    private func editorOverlay(context: DictionaryEditorContext) -> some View {
         SVDialog(title: context.isEditing ? L10n.AppDictionary.dictionaryEditorEditTitle : L10n.AppDictionary.dictionaryEditorAddTitle,
             width: .points(560), height: context.isEditing ? 268 : 280,
             onClose: isSaving ? nil : { requestCloseEditor() }) {
@@ -513,7 +513,7 @@ struct DictionaryPageView: View {
         }.onAppear { isEditorInputFocused = true }
     }
 
-    private func editorFields(context: EditorContext) -> some View {
+    private func editorFields(context: DictionaryEditorContext) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(CreatorCopy.wordOrPhrase)
                 .font(context.isEditing ? Typography.caption() : Typography.body())
@@ -545,7 +545,7 @@ struct DictionaryPageView: View {
         }
     }
 
-    private func editorActions(context: EditorContext) -> some View {
+    private func editorActions(context: DictionaryEditorContext) -> some View {
         HStack(spacing: Theme.Spacing.sm) {
             if let entry = context.entry {
                 SVPageButton(title: CreatorCopy.delete, destructive: true, disabled: isSaving) {
@@ -617,7 +617,7 @@ struct DictionaryPageView: View {
             || UserDictionaryWord.normalize(editorText).count > UserDictionaryLimit.maxCharactersPerWord
     }
 
-    private func openEditor(_ context: EditorContext) {
+    private func openEditor(_ context: DictionaryEditorContext) {
         selectedWordID = context.entry?.id
         editorContext = context
         editorText = context.entry?.word ?? ""
@@ -707,30 +707,4 @@ struct DictionaryPageView: View {
         }
     }
 
-}
-
-// MARK: - Editor context
-
-private enum EditorContext: Equatable {
-    case add
-    case edit(UserDictionaryEntry)
-
-    var id: String {
-        switch self {
-        case .add:
-            return "add"
-        case .edit(let entry):
-            return "edit-\(entry.id)"
-        }
-    }
-
-    var isEditing: Bool {
-        if case .edit = self { return true }
-        return false
-    }
-
-    var entry: UserDictionaryEntry? {
-        if case .edit(let entry) = self { return entry }
-        return nil
-    }
 }
