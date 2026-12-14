@@ -1,8 +1,9 @@
 #!/bin/zsh
 
-# Single-file length guard: every .swift file under Sources/ must have <=400 non-blank, non-comment effective lines
-# (same counting as the ZCode repo max-lines), with the Localization vocabulary tables exempt; split an over-limit file into modules
-# or add the file-header `// file-length-exempt: <cohesion reason>`; see check_file_length.py for the criteria.
+# Single-file length guard: every .swift file under Sources/ has a 400 effective-line trigger (same counting as the ZCode
+# repo max-lines), with the Localization vocabulary tables exempt. A file above the trigger needs a recorded ceiling in
+# FILE_BUDGETS; ceilings may move up or down in a reviewed change, and a file-length-exempt marker records the reason for
+# readers (see check_file_length.py). Splitting or keeping the file is the change's decision, not the script's.
 
 set -euo pipefail
 

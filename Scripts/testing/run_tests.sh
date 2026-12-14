@@ -214,7 +214,8 @@ if [[ -z "${SLASHVIBE_TEST_CHILD:-}" ]]; then
     # Then run the localization key coverage check: bidirectional validation of call-site keys <-> the xcstrings table
     "$ROOT_DIR/Scripts/checks/check_localization.sh"
 
-    # Then run the single-file length check: non-blank, non-comment effective lines <= 400, exempting the Localization string tables
+    # Then run the single-file length check: a 400 effective-line trigger (Localization string tables exempt) and a recorded
+    # ceiling for every file above it; ceilings are reviewed budgets that may move up or down, not a split verdict
     "$ROOT_DIR/Scripts/checks/check_file_length.sh"
 
     # Then the agent onboarding criterion: no comparison of the agent by name in the monitoring path of the Application layer

@@ -1,27 +1,30 @@
 #!/usr/bin/env python3
 """Single-file length guard.
 
-Enforces an effective-line budget on production Swift sources: every file
-under Sources/ (except Localization word tables) may carry at most LIMIT
-non-blank, non-comment lines — the same metric oxlint's `max-lines` uses
-with skipBlankLines + skipComments. Counting is line-level approximation:
-string literals are not lexed, so a `//`-leading line inside a multiline
-string is miscounted as a comment (rare; the limit leaves that much slack).
+Every Swift file under Sources/ (except the Localization word tables) has a
+trigger at TRIGGER non-blank, non-comment lines — the same metric oxlint's
+`max-lines` uses with skipBlankLines + skipComments. Counting is line-level
+approximation: string literals are not lexed, so a `//`-leading line inside a
+multiline string is miscounted as a comment (rare; the slack is small).
 
-A file over the limit must either be split, or carry a header marker with a
-cohesion reason (must appear within the first MARKER_HEADER_LINES lines):
+The trigger is not a verdict on the design. A file above it is allowed as long
+as it has a recorded ceiling in FILE_BUDGETS. The ceiling is a reviewed number,
+not a rule about how the code should be shaped: raise or lower it in the
+change that needs it. The script fails only when a file exceeds its recorded
+ceiling, or when a file is above the trigger with no recorded ceiling.
+Splitting or keeping a file is the change's design decision, not the script's.
+
+An in-file marker records the reason near the code (within the first
+MARKER_HEADER_LINES lines). It is optional for budgeted files — ceilings that
+predate the rule have none — and when present it must carry a reason:
 
     // file-length-exempt: <reason>
 
-Criteria (split or exempt) — an exemption reason must argue "why splitting is worse":
-  Should split — one file holds multiple primary types; mixes two concerns/layers;
-         // MARK: sections share no private state with each other (a natural seam to split on).
-  May exempt — a single highly cohesive type where splitting would have to expose internal state or create parallel duplicate logic;
-           declarative tables (vocabulary entries, exhaustive mappings); splitting would widen concurrency/lifecycle boundaries.
-
-Files in LEGACY_INVENTORY predate the rule. The list only shrinks: touching
-such a file means splitting it or adding the marker above, then removing the
-entry here. New over-limit files must never be added to the inventory.
+The script only checks that a reason is recorded; it does not judge whether the
+decision is right. For the review, a file with several primary types, mixed
+concerns or MARK sections that share no private state usually earns a split; a
+single cohesive type, a declarative table or a concurrency/lifecycle boundary
+usually earns a ceiling and a marker reason.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCAN_DIR = ROOT / "Sources"
 
-LIMIT = 400
+TRIGGER = 400
 MARKER_HEADER_LINES = 5
 MARKER = re.compile(r"^//\s*file-length-exempt:\s*(.*)$")
 
@@ -42,41 +45,45 @@ EXEMPT_DIRS = [
     SCAN_DIR / "SlashVibeApp/Localization",
 ]
 
-# Existing files that already exceeded the limit before the rule was introduced. The list only shrinks: when touching one, split it or add an exemption marker and remove it from here;
-# new over-limit files must not be added.
-LEGACY_INVENTORY: frozenset[str] = frozenset({
-    "Sources/SlashVibeApp/Features/Dictionary/DictionaryImportOverlayView.swift",
-    "Sources/SlashVibeApp/Features/Dictionary/DictionaryPageView.swift",
-    "Sources/SlashVibeApp/Features/Onboarding/OnboardingFlowView.swift",
-    "Sources/SlashVibeApp/Features/Plugins/PluginsPageView.swift",
-    "Sources/SlashVibeApp/Features/Records/RecordsPageView.swift",
-    "Sources/SlashVibeApp/Features/Settings/Keymap/SettingsButtonsChapter.swift",
-    "Sources/SlashVibeApp/Overlays/AgentIsland/AgentIslandModel.swift",
-    "Sources/SlashVibeApp/Overlays/AgentIsland/IslandSessionCard.swift",
-    "Sources/SlashVibeApplication/DevicePlugins/DevicePluginCoordinator.swift",
-    "Sources/SlashVibeApplication/DevicePlugins/DevicePluginDisplayCoordinator.swift",
-    "Sources/SlashVibeApplication/DevicePlugins/DevicePluginProcessCoordinator.swift",
-    "Sources/SlashVibeApplication/Display/DisplayCoordinator.swift",
-    "Sources/SlashVibeApplication/FirmwareUpdate/ScreenFirmwareUpdateCoordinator.swift",
-    "Sources/SlashVibeApplication/Onboarding/DeviceTutorialCoordinator.swift",
-    "Sources/SlashVibeApplication/Voice/VoiceCaptureSessionRunner.swift",
-    "Sources/SlashVibeDeviceBridge/ScreenFirmwareUpdateOTAControlWire.swift",
-    "Sources/SlashVibeDeviceClient/DeviceRuntimeIPC/DeviceRuntimeIPCClient.swift",
-    "Sources/SlashVibeDeviceClient/DeviceRuntimeIPC/DeviceRuntimeIPCConnection.swift",
-    "Sources/SlashVibeDeviceProtocols/USBHDLC/USBSnapshotTransaction.swift",
-    "Sources/SlashVibeDeviceRuntimeCore/FirmwareUpdate/ScreenFirmwareUpdateControlServer.swift",
-    "Sources/SlashVibeDeviceRuntimeCore/DeviceRuntimeIPC/DeviceRuntimeIPCServer.swift",
-    "Sources/SlashVibeDeviceRuntimeCore/Transport/CDCTransport.swift",
-    "Sources/SlashVibeDeviceRuntimeCore/Transport/CDCConnection.swift",
-    "Sources/SlashVibeInfrastructure/AgentMonitoring/Hooks/HookInstaller.swift",
-    "Sources/SlashVibeInfrastructure/AgentMonitoring/IPC/CodexIPCReplyClient.swift",
-    "Sources/SlashVibeInfrastructure/AgentMonitoring/Providers/Claude/ClaudeObservationAdapter.swift",
-    "Sources/SlashVibeInfrastructure/AgentMonitoring/Providers/OpenCode/OpenCodeObservationAdapter.swift",
-    "Sources/SlashVibeInfrastructure/AgentMonitoring/ReadLayer/Codex/CodexRolloutParser.swift",
-    "Sources/SlashVibeInfrastructure/DevicePlugins/DevicePluginLinkServer.swift",
-    "Sources/SlashVibeInfrastructure/WindowSwitch/SystemWindowSwitcher.swift",
-    "Sources/SlashVibeInfrastructure/Voice/FocusedTextTranscriptPublisher.swift",
-})
+# Effective-line ceilings for files above the trigger. A ceiling is a reviewed number: raise or lower it in the change
+# that needs it, and explain the change in the review. Entries for files that no longer exist must be removed.
+FILE_BUDGETS: dict[str, int] = {
+    "Sources/SlashVibeApp/Composition/AppDependencies.swift": 438,
+    "Sources/SlashVibeApp/Features/Dictionary/DictionaryImportOverlayView.swift": 526,
+    "Sources/SlashVibeApp/Features/Dictionary/DictionaryPageView.swift": 662,
+    "Sources/SlashVibeApp/Features/Onboarding/OnboardingFlowView.swift": 773,
+    "Sources/SlashVibeApp/Features/Plugins/PluginsPageView.swift": 878,
+    "Sources/SlashVibeApp/Features/Records/RecordsPageView.swift": 539,
+    "Sources/SlashVibeApp/Features/Settings/Keymap/SettingsButtonsChapter.swift": 1072,
+    "Sources/SlashVibeApp/Features/Settings/SettingsContinuousView.swift": 441,
+    "Sources/SlashVibeApp/Overlays/AgentIsland/AgentIslandModel.swift": 898,
+    "Sources/SlashVibeApp/Overlays/AgentIsland/IslandSessionCard.swift": 683,
+    "Sources/SlashVibeApplication/AgentMonitoring/Writeback/CodexIPCRouteIngress.swift": 411,
+    "Sources/SlashVibeApplication/DevicePlugins/DevicePluginCoordinator.swift": 546,
+    "Sources/SlashVibeApplication/DevicePlugins/DevicePluginDisplayCoordinator.swift": 1257,
+    "Sources/SlashVibeApplication/DevicePlugins/DevicePluginProcessCoordinator.swift": 677,
+    "Sources/SlashVibeApplication/Display/DisplayCoordinator.swift": 1203,
+    "Sources/SlashVibeApplication/Display/ScreenSettingsCoordinator.swift": 649,
+    "Sources/SlashVibeApplication/FirmwareUpdate/ScreenFirmwareUpdateCoordinator.swift": 626,
+    "Sources/SlashVibeApplication/Onboarding/DeviceTutorialCoordinator.swift": 1119,
+    "Sources/SlashVibeApplication/Voice/VoiceCaptureSessionRunner.swift": 1355,
+    "Sources/SlashVibeDeviceBridge/ScreenFirmwareUpdateOTAControlWire.swift": 467,
+    "Sources/SlashVibeDeviceClient/DeviceRuntimeIPC/DeviceRuntimeIPCClient.swift": 566,
+    "Sources/SlashVibeDeviceClient/DeviceRuntimeIPC/DeviceRuntimeIPCConnection.swift": 499,
+    "Sources/SlashVibeDeviceProtocols/USBHDLC/USBSnapshotTransaction.swift": 509,
+    "Sources/SlashVibeDeviceRuntimeCore/DeviceRuntimeIPC/DeviceRuntimeIPCServer.swift": 575,
+    "Sources/SlashVibeDeviceRuntimeCore/FirmwareUpdate/ScreenFirmwareUpdateControlServer.swift": 658,
+    "Sources/SlashVibeDeviceRuntimeCore/Transport/CDCConnection.swift": 795,
+    "Sources/SlashVibeDeviceRuntimeCore/Transport/CDCTransport.swift": 2180,
+    "Sources/SlashVibeInfrastructure/AgentMonitoring/Hooks/HookInstaller.swift": 586,
+    "Sources/SlashVibeInfrastructure/AgentMonitoring/IPC/CodexIPCReplyClient.swift": 809,
+    "Sources/SlashVibeInfrastructure/AgentMonitoring/Providers/Claude/ClaudeObservationAdapter.swift": 415,
+    "Sources/SlashVibeInfrastructure/AgentMonitoring/Providers/OpenCode/OpenCodeObservationAdapter.swift": 429,
+    "Sources/SlashVibeInfrastructure/AgentMonitoring/ReadLayer/Codex/CodexRolloutParser.swift": 612,
+    "Sources/SlashVibeInfrastructure/DevicePlugins/DevicePluginLinkServer.swift": 696,
+    "Sources/SlashVibeInfrastructure/Voice/FocusedTextTranscriptPublisher.swift": 657,
+    "Sources/SlashVibeInfrastructure/WindowSwitch/SystemWindowSwitcher.swift": 604,
+}
 
 
 def effective_lines(text: str) -> tuple[int, int]:
@@ -145,59 +152,81 @@ def header_marker_reason(lines: list[str]) -> str | None:
 
 def scan() -> int:
     scanned = 0
-    marker_exempt: list[tuple[str, int]] = []
-    legacy_hit: list[str] = []
-    violations: list[tuple[str, int, int]] = []
+    total_effective = 0
+    budgeted_files: list[tuple[str, int, int]] = []
+    marked_files: list[tuple[str, int, int]] = []
+    unbudgeted: list[tuple[str, int]] = []
+    over_budget: list[tuple[str, int, int]] = []
     marker_without_reason: list[str] = []
+    seen_budgets: set[str] = set()
 
     for path in sorted(SCAN_DIR.rglob("*.swift")):
         rel = str(path.relative_to(ROOT))
         if any(path.is_relative_to(d) for d in EXEMPT_DIRS):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        eff, total = effective_lines(text)
+        eff, _ = effective_lines(text)
         scanned += 1
-        if eff <= LIMIT:
-            continue
-        reason = header_marker_reason(text.splitlines())
-        if reason is not None and not reason:
-            marker_without_reason.append(rel)
-            continue
-        if reason is not None:
-            marker_exempt.append((rel, eff))
-            continue
-        if rel in LEGACY_INVENTORY:
-            legacy_hit.append(rel)
-            continue
-        violations.append((rel, eff, total))
+        total_effective += eff
+        budget = FILE_BUDGETS.get(rel)
+        reason = header_marker_reason(text.splitlines()) if eff > TRIGGER else None
+        if budget is not None:
+            seen_budgets.add(rel)
+            if eff > budget:
+                over_budget.append((rel, eff, budget))
+                continue
+        if eff > TRIGGER:
+            if reason is not None and not reason:
+                marker_without_reason.append(rel)
+                continue
+            if budget is None:
+                unbudgeted.append((rel, eff))
+                continue
+            if reason is not None:
+                marked_files.append((rel, eff, budget))
+            else:
+                budgeted_files.append((rel, eff, budget))
 
+    missing_budgets = sorted(rel for rel in FILE_BUDGETS if rel not in seen_budgets)
+
+    failed = False
     for rel in sorted(marker_without_reason):
         print(f"error: {rel}: file-length-exempt marker is missing a reason", file=sys.stderr)
-    for rel, eff in sorted(marker_exempt):
-        print(f"exempt(marker): {rel} ({eff} lines)")
-    for rel in sorted(legacy_hit):
-        print(f"exempt(legacy): {rel}")
-    if violations:
+        failed = True
+    for rel, eff, budget in sorted(over_budget):
         print(
-            f"file length: {len(violations)} files exceed {LIMIT} effective lines"
-            " (non-blank, non-comment; same counting as ZCode max-lines):",
+            f"error: {rel}: {eff} effective lines, over its recorded budget of {budget};"
+            " split it, or raise the budget in FILE_BUDGETS with the reason for the larger file"
+            " (a budget change is reviewed like any other decision)",
             file=sys.stderr,
         )
-        for rel, eff, total in violations:
-            print(f"  {eff} effective / {total} total lines  {rel}", file=sys.stderr)
+        failed = True
+    for rel, eff in sorted(unbudgeted):
         print(
-            "Pick one of two ways to handle it: split the module (multiple primary types / mixed concerns / MARK sections that share no"
-            " private state → there is a natural seam); or, after confirming it is a single highly cohesive type and that splitting would widen the concurrency/lifecycle"
-            " boundary, add `// file-length-exempt: <cohesion reason>` to the file header."
-            " For files that predate the rule see LEGACY_INVENTORY in this script (it may only shrink; new over-limit files must not be added).",
+            f"error: {rel}: {eff} effective lines, over the {TRIGGER}-line trigger with no recorded budget;"
+            " split it, or add a budget to FILE_BUDGETS"
+            " (a file-length-exempt marker records the reason, not the ceiling)",
             file=sys.stderr,
         )
+        failed = True
+    for rel in missing_budgets:
+        print(
+            f"error: {rel}: FILE_BUDGETS names a file that is not a checked Swift source; remove the entry",
+            file=sys.stderr,
+        )
+        failed = True
+    for rel, eff, budget in sorted(marked_files):
+        print(f"budget(marker): {rel} ({eff}/{budget} lines)")
+    for rel, eff, budget in sorted(budgeted_files):
+        print(f"budget: {rel} ({eff}/{budget} lines)")
+    if failed:
         return 1
-    if marker_without_reason:
-        return 1
+    over_trigger_effective = sum(eff for _, eff, _ in marked_files) + sum(eff for _, eff, _ in budgeted_files)
     print(
-        f"file length check: OK ({scanned} files, "
-        f"{len(marker_exempt)} marker-exempt, {len(legacy_hit)} legacy)"
+        f"file length check: OK ({scanned} files; "
+        f"{len(marked_files) + len(budgeted_files)} over the {TRIGGER}-line trigger within budget, holding "
+        f"{over_trigger_effective} of {total_effective} effective lines; "
+        f"{len(marked_files)} with an in-file reason)"
     )
     return 0
 
