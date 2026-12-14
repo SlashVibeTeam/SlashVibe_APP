@@ -21,16 +21,20 @@ struct OnboardingStateStoreTests {
         #expect(store.isFirstRun)
     }
 
-    /// Screen Recording authorization restart jump-back: pendingStep is persisted and restored in the new instance.
+    /// Screen Recording authorization restart jump-back: the step and a skipped account page are restored in the new instance.
     @Test
-    func pendingStepSurvivesRelaunch() throws {
+    func pendingStepAndSkippedAccountSurviveRelaunch() throws {
         let defaults = UserDefaults(suiteName: "onboarding-tests-\(UUID().uuidString)")!
         let store = OnboardingStateStore(defaults: defaults)
         store.setPendingStep(.permissions)
+        store.setAccountSkipped(true)
 
         let relaunched = OnboardingStateStore(defaults: defaults)
         #expect(relaunched.pendingStep == .permissions)
+        #expect(relaunched.accountSkipped)
         #expect(!relaunched.isCompleted)
+        relaunched.resetForRerun()
+        #expect(!OnboardingStateStore(defaults: defaults).accountSkipped) // A rerun asks again.
     }
 
     @Test

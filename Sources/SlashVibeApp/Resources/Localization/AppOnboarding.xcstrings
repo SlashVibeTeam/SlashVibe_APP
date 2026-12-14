@@ -1633,6 +1633,91 @@
         }
       }
     },
+    "onboarding.tutorial.account" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "账号"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.accountContinue" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continues automatically once you are signed in. You can also press Next and sign in later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录完成后自动继续；也可以点“下一步”，稍后再登录。"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.accountOff" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account: SlashVibe Cloud recognition stays unavailable until you sign in."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "账号：未登录时无法使用 SlashVibe 云端识别。"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.accountSubtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Press Sign in, finish in your browser, then come back here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点“登录”，在浏览器里完成后回到这里。"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.accountTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to SlashVibe"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录 SlashVibe"
+          }
+        }
+      }
+    },
     "onboarding.tutorial.anyControl" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1656,13 +1741,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Continues automatically once permissions are on and your device is connected. You can also press Next now and enable them later."
+            "value" : "Continues automatically once everything is done. You can also press Next now and finish later."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "权限开启并连接设备后自动继续；也可以直接点“下一步”，稍后再开启。"
+            "value" : "全部完成后自动继续；也可以点“下一步”，稍后再处理。"
           }
         }
       }
@@ -1803,6 +1888,57 @@
         }
       }
     },
+    "onboarding.tutorial.chapterBrowse" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Navigate conversations"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浏览会话"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.chapterDecide" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirm decisions"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认决策"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.chapterVoice" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dictate"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音输入"
+          }
+        }
+      }
+    },
     "onboarding.tutorial.chat" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1854,23 +1990,6 @@
         }
       }
     },
-    "onboarding.tutorial.clarificationBoth" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cover both"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cover both"
-          }
-        }
-      }
-    },
     "onboarding.tutorial.clarificationEmpty" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1911,13 +2030,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Move up or down to choose; press KEY2 to confirm."
+            "value" : "Move down to an option and press KEY2 to tick it. Tick as many as apply, then move right to send them to the agent."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "上下移动摇杆选择，KEY2 确认。"
+            "value" : "向下拨选中选项，按 KEY2 勾选，可以勾多项；再向右拨把答案发给 Agent。"
           }
         }
       }
@@ -1956,19 +2075,36 @@
         }
       }
     },
+    "onboarding.tutorial.clarificationTimeout" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Timeout"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Timeout"
+          }
+        }
+      }
+    },
     "onboarding.tutorial.clarificationTitle" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Make one clear choice."
+            "value" : "Tick the cases to cover."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "补充一个明确的选择。"
+            "value" : "勾选要覆盖的情况。"
           }
         }
       }
@@ -2194,23 +2330,6 @@
         }
       }
     },
-    "onboarding.tutorial.down" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move down"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向下移动"
-          }
-        }
-      }
-    },
     "onboarding.tutorial.email" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2309,6 +2428,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "示例回复：明白。保留文件顺序和鉴权逻辑，仅为 HostLink 打开过程增加一次重试，并在设备重新连接时反馈。"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.findSession" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Up or down to select, right to open"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上下选中，向右进入"
           }
         }
       }
@@ -2534,6 +2670,23 @@
         }
       }
     },
+    "onboarding.tutorial.keyTwoOnListSubtitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KEY2 doesn’t open a session. Select “%@”, then move right to open it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KEY2 不会打开会话。选中“%@”后，向右拨进入。"
+          }
+        }
+      }
+    },
     "onboarding.tutorial.keysSubtitle" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2546,7 +2699,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "从左到右依次是KEY3、KEY2、KEY1。"
+            "value" : "从左到右依次是 KEY3、KEY2、KEY1。"
           }
         }
       }
@@ -2564,23 +2717,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "认识三个按键"
-          }
-        }
-      }
-    },
-    "onboarding.tutorial.learningConfirm" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Press KEY2 to confirm you understand."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "KEY2：确认已了解本页引导。"
           }
         }
       }
@@ -3056,7 +3192,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在设备的“%@”详情页向右拨动摇杆，在 Mac 上打开这条会话。"
+            "value" : "在“%@”的详情页向右拨动摇杆，在 Mac 上打开它。"
           }
         }
       }
@@ -3379,7 +3515,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "再次KEY1 停止录音并输入整理后的文字。\nKEY3 取消。"
+            "value" : "再按一次 KEY1 停止录音并输入整理后的文字。\nKEY3 取消。"
           }
         }
       }
@@ -3571,23 +3707,6 @@
         }
       }
     },
-    "onboarding.tutorial.reviewContext" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Review context"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "查看上下文"
-          }
-        }
-      }
-    },
     "onboarding.tutorial.right" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3713,13 +3832,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Move the joystick up or down in the device’s context view."
+            "value" : "In the device’s context view, move the joystick up or down three times, or hold it."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在设备的“查看上下文”页，上下拨动摇杆。"
+            "value" : "在设备的“查看上下文”页上下拨动摇杆：拨三次，或按住不放。"
           }
         }
       }
@@ -3747,13 +3866,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Select “%@” in the conversation list."
+            "value" : "Move up or down to select “%@”, then move right to open it."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在会话列表中选中“%@”。"
+            "value" : "上下拨动摇杆，选中“%@”，再向右拨进入。"
           }
         }
       }
@@ -3849,13 +3968,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Continue without these permissions?"
+            "value" : "Continue without these?"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未开启的权限会影响以下功能"
+            "value" : "未完成的项目会影响以下功能"
           }
         }
       }
@@ -3928,6 +4047,57 @@
         }
       }
     },
+    "onboarding.tutorial.statusError" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Something failed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出错了"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.statusIdle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing running"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空闲"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.statusReady" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finished, your turn"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已完成，待查看"
+          }
+        }
+      }
+    },
     "onboarding.tutorial.statusSubtitle" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3958,6 +4128,57 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "知道什么时候需要你。"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.statusUnknown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status not known"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "状态未知"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.statusWaiting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Needs your answer"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等你回答"
+          }
+        }
+      }
+    },
+    "onboarding.tutorial.statusWorking" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In progress"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "进行中"
           }
         }
       }
@@ -4060,23 +4281,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "点按"
-          }
-        }
-      }
-    },
-    "onboarding.tutorial.up" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Move up"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向上移动"
           }
         }
       }
@@ -4189,13 +4393,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Which error case should be covered first?"
+            "value" : "Which error cases should the tests cover?"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Which error case should be covered first?"
+            "value" : "Which error cases should the tests cover?"
           }
         }
       }
@@ -4206,13 +4410,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@” is Waiting. Open it to answer."
+            "value" : "“%@” is Waiting. Move up or down to select it, then right to open it."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@”正在等待回答，打开它完成澄清。"
+            "value" : "“%@”正在等待回答。上下选中它，再向右拨进入。"
           }
         }
       }

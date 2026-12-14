@@ -18,8 +18,8 @@ public struct OnboardingPracticeContent: Equatable, Sendable {
                 received: String, confirmed: String,
                 waitingTitle: String = "Confirm and continue",
                 waitingPrompt: String = "Ready to continue this practice?",
-                waitingContext: String = "Which error case should be covered first?",
-                clarificationOptions: [String] = ["Empty result", "Failed request", "Cover both"]) {
+                waitingContext: String = "Which error cases should the tests cover?",
+                clarificationOptions: [String] = ["Empty result", "Failed request", "Timeout"]) {
         precondition(clarificationOptions.count == 3, "Tutorial clarification requires three options")
         self.title = title
         self.prompt = prompt

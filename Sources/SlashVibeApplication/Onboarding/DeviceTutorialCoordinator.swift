@@ -21,11 +21,14 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         public var requestID: UUID?
         public var failure = false
         public var scrollCount = 0
-        // These IDs now refer to test coverage, never a dictation style preference.
+        /// The option under the mirrored device cursor while `clarificationSelectionMade` is true.
         public var selectedOptionID: UInt64 = 9002
         public var confirmedRequest = false
         public var clarificationPhase: ClarificationPhase?
         public var clarificationSelectionMade: Bool?
+        /// The options the device has ticked, mirrored from KEY2 presses at the mirrored cursor.
+        /// Optional: persisted checkpoints that lack this field must still decode.
+        public var clarificationCheckedOptionIDs: Set<UInt64>?
         public var scenarioIndex = 0
         public var seenScenarioMask = 1
         public var practice: PracticeEvidence?
@@ -48,9 +51,17 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     public var voiceExercise: VoiceExercise {
         (evidence.tapped || evidence.held) ? .submit : .tap
     }
-    public var canCompleteFormally: Bool {
-        snapshot.step == .complete && snapshot.scrollCount >= 1 && (evidence.tapped || evidence.held)
-            && evidence.entered && !evidence.debugBypass && snapshot.confirmedRequest
+    public var canCompleteFormally: Bool { formalCompletionGaps.isEmpty }
+    /// The practice evidence still missing for a formal completion, named for the finish log.
+    public var formalCompletionGaps: [String] {
+        var gaps: [String] = []
+        if snapshot.step != .complete { gaps.append("step=\(snapshot.step)") }
+        if snapshot.scrollCount < 1 { gaps.append("scroll") }
+        if !(evidence.tapped || evidence.held) { gaps.append("dictation") }
+        if !evidence.entered { gaps.append("enter") }
+        if evidence.debugBypass { gaps.append("debugBypass") }
+        if !snapshot.confirmedRequest { gaps.append("answer") }
+        return gaps
     }
 
     /// Source-of-truth mapping from tutorial step → device polling request. The composition root calls transport according to this description;
@@ -72,14 +83,38 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             .init(id: UInt64(9001 + index), label: label, kind: .normal)
         }
     }
-    public func selectClarificationOption(_ id: UInt64) {
-        guard active, snapshot.ready, snapshot.step == .request, clarificationPhase == .answer,
-              !snapshot.confirmedRequest, clarificationOptions.contains(where: { $0.id == id }) else { return }
-        guard snapshot.selectedOptionID != id || snapshot.clarificationSelectionMade != true else { return }
+    /// Follows the device cursor: only a move down enters the options, the ends do not wrap,
+    /// and a move up from the first option returns to the question.
+    /// The device moves its own cursor, so mirroring it sends no board: a new board would wait for an
+    /// acknowledgement and drop the next move.
+    private func moveClarificationSelection(down: Bool) {
+        guard !snapshot.confirmedRequest else { return }
+        let options = clarificationOptions
+        let current = snapshot.clarificationSelectionMade == true
+            ? options.firstIndex(where: { $0.id == snapshot.selectedOptionID }) : nil
         var next = snapshot
-        next.selectedOptionID = id; next.clarificationSelectionMade = true
+        if let current {
+            if down {
+                next.selectedOptionID = options[min(current + 1, options.count - 1)].id
+            } else if current > 0 {
+                next.selectedOptionID = options[current - 1].id
+            } else {
+                next.clarificationSelectionMade = false
+            }
+        } else if down, let first = options.first {
+            next.selectedOptionID = first.id
+            next.clarificationSelectionMade = true
+        }
+        guard next != snapshot else { return }
+        // Ticks stay where they are; KEY2 toggles the option now under the cursor.
         snapshot = next
-        publishPracticeBoard()
+    }
+
+    private var isAnsweringOnDevice: Bool {
+        guard snapshot.step == .request, clarificationPhase == .answer, !snapshot.confirmedRequest,
+              let state = previousNavigation else { return false }
+        return state.page == .detail
+            && state.detailTaskID == TaskCardInteractionIdentifiers.taskID(for: "onboarding-B")
     }
     public var practiceTargetIsFocused: () -> Bool = { false }
     public var focusPractice: (() -> Void)?
@@ -92,7 +127,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     private var pendingDraftMode: VoiceExercise?
     private var cancelRequested = false
     private var returnArmedAt: Date?
-    private var questionReturnReceivedAt: Date?
     private var openRequested = false
     private var introVisible = false
     private var splitVisible = false
@@ -132,7 +166,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
 
     public func practiceFocusLost() {
         returnArmedAt = nil
-        questionReturnReceivedAt = nil
         if captureStartedAt != nil {
             clearTransientInput()
             cancelVoice?()
@@ -144,11 +177,8 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         guard active, snapshot.ready, practiceTargetIsFocused(),
               let armed = returnArmedAt, Date().timeIntervalSince(armed) < 1 else { return }
         returnArmedAt = nil
-        if snapshot.step == .request, clarificationPhase == .answer, !snapshot.confirmedRequest {
-            questionReturnReceivedAt = Date()
-            if snapshot.clarificationSelectionMade == true { confirmRequest() }
-        } else if snapshot.step == .voice, voiceExercise == .submit, snapshot.requestID != nil,
-                  captureStartedAt == nil, !snapshot.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if snapshot.step == .voice, voiceExercise == .submit, snapshot.requestID != nil,
+           captureStartedAt == nil, !snapshot.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var next = snapshot
             next.submitted = next.draft
             var proof = evidence; proof.entered = true; next.practice = proof
@@ -177,7 +207,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     }
     private func clearTransientInput() {
         captureStartedAt = nil; physicalPressAt = nil; captureMode = nil; captureSource = nil
-        pendingDraftMode = nil; cancelRequested = false; returnArmedAt = nil; questionReturnReceivedAt = nil
+        pendingDraftMode = nil; cancelRequested = false; returnArmedAt = nil
         openRequested = false
         lastVerticalPhysicalControl = nil
         scrollGesture = nil
@@ -198,8 +228,10 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     /// User skipped packing; hold the last frame that shows the device screen.
     @Published public private(set) var holdsPackingEnd = false
     @Published public private(set) var devicePage = ""
-    @Published public private(set) var deviceFocus = 0
     @Published public private(set) var lastListFocus = 0
+    /// KEY2 was pressed while the guidance asked for a session on the list. The Screen ignores KEY2 there;
+    /// cleared when the device reports another page or task.
+    @Published public private(set) var pressedKeyTwoOnList = false
     @Published public private(set) var displayedMotion: String?
     @Published public private(set) var isRecoveringPath = false
     public var guidanceHold: Duration = .milliseconds(600)
@@ -235,7 +267,24 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     public func setPracticeContent(_ content: OnboardingPracticeContent) {
         guard content != practiceContent else { return }
         practiceContent = content
+        // The question text names the waiting ID, and a new waiting ID makes the Screen start the question over.
+        forgetDeviceTicks()
+        let navigation = previousNavigation
         if active { publishPracticeBoard() }
+        // Only the text changed: the same cards stay on the Screen, which keeps its page and sends no new report.
+        if let navigation {
+            previousNavigation = navigation
+            observedNavigation = navigation
+            noteDevice(navigation)
+        }
+    }
+    /// Mirrors the Screen's reset of an open question (reset_detail_interaction): no ticks, cursor on the question.
+    private func forgetDeviceTicks() {
+        guard snapshot.clarificationSelectionMade == true || snapshot.clarificationCheckedOptionIDs?.isEmpty == false else { return }
+        var next = snapshot
+        next.clarificationSelectionMade = false
+        next.clarificationCheckedOptionIDs = nil
+        snapshot = next
     }
     public init() {}
 
@@ -251,7 +300,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         navigationNeedsSynchronization = false
         replayToken = 0
         devicePage = ""
-        deviceFocus = 0
         lastListFocus = 0
         displayedMotion = nil
         isRecoveringPath = false
@@ -272,9 +320,13 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         if next.step == .request, next.clarificationPhase == nil {
             // Old checkpoints did not include a real clarification question.
             next.clarificationPhase = .returnToList
-            next.clarificationSelectionMade = false
             next.confirmedRequest = false
             next.selectedIndex = 1
+        }
+        // Until the practice board is back, the Screen shows boards without the question, which closes it
+        // and drops its ticks and cursor; the mirror starts over with it.
+        if next.step == .request, !next.confirmedRequest {
+            next.clarificationSelectionMade = false; next.clarificationCheckedOptionIDs = nil
         }
         // Earlier checkpoints selected the voice conversation after confirming another card.
         if next.confirmedRequest, [.request, .result].contains(next.step) {
@@ -288,7 +340,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         observedNavigation = nil
         navigationNeedsSynchronization = false
         devicePage = ""
-        deviceFocus = 0
         lastListFocus = 0
         displayedMotion = nil
         isRecoveringPath = false
@@ -409,15 +460,15 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         resetPackingIntro()
         switch step {
         case .select:
-            devicePage = "LIST"; deviceFocus = 0; lastListFocus = 0
+            devicePage = "LIST"; lastListFocus = 0
         case .detail, .result, .scenarios:
-            devicePage = "LIST"; deviceFocus = 1; lastListFocus = 1
+            devicePage = "LIST"; lastListFocus = 1
         case .scroll, .openConversation, .voice:
-            devicePage = "DETAIL"; deviceFocus = 0; lastListFocus = 1
+            devicePage = "DETAIL"; lastListFocus = 1
         case .request:
-            devicePage = "DETAIL"; deviceFocus = 0; lastListFocus = 0
+            devicePage = "DETAIL"; lastListFocus = 0
         default:
-            devicePage = ""; deviceFocus = 0; lastListFocus = 0
+            devicePage = ""; lastListFocus = 0
         }
         commitGuidance(immediate: true)
     }
@@ -494,7 +545,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         next.practice = proof
         if previous.rawValue <= Step.request.rawValue {
             next.confirmedRequest = false; next.clarificationPhase = .returnToList
-            next.clarificationSelectionMade = false
+            next.clarificationSelectionMade = false; next.clarificationCheckedOptionIDs = nil
         }
         if previous.rawValue <= Step.scenarios.rawValue { next.seenScenarioMask = 1; next.scenarioIndex = 0 }
         if previous.rawValue < Step.voice.rawValue {
@@ -546,6 +597,18 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         }
         switch event.kind {
         case .pressSecondary:
+            if isFindingSession { pressedKeyTwoOnList = true }
+            if isAnsweringOnDevice {
+                // KEY2 toggles the option under the device cursor; it has no Mac-side effect here.
+                if snapshot.clarificationSelectionMade == true {
+                    var next = snapshot
+                    var checked = next.clarificationCheckedOptionIDs ?? []
+                    if checked.remove(snapshot.selectedOptionID) == nil { checked.insert(snapshot.selectedOptionID) }
+                    next.clarificationCheckedOptionIDs = checked
+                    snapshot = next
+                }
+                return true
+            }
             if snapshot.step == .complete {
                 finishRequested?()
                 return true
@@ -556,13 +619,11 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             }
             if snapshot.step == .statuses { move(.select); return true }
             if snapshot.step == .result { move(.scenarios); return true }
-            guard [.voice, .request].contains(snapshot.step), practiceTargetIsFocused(),
-                  captureStartedAt == nil, !isHoldingResponse else { return true }
-            if snapshot.step == .voice && (voiceExercise != .submit || snapshot.requestID == nil) { return true }
-            if snapshot.step == .request && clarificationPhase != .answer { return true }
-            questionReturnReceivedAt = nil
+            guard snapshot.step == .voice, practiceTargetIsFocused(),
+                  captureStartedAt == nil, !isHoldingResponse,
+                  voiceExercise == .submit, snapshot.requestID != nil else { return true }
             returnArmedAt = Date()
-            return false // Existing global Return path; only the focused control can confirm receipt.
+            return false // KEY2 types Return; only the focused practice editor can confirm it arrived.
         case .dismissSelected:
             if snapshot.step == .voice, captureStartedAt != nil {
                 // Always stop preparing/connecting capture. Only observed active
@@ -601,16 +662,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
                 lastVerticalPhysicalControl = event
                 recordVerticalInput(path: .physicalControl)
                 return false
-            }
-            if snapshot.step == .request, clarificationPhase == .answer {
-                let options = clarificationOptions
-                let current = snapshot.clarificationSelectionMade == true
-                    ? options.firstIndex(where: { $0.id == snapshot.selectedOptionID }) : nil
-                let delta = event.kind == .switchBoardNext ? 1 : -1
-                let index = current.map { ($0 + delta + options.count) % options.count }
-                    ?? (delta > 0 ? 0 : options.count - 1)
-                selectClarificationOption(options[index].id)
-                return false // Keep the device question selection in sync with the same gesture.
             }
             if snapshot.step == .scenarios { return true }
             return false
@@ -676,6 +727,14 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         sourceChanged: Bool = false,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Bool {
+        if active, snapshot.ready, isAnsweringOnDevice {
+            // The device reports a direction once per deflection; centering ends it.
+            if let direction, direction != lastJoystickDirection {
+                moveClarificationSelection(down: direction == .switchBoardNext)
+            }
+            lastJoystickDirection = direction
+            return true
+        }
         let context = navigation ?? previousNavigation
         guard active, snapshot.ready, boardIsAcknowledged(), snapshot.step == .scroll,
               let context, isPracticeDetail(context) else {
@@ -780,10 +839,16 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         guard active else { return }
         observedNavigation = state
         if previousNavigation?.page != state.page || previousNavigation?.detailTaskID != state.detailTaskID {
+            pressedKeyTwoOnList = false
             joystickHold = nil
             scrollGesture = nil
             rawInputHold = nil
             lastVerticalPhysicalControl = nil
+        }
+        if snapshot.step == .request, clarificationPhase == .answer, !snapshot.confirmedRequest,
+           !(state.page == .detail && state.detailTaskID == TaskCardInteractionIdentifiers.taskID(for: "onboarding-B")) {
+            // Leaving the question means the Screen starts it over when it is opened again.
+            forgetDeviceTicks()
         }
         noteDevice(state)
         guard snapshot.ready, boardIsAcknowledged() else {
@@ -796,12 +861,17 @@ public final class DeviceTutorialCoordinator: ObservableObject {
                 var next = snapshot
                 next.clarificationPhase = .priority
                 snapshot = next
+                // The waiting card turns WAITING only on the device's next board.
+                publishPracticeBoard()
                 commitGuidance(immediate: true)
             } else if state.page == .detail, clarificationPhase == .priority, lastListFocus == 0 {
                 var next = snapshot
                 next.clarificationPhase = .answer
                 next.selectedIndex = 0
                 snapshot = next
+                publishPracticeBoard()
+                // A new board invalidates the device navigation, yet the open detail page still names its card.
+                noteDevice(state)
                 commitGuidance(immediate: true)
             }
         }
@@ -860,7 +930,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         next.selectedIndex = 1
         next.confirmedRequest = false
         next.clarificationPhase = .returnToList
-        next.clarificationSelectionMade = false
+        next.clarificationSelectionMade = false; next.clarificationCheckedOptionIDs = nil
         snapshot = next
         publishPracticeBoard()
         commitGuidance(immediate: true)
@@ -877,8 +947,8 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         selectScenario((snapshot.scenarioIndex + delta + 3) % 3)
     }
     private func confirmRequest() {
-        questionReturnReceivedAt = nil
         var next = snapshot
+        next.clarificationSelectionMade = true
         next.confirmedRequest = true
         next.selectedIndex = 0
         snapshot = next
@@ -906,7 +976,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             && state.detailTaskID == TaskCardInteractionIdentifiers.taskID(for: "onboarding-A")
     }
     /// Called only after the display coordinator validates the rendered snapshot binding.
-    /// Returns whether this action was handled by the tutorial: true for a successful open or select, false otherwise.
+    /// Returns whether this action was handled by the tutorial: true for a successful open, false otherwise.
     @discardableResult
     public func semantic(_ action: ScreenSemanticInteractionAction) -> Bool {
         guard active, snapshot.ready else { return false }
@@ -916,32 +986,20 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             openPracticeConversation()
             return true
         }
-        if action.kind == .submitWaitingOption, snapshot.step == .request,
-           clarificationPhase == .answer,
-           action.taskID == TaskCardInteractionIdentifiers.taskID(for: "onboarding-B"),
-           action.waitingID == board.cards[0].interaction?.waitingID,
-           action.optionKind == .normal {
-            guard clarificationOptions.contains(where: { $0.id == action.optionID }) else { return false }
-            if let received = questionReturnReceivedAt, Date().timeIntervalSince(received) < 1,
-               practiceTargetIsFocused(), !snapshot.confirmedRequest {
-                // The Screen may report the selected option after global Return reached the Mac.
-                // Commit the actual answer and confirmation together; neither event alone passes.
-                var next = snapshot
-                next.selectedOptionID = action.optionID
-                next.clarificationSelectionMade = true
-                next.confirmedRequest = true
-                next.selectedIndex = 0
-                questionReturnReceivedAt = nil
-                snapshot = next
-                publishPracticeBoard()
-                commitGuidance(immediate: true)
-            } else {
-                selectClarificationOption(action.optionID)
-            }
-            return true
-        }
-        // Device option events are navigation, never proof that the Mac received Enter.
         return false
+    }
+    /// Called only after the display coordinator validates the rendered snapshot binding and resolves the
+    /// device's ticks to option IDs. The device reports ticks only when the user submits them, so the
+    /// report is the answer; any non-empty set of this question's options answers it.
+    @discardableResult
+    public func answer(_ optionIDs: Set<UInt64>, taskID: UInt64, waitingID: UInt64) -> Bool {
+        guard active, snapshot.ready, snapshot.step == .request, clarificationPhase == .answer,
+              taskID == TaskCardInteractionIdentifiers.taskID(for: "onboarding-B"),
+              waitingID == board.cards[0].interaction?.waitingID,
+              !optionIDs.isEmpty, optionIDs.isSubset(of: clarificationOptions.map(\.id)),
+              !snapshot.confirmedRequest else { return false }
+        confirmRequest()
+        return true
     }
     private var isPracticeDetailVisible: Bool {
         previousNavigation.map { isPracticeDetail($0) } ?? false
@@ -965,8 +1023,12 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         if snapshot.step == .request {
             switch clarificationPhase {
             case .returnToList: return "left"
-            case .priority: return deviceFocus > 0 ? "up" : "right"
-            case .answer: return snapshot.clarificationSelectionMade == true ? "button2" : "scroll"
+            case .priority: return "scroll"
+            case .answer:
+                guard devicePage.lowercased().contains("detail") else { return "scroll" }
+                if snapshot.clarificationCheckedOptionIDs?.isEmpty == false { return "right" }
+                // The device cursor starts on the question; only a move down reaches the options.
+                return snapshot.clarificationSelectionMade == true ? "button2" : "down"
             }
         }
         if snapshot.step == .voice {
@@ -982,11 +1044,16 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         return displayedMotion ?? Self.guidanceMotion(
             step: snapshot.step,
             pageName: devicePage,
-            focus: deviceFocus,
             lastListFocus: lastListFocus,
             voiceButton: voiceButton,
             recovering: isRecoveringPath
         )
+    }
+    /// True while the guidance asks for a session on the device list. The device does not report which
+    /// row is focused there, so the guidance names the session and both moves instead of one direction.
+    public var isFindingSession: Bool {
+        [.select, .detail, .scroll, .openConversation, .request].contains(snapshot.step)
+            && teachingMotion == "scroll" && !devicePage.lowercased().contains("detail")
     }
     public var isAwaitingPracticeConfirmation: Bool {
         active && [.select, .detail, .scroll].contains(snapshot.step) && (!snapshot.ready || !boardIsAcknowledged())
@@ -997,61 +1064,47 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         // The device does not report focus on the list page, so staying in the list cannot show whether it deviated; only leaving the list and the detail counts as deviation.
         return state.page != .list && state.page != .detail
     }
+    /// Only a detail page can be off the path: its task is reported, a list row is not.
     public static func isOffPath(
         step: Step,
         pageName: String,
-        focus: Int,
         lastListFocus: Int
     ) -> Bool {
-        if pageName.isEmpty { return false }
-        let page = pageName.lowercased()
-        let detail = page.contains("detail")
+        guard pageName.lowercased().contains("detail") else { return false }
         switch step {
         case .select:
-            return detail || focus > 1
+            return true
         case .detail, .scroll, .openConversation, .voice:
-            if detail { return lastListFocus != 1 }
-            return focus != 1
+            return lastListFocus != 1
         case .request:
-            if detail { return lastListFocus != 0 }
-            return focus != 0
+            return lastListFocus != 0
         default:
             return false
         }
     }
+
+    /// `scroll` on a list stands for finding the session: move up or down to it, then right to open it.
     public static func guidanceMotion(
         step: Step,
         pageName: String,
-        focus: Int,
         lastListFocus: Int,
         voiceButton: Int = 1,
         recovering: Bool = false
     ) -> String? {
-        let page = pageName.lowercased()
-        let detail = page.contains("detail")
-        func toward(_ target: Int) -> String {
-            if focus < target { return "down" }
-            if focus > target { return "up" }
-            return "right"
-        }
-        if recovering {
-            if detail { return "left" }
-            return toward(step == .request ? 0 : 1)
-        }
+        let detail = pageName.lowercased().contains("detail")
+        if recovering { return "left" }
         switch step {
         case .select:
-            return detail ? "left" : toward(1)
-        case .detail:
-            return detail ? "scroll" : toward(1)
-        case .scroll:
-            return detail ? "scroll" : toward(1)
+            return detail ? "left" : "scroll"
+        case .detail, .scroll:
+            return "scroll"
         case .openConversation:
-            return detail ? "right" : toward(1)
+            return detail ? "right" : "scroll"
         case .voice:
             return "button\(min(max(voiceButton, 1), 3))"
         case .request:
             if detail { return lastListFocus == 0 ? "button2" : "left" }
-            return toward(0)
+            return "scroll"
         case .result:
             return "button2"
         case .scenarios:
@@ -1064,12 +1117,10 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         devicePage = state.page.name.uppercased()
         switch state.page {
         case .detail:
-            // The device does not report list focus. The position in the practice dashboard of the task entering detail is the list position where the user just was.
-            let focus = Self.practiceListFocus(of: state.detailTaskID)
-            deviceFocus = focus
-            lastListFocus = focus
+            // A detail page reports its task; that identifies which practice card is open.
+            lastListFocus = Self.practiceListFocus(of: state.detailTaskID)
         case .list:
-            // The focus on the list page is unknown; keep the most recent known position.
+            // The device does not report which list row is focused; the last opened card stays on record.
             break
         case .token, .settings, .diagnostics:
             lastListFocus = -1
@@ -1084,17 +1135,14 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         return -1
     }
     private func commitGuidance(immediate: Bool) {
-        let focus = deviceFocus
         let off = Self.isOffPath(
             step: snapshot.step,
             pageName: devicePage,
-            focus: focus,
             lastListFocus: lastListFocus
         )
         let candidate = Self.guidanceMotion(
             step: snapshot.step,
             pageName: devicePage,
-            focus: focus,
             lastListFocus: lastListFocus,
             recovering: off
         )
@@ -1127,13 +1175,11 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             let nowOff = Self.isOffPath(
                 step: snapshot.step,
                 pageName: devicePage,
-                focus: deviceFocus,
                 lastListFocus: lastListFocus
             )
             displayedMotion = Self.guidanceMotion(
                 step: snapshot.step,
                 pageName: devicePage,
-                focus: deviceFocus,
                 lastListFocus: lastListFocus,
                 recovering: nowOff
             )
@@ -1149,6 +1195,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     }
 
     private func move(_ step: Step, selectedIndex: Int? = nil) {
+        pressedKeyTwoOnList = false
         let resolved = step
         if resolved == .openConversation, snapshot.step != .openConversation {
             previousInputDiagnostics = nil
@@ -1179,8 +1226,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             confirmedRequest: snapshot.confirmedRequest,
             selectedIndex: snapshot.selectedIndex,
             content: practiceContent,
-            clarificationReady: snapshot.clarificationPhase != nil && clarificationPhase != .returnToList,
-            selectedOptionID: snapshot.clarificationSelectionMade == true ? snapshot.selectedOptionID : nil
+            clarificationReady: snapshot.clarificationPhase != nil && clarificationPhase != .returnToList
         )
         return TaskBoardSnapshot(cards: cards, selectedCardID: cards[snapshot.selectedIndex].id,
                                  tokenMetrics: OnboardingPracticeBoard.mockTokenMetrics)

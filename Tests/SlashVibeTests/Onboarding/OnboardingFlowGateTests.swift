@@ -13,6 +13,28 @@ struct OnboardingFlowGateTests {
         }
     }
 
+    @Test("The account page opens the flow for a signed-out user and leaves once signed in or passed")
+    func accountPageComesFirstUntilSignedInOrPassed() {
+        func shows(_ step: Step = .preparation, preview: Bool = false, signedIn: Bool = false, passed: Bool = false) -> Bool {
+            OnboardingFlowGate.showsAccount(step: step, isPreview: preview, signedIn: signedIn, passed: passed)
+        }
+        #expect(shows())
+        #expect(!shows(signedIn: true))
+        #expect(!shows(passed: true))
+        #expect(!shows(preview: true))
+        for step in Step.allCases where step != .preparation { #expect(!shows(step)) }
+    }
+
+    @Test(.bug(id: "onboarding-progress-stalls-on-first-pages",
+               "The first five pages showed the same progress, so the bar looked stuck"))
+    func progressMovesOnEveryPageAndEndsFull() {
+        let account = OnboardingFlowGate.progress(step: .preparation, onAccountPage: true)
+        let values = [account] + Step.allCases.map { OnboardingFlowGate.progress(step: $0, onAccountPage: false) }
+        #expect(account > 0)
+        #expect(zip(values, values.dropFirst()).allSatisfy { $0 < $1 })
+        #expect(values.last == 1)
+    }
+
     @Test func nextStaysAvailableWithoutPermissionsOrDevice() {
         for step in Step.allCases where step != .complete {
             #expect(OnboardingFlowGate.canGoForward(step: step, isPreview: false))

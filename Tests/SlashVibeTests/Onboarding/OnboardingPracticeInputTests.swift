@@ -24,7 +24,6 @@ struct OnboardingPracticeInputTests {
                 page: .detail,
                 detailTaskID: TaskCardInteractionIdentifiers.taskID(for: "onboarding-B"),
                 viewedSnapshotNumber: 1))
-            coordinator.selectClarificationOption(9001)
         }
         return coordinator
     }
@@ -63,24 +62,6 @@ struct OnboardingPracticeInputTests {
         editor.keyDown(with: try returnEvent(keyCode: keyCode))
         #expect(!coordinator.snapshot.confirmedRequest)
         #expect(editor.string == "Practice answer")
-    }
-
-    @Test func armedNativeReturnConfirmsButWaitsForBoardAcknowledgement() throws {
-        let coordinator = coordinator()
-        defer { coordinator.stop() }
-        let editor = OnboardingPracticeInput.PracticeTextView()
-        editor.coordinator = coordinator
-        let window = window(with: editor)
-        #expect(window.makeFirstResponder(editor))
-        // Replace only the OS foreground prerequisite; test the native receipt,
-        // not global event delivery or actual window activation.
-        coordinator.practiceTargetIsFocused = { window.firstResponder === editor }
-        #expect(!coordinator.consume(.init(source: .screen, kind: .pressSecondary, occurredAt: Date())))
-        #expect(!coordinator.snapshot.confirmedRequest)
-        editor.keyDown(with: try returnEvent(keyCode: 36))
-        #expect(coordinator.snapshot.confirmedRequest)
-        #expect(coordinator.snapshot.step == .request)
-        window.makeFirstResponder(nil)
     }
 
     @Test func nativeTextChangeUpdatesDraftWithoutCreatingVoiceEvidence() {

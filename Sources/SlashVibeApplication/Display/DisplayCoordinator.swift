@@ -444,25 +444,6 @@ public final class DisplayCoordinator: ObservableObject {
         }
     }
 
-    /// A tutorial question is single choice only: the device's checkbox bitmap is normalized to that stable option ID, and the simulated screen gives the ID directly.
-    static func tutorialSelectionAction(
-        _ action: ScreenSemanticInteractionAction,
-        rendered: TaskCardInteractionSnapshot
-    ) -> ScreenSemanticInteractionAction? {
-        if action.choices != nil {
-            guard let selection = selection(from: action, rendered: rendered),
-                  selection.count == 1,
-                  let optionID = selection.first else { return nil }
-            return ScreenSemanticInteractionAction(
-                kind: .submitWaitingOption, optionKind: .normal, taskID: action.taskID,
-                snapshotSequence: action.snapshotSequence, waitingID: action.waitingID,
-                optionID: optionID, operationNumber: action.operationNumber)
-        }
-        guard action.optionID != 0,
-              rendered.options.contains(where: { $0.id == action.optionID }) else { return nil }
-        return action
-    }
-
     /// Mac-side physical-control events are first handed to the tutorial: the tutorial decides whether to consume; consumed events and the one that just triggered the tutorial display
     /// go no further, and the rest enter voice routing as usual.
     public func routePhysicalControlEventForTutorial(_ event: PhysicalControlEvent) -> Bool {
@@ -969,13 +950,10 @@ public final class DisplayCoordinator: ObservableObject {
             guard Self.tutorialInteractionMatches(action, rendered: renderedInteraction) else { return }
             switch action.kind {
             case .submitWaitingOption:
-                guard let normalized = Self.tutorialSelectionAction(
-                    action, rendered: renderedInteraction) else {
+                guard let selection = Self.selection(from: action, rendered: renderedInteraction),
+                      tutorial.answer(selection, taskID: action.taskID, waitingID: action.waitingID) else {
                     reportActionOutcome(action, .failed, bindingGeneration: bindingGeneration)
                     return
-                }
-                if !tutorial.semantic(normalized) {
-                    reportActionOutcome(action, .failed, bindingGeneration: bindingGeneration)
                 }
             case .openHostSession:
                 // Only after the open succeeds does the device hand the joystick to the host; on failure it returns 0.

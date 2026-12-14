@@ -16,6 +16,7 @@ Preference keys are declared in [AppPreferenceKeys.swift](../../../Sources/Slash
 |----|------|------|
 | `onboarding.completed` / `onboarding.pendingStep` | Onboarding completion flag / resume-from-step marker; **first-launch gate** | `OnboardingStateStore` |
 | `onboarding.accessibilityPrompted` / `onboarding.tutorial` / `onboarding.outcome` | One-time accessibility-permission prompt flag during onboarding / device tutorial checkpoint snapshot (JSON) / first-launch determination and outcome (`completed` / `skipped`) | `OnboardingStateStore` |
+| `onboarding.accountSkipped` | The account page was passed signed out; kept across the Screen Recording relaunch, cleared on completion and rerun | `OnboardingStateStore` |
 | `permissions.accessibility.promptRequested` | One-time accessibility-permission prompt flag; if not cleared, the prompt is not shown again | `AccessibilityPermissionManager` (Infrastructure) |
 | `credentials.com.slashvibe.desktop.slashvibe-access-token` / `-refresh-token` | Login state (JWT) | `LocalCredentialStore` (Infrastructure) |
 | `slashvibe.auth.username` / `slashvibe.auth.displayName` | Logged-in user profile | `SlashVibeAuthSession` (Infrastructure) |

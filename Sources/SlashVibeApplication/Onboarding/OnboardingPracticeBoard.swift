@@ -22,11 +22,10 @@ enum OnboardingPracticeBoard {
         confirmedRequest: Bool,
         selectedIndex: Int,
         content: OnboardingPracticeContent = .english,
-        clarificationReady: Bool = false,
-        selectedOptionID: UInt64? = nil
+        clarificationReady: Bool = false
     ) -> [TaskCardSnapshot] {
         return [
-            waitingCard(confirmed: confirmedRequest, selected: selectedIndex == 0, content: content, ready: clarificationReady, selectedOptionID: selectedOptionID),
+            waitingCard(confirmed: confirmedRequest, selected: selectedIndex == 0, content: content, ready: clarificationReady),
             voiceCard(submitted: submitted, selected: selectedIndex == 1, content: content),
             TaskCardSnapshot(
                 id: "onboarding-C",
@@ -74,7 +73,7 @@ enum OnboardingPracticeBoard {
     }
 
     private static func waitingCard(confirmed: Bool, selected: Bool, content: OnboardingPracticeContent,
-                                    ready: Bool, selectedOptionID: UInt64?) -> TaskCardSnapshot {
+                                    ready: Bool) -> TaskCardSnapshot {
         let waitingID = TaskCardInteractionIdentifiers.waitingID(taskID: "onboarding-B",
             requestID: "onboarding-error-test", question: content.waitingContext)
         let options = content.clarificationOptions.enumerated().map { index, label in
@@ -84,10 +83,12 @@ enum OnboardingPracticeBoard {
             ? TaskCardInteractionSnapshot(
                 kind: .waiting, waitingID: waitingID, question: content.waitingContext,
                 options: options,
+                // Multiple choice: KEY2 toggles the option under the cursor. No draft: the Screen keeps its ticks
+                // while the question stays open, and DeviceTutorialCoordinator forgets its mirror whenever the
+                // Screen starts the question over.
                 waiting: TaskCardWaitingPresentation(
-                    questionType: .singleChoice,
-                    rightAction: .submitGroup,
-                    draft: selectedOptionID.map { TaskCardWaitingDraft(selectedOptionIDs: [$0]) }))
+                    questionType: .multipleChoice,
+                    rightAction: .submitGroup))
             : TaskCardInteractionSnapshot(
                 kind: .hostHandoff, waitingID: 0, question: "", options: [],
                 waiting: TaskCardWaitingPresentation(questionType: .openOnMac, rightAction: .openOnMac))

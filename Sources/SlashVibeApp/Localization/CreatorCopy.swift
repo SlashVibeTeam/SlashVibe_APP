@@ -183,8 +183,6 @@ enum CreatorCopy {
     static var directionHint: String { L10n.string("creator.directionHint", table: "CreatorUI") }
     static var directionState: String { L10n.string("creator.directionState", table: "CreatorUI") }
     static var directionIdle: String { L10n.string("creator.directionIdle", table: "CreatorUI") }
-    static var voiceEyebrow: String { L10n.string("creator.voiceEyebrow", table: "CreatorUI") }
-    static var chooseEyebrow: String { L10n.string("creator.chooseEyebrow", table: "CreatorUI") }
     static var voiceRefinedTitle: String { L10n.string("creator.voiceRefinedTitle", table: "CreatorUI") }
     static var voiceRefinedHint: String { L10n.string("creator.voiceRefinedHint", table: "CreatorUI") }
     static var voiceSameInput: String { L10n.string("creator.voiceSameInput", table: "CreatorUI") }
