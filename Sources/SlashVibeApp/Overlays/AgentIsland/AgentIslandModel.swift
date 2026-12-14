@@ -47,6 +47,29 @@ final class AgentIslandModel: ObservableObject {
     private var quotaTask: Task<Void, Never>?
     private var unreadTask: Task<Void, Never>?
     private var lastSnapshot = AgentMonitorSnapshot(presences: [:])
+    var onQuestionsChanged: (() -> Void)?
+    var completionRequestID: UserInputID?
+
+    func completionBody(for request: QuestionRequest) -> IslandAnswerBody? {
+        Self.completionBody(for: request, in: lastSnapshot.presences[request.id.sessionID]?.inputInbox)
+    }
+
+    /// A blocking question can take priority while an async question remains pending.
+    static func completionBody(for request: QuestionRequest, in inbox: UserInputInbox?) -> IslandAnswerBody? {
+        guard request.responseCapability == .writeBack,
+              let pending = inbox?.pendingQuestionStates.first, pending.request == request else { return nil }
+        return IslandAnswerBody(request: request, canWriteBack: true, answeredQuestions: pending.answeredQuestions)
+    }
+
+    func completeQuestions(_ body: IslandAnswerBody, answers: [QuestionAnswer]) async throws {
+        let snapshot = await coordinator.latestSnapshot()
+        let inbox = snapshot?.presences[body.request.id.sessionID]?.inputInbox
+        guard completionRequestID == body.request.id,
+              Self.completionBody(for: body.request, in: inbox) == body else {
+            throw UserInputWritebackError.routeUnavailable
+        }
+        try await coordinator.submit(QuestionSubmission(request: body.request, answers: answers))
+    }
     private var lastQuotaMap = AgentQuotaSnapshotMap.empty
     private var lastUnreadSessions: Set<SessionID> = []
     private var actionError: String?
@@ -94,6 +117,7 @@ final class AgentIslandModel: ObservableObject {
             for await snapshot in stream {
                 guard !Task.isCancelled else { return }
                 self.lastSnapshot = snapshot
+                self.onQuestionsChanged?()
                 self.commitProjection()
             }
         }
@@ -266,6 +290,7 @@ final class AgentIslandModel: ObservableObject {
     }
 
     func submitQuestion(request: QuestionRequest, answers: [QuestionAnswer]) {
+        guard completionRequestID != request.id else { return }
         let isCodex = request.id.sessionID.product == .codex
         Task {
             do {
@@ -345,7 +370,7 @@ final class AgentIslandModel: ObservableObject {
     }
 
     /// Wording for write-back failures of approve, answer, plan and ignore; the raw error only goes to the log.
-    private static func writebackErrorDescription(_ error: Error) -> String {
+    static func writebackErrorDescription(_ error: Error) -> String {
         switch error {
         case UserInputWritebackError.routeUnavailable:
             return L10n.Notices.Island.routeUnavailable

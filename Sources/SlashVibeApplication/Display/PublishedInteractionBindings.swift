@@ -4,37 +4,57 @@ import SlashVibeDeviceProtocols
 
 /// Task interaction binding table inside an applied publication: taskID → interaction snapshot.
 ///
-/// Admission is keyed by object identity — 0x1D semantic actions, voice targets, and tutorial scrolling all hit this table by taskID;
-/// the snapshotSequence reported back by the device is used only for log diagnostics and does not take part in admission (the projection sequence number moves with time-consuming display
-/// of second-level scrolling, so opening a window by sequence number would wrongly kill legitimate actions sent after dwelling on the page). The whole table is
-/// replaced on every applied publication: a card disappearing unbinds it; when multiple cards appear with the same taskID that taskID is not bound (the defense against
-/// hash collisions and duplicate cards).
+/// New Waiting cards bind a bitmap to the published order of that interaction. Later publications
+/// with unchanged interaction content can advance the screen without invalidating a user's intent.
 struct PublishedInteractionBindings: Equatable {
     private(set) var interactionsByTaskID: [UInt64: TaskCardInteractionSnapshot] = [:]
+    private var unchangedSince: [UInt64: UInt64] = [:]
+    private var latestSequence: UInt64?
 
-    mutating func record(_ board: TaskBoardSnapshot?) {
+    mutating func record(_ board: TaskBoardSnapshot?, sequence: UInt64? = nil) {
         var grouped: [UInt64: [TaskCardInteractionSnapshot]] = [:]
         for card in board?.cards ?? [] {
             guard let interaction = card.interaction else { continue }
             grouped[TaskCardInteractionIdentifiers.taskID(for: card.id), default: []].append(interaction)
         }
-        interactionsByTaskID = Dictionary(
+        let current = Dictionary(
             uniqueKeysWithValues: grouped.compactMap { taskID, interactions in
                 interactions.count == 1 ? (taskID, interactions[0]) : nil
             }
         )
+        if let sequence {
+            unchangedSince = Dictionary(uniqueKeysWithValues: current.map { taskID, interaction in
+                let prior = interactionsByTaskID[taskID] == interaction ? unchangedSince[taskID] : nil
+                return (taskID, prior ?? sequence)
+            })
+        } else {
+            unchangedSince.removeAll()
+        }
+        latestSequence = sequence
+        interactionsByTaskID = current
     }
 
     func binding(forTaskID taskID: UInt64) -> TaskCardInteractionSnapshot? {
         interactionsByTaskID[taskID]
     }
 
+    func binding(for action: ScreenSemanticInteractionAction) -> TaskCardInteractionSnapshot? {
+        guard let interaction = binding(forTaskID: action.taskID) else { return nil }
+        guard interaction.waiting?.metadata != nil, action.operationNumber != 0 else { return interaction }
+        guard let first = unchangedSince[action.taskID], let latestSequence,
+              action.snapshotSequence >= first,
+              action.snapshotSequence <= latestSequence else { return nil }
+        return interaction
+    }
+
     func hasSelectableWaitingOptions(forTaskID taskID: UInt64) -> Bool {
         guard let interaction = binding(forTaskID: taskID) else { return false }
-        return interaction.kind == .waiting && !interaction.options.isEmpty
+        return (interaction.kind == .waiting || interaction.kind == .approval) && !interaction.options.isEmpty
     }
 
     mutating func removeAll() {
         interactionsByTaskID.removeAll()
+        unchangedSince.removeAll()
+        latestSequence = nil
     }
 }

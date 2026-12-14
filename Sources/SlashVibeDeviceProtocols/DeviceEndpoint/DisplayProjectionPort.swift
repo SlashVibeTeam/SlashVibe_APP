@@ -30,9 +30,10 @@ public enum DisplayProjectionReceipt: Sendable, Equatable, Codable {
     case screenUnavailable
 }
 
-/// The device's commit result for an already-sent snapshot. `sequence` is `DisplaySnapshot.sequence`.
+/// A device echoes the USB transaction number. The application sequence on the snapshot
+/// can differ after coalescing, an unchanged publication, resync, or a new connection.
 public enum DisplayProjectionCommit: Sendable, Equatable {
-    case applied(sequence: UInt64, snapshot: DisplaySnapshot)
+    case applied(snapshotNumber: UInt64, snapshot: DisplaySnapshot)
     case rejected(sequence: UInt64, reason: UInt8)
 }
 

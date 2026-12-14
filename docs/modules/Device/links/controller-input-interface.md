@@ -21,7 +21,7 @@ Accept [input and navigation](SV-cdc-display-downlink.md#input-and-navigation) o
 
 Any input freezes list reordering for five seconds. Keep the order frozen throughout detail viewing. Page and detail changes mark the displayed detail viewed and stop host scrolling.
 
-After handoff, scroll only the identified chat area in the foreground window. Accessibility must locate it and observe window changes. Never guess coordinates. A tap scrolls a short distance and holding accelerates. Stop on release, navigation, return, disconnect or selectable options. Options scroll locally. Focus loss, window closure, a new handoff or reconnection invalidates the target.
+After handoff, scroll only the identified chat area in the foreground window. Accessibility must locate it and observe window changes. Never guess coordinates. A tap scrolls a short distance and holding accelerates. Stop on release, navigation, return, disconnect or selectable options. Options scroll locally until a matching Waiting handoff transfers control. A new question also stops host scrolling. Focus loss, window closure, a new handoff or reconnection invalidates the target.
 
 ## P4 semantic action reporting interface
 
@@ -30,11 +30,15 @@ Validate each [action](SV-cdc-display-downlink.md#user-actions-and-results) agai
 - Opening a session records the previous foreground app. Only a successful takeover gives the host scroll control. Match a return by task and original operation number. Remember an early return until the jump completes. A stale return must never undo a different handoff.
 - For blocking question groups, stage answers individually and submit together on the final question. Keep drafts on failure. Successful answers and previous-question navigation appear in the next snapshot. A stale Other round leaves the question on screen.
 
+For Waiting V2, KEY2 confirms a single choice or toggles multiple choices until Done. Back restores the previous draft. Supported tool approvals offer Allow once or Deny, and plan or read-only approvals open on Mac. Asynchronous answers can be sent individually.
+
+KEY3 skips an eligible question. If a group ends with unanswered questions, the Mac editor opens at the first gap with the Screen answers filled in. Closing the editor keeps the request pending. After a handoff, Left returns control to the current Screen question and keeps its selections.
+
 ## Screen dictation
 
 Ordinary KEY1 always targets [focused input](../../VoiceInput/text-delivery.md). A displayed session alone cannot redirect speech. Block new capture during an unresolved or failed host handoff to protect the previous app.
 
-- On a published question's **Other** option, start inline capture. Report start before final UTF-8 bounded text or failure via `0x29`. Stage the text for later question submission. Never paste it into another app.
+- On a published question's **Other** option, start inline capture. Report start before final UTF-8 bounded text or failure via `0x29`. Stage the text for later question submission. Never paste it into another app. In Waiting V2, KEY1 starts capture from the focused Other option and a second press stops it.
 - Reserve capture ownership before asynchronous work. Reject disabled or busy starts. Match later input to that capture. Disconnection or rebinding may interrupt only the Screen's recording. The overlay can explicitly end or cancel.
 - Only a posted paste leaves confirmation pending. Copy alone does not. Clear the flag on confirmation, idle cancel, reset or a new recording. The next completion replaces it.
 

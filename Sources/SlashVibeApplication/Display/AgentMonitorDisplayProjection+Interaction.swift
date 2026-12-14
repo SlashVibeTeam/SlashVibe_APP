@@ -11,7 +11,8 @@ extension AgentMonitorDisplayProjection {
 
     static func interaction(
         for presence: AgentPresence,
-        questionProgress: ScreenQuestionProgress?
+        questionProgress: ScreenQuestionProgress?,
+        canRespondToApprovals: Bool = false
     ) -> TaskCardInteractionSnapshot? {
         let cardID = cardID(for: presence.id)
         if let plan = presence.inputInbox.pendingPlanApprovals.first {
@@ -22,6 +23,10 @@ extension AgentMonitorDisplayProjection {
             )
         }
         if let approval = presence.inputInbox.pendingApprovals.first {
+            if canRespondToApprovals, approval.responseCapability == .writeBack,
+               let interaction = approvalInteraction(for: approval, cardID: cardID, canOpen: presence.jumpAnchor != nil) {
+                return interaction
+            }
             return hostInteraction(
                 cardID: cardID,
                 requestID: approval.id.requestKey,
@@ -30,14 +35,30 @@ extension AgentMonitorDisplayProjection {
         }
         if let request = presence.inputInbox.nextQuestion,
            let question = firstUnansweredQuestion(in: request, inbox: presence.inputInbox) {
-        // A synchronous question group is projected as answerable only if the whole group can be answered on the Screen; if any one cannot, the whole group is opened on the Mac.
             let progress = questionProgress?.request == request ? questionProgress : nil
-            if screenChoiceQuestions(in: request, inbox: presence.inputInbox) != nil,
+            let skipped = progress?.completingOnMac != true
+                ? progress?.skippedQuestionIDs ?? [] : []
+            if request.anchor.isBlocking
+                ? screenChoiceQuestions(in: request, inbox: presence.inputInbox) != nil
+                : request.responseCapability == .writeBack,
+               request.prompt.questions.count <= Int(UInt16.max),
                let current = answerableQuestion(
-                   in: request, inbox: presence.inputInbox,
-                   cursor: progress?.cursor ?? 0, cardID: cardID) {
+                   in: request,
+                   inbox: presence.inputInbox,
+                   cursor: progress?.cursor ?? 0,
+                   cardID: cardID,
+                   skipping: skipped) {
+                let completing = progress?.completingOnMac == true
+                let metadata = TaskCardWaitingMetadata(
+                    index: UInt16(current.index + 1),
+                    total: UInt16(request.prompt.questions.count),
+                    canSkip: !completing,
+                    canOpen: presence.jumpAnchor != nil && !completing,
+                    completingOnMac: completing
+                )
                 return waitingInteraction(
-                    for: request, cardID: cardID, current: current, draft: progress?.draftShown)
+                    for: request, cardID: cardID, current: current, draft: progress?.draft(for: current),
+                    metadata: metadata)
             }
             return hostInteraction(
                 cardID: cardID,
@@ -73,14 +94,15 @@ extension AgentMonitorDisplayProjection {
         in request: QuestionRequest,
         inbox: UserInputInbox,
         cursor: Int,
-        cardID: String
+        cardID: String,
+        skipping: Set<QuestionID> = []
     ) -> ScreenAnswerableQuestion? {
         guard request.responseCapability == .writeBack else { return nil }
         let index: Int
         if request.anchor.isBlocking {
             index = cursor
         } else {
-            guard let question = firstUnansweredQuestion(in: request, inbox: inbox),
+            guard let question = firstUnansweredQuestion(in: request, inbox: inbox, skipping: skipping),
                   let position = request.prompt.questions.firstIndex(where: { $0.id == question.id })
             else { return nil }
             index = position
@@ -92,11 +114,7 @@ extension AgentMonitorDisplayProjection {
             index: index,
             question: question,
             options: options,
-            waitingID: TaskCardInteractionIdentifiers.waitingID(
-                taskID: cardID,
-                requestID: request.id.requestKey,
-                question: question.id.questionKey
-            )
+            waitingID: waitingID(for: question, cardID: cardID)
         )
     }
 
@@ -137,10 +155,75 @@ extension AgentMonitorDisplayProjection {
 
     static func firstUnansweredQuestion(
         in request: QuestionRequest,
-        inbox: UserInputInbox
+        inbox: UserInputInbox,
+        skipping: Set<QuestionID> = []
     ) -> QuestionItem? {
         let answers = inbox.questionAnswers[request.id] ?? [:]
-        return request.prompt.questions.first { answers[$0.id] == nil }
+        return request.prompt.questions.first { answers[$0.id] == nil && !skipping.contains($0.id) }
+    }
+
+    /// A reused question key must not let an old selection bitmap answer a different ordered list.
+    static func waitingID(for question: QuestionItem, cardID: String) -> UInt64 {
+        var fields = [question.id.questionKey, question.text]
+        switch question.answerMode {
+        case .singleChoice: fields.append("single")
+        case .multipleChoice: fields.append("multiple")
+        case .freeText: fields.append("text")
+        }
+        for option in answerOptions(for: question) ?? [] {
+            fields.append(contentsOf: [option.id.optionKey, option.label, option.allowsFreeform ? "1" : "0"])
+        }
+        let key = fields.map { "\($0.utf8.count):\($0)" }.joined()
+        return waitingID(for: question.id.requestID, cardID: cardID, questionKey: key)
+    }
+
+    private static func waitingID(for requestID: UserInputID, cardID: String, questionKey: String) -> UInt64 {
+        TaskCardInteractionIdentifiers.waitingID(
+            taskID: cardID,
+            requestID: "\(requestID.turnID.turnKey)\u{0}\(requestID.requestKey)",
+            question: questionKey
+        )
+    }
+
+    static func approvalInteraction(
+        for request: ApprovalRequest, cardID: String, canOpen: Bool
+    ) -> TaskCardInteractionSnapshot? {
+        let operation: String
+        switch request.prompt.operation {
+        case .shell(let command):
+            operation = command
+        case .tool(let name, let input):
+            operation = [name, input].compactMap { $0 }.joined(separator: "\n")
+        case .mcpTool(let server, let tool, let input):
+            operation = ["\(server)/\(tool)", input].compactMap { $0 }.joined(separator: "\n")
+        case .described(let description):
+            operation = description
+        }
+        // If field 8 would truncate the reviewed operation, keep the full review in the agent UI.
+        guard !operation.isEmpty, operation.utf8.count <= 320,
+              !operation.utf8.contains(0) else { return nil }
+
+        let waiting = waitingID(for: request.id, cardID: cardID, questionKey: "approval:" + operation)
+        let options = [(key: "allow-once", label: "Allow"), (key: "deny", label: "Deny")].map { option in
+            TaskCardInteractionOptionSnapshot(
+                id: TaskCardInteractionIdentifiers.optionID(waitingID: waiting, optionKey: option.key),
+                label: option.label,
+                kind: .normal
+            )
+        }
+        return TaskCardInteractionSnapshot(
+            kind: .approval,
+            waitingID: waiting,
+            question: operation,
+            options: options,
+            waiting: TaskCardWaitingPresentation(
+                questionType: .singleChoice,
+                rightAction: .submitQuestion,
+                metadata: TaskCardWaitingMetadata(
+                    index: 1, total: 1, canSkip: false, canOpen: canOpen, completingOnMac: false
+                )
+            )
+        )
     }
 
     static func hostInteraction(
@@ -178,7 +261,8 @@ extension AgentMonitorDisplayProjection {
         for request: QuestionRequest,
         cardID: String,
         current: ScreenAnswerableQuestion,
-        draft: TaskCardWaitingDraft?
+        draft: TaskCardWaitingDraft?,
+        metadata: TaskCardWaitingMetadata
     ) -> TaskCardInteractionSnapshot {
         var projectedOptions = current.options.map { option in
             TaskCardInteractionOptionSnapshot(
@@ -191,7 +275,7 @@ extension AgentMonitorDisplayProjection {
             )
         }
         // This kind of navigation item (back) is rendered only for the simulated screen; the wire encoding numbers by answer position and does not accept it.
-        let includesBack = request.anchor.isBlocking && current.index > 0
+        let includesBack = request.anchor.isBlocking && current.index > 0 && !metadata.completingOnMac
         if includesBack {
             projectedOptions.append(TaskCardInteractionOptionSnapshot(
                 id: TaskCardInteractionIdentifiers.navigationOptionID(
@@ -221,7 +305,8 @@ extension AgentMonitorDisplayProjection {
                 questionType: questionType,
                 rightAction: rightAction,
                 allowsPreviousQuestion: includesBack,
-                draft: draft
+                draft: draft,
+                metadata: metadata
             )
         )
     }

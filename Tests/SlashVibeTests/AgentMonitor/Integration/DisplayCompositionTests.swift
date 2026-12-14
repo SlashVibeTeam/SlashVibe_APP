@@ -17,20 +17,34 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct DisplayCompositionTests {
+    enum Decision: CaseIterable, Sendable {
+        case single, completeOnMac, allowOnce, deny
+    }
+
 
     @Test(.enabled(
         if: DeviceFirmwareRenderer.libraryIsReachable,
         "needs the firmware rendering library: run ./Scripts/firmware-screen/build_firmware_screen.sh"
-    ))
-    func theAgentReadsTheOptionTheUserChoseWithTheDeviceKeys() async throws {
+    ), arguments: Decision.allCases)
+    func theAgentReadsTheOptionTheUserChoseWithTheDeviceKeys(decision: Decision) async throws {
         let renderer = try #require(
             DeviceFirmwareRenderer.shared,
             "the firmware rendering library did not load; the 'firmware preview unavailable' log line names the reason")
+        let completeOnMac = decision == .completeOnMac
+        let approval = decision == .allowOnce || decision == .deny
+        let kind: TaskCardInteractionKind = approval ? .approval : .waiting
         let scenario = try await HookLaneScenario.start(jumpPort: RecordingJumpExecutor())
         // No real device: its ports are connected to nothing.
         let runtime = UnconnectedRuntimePort()
         let simulator = SimulatedDevice(renderer: renderer)
         let screen = SimulatedScreen(renderer: renderer, device: simulator)
+        let ephemeral = makeEphemeralDefaults("waiting-completion")
+        defer { ephemeral.cleanup() }
+        ephemeral.defaults.set(false, forKey: AppPreferenceKeys.AgentIsland.enabled)
+        let model = AgentIslandModel(coordinator: scenario.lane.coordinator, defaults: ephemeral.defaults)
+        let overlay = AgentIslandOverlayController(model: model, defaults: ephemeral.defaults)
+        if completeOnMac { overlay.activate() }
+        defer { overlay.deactivate() }
         let display = DisplayComposition.make(
             monitor: scenario.lane.coordinator,
             deviceEndpointStore: DeviceEndpointStore(),
@@ -39,7 +53,8 @@ struct DisplayCompositionTests {
             pluginInput: runtime,
             projectionPort: UnconnectedProjectionLink(),
             simulatedDevice: simulator,
-            voiceCoordinator: IdleVoiceState())
+            voiceCoordinator: IdleVoiceState(),
+            presentQuestionCompletion: { overlay.presentQuestionCompletion($0) })
         let deviceCommits = Arrivals(display.deviceEndpoint.commits)
         let deviceEvents = Arrivals(simulator.inboundEvents)
         // What the device-availability observer's stream says with a present simulated device and no real device: the simulated device is the endpoint.
@@ -56,13 +71,13 @@ struct DisplayCompositionTests {
             endpoints.continuation.yield(.simulator)
             screen.show()
 
-            try await scenario.openTurnAndStartTool(promptLine: 30, toolLine: 31)
+            try await scenario.openTurnAndStartTool(promptLine: approval ? 11 : 30, toolLine: approval ? 12 : 31)
             // Claude asks; this hook blocks until the answer comes back.
-            let askingRelay = try await scenario.blockingRelay(line: 32, event: "PermissionRequest")
+            let askingRelay = try await scenario.blockingRelay(line: approval ? 13 : 32, event: "PermissionRequest")
 
             // The question reaches the device — it commits a dashboard that carries it — and its list focuses the session.
             let listed = await eventuallyHolds("the device lists the question and focuses the session") {
-                guard let card = Self.waitingCard(in: deviceCommits.values) else { return false }
+                guard let card = Self.waitingCard(in: deviceCommits.values, kind: kind) else { return false }
                 return await MainActor.run { screen.focusedTaskID == TaskCardInteractionIdentifiers.taskID(for: card.id) }
             }
             if !listed {
@@ -72,8 +87,7 @@ struct DisplayCompositionTests {
             try #require(listed)
             let questionSequence = try #require(Self.latestApplied(deviceCommits.values)).sequence
 
-            // The user opens the session, moves off the question to the second option, ticks it, and swipes it in. That is the firmware's
-            // gesture for a choice: Return ticks the option, right submits the ticked one (bridge.m replays the device's input functions).
+            // KEY2 submits a single answer directly.
             screen.tapJoystick(.right)
             let opened = await eventuallyHolds("the session's detail is on screen") {
                 await MainActor.run { screen.isShowingDetail }
@@ -81,11 +95,30 @@ struct DisplayCompositionTests {
             try #require(opened)
             let openedStill = await screen.waitUntilThePictureStandsStill()
             try #require(openedStill)
-            // The firmware takes the tick and the swipe one after the other; only a change of question blocks keys in between.
-            screen.tapJoystick(.down)
-            screen.tapJoystick(.down)
-            screen.clickConfirmKey()
-            screen.tapJoystick(.right)
+            if completeOnMac {
+                simulator.sendKey(.key3Down)
+                simulator.sendKey(.key3Up)
+                try #require(await eventuallyHolds("a skip opens the Mac editor with the developer switch off") {
+                    Self.waitingCard(in: deviceCommits.values)?.interaction?.waiting?.metadata?.completingOnMac == true
+                })
+                let requestID = try #require(model.completionRequestID)
+                let source = await scenario.lane.coordinator.latestSnapshot()
+                let request = try #require(source?.presences[requestID.sessionID]?.inputInbox.nextQuestion)
+                let body = try #require(model.completionBody(for: request))
+                let question = try #require(request.prompt.questions.first)
+                guard case .singleChoice(let options) = question.answerMode else {
+                    Issue.record("expected the single-choice hook fixture")
+                    return
+                }
+                var draft = IslandQuestionDraft()
+                draft.single[question.id] = try #require(options.first { $0.label == "Beta" }).id
+                let answers = try #require(draft.answers(for: request))
+                try await model.completeQuestions(body, answers: answers)
+            } else {
+                screen.tapJoystick(.down)
+                if decision != .allowOnce { screen.tapJoystick(.down) }
+                screen.clickConfirmKey()
+            }
 
             // What the agent reads.
             let answer: HookRelayDriver.Output
@@ -96,15 +129,20 @@ struct DisplayCompositionTests {
                 throw error
             }
             #expect(answer.exitStatus == 0, "relay stderr: \(String(decoding: answer.stderr, as: UTF8.self))")
-            let updatedInput = try #require(answer.updatedToolInput)
-            #expect(updatedInput["answers"] as? [String: String] == [HookLaneScenario.questionText: "Beta"])
+            if approval {
+                let output = try #require(answer.hookSpecificOutput?["decision"] as? [String: Any])
+                #expect(output["behavior"] as? String == (decision == .allowOnce ? "allow" : "deny"))
+            } else {
+                let updatedInput = try #require(answer.updatedToolInput)
+                #expect(updatedInput["answers"] as? [String: String] == [HookLaneScenario.questionText: "Beta"])
+            }
 
             // The answered question leaves the device: it commits a later dashboard without a waiting question.
             let released = await eventuallyHolds("the answered question leaves the device") {
                 guard let latest = Self.latestApplied(deviceCommits.values), latest.sequence > questionSequence else {
                     return false
                 }
-                return latest.taskBoard?.cards.contains { $0.interaction?.kind == .waiting } != true
+                return latest.taskBoard?.cards.contains { $0.interaction?.kind == kind } != true
             }
             try #require(released)
         }
@@ -157,8 +195,8 @@ struct DisplayCompositionTests {
     // MARK: - Helpers
 
     /// The waiting card of the latest dashboard the device committed.
-    nonisolated private static func waitingCard(in commits: [DisplayProjectionCommit]) -> TaskCardSnapshot? {
-        latestApplied(commits)?.taskBoard?.cards.first { $0.interaction?.kind == .waiting }
+    nonisolated private static func waitingCard(in commits: [DisplayProjectionCommit], kind: TaskCardInteractionKind = .waiting) -> TaskCardSnapshot? {
+        latestApplied(commits)?.taskBoard?.cards.first { $0.interaction?.kind == kind }
     }
 
     nonisolated private static func latestApplied(_ commits: [DisplayProjectionCommit]) -> DisplaySnapshot? {

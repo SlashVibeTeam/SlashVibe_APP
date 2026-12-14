@@ -1,5 +1,7 @@
 import AppKit
 import Combine
+import SlashVibeApplication
+import SlashVibeDomain
 import SlashVibeInfrastructure
 import SwiftUI
 
@@ -21,6 +23,9 @@ final class AgentIslandOverlayController: AgentIslandLifecycle {
     private var cancellables = Set<AnyCancellable>()
     /// Whether the launch gate is active: the switch only presents the panel while active.
     private var isActivated = false
+    var onCompletionCancelled: ((UserInputID) -> Void)?
+    private var completionHost: SwiftUIFloatingPanelHost<ScreenQuestionCompletionCard>?
+    private var completionBody: IslandAnswerBody?
 
     /// Source that makes the panel recompute from state; used only for logging.
     private enum PanelDisturbance: String {
@@ -137,6 +142,7 @@ final class AgentIslandOverlayController: AgentIslandLifecycle {
 
     /// Gate disabled (signed out / onboarding not finished): stop consuming snapshots and collapse the panel and the simulated device.
     func deactivate() {
+        dismissCompletion(cancelled: true)
         model.deactivate()
         isActivated = false
         panel.orderOut(nil)
@@ -205,5 +211,70 @@ final class AgentIslandOverlayController: AgentIslandLifecycle {
         if placementState.userPlacedOrigin != nil {
             placementState.recordUserPlacedOrigin(origin)
         }
+    }
+}
+
+extension AgentIslandOverlayController {
+    /// An explicit request from the device must also work when the developer orb is off.
+    func presentQuestionCompletion(_ completion: ScreenQuestionCompletion) -> Bool {
+        guard isActivated, let observed = model.completionBody(for: completion.request),
+              observed.answeredQuestions.allSatisfy({ completion.answeredQuestions[$0.key] == $0.value }) else {
+            return false
+        }
+        // The display can see an async receipt before the Island's snapshot observer does.
+        let body = IslandAnswerBody(request: completion.request, canWriteBack: true,
+                                    answeredQuestions: completion.answeredQuestions)
+        if let existing = completionHost {
+            guard completionBody == body else { return false }
+            existing.panel.makeKeyAndOrderFront(nil)
+            return existing.panel.isVisible
+        }
+        let placement = FloatingPanelPlacementState(anchor: .upperCenter(verticalFraction: 0.35))
+        let card = ScreenQuestionCompletionCard(
+            question: body, confirmed: completion.answers,
+            cancel: { [weak self] in self?.dismissCompletion(cancelled: true) },
+            send: { [weak self] answers in
+                guard let self, self.completionBody == body else {
+                    throw UserInputWritebackError.routeUnavailable
+                }
+                try await self.model.completeQuestions(body, answers: answers)
+                if self.completionBody == body { self.dismissCompletion(cancelled: false) }
+            })
+        let host = SwiftUIFloatingPanelHost(
+            rootView: card, contentRect: NSRect(origin: .zero, size: ScreenQuestionCompletionCard.size),
+            canBecomeKey: true, placementState: placement, appearance: .followsApp,
+            configure: { panel, _ in
+                panel.isFloatingPanel = true
+                panel.level = .floating
+                panel.backgroundColor = .clear
+                panel.isOpaque = false
+                panel.hidesOnDeactivate = false
+                panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+            })
+        host.prepareForDisplay()
+        placement.place(host.panel)
+        host.panel.makeKeyAndOrderFront(nil)
+        guard host.panel.isVisible else { return false }
+        completionHost = host
+        completionBody = body
+        model.completionRequestID = body.request.id
+        model.onQuestionsChanged = { [weak self] in
+            guard let self else { return }
+            if let latest = self.model.completionBody(for: body.request),
+               latest.answeredQuestions.allSatisfy({ body.answeredQuestions[$0.key] == $0.value }) { return }
+            // A changed request or a competing answer invalidates the editor's draft.
+            self.dismissCompletion(cancelled: false)
+        }
+        return true
+    }
+
+    private func dismissCompletion(cancelled: Bool) {
+        guard let id = completionBody?.request.id else { return }
+        completionHost?.panel.orderOut(nil)
+        completionHost = nil
+        completionBody = nil
+        model.onQuestionsChanged = nil
+        model.completionRequestID = nil
+        if cancelled { onCompletionCancelled?(id) }
     }
 }

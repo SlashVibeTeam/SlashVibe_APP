@@ -476,7 +476,7 @@ struct DeviceEndpointStoreTests {
             transport: transport,
             store: DeviceEndpointStore(),
             publisher: publisher,
-            voiceInputHandler: { _, target in routes.append(target) },
+            voiceInputHandler: { _, target, _ in routes.append(target) },
             voiceRoutingPolicy: policy
         )
         let generation = EndpointBindingGeneration(rawValue: 1)
@@ -892,7 +892,7 @@ struct DeviceEndpointStoreTests {
         let original = writableQuestionPresence(sessionKey: "stale-screen-choice")
         let updated = writableQuestionPresence(
             sessionKey: "stale-screen-choice",
-            optionLabels: ["Updated first", "Updated second"]
+            title: "Updated title"
         )
 
         coordinator.start()
@@ -908,11 +908,14 @@ struct DeviceEndpointStoreTests {
         let oldSnapshot = try #require(publisher.lastSnapshot)
         let oldInteraction = try #require(oldSnapshot.taskBoard?.cards.first?.interaction)
 
+        #expect(oldInteraction.waiting?.metadata == TaskCardWaitingMetadata(
+            index: 1, total: 1, canSkip: true, canOpen: false, completingOnMac: false))
+        publisher.commitLatest()
+        try await eventually { coordinator.lastAppliedSequence == oldSnapshot.sequence }
         observation.emit(AgentMonitorSnapshot(presences: [updated.id: updated]))
         try await eventually {
             publisher.lastSnapshot?.sequence != oldSnapshot.sequence
-                && publisher.lastSnapshot?.taskBoard?.cards.first?.interaction?.options.last?.label
-                    == "Updated second"
+                && publisher.lastSnapshot?.taskBoard?.cards.first?.title == "Updated title"
         }
         publisher.commitLatest()
         try await eventually { coordinator.lastAppliedSequence == publisher.lastSnapshot?.sequence }
@@ -926,7 +929,7 @@ struct DeviceEndpointStoreTests {
             taskID: TaskCardInteractionIdentifiers.taskID(for: currentCard.id),
             snapshotSequence: oldSnapshot.sequence,
             waitingID: currentInteraction.waitingID,
-            optionID: currentOption.id
+            optionID: currentOption.id, operationNumber: 1
         )), generation: generation)
 
         try await eventually { responsePort.submissions.count == 1 }
@@ -981,7 +984,7 @@ struct DeviceEndpointStoreTests {
         let currentInteraction = try #require(currentCard.interaction)
         let currentOption = try #require(currentInteraction.options.last)
         #expect(currentCard.id == oldCard.id)
-        #expect((currentInteraction.waitingID != oldInteraction.waitingID) == replaceQuestion)
+        #expect(currentInteraction.waitingID != oldInteraction.waitingID)
         #expect(currentOption.id != oldOption.id)
 
         transport.emit(.semanticInteraction(ScreenSemanticInteractionAction(
@@ -1126,6 +1129,66 @@ struct DeviceEndpointStoreTests {
             try await Task.sleep(for: .milliseconds(1))
         }
         #expect(transport.userActionResults.count == 2)
+        await coordinator.stop()
+    }
+
+    @Test(.bug(id: "waiting-other-after-failed-open"))
+    func failedWaitingOpenAllowsInlineOtherButStillBlocksForegroundDictation() async throws {
+        let transport = EndpointTransportDouble()
+        let observation = AgentMonitorSnapshotObservationDouble()
+        let publisher = EndpointProjectionPublisherDouble()
+        let dictation = ScreenOtherDictationDouble()
+        var foregroundStarts = 0
+        weak var display: DisplayCoordinator?
+        let coordinator = makeDisplayCoordinator(
+            transport: transport, store: DeviceEndpointStore(), publisher: publisher,
+            taskObservation: observation,
+            voiceInputHandler: { kind, _, candidate in
+                guard kind == .pushToTalkPressed else { return }
+                if let candidate {
+                    display?.beginScreenOtherDictation(candidate)
+                } else {
+                    foregroundStarts += 1
+                }
+            },
+            screenOtherDictation: dictation, jumpPort: FailedJumpPort()
+        )
+        display = coordinator
+        let presence = writableQuestionPresence(
+            sessionKey: "failed-open-other", includesCustom: true,
+            jumpAnchor: .application(.codexThread(id: "failed-open-other")))
+        coordinator.start()
+        try await eventually { transport.startCallCount == 1 }
+        let generation = EndpointBindingGeneration(rawValue: 1)
+        transport.emit(ScreenConnectionState(
+            phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: generation))
+        observation.emit(AgentMonitorSnapshot(presences: [presence.id: presence]))
+        try await eventually { publisher.lastSnapshot?.taskBoard?.cards.first?.interaction != nil }
+        publisher.commitLatest()
+        let published = try #require(publisher.lastSnapshot)
+        try await eventually { coordinator.lastAppliedSequence == published.sequence }
+        let card = try #require(published.taskBoard?.cards.first)
+        let taskID = TaskCardInteractionIdentifiers.taskID(for: card.id)
+        let interaction = try #require(card.interaction)
+        let other = try #require(interaction.options.first { $0.kind == .other })
+        transport.emit(.semanticInteraction(.init(
+            kind: .openHostSession, taskID: taskID, snapshotSequence: published.sequence,
+            waitingID: interaction.waitingID, operationNumber: 1)), generation: generation)
+        try await eventually { transport.userActionResults.first?.outcome == .failed }
+
+        // An explicit open failure leaves the question on Screen and has no matching return.
+        let target = USBInputReport.Target(taskID: taskID, snapshotNumber: published.sequence)
+        transport.emit(.physicalInput(.init(
+            kind: .key1Down, sequence: 1, sampleMilliseconds: 100, target: target)), generation: generation)
+        transport.emit(.physicalInput(.init(
+            kind: .key1Up, sequence: 2, sampleMilliseconds: 200)), generation: generation)
+        transport.emit(.physicalInput(.init(
+            kind: .key1Down, sequence: 3, sampleMilliseconds: 300, target: target,
+            otherCandidate: .init(waitingID: interaction.waitingID, optionID: other.id, round: 3))),
+            generation: generation)
+        try await eventually { transport.otherDictationResults.first?.status == .captureStarted }
+        #expect(dictation.starts == 1)
+        #expect(foregroundStarts == 0)
         await coordinator.stop()
     }
 
@@ -1290,7 +1353,7 @@ struct DeviceEndpointStoreTests {
         physicalControlEventHandler: @escaping @MainActor (PhysicalControlEventKind) -> Void = { _ in },
         newConversationChordHandler: (@MainActor (Bool) -> Void)? = nil,
         undoCurrentInputHandler: @escaping @MainActor () -> Void = {},
-        voiceInputHandler: (@MainActor (PhysicalControlEventKind, VoiceTarget) -> Void)? = nil,
+        voiceInputHandler: (@MainActor (PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)? = nil,
         screenOtherDictation: (any DisplayOtherDictationPort)? = nil,
         voiceRoutingPolicy: VoiceRoutingPolicy = .presentedDetail,
         externalAppFocus: (any HostApplicationFocusPort)? = nil,
@@ -1312,12 +1375,7 @@ struct DeviceEndpointStoreTests {
             projectionPublisher: publisher ?? EndpointProjectionPublisherDouble(),
             endpointStore: store,
             physicalControlEventHandler: physicalControlEventHandler,
-            voiceInputHandler: voiceInputHandler.map { handler in
-                let adapted: @MainActor (PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void = {
-                    kind, target, _ in handler(kind, target)
-                }
-                return adapted
-            },
+            voiceInputHandler: voiceInputHandler,
             screenOtherDictation: screenOtherDictation,
             voiceRoutingPolicy: voiceRoutingPolicy,
             newConversationChordHandler: newConversationChordHandler,
@@ -1369,6 +1427,7 @@ struct DeviceEndpointStoreTests {
 
     private func writableQuestionPresence(
         sessionKey: String,
+        title: String = "Question",
         optionLabels: [String] = ["First", "Second"],
         blocking: Bool = true,
         includesCustom: Bool = false,
@@ -1407,7 +1466,7 @@ struct DeviceEndpointStoreTests {
             prompt: QuestionPrompt(questions: [question])
         )
         return AgentPresence(
-            session: SessionDescriptor(id: sessionID, title: "Question"),
+            session: SessionDescriptor(id: sessionID, title: title),
             turns: [turnID: Turn(
                 id: turnID,
                 startedAt: Date(timeIntervalSince1970: 100),
@@ -1596,6 +1655,12 @@ private final class EndpointTransportDouble: ScreenRuntimeTransport, @unchecked 
     }
 }
 
+private struct FailedJumpPort: JumpAnchorExecutionPort {
+    func open(_ anchor: JumpAnchor) async throws(JumpAnchorExecutionError) {
+        throw .executionFailed
+    }
+}
+
 private final class SuspendedJumpPortDouble: JumpAnchorExecutionPort, @unchecked Sendable {
     var openedAnchors: [JumpAnchor] { lock.withLock { storedAnchors } }
 
@@ -1681,7 +1746,7 @@ private final class EndpointProjectionPublisherDouble: DisplayProjectionPort, @u
 
     func commitLatest() {
         guard let envelope = envelopes.last else { return }
-        commitContinuation.yield(.applied(sequence: envelope.snapshot.sequence, snapshot: envelope.snapshot))
+        commitContinuation.yield(.applied(snapshotNumber: envelope.snapshot.sequence, snapshot: envelope.snapshot))
     }
 }
 
