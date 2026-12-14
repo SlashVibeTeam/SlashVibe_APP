@@ -8,10 +8,11 @@ from typing import Any, Sequence, Union
 
 @dataclasses.dataclass(frozen=True)
 class ToolCall:
-    """One model turn that invokes a tool using the agent's real tool name and JSON input."""
+    """One model turn that invokes a tool using the agent's real tool name and input: a JSON object for a function
+    tool, the raw text for a freeform tool, whose input is a program or a document rather than a JSON object."""
 
     name: str
-    input: dict[str, Any]
+    input: dict[str, Any] | str
     id: str = "toolu_e2e_1"
 
 
@@ -61,9 +62,12 @@ def load_turns(raw_turns: Sequence[dict[str, Any]]) -> tuple[Turn, ...]:
     for index, item in enumerate(raw_turns):
         kind = item.get("type")
         if kind == "tool_call":
+            raw_input = item.get("input")
+            if not isinstance(raw_input, (dict, str)):
+                raise ValueError(f"the input of the tool call at index {index} is an object or a text")
             parsed.append(ToolCall(
                 name=str(item["name"]),
-                input=dict(item.get("input") or {}),
+                input=raw_input,
                 id=str(item.get("id") or f"toolu_e2e_{index + 1}"),
             ))
         elif kind == "text":

@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import importlib.util
 import io
 import pathlib
@@ -67,6 +68,16 @@ class HarnessPlanTest(unittest.TestCase):
         self.assertEqual(["not-installed"], [h.name for h, _ in held])
         self.assertIn("it drives the not-installed program, which is not installed", out)
         self.assertIn("— not asked for, so skipped", out)
+
+    def test_a_harness_kept_out_by_its_own_obstacle_is_held_and_names_it(self):
+        # Whatever keeps a harness out, the plan says it: an agent program can be installed and still be unusable.
+        blocked = dataclasses.replace(harness("ready"), held_reason=lambda: "the desktop app is running; quit it")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            running, held = MODULE.print_plan([blocked], True)
+        self.assertEqual([], running)
+        self.assertEqual(["the desktop app is running; quit it"], [reason for _, reason in held])
+        self.assertIn("ready (some-agent): the desktop app is running; quit it", out.getvalue())
 
     def test_a_harness_that_was_asked_for_is_reported_not_skipped(self):
         (running, held), out = self.plan(["no-scenario", "not-installed"])

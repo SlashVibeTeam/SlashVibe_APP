@@ -45,7 +45,7 @@ def missing_app_prerequisites() -> list[str]:
 def child_environment(sandbox: pathlib.Path, extra: dict[str, str]) -> dict[str, str]:
     """The shell's environment minus what this harness or the user's agents set, with the sandbox as the home."""
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith(("SLASHVIBE_", "ANTHROPIC_", "CLAUDE_"))}
+                   if not key.startswith(("SLASHVIBE_", "ANTHROPIC_", "CLAUDE_", "CODEX_", "OPENAI_"))}
     environment.update({"HOME": str(sandbox), "CFFIXED_USER_HOME": str(sandbox)})
     environment.update(extra)
     return environment

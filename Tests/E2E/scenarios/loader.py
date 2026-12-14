@@ -18,6 +18,7 @@ class SessionSpec:
     prompt: str
     turns: tuple[Turn, ...]
     permission_mode: str | None = None    # the agent CLI's own permission mode; None leaves its default
+    mode: str | None = None               # the agent CLI's own collaboration mode; None leaves its default
 
 
 @dataclasses.dataclass(frozen=True)
@@ -30,11 +31,30 @@ class ScenarioCase:
     source: pathlib.Path
 
 
-def _load_sessions(data: dict[str, Any]) -> tuple[SessionSpec, ...]:
+SESSION_KEYS = {"name", "prompt", "turns", "permission_mode", "mode"}
+# A scenario without `sessions` is one session itself, so it carries the session's fields as well.
+SCENARIO_KEYS = {"id", "harness", "summary", "sessions", "steps"} | SESSION_KEYS
+
+
+def _reject_unknown_keys(item: dict[str, Any], allowed: set[str], where: str, source: pathlib.Path) -> None:
+    """A field nothing reads is refused rather than dropped: a scenario that names one has a bug, and a scenario that
+    runs without the field it meant to set fails later, where the reason cannot be seen."""
+    unknown = sorted(set(item) - allowed)
+    if unknown:
+        raise ValueError(f"{source.name}: {where} has {', '.join(unknown)}, which nothing reads; "
+                         f"known here: {', '.join(sorted(allowed))}")
+
+
+def _load_sessions(data: dict[str, Any], source: pathlib.Path) -> tuple[SessionSpec, ...]:
     """`sessions` lists several; without it the scenario's own `prompt` and `turns` are one session, named `main`."""
     if "sessions" in data:
+        # The session fields belong to each session: at the top level a scenario with `sessions` reads none of them.
+        _reject_unknown_keys(data, {"id", "harness", "summary", "sessions", "steps"}, "the scenario", source)
         items, default_name = data["sessions"], "session"
+        for index, item in enumerate(items):
+            _reject_unknown_keys(item, SESSION_KEYS, f"session {index + 1}", source)
     else:
+        _reject_unknown_keys(data, SCENARIO_KEYS, "the scenario", source)
         items, default_name = [data], "main"
     return tuple(
         SessionSpec(
@@ -42,6 +62,7 @@ def _load_sessions(data: dict[str, Any]) -> tuple[SessionSpec, ...]:
             prompt=str(item["prompt"]),
             turns=load_turns(item["turns"]),
             permission_mode=str(item["permission_mode"]) if item.get("permission_mode") else None,
+            mode=str(item["mode"]) if item.get("mode") else None,
         )
         for index, item in enumerate(items)
     )
@@ -53,7 +74,7 @@ def load_scenario(path: pathlib.Path) -> ScenarioCase:
         id=str(data["id"]),
         harness=str(data["harness"]),
         summary=str(data["summary"]),
-        sessions=_load_sessions(data),
+        sessions=_load_sessions(data, path),
         steps=tuple(dict(step) for step in data["steps"]),
         source=path,
     )

@@ -42,7 +42,14 @@ from harness.app import (  # noqa: E402
     seed_preferences,
     wait_until,
 )
-from harness.claude_cli import AgentProcess, start_claude_cli  # noqa: E402
+from harness.agent_process import AgentProcess, AgentStartError  # noqa: E402
+from harness.claude_cli import start_claude_cli  # noqa: E402
+from harness.codex_cli import (  # noqa: E402
+    desktop_running_reason,
+    prepare_codex_home,
+    start_codex_cli,
+    stop_detached_processes,
+)
 from scenarios.loader import ScenarioCase, SessionSpec, load_scenarios_by_harness  # noqa: E402
 
 SCENARIOS_ROOT = E2E_ROOT / "scenarios"
@@ -94,10 +101,14 @@ class AgentHarness:
     setup: str
     scenario: str | None
     why_no_scenario: str = ""
-    hooks: tuple[str, str] = ("", "")
+    installed: tuple[tuple[str, str], ...] = ()
     transcripts: str = ""
     start: Callable[[pathlib.Path, SessionSpec], tuple[Any, AgentProcess]] | None = None
     cases: tuple[ScenarioCase, ...] = ()
+    prepare: Callable[[pathlib.Path], None] | None = None
+    tool_result_markers: tuple[str, ...] = ('"tool_result"',)
+    held_reason: Callable[[], str | None] | None = None
+    clean_up: Callable[[pathlib.Path], None] | None = None
 
     def why_it_cannot_run(self) -> str | None:
         """None when the harness can run; otherwise the reason, for the plan."""
@@ -105,25 +116,40 @@ class AgentHarness:
             return self.why_no_scenario
         if self.program.find() is None:
             return f"it drives {self.program.label}, which is not installed"
-        return None
+        return self.held_reason() if self.held_reason is not None else None
 
 
 def _start_claude_session(sandbox: pathlib.Path, spec: SessionSpec) -> tuple[Any, AgentProcess]:
     return start_claude_cli(sandbox, prompt=spec.prompt, turns=spec.turns, permission_mode=spec.permission_mode)
 
 
+def _start_codex_session(sandbox: pathlib.Path, spec: SessionSpec) -> tuple[Any, AgentProcess]:
+    return start_codex_cli(sandbox, spec=spec)
+
+
+def _prepare_claude_home(sandbox: pathlib.Path) -> None:
+    (sandbox / ".claude").mkdir()
+
+
 _CLAUDE_CASES = tuple(SCENARIOS_BY_HARNESS.get("claude-cli", ()))
+_CODEX_CASES = tuple(SCENARIOS_BY_HARNESS.get("codex-cli", ()))
+
+
+def _scenario_line(cases: tuple[ScenarioCase, ...]) -> str | None:
+    return f"{len(cases)} scenario(s): {', '.join(c.id for c in cases)}" if cases else None
+
 
 HARNESSES: dict[str, AgentHarness] = {
     "claude-cli": AgentHarness(
         name="claude-cli", agent="claude", program=on_path("claude"),
         setup="the claude CLI, interactive in a pseudo-terminal, against the mock Anthropic Messages service",
-        scenario=f"{len(_CLAUDE_CASES)} scenario(s): {', '.join(c.id for c in _CLAUDE_CASES)}" if _CLAUDE_CASES else None,
+        scenario=_scenario_line(_CLAUDE_CASES),
         why_no_scenario="no scenario JSON found under Tests/E2E/scenarios/",
-        hooks=(".claude/settings.json", "slashvibe-claude-managed"),
+        installed=((".claude/settings.json", "slashvibe-claude-managed"),),
         transcripts=".claude/projects/**/*.jsonl",
         start=_start_claude_session if _CLAUDE_CASES else None,
-        cases=_CLAUDE_CASES),
+        cases=_CLAUDE_CASES,
+        prepare=_prepare_claude_home),
     "claude-desktop": AgentHarness(
         name="claude-desktop", agent="claude", program=app_bundle("Claude"),
         setup="the Claude desktop app, with the Claude Code it embeds",
@@ -132,7 +158,19 @@ HARNESSES: dict[str, AgentHarness] = {
                         "ANTHROPIC_BASE_URL, which decides whether the mock can stand in for its model"),
     "codex-cli": AgentHarness(
         name="codex-cli", agent="codex", program=on_path("codex"),
-        setup="the codex CLI", scenario=None, why_no_scenario="no scenario is written for it yet"),
+        setup="the codex CLI, interactive in a pseudo-terminal, against the mock OpenAI Responses service",
+        scenario=_scenario_line(_CODEX_CASES),
+        why_no_scenario="no scenario JSON found under Tests/E2E/scenarios/",
+        # The trust entries are the other half of the installation: Codex skips an untrusted hook handler, and only a
+        # trusted one calls the relay.
+        installed=((".codex/hooks.json", "slashvibe-codex-managed"), (".codex/config.toml", "trusted_hash")),
+        transcripts=".codex/sessions/**/rollout-*.jsonl",
+        start=_start_codex_session if _CODEX_CASES else None,
+        cases=_CODEX_CASES,
+        prepare=prepare_codex_home,
+        tool_result_markers=('"function_call_output"', '"custom_tool_call_output"'),
+        held_reason=desktop_running_reason,
+        clean_up=stop_detached_processes),
     "codex-desktop": AgentHarness(
         name="codex-desktop", agent="codex", program=app_bundle("ChatGPT"),
         setup="the ChatGPT desktop app", scenario=None,
@@ -149,7 +187,7 @@ def transcript_holds(sandbox: pathlib.Path, harness: AgentHarness, expected: str
     it is written whether or not the answer ever came back."""
     for path in sorted(sandbox.glob(harness.transcripts)):
         for line in path.read_text(errors="replace").splitlines():
-            if '"tool_result"' in line and expected in line:
+            if any(marker in line for marker in harness.tool_result_markers) and expected in line:
                 return path
     return None
 
@@ -192,7 +230,11 @@ class Run:
         if action == "start_session":
             name = str(step.get("session") or self.case.sessions[0].name)
             spec = self.session_specs[name]
-            mock, agent = harness.start(sandbox, spec)
+            try:
+                mock, agent = harness.start(sandbox, spec)
+            except AgentStartError as error:
+                self.failed(f"started session '{name}'", [str(error)])
+                return
             self.sessions[name] = (mock, agent)
             self.passed(f"started session '{name}'")
 
@@ -206,7 +248,9 @@ class Run:
                 evidence = [f"blocking relays: {blocking_relay_count(sandbox)}"]
                 for name, (mock, agent) in self.sessions.items():
                     evidence.append(f"session '{name}' requests: {len(mock.requests)}")
-                    evidence += agent.screen()[-400:].splitlines()[-6:]
+                    evidence += agent.screen_tail(400).splitlines()[-6:]
+                # An approval the hook lane let through is the usual reason nothing waits here, and it is said here.
+                evidence += log.tail(12, category="agent")
                 self.failed(f"blocking relay active (count >= {count})", evidence)
 
         elif action == "open_detail":
@@ -239,6 +283,7 @@ class Run:
             name = str(step.get("session") or self.case.sessions[0].name)
             _, agent = self.sessions[name]
             self._log_cursor = log.cursor()
+            time.sleep(float(step.get("delay", 0.0)))
             agent.send(str(step["text"]))
             self.passed(f"sent terminal input to session '{name}'")
 
@@ -302,7 +347,6 @@ class Run:
     def exercise(self, app: subprocess.Popen) -> None:
         assert self.sandbox is not None and self.app_log is not None and self.harness.start is not None
         sandbox, log, harness = self.sandbox, self.app_log, self.harness
-        hooks = sandbox / harness.hooks[0]
 
         activated = log.wait_for("runtime activation: on", timeout=30)
         if activated:
@@ -311,11 +355,17 @@ class Run:
             self.failed("the app activates monitoring from the sandbox",
                         log.tail(15) + ["(no log line says 'runtime activation: on')"])
 
-        installed = wait_until(lambda: hooks.is_file() and harness.hooks[1] in hooks.read_text(), 30)
+        def holds(path: pathlib.Path, needle: str) -> bool:
+            return path.is_file() and needle in path.read_text(errors="replace")
+
+        marks = [(sandbox / path, needle) for path, needle in harness.installed]
+        installed = wait_until(lambda: all(holds(path, needle) for path, needle in marks), 30)
         if installed:
             self.passed(f"the app installs its hooks for {harness.agent} into the sandbox")
         else:
-            self.failed(f"the app installs its hooks for {harness.agent} into the sandbox", log.tail(15))
+            self.failed(f"the app installs its hooks for {harness.agent} into the sandbox",
+                        [f"{path.relative_to(sandbox)} does not hold {needle!r}" for path, needle in marks
+                         if not holds(path, needle)] + log.tail(15))
 
         took_over = log.wait_for("Device window simulator active", timeout=60)
         if took_over:
@@ -337,8 +387,10 @@ class Run:
         # Short on purpose: the app's hook socket lives under the home, and a Unix socket path is limited to 104 bytes.
         sandbox = pathlib.Path(tempfile.mkdtemp(prefix="sv-e2e-", dir="/tmp")).resolve()
         self.sandbox = sandbox
-        (sandbox / ".claude").mkdir()
         (sandbox / "work").mkdir()
+        # What the agent's home needs before the app starts: the app writes into that home too.
+        if harness.prepare is not None:
+            harness.prepare(sandbox)
         seed_preferences(sandbox, harness.agent)
         app = None
         app_output = open(sandbox / "app-output.log", "w")
@@ -357,9 +409,12 @@ class Run:
             return not self.failures
         finally:
             # Read each agent's screen while it still runs: stopping it replaces the screen with its exit banner.
-            screens = {name: agent.screen()[-2000:] for name, (_, agent) in self.sessions.items()}
+            screens = {name: agent.screen_tail() for name, (_, agent) in self.sessions.items()}
             for _, agent in self.sessions.values():
                 agent.stop()
+            # What an agent left running outside its process group must not outlive the sandbox it belongs to.
+            if harness.clean_up is not None:
+                harness.clean_up(sandbox)
             if app is not None:
                 app.terminate()
                 try:
