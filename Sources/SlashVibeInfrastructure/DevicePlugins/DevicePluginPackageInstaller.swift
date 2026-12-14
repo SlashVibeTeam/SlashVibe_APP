@@ -129,15 +129,9 @@ public actor DevicePluginPackageInstaller: DevicePluginInstallerPort {
                 "-c", "-k", "--sequesterRsrc", "--keepParent",
                 pluginDirectory.path, destinationURL.path]
             try process.run()
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, DevicePluginInstallError>) in
-                process.terminationHandler = { terminated in
-                    if terminated.terminationStatus == 0 {
-                        continuation.resume()
-                    } else {
-                        continuation.resume(throwing: .installFailed(
-                            "ditto archive exited with status \(terminated.terminationStatus)"))
-                    }
-                }
+            let status = await Self.exitStatus(of: process)
+            guard status == 0 else {
+                throw DevicePluginInstallError.installFailed("ditto archive exited with status \(status)")
             }
         } catch let error as DevicePluginInstallError {
             throw error
@@ -147,6 +141,12 @@ public actor DevicePluginPackageInstaller: DevicePluginInstallerPort {
     }
 
     // MARK: - Unpacking and validation
+
+    private static func exitStatus(of process: Process) async -> Int32 {
+        await withCheckedContinuation { continuation in
+            process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+        }
+    }
 
     private static func extract(
         archiveURL: URL,
@@ -160,15 +160,9 @@ public actor DevicePluginPackageInstaller: DevicePluginInstallerPort {
         } catch {
             throw .archiveUnreadable(String(describing: error))
         }
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, DevicePluginInstallError>) in
-            process.terminationHandler = { terminated in
-                if terminated.terminationStatus == 0 {
-                    continuation.resume()
-                } else {
-                    continuation.resume(throwing: .archiveUnreadable(
-                        "ditto exited with status \(terminated.terminationStatus)"))
-                }
-            }
+        let status = await exitStatus(of: process)
+        guard status == 0 else {
+            throw .archiveUnreadable("ditto exited with status \(status)")
         }
     }
 
@@ -182,15 +176,9 @@ public actor DevicePluginPackageInstaller: DevicePluginInstallerPort {
         } catch {
             throw .archiveUnreadable(String(describing: error))
         }
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, DevicePluginInstallError>) in
-            process.terminationHandler = { terminated in
-                if terminated.terminationStatus == 0 {
-                    continuation.resume()
-                } else {
-                    continuation.resume(throwing: .archiveUnreadable(
-                        "ditto copy exited with status \(terminated.terminationStatus)"))
-                }
-            }
+        let status = await exitStatus(of: process)
+        guard status == 0 else {
+            throw .archiveUnreadable("ditto copy exited with status \(status)")
         }
     }
 
