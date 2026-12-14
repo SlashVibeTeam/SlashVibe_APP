@@ -61,6 +61,7 @@ set(device_pipeline_includes
 # turn the exact V6 snapshot transactions the device ACKed into the device's own
 # task pool, SnapshotStore and workspace, so the mirror draws the device's order.
 add_library(SlashVibeFirmwareScreenDevicePipeline OBJECT
+  "${_hostlink}/src/input/input_report.c"
   "${_hostlink}/src/messages/snapshot/channel.c"
   "${_hostlink}/src/messages/snapshot/decode.c"
   "${_hostlink}/src/messages/snapshot/reassemble.c"

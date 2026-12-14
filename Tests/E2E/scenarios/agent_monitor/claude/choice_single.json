@@ -31,7 +31,7 @@
     { "action": "start_session" },
     { "action": "wait_blocking_relay" },
     { "action": "open_detail" },
-    { "action": "device_keys", "delay": 1.0, "keys": ["rotateNext", "rotateNext", "pressPrimary", "switchBoardNext"] },
+    { "action": "device_keys", "delay": 1.0, "keys": ["rotateNext", "rotateNext", "pressPrimary"] },
     { "action": "wait_log", "contains": "submitted Screen question response", "category": "display" },
     { "action": "assert_tool_result", "contains": "Beta" },
     { "action": "sleep", "seconds": 2.0 },

@@ -32,9 +32,7 @@ struct IslandSessionCard: View {
     let onSubmitPlanApproval: (PlanApprovalRequest, String, String?) -> Void
     let onSubmitUserActionDismissal: (UserActionRequest) -> Void
 
-    @State private var answerSelection: [QuestionID: QuestionOptionID] = [:]
-    @State private var answerFreeText: [QuestionID: String] = [:]
-    @State private var answerMulti: [QuestionID: Set<QuestionOptionID>] = [:]
+    @State private var answerDraft = IslandQuestionDraft()
     /// Feedback input for the Plan approval revise option (kept separate from question freeText so they do not contaminate each other).
     @State private var planFeedback: String = ""
     /// Single-line message height: the collapsed full-text viewport is clipped to a single line by this, equal in height to the `lineLimit(1)` single line —
@@ -497,7 +495,7 @@ struct IslandSessionCard: View {
         option: PlanApprovalResponseOption
     ) -> some View {
         HStack(spacing: Theme.Spacing.xs) {
-            islandTextField(option.title, text: $planFeedback) {
+            IslandQuestionFields.islandTextField(option.title, text: $planFeedback) {
                 submitPlanRevision(item: item, option: option)
             }
             SVButton(title: AppCopy.islandSend, size: .compact, variant: .secondary) {
@@ -553,7 +551,7 @@ struct IslandSessionCard: View {
                         .foregroundStyle(Theme.Colors.textPrimary)
                         .contentShape(Rectangle())
                         .onTapGesture(perform: onToggleExpand)
-                    questionControls(question)
+                    IslandQuestionFields(question: question, draft: $answerDraft)
                 }
             }
 
@@ -585,86 +583,10 @@ struct IslandSessionCard: View {
         }
     }
 
-    /// Single-select / multi-select options use the main window's menu rows (`SVMenuRow`: hover background, checkmark when selected),
-    /// placed in a list block on the `nightControl` background.
-    @ViewBuilder
-    private func questionControls(_ question: QuestionItem) -> some View {
-        switch question.answerMode {
-        case .freeText:
-            islandTextField(AppCopy.islandAnswerPlaceholder, text: freeTextBinding(question.id))
-        case .singleChoice(let options):
-            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                optionList(options.map { option in
-                    SVMenuItem(
-                        title: option.label,
-                        isSelected: answerSelection[question.id] == option.id
-                    ) {
-                        answerSelection[question.id] = option.id
-                    }
-                })
-                if let selected = answerSelection[question.id],
-                   let option = options.first(where: { $0.id == selected }),
-                   option.allowsFreeform {
-                    islandTextField(AppCopy.islandTypeAnswer, text: freeTextBinding(question.id))
-                }
-            }
-        case .multipleChoice(let options):
-            optionList(options.map { option in
-                SVMenuItem(
-                    title: option.label,
-                    isSelected: answerMulti[question.id, default: []].contains(option.id)
-                ) {
-                    if answerMulti[question.id, default: []].contains(option.id) {
-                        answerMulti[question.id]?.remove(option.id)
-                    } else {
-                        answerMulti[question.id, default: []].insert(option.id)
-                    }
-                }
-            })
-        }
-    }
-
-    private func optionList(_ items: [SVMenuItem]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(items) { item in
-                SVMenuRow(item: item, action: item.action)
-            }
-        }
-        .padding(Theme.Spacing.xxs)
-        .background(Theme.Colors.nightControl, in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
-    }
-
-    /// Input field (same as the main window's night input `.lg-in`: stroke, corner radius 8; the background uses `nightControl` so it is visible on the card background).
-    private func islandTextField(
-        _ placeholder: String,
-        text: Binding<String>,
-        onSubmit: @escaping () -> Void = {}
-    ) -> some View {
-        TextField(placeholder, text: text)
-            .textFieldStyle(.plain)
-            .font(Typography.control())
-            .foregroundStyle(Theme.Colors.textPrimary)
-            .onSubmit(onSubmit)
-            .padding(.horizontal, Theme.Spacing.sm)
-            .frame(height: nightScaled(30))
-            .background(Theme.Colors.nightControl, in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-                    .strokeBorder(Theme.Colors.nightBorder, lineWidth: 1)
-            )
-    }
-
     private var hostOnlyHint: some View {
         Text(AppCopy.islandHandleInHost)
             .font(Typography.caption())
             .foregroundStyle(Theme.Colors.textMuted)
-    }
-
-    private func freeTextBinding(_ questionID: QuestionID) -> Binding<String> {
-        Binding(
-            get: { answerFreeText[questionID] ?? "" },
-            set: { answerFreeText[questionID] = $0 }
-        )
     }
 
     /// Async question (message anchor): allows submitting only the filled questions; sync questions require the whole group.
@@ -674,53 +596,9 @@ struct IslandSessionCard: View {
     }
 
     private func submitAnswers(for request: QuestionRequest) {
-        var answers: [QuestionAnswer] = []
-        for question in request.prompt.questions {
-            do {
-                let value: QuestionAnswerValue?
-                switch question.answerMode {
-                case .freeText:
-                    let text = (answerFreeText[question.id] ?? "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    value = text.isEmpty ? nil : .text(text)
-                case .singleChoice(let options):
-                    guard let selected = answerSelection[question.id] else {
-                        value = nil
-                        break
-                    }
-                    let freeform = options.first(where: { $0.id == selected })?.allowsFreeform == true
-                        ? answerFreeText[question.id]
-                        : nil
-                    value = .singleChoice(
-                        optionID: selected,
-                        freeformText: freeform?.isEmpty == true ? nil : freeform
-                    )
-                case .multipleChoice:
-                    let selected = answerMulti[question.id] ?? []
-                    value = selected.isEmpty
-                        ? nil
-                        : .multipleChoice(optionIDs: selected, freeformText: nil)
-                }
-                if let value {
-                    answers.append(try QuestionAnswer(question: question, value: value))
-                }
-            } catch {
-                return
-            }
-        }
-        // Async questions submit only the filled questions (a partial submission is valid, and empty answers are never reported);
-        // sync questions keep whole-group submission: if any question is unfilled, nothing is submitted.
-        if isAsyncQuestion(request) {
-            guard !answers.isEmpty else { return }
-        } else {
-            guard answers.count == request.prompt.questions.count else { return }
-        }
+        guard let answers = answerDraft.answers(for: request) else { return }
         onSubmitQuestion(request, answers)
-        for answer in answers {
-            answerSelection.removeValue(forKey: answer.questionID)
-            answerFreeText.removeValue(forKey: answer.questionID)
-            answerMulti.removeValue(forKey: answer.questionID)
-        }
+        answerDraft = IslandQuestionDraft()
     }
 
     @ViewBuilder

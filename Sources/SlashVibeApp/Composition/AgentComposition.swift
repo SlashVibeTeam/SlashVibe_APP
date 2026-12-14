@@ -77,10 +77,15 @@ enum AgentComposition {
             projectionPort: projectionPort,
             simulatedDevice: simulatedDevice,
             voiceCoordinator: deviceVoice,
+            presentQuestionCompletion: { [weak overlay = monitorRuntime.islandOverlay] request in
+                overlay?.presentQuestionCompletion(request) == true
+            },
             voiceInputHandler: { kind, target, otherCandidate in
                 if let otherCandidate, kind == .pushToTalkPressed {
                     // Dictation inside the Screen's Other row is started by the display coordinator, which reports to the device.
-                    screenDisplay?.beginScreenOtherDictation(otherCandidate)
+                    if screenDisplay?.beginScreenOtherDictation(otherCandidate) == false {
+                        deviceVoice.repeatActiveCapture()
+                    }
                     return
                 }
                 // Tutorial owns its capture target. The physical-control branch's contextual
@@ -116,6 +121,9 @@ enum AgentComposition {
         )
         tutorialDisplay = display.displayCoordinator
         screenDisplay = display.displayCoordinator
+        monitorRuntime.islandOverlay.onCompletionCancelled = { [weak display = display.displayCoordinator] id in
+            display?.cancelQuestionCompletion(id)
+        }
         #if DEBUG
         // Debug builds: the device's debug keys from standard input, when the environment asks for them (the end-to-end run).
         DebugDeviceInputComposition.startIfEnabled(endpoint: display.deviceEndpoint)

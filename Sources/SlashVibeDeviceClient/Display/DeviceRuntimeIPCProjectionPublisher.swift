@@ -297,7 +297,7 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
         // Register the pending one first, then notify: publishes arriving after the notification are queued behind it and do not jump ahead of it.
         let followUp = takePending()
         commitContinuation.yield(
-            .applied(sequence: flight.envelope.snapshot.sequence, snapshot: flight.envelope.snapshot))
+            .applied(snapshotNumber: flight.transaction.snapshotNumber, snapshot: flight.envelope.snapshot))
         if let next = followUp { _ = await send(next) }
     }
 

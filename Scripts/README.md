@@ -64,8 +64,8 @@ Official repo automation. Keep this directory small and documented. Pass `--help
 
 | Script | Purpose |
 |--------|---------|
-| `firmware-screen/build_firmware_screen.sh` | Builds `libSlashVibeFirmwareScreen.dylib` from the pinned [`SlashVibe_Screen`](https://github.com/SlashVibeTeam/SlashVibe_Screen) revision. First run needs network (LVGL/SDL + cmake/ninja venv); to use a local clone, extract it into `.build/firmware-deps/screen-<revision>/`. |
-| `firmware-screen/run_mirror_pipeline_test.sh` | Builds the dylib if needed and runs V6 snapshot/mirror regression tests; run after bumping the pinned revision or changing `firmware-screen/`. |
+| `firmware-screen/build_firmware_screen.sh` | Builds `libSlashVibeFirmwareScreen.dylib` from a pinned [`SlashVibe_Screen`](https://github.com/SlashVibeTeam/SlashVibe_Screen) revision by default. If the pin lacks Waiting V2, set `SLASHVIBE_SCREEN_SOURCE_ROOT` to the paired checkout that supports it. First run needs network for LVGL, SDL and the CMake/Ninja environment. |
+| `firmware-screen/run_mirror_pipeline_test.sh` | Builds the dylib if needed and runs V6 snapshot/mirror regression tests; run after changing the selected Screen source or changing `firmware-screen/`. |
 | `firmware-screen/run_voice_level_test.sh` | Runs standalone mic-level parity regression and verifies exported dylib voice symbols when built. |
 
 ### `hardware/`

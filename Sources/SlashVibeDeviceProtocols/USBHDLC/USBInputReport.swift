@@ -67,7 +67,7 @@ public struct USBInputReport: Sendable, Equatable {
     public let direction: ScreenJoystickDirection
     /// Keys newly pressed in this report.
     public let pressed: Keys
-    /// Among the newly pressed keys, the keys that carry a task target. The device only assigns a target to KEY1.
+    /// Among the newly pressed keys, the keys that carry a task target. KEY1 targets voice. Targeted KEY2/3 belong to the device's Waiting page.
     public let targeted: Keys
     public let hostScroll: HostScroll
     public let sampleMilliseconds: UInt32
@@ -89,6 +89,8 @@ public struct USBInputReport: Sendable, Equatable {
         let pressed = Keys(rawValue: body[3] & 0x0F)
         let targeted = Keys(rawValue: body[3] >> 4)
         let hasOtherCandidate = body[1] & Self.otherCandidateFlag != 0
+        guard targeted.isSubset(of: pressed), pressed.isSubset(of: keys),
+              !targeted.contains(.key4), !hasOtherCandidate || targeted.contains(.key1) else { return nil }
         // The key target, scroll target and Other candidate are appended in order, and parsing must consume exactly to the end.
         var expectedLength = Self.headerLength
         var keyTarget: Target?

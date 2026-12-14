@@ -11,6 +11,7 @@ public struct USBUserAction: Sendable, Equatable {
         case openHostSession = 2
         case returnHostSession = 3
         case previousQuestion = 4
+        case skipQuestion = 5
     }
 
     /// Type, action, action number, task number and seen snapshot number.
@@ -56,7 +57,7 @@ public struct USBUserAction: Sendable, Equatable {
         case .returnHostSession:
             hasWaiting = false
             guard trailing == 0 else { return nil }
-        case .previousQuestion:
+        case .previousQuestion, .skipQuestion:
             hasWaiting = true
             guard trailing == Self.waitingLength else { return nil }
         }
@@ -108,10 +109,10 @@ public struct USBUserAction: Sendable, Equatable {
                 choices: choices,
                 dictationRound: dictationRound,
                 operationNumber: operationNumber)
-        case .previousQuestion:
+        case .previousQuestion, .skipQuestion:
             guard let waitingID else { return nil }
             return ScreenSemanticInteractionAction(
-                kind: .previousQuestion,
+                kind: kind == .skipQuestion ? .skipQuestion : .previousQuestion,
                 taskID: taskID,
                 snapshotSequence: viewedSnapshotNumber,
                 waitingID: waitingID,

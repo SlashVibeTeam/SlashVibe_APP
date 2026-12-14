@@ -50,16 +50,20 @@ public struct TaskCardWaitingPresentation: Sendable, Equatable, Codable {
     public var rightAction: TaskCardRightAction
     public var allowsPreviousQuestion: Bool
     public var draft: TaskCardWaitingDraft?
+    /// Field 9 carries the question position and the actions available on the current card.
+    public var metadata: TaskCardWaitingMetadata?
 
     public init(
         questionType: TaskCardQuestionType,
         rightAction: TaskCardRightAction,
         allowsPreviousQuestion: Bool = false,
-        draft: TaskCardWaitingDraft? = nil
+        draft: TaskCardWaitingDraft? = nil,
+        metadata: TaskCardWaitingMetadata? = nil
     ) {
         self.questionType = questionType
         self.rightAction = rightAction
         self.allowsPreviousQuestion = allowsPreviousQuestion
         self.draft = draft
+        self.metadata = metadata
     }
 }

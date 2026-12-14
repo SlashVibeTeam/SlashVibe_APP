@@ -17,6 +17,7 @@
 #include "sv_sound_feedback.h"
 #include "slashvibe_hostlink_focus_shift.h"
 #include "slashvibe_hostlink_protocol.h"
+#include "hostlink/input_report.h"
 #include "sv_hostlink_receiver.h"
 #include "sv_hostlink_task_receiver.h"
 #include "slashvibe_joystick_mapping.h"
@@ -106,8 +107,11 @@ int nm_screen_snapshot(const char *json);
 static void apply_snapshot(void);
 static bool pool_apply_action(const sv_dashboard_action_t *action);
 static bool mirror_sync_host_cards(bool force);
+static sv_input_reports_t voice_reports;
+static uint8_t sync_other_context(void);
 static uint32_t clock_tick(void) { return now; }
 static void present(void) {
+    if(pool_mode) (void)sync_other_context();
     sv_dashboard_core_present(&state, &presentation);
     sv_dashboard_lvgl_render(renderer, &presentation, now);
     slashvibe_voice_aurora_runtime_present(&presentation, now);
@@ -240,7 +244,102 @@ const void *nm_screen_frame(uint32_t time) {
     dirty=false;
     return pixels;
 }
-void nm_screen_key(uint32_t key) { sv_dashboard_lvgl_handle_key(renderer,key); }
+void nm_screen_waiting_result(uint32_t operation, uint8_t outcome) {
+    if(!operation || !state.waiting_submission.pending || state.waiting_submission.sequence != operation) return;
+    state.detail_interaction.submission_failed = outcome == 0;
+    if(outcome == 2) {
+        state.detail_interaction.adopted_dictation_round = 0;
+        voice_reports.other.text_round = 0;
+        state.detail_interaction.other_failed = true;
+    }
+    reduce(sv_dashboard_action_detail_intent_rejected(operation));
+}
+int nm_screen_owns_waiting_keys(void) {
+    if(state.page != SV_DASHBOARD_CORE_PAGE_DETAIL) return 0;
+    const sv_host_task_t *task = sv_app_workspace_task_at(&state.workspace, sv_dashboard_state_detail_index(&state));
+    return task && (task->state == SV_HOST_TASK_INPUT || task->state == SV_HOST_TASK_APPROVE) &&
+           task->waiting.question_total > 0;
+}
+
+/* Retain an opened round while scrolling, but retire it on page/question change or uncheck. */
+static uint8_t sync_other_context(void) {
+    static bool was_checked;
+    const sv_detail_interaction_t *view = &state.detail_interaction;
+    if(nm_screen_owns_waiting_keys() && !state.waiting_submission.pending) {
+        const sv_host_task_t *task = sv_app_workspace_task_at(&state.workspace, sv_dashboard_state_detail_index(&state));
+        const sv_host_waiting_t *w = &task->waiting;
+        for(uint8_t i = 0; !w->completing_on_mac && i < w->option_count; ++i) {
+            if(w->options[i].kind != SV_HOST_WAITING_OPTION_OTHER) continue;
+            bool focused = view->waiting_focus == SV_DETAIL_WAITING_OPTIONS && view->selected_option_index == i;
+            bool checked = (view->checked_options & (1U << i)) != 0;
+            if(was_checked && !checked) sv_input_reports_other_context(&voice_reports, 0, 0, 0, false);
+            was_checked = checked;
+            if(!focused && !checked) break;
+            if(view->adopted_dictation_round > voice_reports.next_round)
+                voice_reports.next_round = view->adopted_dictation_round;
+            sv_input_reports_other_context(&voice_reports, task->task_id, w->waiting_id,
+                                           w->options[i].option_id, focused);
+            return i;
+        }
+    }
+    was_checked = false;
+    sv_input_reports_other_context(&voice_reports, 0, 0, 0, false);
+    return UINT8_MAX;
+}
+
+/* Return the firmware's KEY1-down report. Swift delivers the actual release edge. */
+int nm_screen_waiting_voice_press(uint32_t ms, uint8_t *bytes, uint32_t capacity) {
+    if(!pool_mode || !nm_screen_owns_waiting_keys() || state.waiting_submission.pending ||
+       sv_dashboard_lvgl_adapter_detail_input_blocked(&adapter)) return 0;
+    const sv_host_task_t *task = sv_app_workspace_task_at(&state.workspace, sv_dashboard_state_detail_index(&state));
+    if(task->waiting.completing_on_mac || !task->sequence) return 0;
+    (void)sync_other_context();
+    sv_input_target_t target = {.task = task->task_id, .snapshot = task->sequence};
+    sv_input_physical_state_t key = {.kind = SV_INPUT_CHANGE, .time_ms = ms, .keys = 1, .pressed = 1};
+    sv_input_report_t report, release;
+    if(!sv_input_reports_observe(&voice_reports, &key, true, target, 0, (sv_input_target_t){0}) ||
+       !sv_input_reports_pop(&voice_reports, &report)) return 0;
+    key.keys = key.pressed = 0;
+    if(!sv_input_reports_observe(&voice_reports, &key, true, target, 0, (sv_input_target_t){0}) ||
+       !sv_input_reports_pop(&voice_reports, &release) || report.length > capacity) return 0;
+    memcpy(bytes, report.bytes, report.length);
+    return report.length;
+}
+
+int nm_screen_other_result(const uint8_t *bytes, uint32_t length) {
+    if(!pool_mode) return 0;
+    uint8_t index = sync_other_context();
+    if(index == UINT8_MAX) return 0;
+    sv_input_reports_other_result(&voice_reports, bytes, length);
+    if(!voice_reports.other_dirty) return 0;
+    voice_reports.other_dirty = false;
+    const sv_other_update_t *update = &voice_reports.other;
+    sv_detail_interaction_t *view = &state.detail_interaction;
+    uint8_t bit = (uint8_t)(1U << index);
+    view->checked_options = view->has_done ? (uint8_t)(view->checked_options | bit) : bit;
+    view->other_listening = update->phase == SV_OTHER_LISTENING;
+    view->other_failed = update->phase == SV_OTHER_FAILED;
+    if(update->text_round) {
+        memcpy(view->other_text, update->text, sizeof(view->other_text));
+        view->adopted_dictation_round = update->text_round;
+    }
+    if(!++state.revision) ++state.revision;
+    present();
+    sv_detail_interaction_bounds_t bounds = {0};
+    if(sv_dashboard_lvgl_detail_bounds(renderer, &bounds))
+        reduce(sv_dashboard_action_detail_bounds_changed(bounds));
+    return 1;
+}
+
+void nm_screen_key(uint32_t key) {
+    if(key == LV_KEY_ESC && nm_screen_owns_waiting_keys()) {
+        sv_detail_interaction_bounds_t bounds = {0};
+        if(sv_dashboard_lvgl_detail_bounds(renderer, &bounds))
+            reduce(sv_dashboard_action_detail_input(SV_DETAIL_INPUT_SKIP, bounds));
+        return;
+    }
+    sv_dashboard_lvgl_handle_key(renderer,key);
+}
 void nm_screen_hold(int direction) {
     if(direction==held_direction) return;
     if(!direction && held_direction && !held_scrolling && state.page==SV_DASHBOARD_CORE_PAGE_DETAIL)
@@ -445,10 +544,13 @@ const char *nm_screen_intent(void) {
     static char result[512];
     static uint32_t consumed;
     sv_dashboard_detail_intent_t intent=state.detail_intent;
-    if(!intent.sequence || intent.sequence==consumed) return NULL;
+    if(!intent.kind || !intent.sequence || intent.sequence==consumed) return NULL;
     consumed=intent.sequence;
-    snprintf(result,sizeof(result),"{\"kind\":%d,\"optionKind\":%d,\"taskID\":%llu,\"snapshotSequence\":%llu,\"waitingID\":%llu,\"optionID\":%llu}",
-        intent.kind,intent.option_kind,(unsigned long long)intent.task_id,(unsigned long long)intent.snapshot_sequence,(unsigned long long)intent.waiting_id,(unsigned long long)intent.option_id);
+    unsigned operation = nm_screen_owns_waiting_keys() ? intent.sequence : 0;
+    snprintf(result,sizeof(result),"{\"kind\":%d,\"optionKind\":%d,\"taskID\":%llu,\"snapshotSequence\":%llu,"
+        "\"waitingID\":%llu,\"optionID\":%llu,\"choices\":%u,\"round\":%u,\"operation\":%u}",
+        intent.kind,intent.option_kind,(unsigned long long)intent.task_id,(unsigned long long)intent.snapshot_sequence,
+        (unsigned long long)intent.waiting_id,(unsigned long long)intent.option_id,intent.choices,intent.dictation_round,operation);
     return result;
 }
 
@@ -882,6 +984,7 @@ const int16_t *nm_screen_builtin_sound_samples(int cue, uint32_t *sample_count) 
 
 void nm_screen_task_state_begin_connection(void) {
     if(!mirror_pipeline_init()) return;
+    voice_reports = (sv_input_reports_t){.bound = true, .known = true, .next_round = voice_reports.next_round};
     /* Protocol session reset, then the hello handler's session bind
      * (components/sv_hostlink/src/session/slashvibe_hostlink.c,
      * reset_protocol_session_data_locked, hostlink_apply_freshness_actions and

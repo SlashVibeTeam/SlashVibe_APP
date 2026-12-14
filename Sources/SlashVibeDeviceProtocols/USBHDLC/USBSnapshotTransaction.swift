@@ -166,6 +166,14 @@ public struct USBSnapshotCodec: Sendable {
         // The device requires a non-zero question number; interactions without a question number or prompt description are not sent down, so the device never emits an answer action.
         if let interaction = card.interaction, let field = waitingField(interaction) {
             fields[8] = field
+            if let metadata = interaction.waiting?.metadata {
+                var flags: UInt8 = 0
+                if metadata.canSkip { flags |= 1 }
+                if metadata.canOpen { flags |= 2 }
+                if metadata.completingOnMac { flags |= 4 }
+                fields[9] = Data([1, flags]) + USBBinaryCodec.uint16(metadata.index)
+                    + USBBinaryCodec.uint16(metadata.total)
+            }
         }
         let unchanged = previous?.fields == fields
         return USBSnapshotTask(
@@ -183,7 +191,7 @@ public struct USBSnapshotCodec: Sendable {
         var draft: TaskCardWaitingDraft?
         var options: [TaskCardInteractionOptionSnapshot] = []
         switch interaction.kind {
-        case .waiting:
+        case .waiting, .approval:
             guard let waiting = interaction.waiting else { return nil }
             questionType = waiting.questionType
             rightAction = waiting.rightAction
@@ -207,8 +215,6 @@ public struct USBSnapshotCodec: Sendable {
             precondition(
                 interaction.waiting?.draft == nil && interaction.waiting?.allowsPreviousQuestion != true,
                 "Open on Mac sends no draft and no back bit")
-        case .approval:
-            return nil
         }
         var data = Data()
         USBHDLCLittleEndian.append(interaction.waitingID, to: &data)
@@ -332,9 +338,11 @@ public struct USBSnapshotCodec: Sendable {
             var body = USBBinaryCodec.uint64(task.taskID)
             body.append(USBBinaryCodec.uint32(task.taskVersion))
             var changed = false
+            // Question + metadata form one replacement unit, including when either field clears.
+            let waitingChanged = old.fields[8] != task.fields[8] || old.fields[9] != task.fields[9]
             for fieldID in Set(old.fields.keys).union(task.fields.keys).sorted() {
                 let next = task.fields[fieldID]
-                guard next != old.fields[fieldID] else { continue }
+                guard fieldID == 8 || fieldID == 9 ? waitingChanged : next != old.fields[fieldID] else { continue }
                 changed = true
                 // Omitted fields are kept by the device; when field 8 is removed it must be written as zero length to clear it.
                 body.append(field(fieldID, next ?? Data()))

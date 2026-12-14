@@ -9,17 +9,20 @@ public struct AgentMonitorDisplayProjection: Sendable {
     private let ordering: AgentSessionOrdering
     private let memory: SessionListOrderingMemory
     private let frozen: Bool
+    private let canRespondToApprovals: Bool
 
     /// - Parameters:
     ///   - memory: ordering memory (freshness, effective activity, device-read, debounce); defaults to empty, i.e. the initial order.
     ///   - frozen: the user is browsing on the device: sessions already in the list keep their last position, and only new sessions are inserted (safe refresh point).
     public init(readyCompletionAfter: Date = .distantPast, ordering: AgentSessionOrdering = .default,
                 memory: SessionListOrderingMemory = SessionListOrderingMemory(startedAt: .distantFuture),
-                frozen: Bool = false) {
+                frozen: Bool = false,
+                canRespondToApprovals: Bool = false) {
         self.readyCompletionAfter = readyCompletionAfter
         self.ordering = ordering
         self.memory = memory
         self.frozen = frozen
+        self.canRespondToApprovals = canRespondToApprovals
     }
 
     // Replay can arrive after connection; completion event time defines history.
@@ -79,7 +82,16 @@ public struct AgentMonitorDisplayProjection: Sendable {
         // If there is a rewritten short text use it (original reply → short text); otherwise it is the original reply.
         let completion = Self.completionText(from: turn.state) ?? ""
         let progress = progressText(for: presence, completion: completion)
-        let interaction = Self.interaction(for: presence, questionProgress: questionProgress)
+        var interaction = Self.interaction(
+            for: presence,
+            questionProgress: questionProgress,
+            canRespondToApprovals: canRespondToApprovals
+        )
+        // A Mac-only prompt still owns the local keys until the user explicitly opens the app.
+        if interaction?.kind == .hostHandoff, state == .input || state == .approve {
+            interaction?.waiting?.metadata = TaskCardWaitingMetadata(
+                index: 1, total: 1, canSkip: false, canOpen: presence.jumpAnchor != nil, completingOnMac: false)
+        }
         // The terminal-state duration is fixed at the round-end event accepted by the host app; a refreshed snapshot cannot keep accumulating.
         let elapsedThrough: Date
         switch turn.state {

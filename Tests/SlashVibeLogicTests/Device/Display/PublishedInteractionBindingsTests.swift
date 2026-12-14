@@ -79,4 +79,32 @@ struct PublishedInteractionBindingsTests {
         ]))
         #expect(!bindings.hasSelectableWaitingOptions(forTaskID: taskID("codex:a")))
     }
+
+    @Test
+    func aBitmapFromAnOlderOptionOrderIsRejectedButUnrelatedUpdatesDoNotInvalidateIt() {
+        var bindings = PublishedInteractionBindings()
+        let metadata = TaskCardWaitingMetadata(index: 1, total: 2, canSkip: true, canOpen: true, completingOnMac: false)
+        let options = [
+            TaskCardInteractionOptionSnapshot(id: 2, label: "A", kind: .normal),
+            TaskCardInteractionOptionSnapshot(id: 3, label: "B", kind: .normal),
+        ]
+        var waiting = TaskCardInteractionSnapshot(
+            kind: .waiting, waitingID: 1, question: "Choose",
+            options: options, waiting: TaskCardWaitingPresentation(
+                questionType: .singleChoice, rightAction: .nextQuestion, metadata: metadata))
+        func action(viewed: UInt64) -> ScreenSemanticInteractionAction {
+            ScreenSemanticInteractionAction(
+                kind: .submitWaitingOption, taskID: taskID("codex:a"),
+                snapshotSequence: viewed, waitingID: 1, choices: 1, operationNumber: 1)
+        }
+
+        bindings.record(TaskBoardSnapshot(cards: [card("codex:a", interaction: waiting)]), sequence: 11)
+        bindings.record(TaskBoardSnapshot(cards: [card("codex:a", interaction: waiting)]), sequence: 12)
+        #expect(bindings.binding(for: action(viewed: 11)) == waiting)
+
+        waiting.options = Array(options.reversed())
+        bindings.record(TaskBoardSnapshot(cards: [card("codex:a", interaction: waiting)]), sequence: 13)
+        #expect(bindings.binding(for: action(viewed: 11)) == nil)
+        #expect(bindings.binding(for: action(viewed: 13)) == waiting)
+    }
 }

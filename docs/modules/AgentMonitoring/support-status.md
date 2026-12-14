@@ -33,4 +33,6 @@ Actionable means the card can submit a response while a route exists. Decline on
 | Simulated device | Stand in for a missing Screen or mirror a connected one read-only. | Same limits. Bundled V6 rendering cannot verify physical firmware. |
 | Agent Island | Use the actions above, jump back and inspect tools, subtasks, plan, approval level and unread state. | All four agents, no list cap. Quota only for Claude and Codex. |
 
+Paired Waiting firmware also supports [tool approvals and finishing skipped questions on Mac](../Device/links/controller-input-interface.md#p4-semantic-action-reporting-interface).
+
 Simulation and Island are developer options, off by default. A local CLI has no viewed signal. Staying in an already open GUI may produce no new signal. See [when an unread dot clears](design/read-layer.md#star-structure).

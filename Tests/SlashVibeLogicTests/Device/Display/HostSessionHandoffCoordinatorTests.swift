@@ -258,6 +258,28 @@ struct HostSessionHandoffCoordinatorTests {
     }
 
     @Test
+    func aLateJumpFromAnOldWaitingQuestionDoesNotTakeOverTheNewQuestion() async throws {
+        let focus = HandoffFocusDouble()
+        let jump = HandoffJumpDouble()
+        var currentQuestion = true
+        var outcome: Bool?
+        let coordinator = HostSessionHandoffCoordinator(
+            externalAppFocus: focus, jumpPort: jump, log: { _, _ in },
+            onOpenSettled: { _, _, taken in outcome = taken })
+        coordinator.open(
+            action: action(1, operation: 7), anchor: anchor(1), bindingGeneration: generation,
+            openedFromWaiting: true, stillCurrent: { currentQuestion })
+        try await wait { jump.opened.count == 1 }
+
+        currentQuestion = false
+        jump.finish()
+        try await wait { outcome == false }
+        #expect(!coordinator.controlsWaitingScroll(taskID: 1))
+        #expect(coordinator.voiceInputTarget(for: 1) == nil)
+        #expect(focus.restored == [100])
+    }
+
+    @Test
     func aReturnOnlyEndsTheOpenItNames() async throws {
         let focus = HandoffFocusDouble()
         let jump = HandoffJumpDouble()

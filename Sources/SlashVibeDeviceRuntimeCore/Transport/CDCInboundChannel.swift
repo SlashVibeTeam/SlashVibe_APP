@@ -10,6 +10,8 @@ struct CDCInputState {
     private static let handledKeys: [USBInputReport.Keys] = [.key1, .key2, .key3]
 
     private var keys: USBInputReport.Keys = []
+    // A Waiting press owns its release even if its action changes the rendered page.
+    private var locallyHandled: USBInputReport.Keys = []
     private var direction = ScreenJoystickDirection.center
     private var hostScroll: USBInputReport.HostScroll = .none
     /// After the same binding resumes from USB suspend, there is no baseline before the first change.
@@ -32,10 +34,11 @@ struct CDCInputState {
             events.append(.sourceSwitchRequested(sampledMilliseconds: report.sampleMilliseconds))
         }
         // When there is no previous state to compare, only a new press marked by the device counts as a press; other held keys were pressed before this report.
-        let pressed = isEstablished ? report.keys.subtracting(keys) : report.pressed
+        let pressed = isEstablished ? report.keys.subtracting(keys).intersection(report.pressed) : report.pressed
+        locallyHandled.formUnion(pressed.intersection(report.targeted).intersection([.key2, .key3]))
         let released = isEstablished ? keys.subtracting(report.keys) : []
         // Press first, then release: a key released in the same state must not take effect ahead of a key pressed, e.g. the cancel key must hold down the release of the send key.
-        for key in Self.handledKeys where pressed.contains(key) {
+        for key in Self.handledKeys where pressed.contains(key) && !locallyHandled.contains(key) {
             events.append(.physicalInput(ScreenInputEvent(
                 kind: Self.kind(key, isDown: true),
                 sequence: takeSequence(),
@@ -44,12 +47,13 @@ struct CDCInputState {
                 // A candidate follows only the KEY1 press that produced it; the device guarantees a candidate always carries a key target.
                 otherCandidate: key == .key1 ? report.otherCandidate : nil)))
         }
-        for key in Self.handledKeys where released.contains(key) {
+        for key in Self.handledKeys where released.contains(key) && !locallyHandled.contains(key) {
             events.append(.physicalInput(ScreenInputEvent(
                 kind: Self.kind(key, isDown: false),
                 sequence: takeSequence(),
                 sampleMilliseconds: report.sampleMilliseconds)))
         }
+        locallyHandled.formIntersection(report.keys)
         keys = report.keys
         if !isEstablished || direction != report.direction {
             events.append(.joystickDirection(ScreenJoystickChange(
@@ -74,6 +78,7 @@ struct CDCInputState {
         let hadSustainedInput = isEstablished
             && (!self.keys.isEmpty || self.direction != .center || hostScroll != .none)
         self.keys = keys
+        locallyHandled = []
         self.direction = direction
         hostScroll = .none
         isEstablished = true
