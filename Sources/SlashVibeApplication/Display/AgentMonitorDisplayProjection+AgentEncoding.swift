@@ -7,11 +7,10 @@ import SlashVibeDomain
 extension AgentMonitorDisplayProjection {
 
     /// Whether the device dashboard shows an agent's sessions. The switch is exhaustive, so an agent added to `AgentProduct` says
-    /// whether the dashboard shows it. OpenCode is left out: the dashboard has no card for its sessions.
+    /// whether the dashboard shows it.
     static func showsOnBoard(_ product: AgentProduct) -> Bool {
         switch product {
-        case .claudeCode, .codex, .grokBot: true
-        case .openCode: false
+        case .claudeCode, .codex, .openCode, .grokBot: true
         }
     }
 
@@ -34,9 +33,7 @@ extension AgentMonitorDisplayProjection {
             // An unknown surface is treated as GUI (design/agents/codex.md "Yield rule"); 2 and 5 share the Codex icon on the device.
             case .unknown: .codexApp
             }
-        case .openCode:
-            // The dashboard entry has excluded OpenCode; reaching here = the exclusion filter was bypassed, and the crash exposes the broken contract.
-            preconditionFailure("OpenCode sessions are excluded from the board projection")
+        case .openCode: .openCode
         case .grokBot: .grokBot
         }
     }

@@ -1,0 +1,32 @@
+{
+  "id": "opencode-tool-approval",
+  "harness": "opencode",
+  "summary": "a shell permission request holds a blocking relay, appears on the simulated device, and clears once approved in the TUI",
+  "permission_mode": "ask",
+  "prompt": "Write approved into approval.txt and print it.",
+  "turns": [
+    {
+      "type": "tool_call",
+      "id": "call_e2e_oc_shell",
+      "name": "shell",
+      "input": {
+        "command": "echo opencode_approved > approval.txt && cat approval.txt"
+      }
+    },
+    {
+      "type": "text",
+      "text": "approval.txt now holds opencode_approved."
+    }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_blocking_relay", "timeout": 45 },
+    { "action": "open_detail", "attempts": 25 },
+    { "action": "wait_screen", "contains": "Permission required", "timeout": 20 },
+    { "action": "terminal_keys", "text": "\r" },
+    { "action": "wait_no_blocking_relay", "timeout": 20 },
+    { "action": "assert_tool_result", "contains": "opencode_approved", "timeout": 30 },
+    { "action": "wait_log", "contains": "completion.upsert session=openCode", "category": "agent", "after_cursor": false, "timeout": 30 },
+    { "action": "assert_no_log", "contains": "ingress.rejected" }
+  ]
+}

@@ -7,4 +7,5 @@ public enum ScreenTaskProviderCode: UInt8, Sendable, Codable {
     case geminiCLI = 3
     case codexApp = 5
     case grokBot = 13
+    case openCode = 20
 }

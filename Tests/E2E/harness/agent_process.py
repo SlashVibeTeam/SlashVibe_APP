@@ -56,6 +56,10 @@ class AgentProcess:
                 return
             self._screen.extend(chunk)
 
+    @property
+    def pid(self) -> int:
+        return self._process.pid
+
     def send(self, text: str) -> None:
         """Write raw bytes (such as terminal keys or Escape) to the agent's PTY."""
         os.write(self._master, text.encode("utf-8"))

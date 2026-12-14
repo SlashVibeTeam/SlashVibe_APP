@@ -8,10 +8,6 @@ enum AgentConnection: Equatable {
 
     /// By reading the agent's local records only. The row's switch starts and stops the reading and needs no consent.
     case readOnly
-
-    /// No row. OpenCode has hooks and a plane, but the device dashboard shows none of its sessions
-    /// (design/agents/opencode.md "Presentation"), so a switch would turn on something the user cannot see.
-    case notShown
 }
 
 extension AgentProduct {
@@ -20,7 +16,7 @@ extension AgentProduct {
         switch self {
         case .claudeCode: .hooks(.claudeCode)
         case .codex: .hooks(.codex)
-        case .openCode: .notShown
+        case .openCode: .hooks(.openCode)
         case .grokBot: .readOnly
         }
     }

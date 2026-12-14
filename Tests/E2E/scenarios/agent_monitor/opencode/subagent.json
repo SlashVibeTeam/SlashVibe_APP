@@ -1,0 +1,74 @@
+{
+  "id": "opencode-subagent",
+  "harness": "opencode",
+  "summary": "a background subagent child session attaches to the parent turn without unattributed rejections and its result reaches the parent",
+  "files": {
+    "note.txt": "SlashVibe subagent fixture content.\n"
+  },
+  "prompt": "Delegate reading note.txt to a subagent and report back.",
+  "turns": [
+    {
+      "type": "tool_call",
+      "id": "call_e2e_oc_subagent",
+      "name": "subagent",
+      "input": {
+        "agent": "general",
+        "description": "Read note.txt",
+        "prompt": "Read note.txt and summarize its line."
+      }
+    },
+    {
+      "type": "text",
+      "text": "The subagent read note.txt and reported the fixture content."
+    }
+  ],
+  "sub_scripts": [
+    {
+      "prompt": "Read note.txt and summarize its line.",
+      "turns": [
+        {
+          "type": "tool_call",
+          "id": "call_e2e_oc_sub_read",
+          "name": "read",
+          "input": {
+            "path": "note.txt"
+          }
+        },
+        {
+          "type": "text",
+          "text": "note.txt contains SlashVibe subagent fixture content."
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "action": "start_session"
+    },
+    {
+      "action": "assert_tool_result",
+      "contains": "working in the background (sessionID:",
+      "timeout": 45
+    },
+    {
+      "action": "assert_request",
+      "contains": "SlashVibe subagent fixture content",
+      "timeout": 45
+    },
+    {
+      "action": "wait_log",
+      "contains": "completion.upsert session=openCode",
+      "category": "agent",
+      "after_cursor": false,
+      "timeout": 30
+    },
+    {
+      "action": "open_detail",
+      "attempts": 25
+    },
+    {
+      "action": "assert_no_log",
+      "contains": "ingress.rejected"
+    }
+  ]
+}

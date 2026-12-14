@@ -1,0 +1,38 @@
+{
+  "id": "opencode-question-terminal",
+  "harness": "opencode",
+  "summary": "an OpenCode question form reaches the simulated device without frame rejection and finishes once answered in the TUI",
+  "prompt": "Ask me to pick Alpha or Beta using the question tool.",
+  "turns": [
+    {
+      "type": "tool_call",
+      "id": "call_e2e_oc_question",
+      "name": "question",
+      "input": {
+        "questions": [
+          {
+            "question": "Choose Alpha or Beta:",
+            "header": "Choice",
+            "options": [
+              { "label": "Alpha", "description": "First option" },
+              { "label": "Beta", "description": "Second option" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "text",
+      "text": "Noted: Alpha selected."
+    }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_screen", "contains": "Beta", "timeout": 30 },
+    { "action": "open_detail", "attempts": 25 },
+    { "action": "terminal_keys", "text": "\r" },
+    { "action": "assert_tool_result", "contains": "Alpha", "timeout": 30 },
+    { "action": "wait_log", "contains": "completion.upsert session=openCode", "category": "agent", "after_cursor": false, "timeout": 30 },
+    { "action": "assert_no_log", "contains": "ingress.rejected" }
+  ]
+}

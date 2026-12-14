@@ -81,27 +81,48 @@ struct SimulatedDeviceTests {
                 == .superseded)
     }
 
-    // Contract pinned by docs/modules/Device/links/SV-cdc-display-downlink.md, “Snapshot downlink and acknowledgement”.
+    // Contract pinned by docs/modules/Device/links/SV-cdc-display-downlink.md, "Snapshot downlink and acknowledgement".
     @Test(.bug(id: "simulated-screen-rejects-extended-task-providers",
-               "The bundled Screen renderer rejects the dashboard when a Grok Bot card uses the extended provider ID."))
-    func grokCardUsesAProviderTheBundledRendererAccepts() async throws {
+               "The bundled V6 Screen renderer accepts extended task provider IDs directly without rewriting them."))
+    func extendedProviderCardsSendNativeV6CodesToTheBundledRenderer() async throws {
         let renderer = MirrorRendererStub()
         let device = SimulatedDevice(renderer: renderer)
         let generation = EndpointBindingGeneration(rawValue: 1)
         await device.activate(bindingGeneration: generation)
 
-        let grokBoard = TaskBoardSnapshot(cards: [
-            TaskCardSnapshot(id: "grok:session", providerCode: .grokBot, title: "Daily news",
-                             boardState: .idle, progressText: ""),
-        ])
-        let receipt = await device.publish(envelope(sequence: 1, board: grokBoard, generation: generation))
-        #expect(receipt == .submitted)
+        for (sequence, card, expectedByte): (UInt64, TaskCardSnapshot, UInt8) in [
+            (1, TaskCardSnapshot(id: "grok:session", providerCode: .grokBot, title: "Daily news",
+                                 boardState: .idle, progressText: ""), 0x0D),
+            (2, TaskCardSnapshot(id: "opencode:session", providerCode: .openCode, title: "Refactor",
+                                 boardState: .run, progressText: ""), 0x14),
+        ] {
+            let receipt = await device.publish(envelope(
+                sequence: sequence, board: TaskBoardSnapshot(cards: [card]), generation: generation))
+            #expect(receipt == .submitted)
 
-        let payload = try #require(renderer.lastSubmittedPayload)
-        let firstOperation = payload.dropFirst(USBSnapshotTransaction.headerLength)
-        #expect(firstOperation.first == USBSnapshotOperation.addTask.rawValue)
-        let fields = firstOperation.dropFirst(5 + 12) // Operation header, task ID and revision.
-        #expect(fields.prefix(4).elementsEqual([0x01, 0x01, 0x00, 0x03]))
+            let payload = try #require(renderer.lastSubmittedPayload)
+            let addPayload = payload.dropFirst(USBSnapshotTransaction.headerLength)
+            // Find the addTask operation in full or delta transaction.
+            var cursor = addPayload
+            var addedBody: Data?
+            while cursor.count >= 5 {
+                let op = cursor[cursor.startIndex]
+                let len = Int(UInt32(cursor[cursor.startIndex + 1])
+                    | (UInt32(cursor[cursor.startIndex + 2]) << 8)
+                    | (UInt32(cursor[cursor.startIndex + 3]) << 16)
+                    | (UInt32(cursor[cursor.startIndex + 4]) << 24))
+                let bodyStart = cursor.startIndex + 5
+                let bodyEnd = bodyStart + len
+                if op == USBSnapshotOperation.addTask.rawValue {
+                    addedBody = Data(cursor[bodyStart..<bodyEnd])
+                    break
+                }
+                cursor = cursor[bodyEnd...]
+            }
+            let body = try #require(addedBody)
+            let fields = body.dropFirst(12) // Task ID (8 B) and revision (4 B).
+            #expect(fields.prefix(4).elementsEqual([0x01, 0x01, 0x00, expectedByte]))
+        }
     }
 
     @Test

@@ -120,18 +120,17 @@ final class DeviceFirmwareRenderer {
             simulatorEpoch &+= 1
         }
         sequence += 1
-        let board = snapshot.usingBundledRendererTaskProviderCodes()
         let states: [BoardState: Int] = [.idle: 0, .run: 1, .check: 2, .input: 3, .approve: 4, .error: 5]
         do {
-            var root = try JSONSerialization.jsonObject(with: JSONEncoder().encode(board)) as! [String: Any]
+            var root = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as! [String: Any]
             var cards = root["cards"] as! [[String: Any]]
             for index in cards.indices {
-                let card = board.cards[index]
+                let card = snapshot.cards[index]
                 cards[index]["taskID"] = TaskCardInteractionIdentifiers.taskID(for: card.id)
                 cards[index]["state"] = states[card.boardState]!
             }
             // Top bar quota: same as the exploration version, taking the dashboard's tokenMetrics, with the provider replaced by the firmware number (1 Claude, 2 Codex).
-            if let providers = board.tokenMetrics?.providers {
+            if let providers = snapshot.tokenMetrics?.providers {
                 var metrics = (root["tokenMetrics"] as? [String: Any])?["providers"] as? [[String: Any]] ?? []
                 for index in metrics.indices {
                     metrics[index]["provider"] = providers[index].provider.rawValue.lowercased().contains("codex") ? 2 : 1

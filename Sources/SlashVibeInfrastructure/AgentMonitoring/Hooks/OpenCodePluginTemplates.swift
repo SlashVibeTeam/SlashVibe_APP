@@ -136,6 +136,19 @@ public enum OpenCodePluginTemplates {
       }
     }
 
+    // Each event gets its own relay connection and the app reads connections concurrently, so two frames written
+    // close together can arrive out of order: a fast turn ended before its start was seen and the card stayed
+    // working. A blocking relay is released by the app only after it has taken the frame, so awaiting it gives the
+    // next frame a happens-before. (A request that waits for the user keeps its connection; it is not awaited.)
+    function relayAndWait(payload) {
+      const child = relay(payload, true)
+      if (!child) return Promise.resolve()
+      return new Promise((resolve) => {
+        child.stdout?.resume()
+        child.on("close", resolve)
+      })
+    }
+
     function forwardAsk(ctx, payload, data) {
       const child = relay(payload, true)
       if (!child) return
@@ -225,7 +238,7 @@ public enum OpenCodePluginTemplates {
       })
 
       if (event.type === "permission.asked") forwardAsk(ctx, payload, data)
-      else relay(payload, false)
+      else await relayAndWait(payload)
       if (event.type === "session.deleted") shared.sessions.delete(sessionID)
     }
 

@@ -185,12 +185,10 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     /// Compose the dashboard snapshot into a transaction and feed it to the rendering library. Coordinator publishing and read-only monitoring's direct feed share the same transaction chain.
     private func submit(_ snapshot: DisplaySnapshot) -> MirrorSubmission {
         guard let renderer else { return .noScreen }
-        var rendererSnapshot = snapshot
-        rendererSnapshot.taskBoard = snapshot.taskBoard?.usingBundledRendererTaskProviderCodes()
         let transaction: USBSnapshotTransaction
         do {
             guard case .transaction(let made) = try chain.makeTransaction(
-                for: rendererSnapshot, taskCapacity: Self.taskCapacity) else { return .unchanged }
+                for: snapshot, taskCapacity: Self.taskCapacity) else { return .unchanged }
             transaction = made
         } catch USBSnapshotError.unsupportedMode, USBSnapshotError.missingTaskBoard {
             return .unchanged

@@ -15,7 +15,11 @@ APP = REPO / "dist" / "SlashVibe.app"
 EXECUTABLE = APP / "Contents" / "MacOS" / "SlashVibeApp"
 FIRMWARE_LIBRARY = APP / "Contents" / "Frameworks" / "libSlashVibeFirmwareScreen.dylib"
 BUILD_COMMAND = "SIGNING_IDENTITY=- ./Scripts/build/build_app.sh --local-signing --firmware-screen"
-PREFERENCES_DOMAIN = "com.slashvibe.desktop.e2e"
+# One domain of a fixed name keeps two runs from sharing consent. A second checkout names its own domain instead, so both
+# can run at once; the runner prints which domain a run uses.
+DEFAULT_PREFERENCES_DOMAIN = "com.slashvibe.desktop.e2e"
+PREFERENCES_DOMAIN_ENVIRONMENT_KEY = "SLASHVIBE_E2E_PREFERENCES_DOMAIN"
+PREFERENCES_DOMAIN = os.environ.get(PREFERENCES_DOMAIN_ENVIRONMENT_KEY) or DEFAULT_PREFERENCES_DOMAIN
 DEBUG_INPUT_KEY = "SLASHVIBE_DEBUG_DEVICE_INPUT"
 DEBUG_PREFERENCES_KEY = "SLASHVIBE_DEBUG_PREFERENCES_DOMAIN"
 
@@ -45,7 +49,7 @@ def missing_app_prerequisites() -> list[str]:
 def child_environment(sandbox: pathlib.Path, extra: dict[str, str]) -> dict[str, str]:
     """The shell's environment minus what this harness or the user's agents set, with the sandbox as the home."""
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith(("SLASHVIBE_", "ANTHROPIC_", "CLAUDE_", "CODEX_", "OPENAI_"))}
+                   if not key.startswith(("SLASHVIBE_", "ANTHROPIC_", "CLAUDE_", "CODEX_", "OPENAI_", "OPENCODE_", "XDG_"))}
     environment.update({"HOME": str(sandbox), "CFFIXED_USER_HOME": str(sandbox)})
     environment.update(extra)
     return environment
@@ -140,6 +144,10 @@ class AppLog:
         with self._lock:
             lines = [f"[{where}] {message}" for where, message in self.lines if category is None or where == category]
         return lines[-count:]
+
+    def matches(self, needle: str, start_index: int = 0) -> list[str]:
+        with self._lock:
+            return [f"[{where}] {message}" for where, message in self.lines[start_index:] if needle in message]
 
     def dump(self, path: pathlib.Path) -> None:
         """Write every captured line to `path` for failure diagnosis."""

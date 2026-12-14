@@ -30,8 +30,6 @@ struct AgentConnectionsCard: View {
             if provider == .codex { codexTrustNotice }
         case .readOnly:
             grokBotToggleRow
-        case .notShown:
-            EmptyView()
         }
     }
 
@@ -93,7 +91,7 @@ struct AgentConnectionsCard: View {
 
 private extension HookIntegrationStore.Provider {
     /// The agent whose cards on the device dashboard mean that this provider has sessions. Codex has one encoding for the
-    /// desktop app and one for the CLI, and both cards carry the Codex product. OpenCode has no row and no card.
+    /// desktop app and one for the CLI, and both cards carry the Codex product.
     var dashboardProduct: AgentProduct {
         switch self {
         case .claudeCode: .claudeCode

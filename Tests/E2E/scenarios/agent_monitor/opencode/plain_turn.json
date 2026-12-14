@@ -1,0 +1,22 @@
+{
+  "id": "opencode-plain-turn",
+  "harness": "opencode",
+  "summary": "a plain OpenCode TUI turn loads both plugins, reaches the V6 simulated device screen, and completes with zero rejected frames",
+  "prompt": "Explain Swift actor isolation in one short sentence without calling any tools.",
+  "turns": [
+    {
+      "type": "text",
+      "text": "A Swift actor serializes access to its mutable state so only one task mutates it at a time."
+    }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_screen", "contains": "A Swift actor serializes", "timeout": 30 },
+    { "action": "open_detail", "attempts": 25 },
+    { "action": "wait_log", "contains": "completion.upsert session=openCode", "category": "agent", "after_cursor": false, "timeout": 30 },
+    { "action": "wait_glob", "pattern": "Library/Application Support/SlashVibe/AgentMonitor/state/opencode-viewers/*.json", "timeout": 15 },
+    { "action": "assert_no_log", "contains": "ingress.rejected" },
+    { "action": "assert_no_log", "contains": "openCodeSessionIndex drift:" },
+    { "action": "assert_no_log", "contains": "opencodeViewers record unreadable:" }
+  ]
+}

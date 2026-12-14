@@ -1,0 +1,32 @@
+{
+  "id": "opencode-interrupt-running-tool",
+  "harness": "opencode",
+  "summary": "interrupting a running shell tool in the TUI emits session.execution.interrupted and settles the turn on the device",
+  "permission_mode": "allow",
+  "prompt": "Run a long sleep command until I interrupt it.",
+  "turns": [
+    {
+      "type": "tool_call",
+      "id": "call_e2e_oc_sleep",
+      "name": "shell",
+      "input": {
+        "command": "sleep 60"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Interrupted."
+    }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_screen", "contains": "esc interrupt", "timeout": 30 },
+    { "action": "open_detail", "attempts": 25 },
+    { "action": "sleep", "seconds": 1.5 },
+    { "action": "terminal_keys", "text": "\u001b" },
+    { "action": "sleep", "seconds": 0.5 },
+    { "action": "terminal_keys", "text": "\u001b" },
+    { "action": "wait_log", "contains": "completion.upsert session=openCode", "category": "agent", "timeout": 25 },
+    { "action": "assert_no_log", "contains": "ingress.rejected" }
+  ]
+}

@@ -84,10 +84,11 @@ Task field 1 uses the [provider codes sent by Mac](../../../../Sources/SlashVibe
 | Codex CLI | 2 | Codex CLI |
 | Codex.app | 5 | Codex |
 | Grok Bot | 13 | Grok Bot |
+| OpenCode | 20 | OpenCode |
 
-The current dashboard leaves OpenCode sessions on Mac. A Codex session whose surface is still unknown uses 0 (no icon). Top-bar Token metrics keep their existing provider IDs.
+A Codex session whose surface is still unknown uses 5 (Codex icon). Top-bar Token metrics keep their existing provider IDs.
 
-The Grok Bot task provider requires physical Screen firmware 0.3.193 or later. The bundled macOS Screen renderer accepts provider codes 0–5. The simulated device and Settings preview use code 3 for Grok Bot.
+The Grok Bot (13) and OpenCode (20) task providers require physical Screen firmware 0.3.193 or later. The bundled macOS Screen renderer (built from V6 firmware) accepts the full V6 provider ID table (0–27) directly.
 
 1. **Encoding.** The host's `DeviceRuntimeIPCProjectionPublisher` encodes a full snapshot when no baseline is confirmed, and deltas against the last confirmed state thereafter. Deltas exceeding 64 combined task mutations (adds, updates, and removes) fall back to a full snapshot so firmware does not reject with capacity exceeded. Full and delta transactions reaching the same state yield the same digest. Text strips NUL bytes and truncates on UTF-8 character boundaries to device limits (e.g., title 64 B, progress 128 B, prompt 160 B, reply 4096 B; [`USBSnapshotTransaction`](../../../../Sources/SlashVibeDeviceProtocols/USBHDLC/USBSnapshotTransaction.swift)).
 2. **Fragmentation.** Each `0x18` frame prepends a 16-byte fragment header (snapshot number, fragment index, fragment count, total byte length). Non-final fragments carry 256 payload bytes, and a whole transaction is capped at 256 KiB.

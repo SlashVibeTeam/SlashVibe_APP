@@ -88,7 +88,7 @@ Detail: [Claude](design/agents/claude.md#judgment), [Codex](design/agents/codex.
 | Handed to the agent | Claude | Codex | OpenCode | Grok Bot |
 |---|---|---|---|---|
 | Prompt display | Pass through | Wrapper stripped after `## My request:` | — | — |
-| What cannot reach a surface | — | — | Not on the device screen | — |
+| What cannot reach a surface | — | — | — | — |
 
 Detail: [Claude](design/agents/claude.md#presentation), [Codex](design/agents/codex.md#presentation), [OpenCode](design/agents/opencode.md#presentation), [Grok Bot](design/agents/grok-bot.md#presentation).
 

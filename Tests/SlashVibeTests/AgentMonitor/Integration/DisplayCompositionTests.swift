@@ -110,6 +110,50 @@ struct DisplayCompositionTests {
         }
     }
 
+    @Test(.enabled(
+        if: DeviceFirmwareRenderer.libraryIsReachable,
+        "needs the firmware rendering library: run ./Scripts/firmware-screen/build_firmware_screen.sh"
+    ))
+    func theBundledV6FirmwareRendererAcceptsOpenCodeAndGrokBotCards() async throws {
+        let renderer = try #require(
+            DeviceFirmwareRenderer.shared,
+            "the firmware rendering library did not load; the 'firmware preview unavailable' log line names the reason")
+        let simulator = SimulatedDevice(renderer: renderer)
+        let screen = SimulatedScreen(renderer: renderer, device: simulator)
+        let generation = EndpointBindingGeneration(rawValue: 1)
+        try await withTeardown({
+            screen.collapse()
+            await simulator.deactivate()
+        }) {
+            await simulator.activate(bindingGeneration: generation)
+            screen.show()
+
+            let openCodeCard = TaskCardSnapshot(
+                id: "opencode:ses_v6", providerCode: .openCode, title: "OpenCode session",
+                boardState: .run, progressText: "Running shell", agentProduct: .openCode)
+            let grokCard = TaskCardSnapshot(
+                id: "grok:bot_v6", providerCode: .grokBot, title: "Daily news",
+                boardState: .idle, progressText: "Idle", agentProduct: .grokBot)
+            let board = TaskBoardSnapshot(
+                cards: [openCodeCard, grokCard], selectedCardID: openCodeCard.id)
+            let snapshot = DisplaySnapshot(
+                sequence: 1, mode: .multiTaskBoard, taskBoard: board)
+            let envelope = DisplayProjectionEnvelope(
+                target: LogicalEndpointID(rawValue: "primary-screen"),
+                bindingGeneration: generation,
+                snapshot: snapshot)
+
+            let receipt = await simulator.publish(envelope)
+            #expect(receipt == .submitted)
+            let focused = await eventuallyHolds("the V6 renderer commits and focuses the OpenCode card") {
+                await MainActor.run {
+                    screen.focusedTaskID == TaskCardInteractionIdentifiers.taskID(for: openCodeCard.id)
+                }
+            }
+            try #require(focused)
+        }
+    }
+
     // MARK: - Helpers
 
     /// The waiting card of the latest dashboard the device committed.

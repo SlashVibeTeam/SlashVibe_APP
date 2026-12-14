@@ -7,10 +7,9 @@ import Testing
 
     @Test
     func settingsRowsFollowTheAgentChapters() {
-        // Claude Code and Codex connect through hooks, Grok Bot is read-only, and OpenCode has no row because the device
-        // dashboard shows none of its sessions (design/agents/opencode.md "Presentation").
+        // Claude Code, Codex and OpenCode connect through hooks, and Grok Bot is read-only.
         #expect(AgentProduct.allCases.map(\.connection)
-            == [.hooks(.claudeCode), .hooks(.codex), .notShown, .readOnly])
+            == [.hooks(.claudeCode), .hooks(.codex), .hooks(.openCode), .readOnly])
     }
 
     @Test

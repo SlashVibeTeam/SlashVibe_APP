@@ -40,6 +40,7 @@ None. OpenCode is not followed through a session file, and nothing is replayed f
 - `OpenCodeObservationAdapter` maps the plugin's frames. Each event carries its `sessionID`; the plugin adds a `slashvibe` supplement with the turn key, the tool name, the parent session and the parent turn key. A frame without `sessionID` is rejected, and so is a tool frame that arrives inside the plugin hot-reload window without a tool name.
 - `session.execution.interrupted` is the interruption signal, a direct event (see [Judgment](#judgment)).
 - **Yield rule.** None: an approval always keeps its blocking connection and builds a card.
+- **Order.** The plugin forwards one frame at a time: each non-approval frame's relay is a blocking connection the app releases only after it has taken the frame, so a turn's frames reach the app in the order OpenCode published them. Without that barrier a fast turn (one reply, under 100 ms) can publish its end before the start's relay has connected, and the reducer drops the end as a terminal frame of an unknown turn — the card then stays working. An approval keeps its connection for the user's answer and is not awaited.
 - **First answer wins.** OpenCode's native approval still appears and a card is shown on the island. `permission.replied`, sent when any client answers, closes the card and ends the pending relay.
 
 ## State
@@ -57,7 +58,7 @@ Session = the OpenCode session id. A sub-agent is a child session: its turns are
 
 ### Presentation
 
-The device screen does not show OpenCode sessions (`AgentMonitorDisplayProjection`). No prompt display rule.
+OpenCode sessions appear on the device screen (`AgentMonitorDisplayProjection`, V6 provider ID `20`, requiring Screen firmware 0.3.193 or later). No prompt display rule.
 
 ### User actions
 
@@ -92,7 +93,7 @@ None: OpenCode has no quota source, no viewed signal and no token usage.
 
 Nothing beyond the plane. OpenCode registers the session index owner, the session ingress and the viewer registry as one plane.
 
-The plane starts with the user's consent, like every agent that has hooks, and OpenCode has no switch: Settings shows no row for it, because the device screen shows none of its sessions ([Presentation](#presentation)). Until the device screen can show them, a user cannot turn OpenCode on: in an installed app the consent set never contains it, so the plugins are never written and the plane never starts.
+The plane starts with the user's consent, like every agent that has hooks. Settings › Agent connections shows a toggle row for OpenCode; the home page's one-time Connect prompt does not turn it on (`connectedByPrompt` is `false`), so users opt in from Settings.
 
 ## Resources
 

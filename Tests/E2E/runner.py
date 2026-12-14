@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import os
 import pathlib
 import plistlib
 import shutil
@@ -31,9 +32,11 @@ if str(E2E_ROOT) not in sys.path:
 from harness.app import (  # noqa: E402
     DEBUG_INPUT_KEY,
     DEBUG_PREFERENCES_KEY,
+    DEFAULT_PREFERENCES_DOMAIN,
     EXECUTABLE,
     OPEN_SESSION,
     PREFERENCES_DOMAIN,
+    PREFERENCES_DOMAIN_ENVIRONMENT_KEY,
     AppLog,
     blocking_relay_count,
     child_environment,
@@ -49,6 +52,11 @@ from harness.codex_cli import (  # noqa: E402
     prepare_codex_home,
     start_codex_cli,
     stop_detached_processes,
+)
+from harness.opencode import (  # noqa: E402
+    cleanup_opencode_sandbox,
+    prepare_opencode_sandbox,
+    start_opencode_cli,
 )
 from scenarios.loader import ScenarioCase, SessionSpec, load_scenarios_by_harness  # noqa: E402
 
@@ -127,17 +135,27 @@ def _start_codex_session(sandbox: pathlib.Path, spec: SessionSpec) -> tuple[Any,
     return start_codex_cli(sandbox, spec=spec)
 
 
+def _start_opencode_session(sandbox: pathlib.Path, spec: SessionSpec) -> tuple[Any, AgentProcess]:
+    return start_opencode_cli(
+        sandbox,
+        prompt=spec.prompt,
+        turns=spec.turns,
+        permission_mode=spec.permission_mode,
+        sub_scripts=spec.sub_scripts,
+    )
+
+
 def _prepare_claude_home(sandbox: pathlib.Path) -> None:
-    (sandbox / ".claude").mkdir()
+    (sandbox / ".claude").mkdir(exist_ok=True)
 
 
 _CLAUDE_CASES = tuple(SCENARIOS_BY_HARNESS.get("claude-cli", ()))
 _CODEX_CASES = tuple(SCENARIOS_BY_HARNESS.get("codex-cli", ()))
+_OPENCODE_CASES = tuple(SCENARIOS_BY_HARNESS.get("opencode", ()))
 
 
 def _scenario_line(cases: tuple[ScenarioCase, ...]) -> str | None:
     return f"{len(cases)} scenario(s): {', '.join(c.id for c in cases)}" if cases else None
-
 
 HARNESSES: dict[str, AgentHarness] = {
     "claude-cli": AgentHarness(
@@ -178,7 +196,14 @@ HARNESSES: dict[str, AgentHarness] = {
                         "(docs/modules/AgentMonitoring/end-to-end-testing.md)"),
     "opencode": AgentHarness(
         name="opencode", agent="opencode", program=on_path("opencode"),
-        setup="the opencode CLI", scenario=None, why_no_scenario="no scenario is written for it yet"),
+        setup="the opencode TUI in a pseudo-terminal and its sandbox background service, against the mock OpenAI-compatible service",
+        scenario=_scenario_line(_OPENCODE_CASES),
+        why_no_scenario="no scenario JSON found under Tests/E2E/scenarios/",
+        installed=((".config/opencode/plugins/slashvibe/server.js", "slashvibe-opencode-managed"),),
+        start=_start_opencode_session if _OPENCODE_CASES else None,
+        cases=_OPENCODE_CASES,
+        prepare=prepare_opencode_sandbox,
+        clean_up=cleanup_opencode_sandbox),
 }
 
 
@@ -253,6 +278,46 @@ class Run:
                 evidence += log.tail(12, category="agent")
                 self.failed(f"blocking relay active (count >= {count})", evidence)
 
+        elif action == "wait_no_blocking_relay":
+            timeout = float(step.get("timeout", 20))
+            ok = wait_until(lambda: blocking_relay_count(sandbox) == 0, timeout)
+            if ok:
+                self.passed("blocking relay cleared (count == 0)")
+            else:
+                self.failed("blocking relay cleared (count == 0)", [
+                    f"blocking relays still alive: {blocking_relay_count(sandbox)}",
+                ])
+
+        elif action == "wait_screen":
+            name = str(step.get("session") or self.case.sessions[0].name)
+            _, agent = self.sessions[name]
+            needle = str(step["contains"])
+            timeout = float(step.get("timeout", 30))
+            ok = wait_until(lambda: needle in agent.screen(), timeout)
+            if ok:
+                self.passed(f"session '{name}' screen matched '{needle}'")
+            else:
+                self.failed(f"session '{name}' screen matched '{needle}'", agent.screen()[-600:].splitlines()[-10:])
+
+        elif action == "wait_glob":
+            pattern = str(step["pattern"])
+            timeout = float(step.get("timeout", 20))
+            ok = wait_until(lambda: any(sandbox.glob(pattern)), timeout)
+            if ok:
+                matched = [str(p.relative_to(sandbox)) for p in sorted(sandbox.glob(pattern))]
+                self.passed(f"sandbox matches '{pattern}': {matched[0]}")
+            else:
+                self.failed(f"sandbox matches '{pattern}'", [f"no file matched {pattern} under {sandbox}"])
+
+        elif action == "assert_no_log":
+            needle = str(step["contains"])
+            start_idx = self._log_cursor if step.get("after_cursor", False) else 0
+            hits = log.matches(needle, start_index=start_idx)
+            if not hits:
+                self.passed(f"no log matched '{needle}'")
+            else:
+                self.failed(f"no log matched '{needle}'", hits)
+
         elif action == "open_detail":
             attempts = int(step.get("attempts", 20))
             start_idx = self._log_cursor if step.get("after_cursor") else 0
@@ -314,6 +379,26 @@ class Run:
                 self.failed(f"session '{name}' tool_result contains {needles}", [
                     f"model requests: {len(mock.requests)}",
                     f"tool results: {mock.tool_results()}",
+                ])
+
+        elif action == "assert_request":
+            name = str(step.get("session") or self.case.sessions[0].name)
+            mock, _ = self.sessions[name]
+            expected = step["contains"]
+            needles = [expected] if isinstance(expected, str) else [str(x) for x in expected]
+            timeout = float(step.get("timeout", 30))
+
+            def request_holds() -> bool:
+                messages = [json.dumps(message, ensure_ascii=False)
+                            for body in mock.requests for message in (body.get("messages") or [])]
+                return all(any(needle in message for message in messages) for needle in needles)
+
+            ok = wait_until(request_holds, timeout)
+            if ok:
+                self.passed(f"session '{name}' model request carries {needles}")
+            else:
+                self.failed(f"session '{name}' model request carries {needles}", [
+                    f"model requests: {len(mock.requests)}",
                 ])
 
         elif action == "assert_transcript":
@@ -381,13 +466,21 @@ class Run:
             self._run_step(app, step)
             self._report_mock_notes()
 
+        if not self.failures and app.poll() is not None:
+            self.failed(f"the app stayed running (exited with status {app.returncode})", log.tail(15))
+
     def go(self) -> bool:
         harness = self.harness
         assert harness.start is not None
         # Short on purpose: the app's hook socket lives under the home, and a Unix socket path is limited to 104 bytes.
         sandbox = pathlib.Path(tempfile.mkdtemp(prefix="sv-e2e-", dir="/tmp")).resolve()
         self.sandbox = sandbox
-        (sandbox / "work").mkdir()
+        work = sandbox / "work"
+        work.mkdir()
+        for rel_path, content in self.case.files:
+            target = work / rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
         # What the agent's home needs before the app starts: the app writes into that home too.
         if harness.prepare is not None:
             harness.prepare(sandbox)
@@ -400,7 +493,7 @@ class Run:
                 [str(EXECUTABLE), "-ApplePersistenceIgnoreState", "YES"],
                 stdin=subprocess.PIPE, stdout=app_output, stderr=subprocess.STDOUT,
                 env=child_environment(sandbox, {DEBUG_INPUT_KEY: "stdin", DEBUG_PREFERENCES_KEY: PREFERENCES_DOMAIN}),
-                cwd=str(sandbox / "work"))
+                cwd=str(work))
             self.app_log = AppLog(app.pid)
             self.exercise(app)
             if self.verbose:
@@ -494,6 +587,26 @@ def verdict(failed: list[str], held: list[tuple[AgentHarness, str]]) -> str:
     return "INCOMPLETE" if held else "PASS"
 
 
+def running_run_is_exclusive() -> str | None:
+    """None when this is the only end-to-end run; otherwise the other run, as pid and command.
+
+    Every run keeps the app's preferences on one domain of a fixed name, so two runs at once overwrite each other's
+    consent and the provider planes stop or start mid-scenario.
+    """
+    output = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    own = str(os.getpid())
+    for line in output.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if pid == own or "Tests/E2E/runner.py" not in command:
+            continue
+        # A shell whose command line quotes this path is not a run: the interpreter named in argv[0] is.
+        interpreter = command.split()[0].lower()
+        if "python" not in interpreter and "pypy" not in interpreter:
+            continue
+        return f"pid {pid}: {command.strip()[:160]}"
+    return None
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="End-to-end run of Agent Monitor, one harness per way an agent runs.")
     parser.add_argument("--harnesses", default="",
@@ -519,7 +632,18 @@ def main(argv: list[str]) -> int:
             print(f"  - {item}", file=sys.stderr)
         return 2
 
+    other_run = None if args.list or PREFERENCES_DOMAIN != DEFAULT_PREFERENCES_DOMAIN else running_run_is_exclusive()
+    if other_run:
+        print("the end-to-end run cannot start — another end-to-end run is active:", file=sys.stderr)
+        print(f"  - {other_run}", file=sys.stderr)
+        print("  Both runs would share the app's preferences domain and overwrite each other's consent; "
+              "wait for it to finish, or name a domain of your own with "
+              f"{PREFERENCES_DOMAIN_ENVIRONMENT_KEY}=<domain>.", file=sys.stderr)
+        return 2
+
     selected = selected_harnesses(requested)
+    if PREFERENCES_DOMAIN != DEFAULT_PREFERENCES_DOMAIN:
+        print(f"preferences domain: {PREFERENCES_DOMAIN} (named by {PREFERENCES_DOMAIN_ENVIRONMENT_KEY})", flush=True)
     running, held = print_plan(selected, requested is not None)
     if missing:
         print("the app side is not ready, so nothing can run:", flush=True)

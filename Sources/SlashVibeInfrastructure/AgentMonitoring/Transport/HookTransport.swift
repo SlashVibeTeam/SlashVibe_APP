@@ -94,7 +94,7 @@ public actor HookTransport: HookFrameSource {
         for task in readers { task.cancel() }
         for (_, fd) in listenFDs { close(fd) }
         listenFDs.removeAll()
-        for (_, c) in connections { Self.interruptAndClose(c.fd) }
+        for (_, c) in connections { _ = Darwin.shutdown(c.fd, SHUT_RDWR) }
         connections.removeAll()
         for path in boundSocketPaths { unlink(path) }
         boundSocketPaths.removeAll()
@@ -142,10 +142,15 @@ public actor HookTransport: HookFrameSource {
     }
 
     /// Close and release that connection (drain is idempotent: nonexistent = no-op).
+    ///
+    /// The read task owns its fd: this shuts the connection down and cancels the reader, and the reader closes the fd
+    /// when it stops. Closing the fd here instead would let `accept` hand the same number to the next connection while
+    /// the old reader still polls it; that reader would then take the new connection's frames and close its fd under it,
+    /// leaving the new relay waiting forever.
     public func closeConnection(_ connectionID: HookTransportConnectionID) {
-        if let connection = connections.removeValue(forKey: connectionID) {
-            Self.interruptAndClose(connection.fd)
-        }
+        guard let connection = connections.removeValue(forKey: connectionID) else { return }
+        _ = Darwin.shutdown(connection.fd, SHUT_RDWR)
+        readTasks.removeValue(forKey: connectionID)?.cancel()
     }
 
     /// Write-back uses a non-blocking accepted fd, so a single `write` may consume only part of the buffer,
@@ -346,6 +351,8 @@ public actor HookTransport: HookFrameSource {
         connectionID: HookTransportConnectionID,
         emitterAncestry: ProcessAncestry?
     ) async {
+        // The reader owns the fd (see closeConnection): no other code closes it while this task runs.
+        defer { close(fd) }
         var lineBuffer = Data()
         var chunk = [UInt8](repeating: 0, count: 4_096)
         while !Task.isCancelled {
@@ -383,10 +390,9 @@ public actor HookTransport: HookFrameSource {
 
     private func unregisterAndNotifyLost(_ connectionID: HookTransportConnectionID) {
         // Short connections such as statusLine create readers frequently, and the task handle is released immediately after they finish.
+        // The fd is closed by the reader task that owns it (see closeConnection), not here.
         readTasks.removeValue(forKey: connectionID)
-        if let connection = connections.removeValue(forKey: connectionID) {
-            Self.interruptAndClose(connection.fd)
-        }
+        connections.removeValue(forKey: connectionID)
         connectionLostContinuation.yield(connectionID)
     }
 

@@ -134,6 +134,33 @@ import SlashVibeInfrastructure
     }
 
     @Test
+    func closingAConnectionDoesNotLetItsReaderTakeTheNextConnectionsFrames() async throws {
+        let path = dir.appendingPathComponent("handoff.sock").path
+        let transport = HookTransport(sockets: [.codex: URL(fileURLWithPath: path)])
+        let frames = await transport.frames
+        await transport.activate()
+        defer { Task { await transport.shutdown() } }
+        try await UnixSocketProbe.waitUntilTakingConnections(atPath: path, "the transport takes connections")
+
+        let firstPeer = try openConnection(to: path)
+        defer { close(firstPeer) }
+        try sendEnvelope(on: firstPeer, promptID: "first")
+        let first = try #require(await nextFrame(from: frames))
+        #expect(first.1.context.cwd == "/tmp/first")
+
+        // Releasing a connection (the write-back lane does this) must hand the fd over cleanly: the next connection's
+        // frames belong to the next connection, never to the reader that was just released.
+        await transport.closeConnection(first.0)
+
+        let secondPeer = try openConnection(to: path)
+        defer { close(secondPeer) }
+        try sendEnvelope(on: secondPeer, promptID: "second")
+        let second = try #require(await nextFrame(from: frames))
+        #expect(second.0 != first.0)
+        #expect(second.1.context.cwd == "/tmp/second")
+    }
+
+    @Test
     func sendResponseWritesLargeFrameCompletely() async throws {
         let path = dir.appendingPathComponent("write.sock").path
         let transport = HookTransport(sockets: [.codex: URL(fileURLWithPath: path)])

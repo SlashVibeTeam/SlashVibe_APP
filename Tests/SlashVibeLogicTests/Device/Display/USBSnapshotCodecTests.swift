@@ -81,6 +81,12 @@ struct USBSnapshotCodecTests {
         #expect(Self.operationCodes(delta.payload) == [.updateTask])
         let updated = try #require(Self.operationBodies(delta.payload).first)
         #expect(Self.field(1, in: updated) == Data([0x05]))
+
+        card.providerCode = .openCode
+        let openCodeDelta = try Self.makeTransaction(3, card, previous: delta.resultingState)
+        #expect(Self.operationCodes(openCodeDelta.payload) == [.updateTask])
+        let openCodeUpdated = try #require(Self.operationBodies(openCodeDelta.payload).first)
+        #expect(Self.field(1, in: openCodeUpdated) == Data([0x14]))
     }
 
     @Test

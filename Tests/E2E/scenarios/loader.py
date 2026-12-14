@@ -19,6 +19,7 @@ class SessionSpec:
     turns: tuple[Turn, ...]
     permission_mode: str | None = None    # the agent CLI's own permission mode; None leaves its default
     mode: str | None = None               # the agent CLI's own collaboration mode; None leaves its default
+    sub_scripts: tuple[tuple[str, tuple[Turn, ...]], ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -29,11 +30,18 @@ class ScenarioCase:
     sessions: tuple[SessionSpec, ...]
     steps: tuple[dict[str, Any], ...]
     source: pathlib.Path
+    files: tuple[tuple[str, str], ...] = ()
 
 
-SESSION_KEYS = {"name", "prompt", "turns", "permission_mode", "mode"}
+def _load_sub_scripts(raw: Any) -> tuple[tuple[str, tuple[Turn, ...]], ...]:
+    if not raw:
+        return ()
+    return tuple((str(item["prompt"]), load_turns(item["turns"])) for item in raw)
+
+
+SESSION_KEYS = {"name", "prompt", "turns", "permission_mode", "mode", "sub_scripts"}
 # A scenario without `sessions` is one session itself, so it carries the session's fields as well.
-SCENARIO_KEYS = {"id", "harness", "summary", "sessions", "steps"} | SESSION_KEYS
+SCENARIO_KEYS = {"id", "harness", "summary", "sessions", "steps", "files"} | SESSION_KEYS
 
 
 def _reject_unknown_keys(item: dict[str, Any], allowed: set[str], where: str, source: pathlib.Path) -> None:
@@ -49,7 +57,7 @@ def _load_sessions(data: dict[str, Any], source: pathlib.Path) -> tuple[SessionS
     """`sessions` lists several; without it the scenario's own `prompt` and `turns` are one session, named `main`."""
     if "sessions" in data:
         # The session fields belong to each session: at the top level a scenario with `sessions` reads none of them.
-        _reject_unknown_keys(data, {"id", "harness", "summary", "sessions", "steps"}, "the scenario", source)
+        _reject_unknown_keys(data, {"id", "harness", "summary", "sessions", "steps", "files"}, "the scenario", source)
         items, default_name = data["sessions"], "session"
         for index, item in enumerate(items):
             _reject_unknown_keys(item, SESSION_KEYS, f"session {index + 1}", source)
@@ -63,6 +71,7 @@ def _load_sessions(data: dict[str, Any], source: pathlib.Path) -> tuple[SessionS
             turns=load_turns(item["turns"]),
             permission_mode=str(item["permission_mode"]) if item.get("permission_mode") else None,
             mode=str(item["mode"]) if item.get("mode") else None,
+            sub_scripts=_load_sub_scripts(item.get("sub_scripts")),
         )
         for index, item in enumerate(items)
     )
@@ -70,6 +79,7 @@ def _load_sessions(data: dict[str, Any], source: pathlib.Path) -> tuple[SessionS
 
 def load_scenario(path: pathlib.Path) -> ScenarioCase:
     data = json.loads(path.read_text(encoding="utf-8"))
+    raw_files = data.get("files") or {}
     return ScenarioCase(
         id=str(data["id"]),
         harness=str(data["harness"]),
@@ -77,6 +87,7 @@ def load_scenario(path: pathlib.Path) -> ScenarioCase:
         sessions=_load_sessions(data, path),
         steps=tuple(dict(step) for step in data["steps"]),
         source=path,
+        files=tuple((str(name), str(content)) for name, content in raw_files.items()),
     )
 
 

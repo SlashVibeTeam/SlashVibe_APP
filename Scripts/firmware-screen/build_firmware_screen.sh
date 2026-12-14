@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CACHE="$ROOT/.build/firmware-deps"
 TOOLS="$ROOT/.build/firmware-tools/bin"
-SCREEN_REVISION=55e68b592c46b59ceb64df85444fcbc281121bbd
+SCREEN_REVISION=ccd1565ea745296154005e048d0085264f9426aa
 mkdir -p "$CACHE"
 if [[ ! -x "$TOOLS/cmake" ]]; then
     python3 -m venv "$ROOT/.build/firmware-tools"
