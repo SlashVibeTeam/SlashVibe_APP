@@ -5106,74 +5106,6 @@
         }
       }
     },
-    "addKey" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Add key"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加 API Key"
-          }
-        }
-      }
-    },
-    "aiWriting" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "AI writing"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "AI 写作"
-          }
-        }
-      }
-    },
-    "apiKeys" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API keys"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API Key"
-          }
-        }
-      }
-    },
-    "apiKeysSubtitle" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Use your own API keys and manage signed-in apps."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用自己的 API Key，管理已登录的应用。"
-          }
-        }
-      }
-    },
     "appVersion" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5187,23 +5119,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "App %@"
-          }
-        }
-      }
-    },
-    "appsSignedIn" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Apps signed in with SlashVibe"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通过 SlashVibe 登录的应用"
           }
         }
       }
@@ -5361,40 +5276,6 @@
         }
       }
     },
-    "dictation" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dictation"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "语音输入"
-          }
-        }
-      }
-    },
-    "disconnect" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Disconnect"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "断开连接"
-          }
-        }
-      }
-    },
     "downloadReceipt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5429,23 +5310,6 @@
         }
       }
     },
-    "features" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Features"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "功能"
-          }
-        }
-      }
-    },
     "firmwareConnectToUpdate" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5459,108 +5323,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "连接设备后更新"
-          }
-        }
-      }
-    },
-    "keyOldLaptop" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Old laptop"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "旧电脑"
-          }
-        }
-      }
-    },
-    "keyPersonal" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Personal"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "个人"
-          }
-        }
-      }
-    },
-    "keyRejected" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Key rejected"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Key 无效"
-          }
-        }
-      }
-    },
-    "keyWork" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Work"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "工作"
-          }
-        }
-      }
-    },
-    "liteAndPro" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lite and Pro · uses your credits"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅限 Lite 和 Pro · 消耗你的额度"
-          }
-        }
-      }
-    },
-    "mockKeysNotice" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Coming soon: everything on this page is an example and changes nothing."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "即将开放：本页内容都是示例，不会改变任何设置。"
           }
         }
       }
@@ -5595,40 +5357,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂无更新"
-          }
-        }
-      }
-    },
-    "notUsed" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Not used"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未使用"
-          }
-        }
-      }
-    },
-    "ownKeyNoCredits" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Features on your own key don’t use credits"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用自己的 Key 不消耗额度"
           }
         }
       }
@@ -5769,23 +5497,6 @@
         }
       }
     },
-    "polishAndRewrite" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Polish and rewrite"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "润色和改写"
-          }
-        }
-      }
-    },
     "receipts" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5799,23 +5510,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "收据"
-          }
-        }
-      }
-    },
-    "remove" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Remove"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "移除"
           }
         }
       }
@@ -5854,23 +5548,6 @@
         }
       }
     },
-    "replace" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Replace"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "替换"
-          }
-        }
-      }
-    },
     "resets" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5901,57 +5578,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重启"
-          }
-        }
-      }
-    },
-    "signInModelAccount" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connect account"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连接账号"
-          }
-        }
-      }
-    },
-    "slashVibeCredits" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SlashVibe credits"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SlashVibe 额度"
-          }
-        }
-      }
-    },
-    "speechToText" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Speech to text"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "语音转文字"
           }
         }
       }
@@ -6058,40 +5684,6 @@
         }
       }
     },
-    "usedAgo" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Used %@ · %@ credits"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@使用 · %@ 额度"
-          }
-        }
-      }
-    },
-    "usedBy" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Used by %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "用于 %@"
-          }
-        }
-      }
-    },
     "viewPlans" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6105,23 +5697,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查看套餐"
-          }
-        }
-      }
-    },
-    "yourProviderKeys" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Your provider keys"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "我的 API Key"
           }
         }
       }

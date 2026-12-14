@@ -35,8 +35,6 @@ Auto-add to dictionary uses two bundled word tables, derived from the sources be
 
 The App shows the icons of some third-party products (Google Chrome, Gmail and other Google Workspace apps, Gemini, ChatGPT, Slack) to identify where text was dictated or which app a session belongs to. These icons are trademarks of their respective owners, are not covered by this repository's license, and are used only to refer to those products.
 
-Settings › API Keys shows the logos of OpenAI, Anthropic and ElevenLabs to mark which service an API key belongs to. They are bundled as `V2ProviderOpenAI`, `V2ProviderAnthropic` and `V2ProviderElevenLabs` under `Sources/SlashVibeApp/Resources/Assets.xcassets/V2Icons/`. These logos are trademarks of OpenAI, Anthropic and ElevenLabs respectively, are not covered by this repository's license, and are used only to refer to those services.
-
 ## Scripts loaded at runtime
 
 | Component | Loaded by | Loaded from | Terms |

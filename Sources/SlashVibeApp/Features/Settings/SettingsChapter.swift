@@ -1,7 +1,7 @@
 import Foundation
 
 enum SettingsChapter: String, CaseIterable, Identifiable {
-    case account, billing, apiKeys, voice, software, device, buttons, general, about, developer
+    case account, billing, voice, software, device, buttons, general, about, developer
     var id: String { rawValue }
     /// When Settings is opened from the menu or the avatar menu it lands on "General".
     static let landing: SettingsChapter = .general
@@ -9,7 +9,6 @@ enum SettingsChapter: String, CaseIterable, Identifiable {
         switch self {
         case .account: CreatorCopy.account
         case .billing: AppCopy.billing
-        case .apiKeys: AppCopy.apiKeys
         case .voice: CreatorCopy.voice
         case .software: AppCopy.agentsChapter
         case .device: CreatorCopy.device
@@ -23,7 +22,6 @@ enum SettingsChapter: String, CaseIterable, Identifiable {
         switch self {
         case .account: "V2User"
         case .billing: "V2Card"
-        case .apiKeys: "V2Key"
         case .voice: "V2Mic"
         case .software: "V2Bot"
         case .device: "V2Monitor"
