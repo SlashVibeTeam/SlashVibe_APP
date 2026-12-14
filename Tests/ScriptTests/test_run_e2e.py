@@ -1,9 +1,11 @@
+import ast
 import contextlib
 import dataclasses
 import importlib.util
 import io
 import pathlib
 import sys
+import types
 import unittest
 from unittest import mock
 
@@ -14,16 +16,18 @@ MODULE = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
+from harness import agent_harness  # noqa: E402
+from scenarios.loader import ScenarioCase  # noqa: E402
 sys.path.pop(0)
 
 
 def harness(name, *, scenario=True, installed=True):
     """A harness with nothing behind it: whether it has a scenario and whether its program is installed is all that matters."""
-    program = MODULE.Program(
+    program = agent_harness.Program(
         f"the {name} program",
         lambda: f"/usr/bin/{name}" if installed else None,
         lambda found: "1.0")
-    return MODULE.AgentHarness(
+    return agent_harness.AgentHarness(
         name=name, agent="some-agent", program=program, setup=f"what {name} puts together",
         scenario="what is verified" if scenario else None,
         why_no_scenario="" if scenario else "no scenario is written for it yet",
@@ -108,6 +112,70 @@ class HarnessPlanTest(unittest.TestCase):
             code = MODULE.main(["--harnesses", "ready,nope"])
         self.assertEqual(2, code)
         self.assertIn("unknown harness: nope (known: ready, no-scenario, not-installed)", err.getvalue())
+
+
+class HarnessDiscoveryTest(unittest.TestCase):
+    # A harness is a module under `harness/` that exports `HARNESS`; the runner takes everything else from that.
+    def module(self, name, harness=None):
+        module = types.ModuleType(name)
+        if harness is not None:
+            module.HARNESS = harness
+        return module
+
+    def test_a_module_without_a_harness_adds_nothing_to_the_plan(self):
+        found = MODULE.harnesses_from([self.module("app"), self.module("agent_process")], {})
+        self.assertEqual({}, found)
+
+    def test_two_modules_that_name_one_harness_are_refused_before_anything_runs(self):
+        modules = [self.module("a", harness("ready")), self.module("b", harness("ready"))]
+        with self.assertRaisesRegex(ValueError, "'ready' is the harness of both a and b"):
+            MODULE.harnesses_from(modules, {})
+
+    def test_a_scenario_that_names_no_harness_module_is_refused_before_anything_runs(self):
+        with self.assertRaisesRegex(ValueError, "no module under harness/ describes: ghost"):
+            MODULE.harnesses_from([self.module("a", harness("ready"))], {"ghost": []})
+
+    def test_a_harness_takes_its_scenarios_from_the_files_that_name_it(self):
+        case = ScenarioCase(id="ready-1", harness="ready", summary="s", sessions=(), steps=(), source=pathlib.Path("c.json"))
+        [ready] = MODULE.harnesses_from([self.module("a", harness("ready"))], {"ready": [case]}).values()
+        self.assertEqual((case,), ready.cases)
+        self.assertEqual("1 scenario(s): ready-1", ready.scenario)
+        self.assertIsNotNone(ready.start)
+
+    def test_a_harness_without_a_scenario_is_listed_with_its_reason_and_starts_nothing(self):
+        [bare] = MODULE.harnesses_from([self.module("a", harness("ready", scenario=False))], {}).values()
+        self.assertIsNone(bare.scenario)
+        self.assertIsNone(bare.start)
+        self.assertEqual("no scenario is written for it yet", bare.why_it_cannot_run())
+
+
+class HarnessBoundaryTest(unittest.TestCase):
+    def test_a_harness_module_imports_no_other_harness_module(self):
+        # A driver takes what it shares from `app.py`, `agent_process.py`, `agent_harness.py` or a mock, never from
+        # another driver: a driver that reaches into another one breaks when that one is refactored.
+        harness_dir = E2E / "harness"
+        trees = {path.stem: ast.parse(path.read_text(encoding="utf-8"))
+                 for path in sorted(harness_dir.glob("*.py")) if not path.name.startswith("_")}
+        drivers = {stem for stem, tree in trees.items()
+                   if any(isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                          and node.targets[0].id == "HARNESS" for node in tree.body)}
+        self.assertTrue(drivers, "no module under harness/ assigns HARNESS, so this check holds nothing")
+        violations = []
+        for stem in sorted(drivers):
+            for node in ast.walk(trees[stem]):
+                if isinstance(node, ast.Import):
+                    imported = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module == "harness":
+                    imported = [f"harness.{alias.name}" for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    imported = [node.module]
+                else:
+                    continue
+                for name in imported:
+                    target = name.partition(".")[2] if name.startswith("harness.") else ""
+                    if target in drivers and target != stem:
+                        violations.append(f"harness.{stem} imports harness.{target}")
+        self.assertEqual([], violations)
 
 
 if __name__ == "__main__":

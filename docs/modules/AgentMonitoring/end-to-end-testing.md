@@ -1,6 +1,6 @@
 # Agent Monitor end-to-end testing
 
-Three harnesses are in place: scenarios for the `claude` CLI, the `codex` CLI and `opencode` run the real app and the real CLI against a mock model, with the user's part played on the simulated device or in the agent's terminal ([What is in place](#what-is-in-place)). The other harnesses and the pinned-version track are target design, and each says so where it appears. The layers are in [Layered testing](../../architecture/testing.md); how the suite is laid out and how a scenario is written is in its README under `Tests/E2E/`.
+The harnesses with scenarios run the real app and the real agent program against a mock model, with the user's part played on the simulated device or in the agent's terminal; [What is in place](#what-is-in-place) lists each harness and its state. The harnesses without a scenario and the pinned-version track are target design, and each says so where it appears. The layers are in [Layered testing](../../architecture/testing.md); how the suite is laid out, how a harness is added and how a scenario is written are in its README under `Tests/E2E/`.
 
 ## Why a script drives the real agent
 
@@ -31,7 +31,7 @@ For OpenCode, surface C has no transcript: the agent keeps no session file Slash
 
 ## What is in place
 
-The `claude-cli`, `codex-cli` and `opencode` harnesses have scenarios. Each is one JSON file under `Tests/E2E/scenarios/agent_monitor/<agent>/` with its `id` inside, and `./Scripts/testing/run_e2e.sh --list` prints the ids on the checkout. The other harnesses are listed all the same, so the plan says what is on the machine and why a harness does not run.
+A harness has scenarios when JSON files under `Tests/E2E/scenarios/agent_monitor/<agent>/` name it in their `harness` field. Each file is one scenario with its `id` inside, and `./Scripts/testing/run_e2e.sh --list` prints the ids on the checkout. Every harness is listed all the same, so the plan says what is on the machine and why a harness does not run.
 
 | Harness | Agent | State |
 |---|---|---|

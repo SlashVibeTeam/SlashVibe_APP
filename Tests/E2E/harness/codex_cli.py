@@ -12,6 +12,7 @@ import re
 import subprocess
 import time
 
+from harness.agent_harness import AgentHarness, on_path
 from harness.agent_process import AgentProcess, AgentStartError
 from harness.app import child_environment, wait_until
 from harness.mock_openai import MockOpenAI
@@ -156,3 +157,17 @@ def stop_detached_processes(sandbox: pathlib.Path) -> None:
         pid, _, arguments = line.strip().partition(" ")
         if sandbox.name in arguments and " app-server" in arguments:
             subprocess.run(["kill", "-KILL", pid], capture_output=True)
+
+
+HARNESS = AgentHarness(
+    name="codex-cli", agent="codex", program=on_path("codex"),
+    setup="the codex CLI, interactive in a pseudo-terminal, against the mock OpenAI Responses service",
+    # The trust entries are the other half of the installation: Codex skips an untrusted hook handler, and only a
+    # trusted one calls the relay.
+    installed=((".codex/hooks.json", "slashvibe-codex-managed"), (".codex/config.toml", "trusted_hash")),
+    transcripts=".codex/sessions/**/rollout-*.jsonl",
+    start=start_codex_cli,
+    prepare=prepare_codex_home,
+    tool_result_markers=('"function_call_output"', '"custom_tool_call_output"'),
+    held_reason=desktop_running_reason,
+    clean_up=stop_detached_processes)

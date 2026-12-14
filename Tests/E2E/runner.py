@@ -14,16 +14,16 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import importlib
 import json
 import os
 import pathlib
-import plistlib
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Callable
+from typing import Any, Iterable
 
 E2E_ROOT = pathlib.Path(__file__).resolve().parent
 if str(E2E_ROOT) not in sys.path:
@@ -45,166 +45,49 @@ from harness.app import (  # noqa: E402
     seed_preferences,
     wait_until,
 )
+from harness.agent_harness import AgentHarness  # noqa: E402
 from harness.agent_process import AgentProcess, AgentStartError  # noqa: E402
-from harness.claude_cli import start_claude_cli  # noqa: E402
-from harness.codex_cli import (  # noqa: E402
-    desktop_running_reason,
-    prepare_codex_home,
-    start_codex_cli,
-    stop_detached_processes,
-)
-from harness.opencode import (  # noqa: E402
-    cleanup_opencode_sandbox,
-    prepare_opencode_sandbox,
-    start_opencode_cli,
-)
 from scenarios.loader import ScenarioCase, SessionSpec, load_scenarios_by_harness  # noqa: E402
 
 SCENARIOS_ROOT = E2E_ROOT / "scenarios"
-SCENARIOS_BY_HARNESS = load_scenarios_by_harness(SCENARIOS_ROOT)
-PROGRAM_PATHS = (pathlib.Path("/Applications"), pathlib.Path.home() / "Applications")
-
-
-@dataclasses.dataclass(frozen=True)
-class Program:
-    """Where a harness's agent program is on this machine: a command on PATH, or an app bundle."""
-
-    label: str
-    find: Callable[[], str | None]
-    version: Callable[[str], str]
-
-    def describe(self) -> str:
-        found = self.find()
-        if found is None:
-            return f"{self.label} is not installed"
-        return f"{self.label} {self.version(found)}"
-
-
-def on_path(command: str) -> Program:
-    def version(found: str) -> str:
-        output = subprocess.run([found, "--version"], capture_output=True, text=True, timeout=20).stdout.strip()
-        return output.splitlines()[0] if output else "(version unknown)"
-
-    return Program(f"the {command} CLI", lambda: shutil.which(command), version)
-
-
-def app_bundle(name: str) -> Program:
-    def version(found: str) -> str:
-        info = plistlib.loads((pathlib.Path(found) / "Contents" / "Info.plist").read_bytes())
-        return str(info.get("CFBundleShortVersionString") or "(version unknown)")
-
-    def find() -> str | None:
-        return next((str(path / f"{name}.app") for path in PROGRAM_PATHS if (path / f"{name}.app").is_dir()), None)
-
-    return Program(f"{name}.app", find, version)
-
-
-@dataclasses.dataclass(frozen=True)
-class AgentHarness:
-    """One harness: one agent program, what its end-to-end run puts together, and what it needs to run."""
-
-    name: str
-    agent: str
-    program: Program
-    setup: str
-    scenario: str | None
-    why_no_scenario: str = ""
-    installed: tuple[tuple[str, str], ...] = ()
-    transcripts: str = ""
-    start: Callable[[pathlib.Path, SessionSpec], tuple[Any, AgentProcess]] | None = None
-    cases: tuple[ScenarioCase, ...] = ()
-    prepare: Callable[[pathlib.Path], None] | None = None
-    tool_result_markers: tuple[str, ...] = ('"tool_result"',)
-    held_reason: Callable[[], str | None] | None = None
-    clean_up: Callable[[pathlib.Path], None] | None = None
-
-    def why_it_cannot_run(self) -> str | None:
-        """None when the harness can run; otherwise the reason, for the plan."""
-        if self.start is None:
-            return self.why_no_scenario
-        if self.program.find() is None:
-            return f"it drives {self.program.label}, which is not installed"
-        return self.held_reason() if self.held_reason is not None else None
-
-
-def _start_claude_session(sandbox: pathlib.Path, spec: SessionSpec) -> tuple[Any, AgentProcess]:
-    return start_claude_cli(sandbox, prompt=spec.prompt, turns=spec.turns, permission_mode=spec.permission_mode)
-
-
-def _start_codex_session(sandbox: pathlib.Path, spec: SessionSpec) -> tuple[Any, AgentProcess]:
-    return start_codex_cli(sandbox, spec=spec)
-
-
-def _start_opencode_session(sandbox: pathlib.Path, spec: SessionSpec) -> tuple[Any, AgentProcess]:
-    return start_opencode_cli(
-        sandbox,
-        prompt=spec.prompt,
-        turns=spec.turns,
-        permission_mode=spec.permission_mode,
-        sub_scripts=spec.sub_scripts,
-    )
-
-
-def _prepare_claude_home(sandbox: pathlib.Path) -> None:
-    (sandbox / ".claude").mkdir(exist_ok=True)
-
-
-_CLAUDE_CASES = tuple(SCENARIOS_BY_HARNESS.get("claude-cli", ()))
-_CODEX_CASES = tuple(SCENARIOS_BY_HARNESS.get("codex-cli", ()))
-_OPENCODE_CASES = tuple(SCENARIOS_BY_HARNESS.get("opencode", ()))
 
 
 def _scenario_line(cases: tuple[ScenarioCase, ...]) -> str | None:
     return f"{len(cases)} scenario(s): {', '.join(c.id for c in cases)}" if cases else None
 
-HARNESSES: dict[str, AgentHarness] = {
-    "claude-cli": AgentHarness(
-        name="claude-cli", agent="claude", program=on_path("claude"),
-        setup="the claude CLI, interactive in a pseudo-terminal, against the mock Anthropic Messages service",
-        scenario=_scenario_line(_CLAUDE_CASES),
-        why_no_scenario="no scenario JSON found under Tests/E2E/scenarios/",
-        installed=((".claude/settings.json", "slashvibe-claude-managed"),),
-        transcripts=".claude/projects/**/*.jsonl",
-        start=_start_claude_session if _CLAUDE_CASES else None,
-        cases=_CLAUDE_CASES,
-        prepare=_prepare_claude_home),
-    "claude-desktop": AgentHarness(
-        name="claude-desktop", agent="claude", program=app_bundle("Claude"),
-        setup="the Claude desktop app, with the Claude Code it embeds",
-        scenario=None,
-        why_no_scenario="no scenario yet: not probed whether the Claude Code embedded in Claude.app honors "
-                        "ANTHROPIC_BASE_URL, which decides whether the mock can stand in for its model"),
-    "codex-cli": AgentHarness(
-        name="codex-cli", agent="codex", program=on_path("codex"),
-        setup="the codex CLI, interactive in a pseudo-terminal, against the mock OpenAI Responses service",
-        scenario=_scenario_line(_CODEX_CASES),
-        why_no_scenario="no scenario JSON found under Tests/E2E/scenarios/",
-        # The trust entries are the other half of the installation: Codex skips an untrusted hook handler, and only a
-        # trusted one calls the relay.
-        installed=((".codex/hooks.json", "slashvibe-codex-managed"), (".codex/config.toml", "trusted_hash")),
-        transcripts=".codex/sessions/**/rollout-*.jsonl",
-        start=_start_codex_session if _CODEX_CASES else None,
-        cases=_CODEX_CASES,
-        prepare=prepare_codex_home,
-        tool_result_markers=('"function_call_output"', '"custom_tool_call_output"'),
-        held_reason=desktop_running_reason,
-        clean_up=stop_detached_processes),
-    "codex-desktop": AgentHarness(
-        name="codex-desktop", agent="codex", program=app_bundle("ChatGPT"),
-        setup="the ChatGPT desktop app", scenario=None,
-        why_no_scenario="no scenario: its IPC lane is the ChatGPT.app main process, which a mock cannot stand in for "
-                        "(docs/modules/AgentMonitoring/end-to-end-testing.md)"),
-    "opencode": AgentHarness(
-        name="opencode", agent="opencode", program=on_path("opencode"),
-        setup="the opencode TUI in a pseudo-terminal and its sandbox background service, against the mock OpenAI-compatible service",
-        scenario=_scenario_line(_OPENCODE_CASES),
-        why_no_scenario="no scenario JSON found under Tests/E2E/scenarios/",
-        installed=((".config/opencode/plugins/slashvibe/server.js", "slashvibe-opencode-managed"),),
-        start=_start_opencode_session if _OPENCODE_CASES else None,
-        cases=_OPENCODE_CASES,
-        prepare=prepare_opencode_sandbox,
-        clean_up=cleanup_opencode_sandbox),
-}
+
+def harnesses_from(modules: Iterable, scenarios: dict[str, list[ScenarioCase]]) -> dict[str, AgentHarness]:
+    """The harnesses the modules describe, each with its scenarios. A module without `HARNESS` is no harness: it holds
+    what harnesses share (`app.py`, `agent_process.py`, `agent_harness.py`, the mocks). A harness without a scenario
+    keeps its reason in the plan and gets no start, so nothing can begin a session that has no steps."""
+    harnesses: dict[str, AgentHarness] = {}
+    sources: dict[str, str] = {}
+    for module in modules:
+        harness = getattr(module, "HARNESS", None)
+        if harness is None:
+            continue
+        if harness.name in harnesses:
+            raise ValueError(f"{harness.name!r} is the harness of both {sources[harness.name]} and {module.__name__}; "
+                             "a harness has one module")
+        cases = tuple(scenarios.get(harness.name, ()))
+        harnesses[harness.name] = dataclasses.replace(
+            harness, cases=cases, scenario=_scenario_line(cases), start=harness.start if cases else None)
+        sources[harness.name] = module.__name__
+    unknown = sorted(set(scenarios) - set(harnesses))
+    if unknown:
+        raise ValueError(f"scenarios name harnesses that no module under harness/ describes: {', '.join(unknown)}")
+    return harnesses
+
+
+def discover_harnesses() -> dict[str, AgentHarness]:
+    """Every harness on the checkout. A new harness is a new module under `harness/` that exports `HARNESS`, with
+    scenario files that name it; the runner is not edited."""
+    modules = [importlib.import_module(f"harness.{path.stem}")
+               for path in sorted((E2E_ROOT / "harness").glob("*.py")) if not path.name.startswith("_")]
+    return harnesses_from(modules, load_scenarios_by_harness(SCENARIOS_ROOT))
+
+
+HARNESSES: dict[str, AgentHarness] = discover_harnesses()
 
 
 def transcript_holds(sandbox: pathlib.Path, harness: AgentHarness, expected: str) -> pathlib.Path | None:

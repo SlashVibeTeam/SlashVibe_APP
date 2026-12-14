@@ -8,9 +8,18 @@ Scenarios that run the packaged Debug app and a real third-party program against
 
 It needs the Debug build with the firmware rendering library, a GUI session, and no SlashVibe device attached. One run at a time per machine: the runs share the preference domain (`com.slashvibe.desktop.e2e`), and each seeds and deletes it, so a second run started while one is in progress leaves neither trustworthy.
 
-- `runner.py` runs one scenario in a sandbox home; `harness/` holds the mocks and the drivers; `scenarios/` holds one scenario per JSON file.
-- What is covered, and why it drives the real agent: [Agent Monitor end-to-end testing](../../docs/modules/AgentMonitoring/end-to-end-testing.md). A harness is one agent program: `claude_cli.py` runs the `claude` CLI in a pseudo-terminal against `mock_anthropic.py`; `codex_cli.py` runs the `codex` CLI in a pseudo-terminal against `mock_openai.py`; `opencode.py` writes the sandbox's `opencode.json` provider, starts the TUI in a pseudo-terminal against `mock_openai_compatible.py`, and stops the sandbox's background service after the run. All three drive the packaged Debug app with the simulated device standing in for the screen.
+- `runner.py` discovers every harness module under `harness/` that exports `HARNESS` and runs one scenario in a sandbox home; `harness/` holds the mocks and the drivers; `scenarios/` holds one scenario per JSON file.
+- What is covered, and why it drives the real agent: [Agent Monitor end-to-end testing](../../docs/modules/AgentMonitoring/end-to-end-testing.md). Each harness module under `harness/` drives one agent program against its local mock and the packaged Debug app, with the simulated device standing in for the screen.
 - Which layer a test belongs to: [Layered testing](../../docs/architecture/testing.md).
+
+## Adding a harness
+
+A harness is one module under `harness/` that exports `HARNESS`, an `AgentHarness` from `harness/agent_harness.py`. `runner.py` finds every such module when it starts, so a new harness adds its module and its scenario files and edits nothing else.
+
+- The module names the harness (`name`), the agent program it drives, what the app installs into the sandbox for it (`installed`), where its transcript is, and what starts a session (`start`, called with the sandbox and the session's `SessionSpec`).
+- Its scenarios are JSON files whose `harness` field is that name ([Writing a scenario](#writing-a-scenario)). The run lists them under the harness. A harness with no scenario is listed with its `why_no_scenario` and starts nothing.
+- A harness module takes what it shares from `app.py`, `agent_process.py`, `agent_harness.py` or a mock, and imports no other harness module. A ScriptTest, `Tests/ScriptTests/test_run_e2e.py`, holds this.
+- Two modules with one `name`, or a scenario that names no module, stop the run before anything starts.
 
 ## Writing a scenario
 
@@ -19,7 +28,7 @@ A scenario is one JSON file under `scenarios/<domain>/<agent>/`, read by `scenar
 | Field | Holds |
 |---|---|
 | `id` | What `--scenarios` selects and the run prints. Keep it unique. |
-| `harness` | The harness that runs it: a key of `HARNESSES` in `runner.py`. |
+| `harness` | The harness that runs it: the `name` of a `HARNESS` exported under `harness/`. |
 | `summary` | One line on what the scenario checks. |
 | `permission_mode` | Optional: the agent CLI's own permission mode. A scenario about approval names it, because which requests reach the app depends on the mode and the default has moved between versions. |
 | `mode` | Optional: the agent CLI's own collaboration mode, such as `plan`. A CLI that has no flag for it gets it typed as its slash command before the prompt. |

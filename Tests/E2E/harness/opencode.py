@@ -9,12 +9,12 @@ import signal
 import subprocess
 import threading
 import time
-from typing import Sequence
 
+from harness.agent_harness import AgentHarness, on_path
 from harness.agent_process import AgentProcess
 from harness.app import child_environment
-from harness.mock_llm import Turn
 from harness.mock_openai_compatible import MockOpenAICompatible, MockOpenAICompatibleSession
+from scenarios.loader import SessionSpec
 
 _SANDBOX_MOCKS: dict[pathlib.Path, MockOpenAICompatible] = {}
 _SANDBOX_PERMISSION: dict[pathlib.Path, str | None] = {}
@@ -107,13 +107,7 @@ def _wait_for_tui_ready(sandbox: pathlib.Path, pid: int, process: AgentProcess, 
     raise RuntimeError(f"the TUI never reported a viewer record; screen:\n{process.screen()[-1500:]}")
 
 
-def start_opencode_cli(
-    sandbox: pathlib.Path,
-    prompt: str,
-    turns: Sequence[Turn],
-    permission_mode: str | None = None,
-    sub_scripts: Sequence[tuple[str, Sequence[Turn]]] = (),
-) -> tuple[MockOpenAICompatibleSession, AgentProcess]:
+def start_opencode_cli(sandbox: pathlib.Path, spec: SessionSpec) -> tuple[MockOpenAICompatibleSession, AgentProcess]:
     """Start the `opencode` TUI in a PTY against the sandbox's shared MockOpenAICompatible server.
 
     The service starts first, the TUI second, and the prompt is typed once the TUI reports itself: an
@@ -121,14 +115,14 @@ def start_opencode_cli(
     turn's frames.
     """
     work = sandbox / "work"
-    mock = _get_or_start_mock(sandbox, permission_mode)
-    session_view = mock.register(prompt, turns)
-    for sub_prompt, sub_turns in sub_scripts:
+    mock = _get_or_start_mock(sandbox, spec.permission_mode)
+    session_view = mock.register(spec.prompt, spec.turns)
+    for sub_prompt, sub_turns in spec.sub_scripts:
         mock.register(sub_prompt, sub_turns)
 
     _wait_for_service(sandbox, work)
     process = AgentProcess(
-        ["opencode", "--prompt", prompt, str(work)],
+        ["opencode", "--prompt", spec.prompt, str(work)],
         child_environment(sandbox, {"TERM": "xterm-256color"}),
         work,
     )
@@ -162,3 +156,12 @@ def cleanup_opencode_sandbox(sandbox: pathlib.Path) -> None:
         _SANDBOX_PERMISSION.pop(sandbox, None)
     if mock is not None:
         mock.stop()
+
+
+HARNESS = AgentHarness(
+    name="opencode", agent="opencode", program=on_path("opencode"),
+    setup="the opencode TUI in a pseudo-terminal and its sandbox background service, against the mock OpenAI-compatible service",
+    installed=((".config/opencode/plugins/slashvibe/server.js", "slashvibe-opencode-managed"),),
+    start=start_opencode_cli,
+    prepare=prepare_opencode_sandbox,
+    clean_up=cleanup_opencode_sandbox)
