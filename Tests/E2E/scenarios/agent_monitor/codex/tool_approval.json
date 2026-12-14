@@ -1,0 +1,19 @@
+{
+  "id": "codex-tool-approval",
+  "harness": "codex-cli",
+  "summary": "a command that asks for escalated permissions waits on the blocking PermissionRequest hook and shows on the device",
+  "permission_mode": "on-request",
+  "prompt": "Record the word approved in approval.txt in this directory, then tell me it is done.",
+  "turns": [
+    { "type": "tool_call", "id": "call_e2e_stall", "name": "exec_command", "input": { "cmd": "sleep 8" } },
+    { "type": "tool_call", "id": "call_e2e_approve", "name": "exec_command",
+      "input": { "cmd": "echo approved > approval.txt && cat approval.txt", "sandbox_permissions": "require_escalated",
+                 "justification": "May I write approval.txt in this directory?" } },
+    { "type": "text", "text": "approval.txt now holds the word approved." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_blocking_relay", "timeout": 45 },
+    { "action": "open_detail" }
+  ]
+}

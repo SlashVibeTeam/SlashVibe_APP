@@ -1,0 +1,46 @@
+{
+  "id": "codex-question-multi",
+  "harness": "codex-cli",
+  "summary": "two questions in one request become one request on the device, and both answers typed in the terminal reach the model",
+  "mode": "plan",
+  "prompt": "Ask me two quick setup questions, then summarize.",
+  "turns": [
+    { "type": "tool_call", "id": "call_e2e_multi_q", "name": "request_user_input",
+      "input": {
+        "questions": [
+          {
+            "id": "runtime",
+            "header": "Runtime",
+            "question": "Pick runtime:",
+            "options": [
+              { "label": "Node", "description": "Node.js runtime" },
+              { "label": "Bun", "description": "Bun runtime" }
+            ]
+          },
+          {
+            "id": "package",
+            "header": "Package",
+            "question": "Pick package manager:",
+            "options": [
+              { "label": "npm", "description": "Default npm" },
+              { "label": "pnpm", "description": "Fast pnpm" }
+            ]
+          }
+        ]
+      }
+    },
+    { "type": "text", "text": "Configured Bun with pnpm." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_log", "contains": "resolveFailed request=call_e2e_multi_q", "category": "agent", "timeout": 20 },
+    { "action": "open_detail" },
+    { "action": "terminal_keys", "text": "\u001b[B" },
+    { "action": "terminal_keys", "text": "\r", "delay": 0.5 },
+    { "action": "terminal_keys", "text": "\u001b[B", "delay": 0.5 },
+    { "action": "terminal_keys", "text": "\r", "delay": 0.5 },
+    { "action": "assert_tool_result", "contains": ["Bun", "pnpm"] },
+    { "action": "sleep", "seconds": 2.0 },
+    { "action": "assert_transcript", "contains": "pnpm" }
+  ]
+}

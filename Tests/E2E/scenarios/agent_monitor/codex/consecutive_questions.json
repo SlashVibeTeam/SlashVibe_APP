@@ -1,0 +1,52 @@
+{
+  "id": "codex-consecutive-questions",
+  "harness": "codex-cli",
+  "summary": "a second question in the same session becomes its own request, and its answer typed in the terminal reaches the model after the first",
+  "mode": "plan",
+  "prompt": "Ask me two questions in separate turns, then finish.",
+  "turns": [
+    { "type": "tool_call", "id": "call_e2e_round_1", "name": "request_user_input",
+      "input": {
+        "questions": [
+          {
+            "id": "color",
+            "header": "Color",
+            "question": "Round 1: pick color:",
+            "options": [
+              { "label": "Red", "description": "Warm" },
+              { "label": "Blue", "description": "Cool" }
+            ]
+          }
+        ]
+      }
+    },
+    { "type": "tool_call", "id": "call_e2e_round_2", "name": "request_user_input",
+      "input": {
+        "questions": [
+          {
+            "id": "size",
+            "header": "Size",
+            "question": "Round 2: pick size:",
+            "options": [
+              { "label": "Small", "description": "Compact" },
+              { "label": "Large", "description": "Spacious" }
+            ]
+          }
+        ]
+      }
+    },
+    { "type": "text", "text": "Got Blue and Small." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_log", "contains": "resolveFailed request=call_e2e_round_1", "category": "agent", "timeout": 20 },
+    { "action": "open_detail" },
+    { "action": "terminal_keys", "text": "\u001b[B" },
+    { "action": "terminal_keys", "text": "\r", "delay": 0.5 },
+    { "action": "wait_log", "contains": "resolveFailed request=call_e2e_round_2", "category": "agent", "timeout": 20 },
+    { "action": "terminal_keys", "text": "\r", "delay": 0.5 },
+    { "action": "assert_tool_result", "contains": ["Blue", "Small"] },
+    { "action": "sleep", "seconds": 2.0 },
+    { "action": "assert_transcript", "contains": "Small" }
+  ]
+}

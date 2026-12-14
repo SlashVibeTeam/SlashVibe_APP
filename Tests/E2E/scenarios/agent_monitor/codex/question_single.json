@@ -1,0 +1,35 @@
+{
+  "id": "codex-question-single",
+  "harness": "codex-cli",
+  "summary": "a question in plan mode becomes a read-only request on the device, and the answer typed in the terminal reaches the model and the rollout",
+  "mode": "plan",
+  "prompt": "Ask me which option to pick, then tell me my choice.",
+  "turns": [
+    { "type": "tool_call", "id": "call_e2e_choice", "name": "request_user_input",
+      "input": {
+        "questions": [
+          {
+            "id": "choice",
+            "header": "Choice",
+            "question": "Choose Alpha or Beta:",
+            "options": [
+              { "label": "Alpha", "description": "The first option" },
+              { "label": "Beta", "description": "The second option" }
+            ]
+          }
+        ]
+      }
+    },
+    { "type": "text", "text": "Noted: Beta it is." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_log", "contains": "resolveFailed request=call_e2e_choice ", "category": "agent", "timeout": 20 },
+    { "action": "open_detail" },
+    { "action": "terminal_keys", "text": "\u001b[B" },
+    { "action": "terminal_keys", "text": "\r", "delay": 0.5 },
+    { "action": "assert_tool_result", "contains": "Beta" },
+    { "action": "sleep", "seconds": 2.0 },
+    { "action": "assert_transcript", "contains": "Beta" }
+  ]
+}
