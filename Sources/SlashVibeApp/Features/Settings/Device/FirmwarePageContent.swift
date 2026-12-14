@@ -37,11 +37,7 @@ struct FirmwarePageContent: View {
     @State private var previousPhase: FirmwareUpdatePresentationPhase?
 
     private var uiState: ScreenFirmwareUpdateUIState { model.uiState }
-    /// The loopback endpoint is a simulated device: it has no firmware to update, so it is treated as not connected.
-    private var connected: Bool {
-        device.connectionState.phase == .ready
-            && !device.connectionState.isLoopback
-    }
+    private var connected: Bool { device.connectionState.acceptsFirmwareUpdate }
     /// Screen offline is backstopped by HostLink's live state: if the screen is unplugged after a check, the verdict presentation immediately yields to the whole-page not-connected state.
     private var phase: FirmwareUpdatePresentationPhase {
         if !uiState.isHydrated { return .checking }

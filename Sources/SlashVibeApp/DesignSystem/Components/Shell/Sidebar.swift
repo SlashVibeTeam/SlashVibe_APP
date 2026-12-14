@@ -66,7 +66,9 @@ struct Sidebar: View {
                     .padding(.bottom, Theme.Spacing.md)
                     .transition(.opacity.combined(with: .offset(y: n(8))))
             }
-            SidebarStatusRow(account: account, onOpen: onStatusPanel)
+            SidebarStatusRow(account: account, updateBadge: appServices.updateBadgeStore.badge,
+                             device: appServices.displayCoordinator,
+                             onOpen: onStatusPanel)
         }
         .animation(.easeOut(duration: 0.2), value: account.creditsOut)
         .padding(.leading, Theme.Spacing.xxl).padding(.trailing, Theme.Spacing.xxl)
@@ -207,12 +209,27 @@ struct CreditsRing: View {
     }
 }
 
-/// Sidebar bottom row: the credits ring, which opens the status panel.
+/// Sidebar bottom row: credits ring on the left, updates (a dot when an update can run now) on the right. Both open
+/// the same status panel.
 struct SidebarStatusRow: View {
     let account: AccountDisplay
+    let updateBadge: UpdateBadgeKind?
+    /// A firmware update installs only while the device is connected, so the dot follows the connection state; it is
+    /// observed here, within this row.
+    @ObservedObject var device: DisplayCoordinator
     let onOpen: () -> Void
 
     private func n(_ value: CGFloat) -> CGFloat { Theme.Layout.night(value) }
+
+    private var updateIsActionable: Bool {
+        UpdateEntryAttention.isActionable(badge: updateBadge,
+                                          deviceConnected: device.connectionState.acceptsFirmwareUpdate)
+    }
+
+    private var updateLabel: String {
+        if updateIsActionable { return AppCopy.updateAvailable }
+        return updateBadge == nil ? AppCopy.noUpdates : AppCopy.updateNeedsDevice
+    }
 
     var body: some View {
         HStack {
@@ -222,6 +239,15 @@ struct SidebarStatusRow: View {
                             unknown: account.credits == nil)
             }
             Spacer()
+            iconButton(label: updateLabel) {
+                SVIcon(asset: "V2Download", size: n(17))
+                    .overlay(alignment: .topTrailing) {
+                        if updateIsActionable {
+                            Circle().fill(Theme.Colors.accentFill)
+                                .frame(width: n(6), height: n(6)).offset(x: n(1), y: n(-1))
+                        }
+                    }
+            }
         }
         .padding(.leading, Theme.Spacing.xxs).padding(.trailing, Theme.Spacing.xs)
         .frame(height: n(28))
