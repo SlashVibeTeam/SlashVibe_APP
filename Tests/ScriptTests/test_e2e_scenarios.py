@@ -44,6 +44,24 @@ class ScenarioFieldTest(unittest.TestCase):
                            "steps": []})
         self.assertIn("session 1 has steps, which nothing reads", message)
 
+    def test_files_sub_scripts_and_mode_are_read_rather_than_refused(self):
+        # `files` is the scenario's, `mode` and `sub_scripts` a session's: a field the loader reads that is left off
+        # these lists refuses every scenario that names it.
+        for with_sessions in (False, True):
+            with self.subTest(with_sessions=with_sessions), tempfile.TemporaryDirectory() as directory:
+                session = {"prompt": "p", "mode": "plan", "turns": [{"type": "text", "text": "t"}],
+                           "sub_scripts": [{"prompt": "sub", "turns": [{"type": "text", "text": "u"}]}]}
+                body = {"id": "x", "harness": "h", "summary": "s", "steps": [], "files": {"note.txt": "hello"},
+                        **({"sessions": [session]} if with_sessions else session)}
+                path = pathlib.Path(directory) / "case.json"
+                path.write_text(json.dumps(body), encoding="utf-8")
+
+                case = load_scenario(path)
+
+                self.assertEqual(case.files, (("note.txt", "hello"),))
+                self.assertEqual(case.sessions[0].mode, "plan")
+                self.assertEqual([prompt for prompt, _ in case.sessions[0].sub_scripts], ["sub"])
+
 
 if __name__ == "__main__":
     unittest.main()
