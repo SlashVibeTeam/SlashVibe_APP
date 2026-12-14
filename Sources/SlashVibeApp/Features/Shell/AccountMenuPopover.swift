@@ -158,7 +158,7 @@ struct StatusPanelPopover: View {
                             }
                             .frame(height: nightScaled(4))
                             .padding(.top, nightScaled(5)).padding(.bottom, nightScaled(4))
-                            Text(AppCopy.resets(AppFormat.shortDateTime(credits.nextResetAt)))
+                            Text(AppCopy.resets(AppFormat.monthDayTime(credits.nextResetAt)))
                                 .font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted)
                         }
                     } else {

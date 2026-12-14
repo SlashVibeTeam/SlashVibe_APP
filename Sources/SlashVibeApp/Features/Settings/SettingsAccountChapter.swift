@@ -65,7 +65,7 @@ struct SettingsAccountChapter: View {
             SVSettingsGroupLabel(AppCopy.credits)
             SVSettingsCard {
                 if let credits = display.credits {
-                    SVSettingsRow(title: AppCopy.creditsThisPeriod, hint: AppCopy.resets(AppFormat.shortDateTime(credits.nextResetAt)),
+                    SVSettingsRow(title: AppCopy.creditsThisPeriod, hint: AppCopy.resets(AppFormat.monthDayTime(credits.nextResetAt)),
                                   hintBelow: true, showsDivider: false) {
                         (Text(credits.used.formatted()).foregroundColor(Theme.Colors.textPrimary)
                          + Text(" / \(credits.total.formatted())").foregroundColor(Theme.Colors.textMuted))

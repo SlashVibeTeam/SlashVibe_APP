@@ -10,6 +10,12 @@ enum AppFormat {
         date.formatted(monthDay(date, now: now).hour().minute())
     }
 
+    /// Month, day and time, never the year. For the credits reset, which is at most a month ahead: a reset in
+    /// January read in December is still the next one, and the year only lengthens the line.
+    static func monthDayTime(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(locale: AppLocale.resolutionLocale).month(.abbreviated).day().hour().minute())
+    }
+
     static func fullDate(_ date: Date) -> String {
         date.formatted(Date.FormatStyle(locale: AppLocale.resolutionLocale).year().month(.abbreviated).day())
     }

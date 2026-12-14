@@ -151,7 +151,7 @@ struct AccountDisplay: Equatable {
                 return summary.plan.expiresAt.map { AppCopy.planManualEnds(AppFormat.shortDateTime($0)) }
                     ?? AppCopy.planManualEndsUnknown
             case nil: return AppCopy.planSourceUnknown
-            default: return AppCopy.resets(AppFormat.shortDateTime(summary.credits.nextResetAt))
+            default: return AppCopy.resets(AppFormat.monthDayTime(summary.credits.nextResetAt))
             }
         }
         if subscription.paymentFailed {

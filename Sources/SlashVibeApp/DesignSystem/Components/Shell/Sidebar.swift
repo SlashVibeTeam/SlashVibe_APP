@@ -279,7 +279,7 @@ struct SidebarCreditsOutCard: View {
     }
 
     private var detail: String {
-        if case .paid(let resetsAt, _) = state { return AppCopy.resets(AppFormat.shortDateTime(resetsAt)) }
+        if case .paid(let resetsAt, _) = state { return AppCopy.resets(AppFormat.monthDayTime(resetsAt)) }
         return AppCopy.cloudAIPaused
     }
 

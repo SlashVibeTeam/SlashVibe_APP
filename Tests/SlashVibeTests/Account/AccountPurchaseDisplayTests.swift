@@ -28,7 +28,7 @@ struct AccountPurchaseDisplayTests {
                 == AppCopy.receiptStatusUnknown)
     }
 
-    @Test("Billing amounts and dates read right in both UI languages: US dollars as $ (not US$) without needless decimals, and a date in another year carries its year",
+    @Test("Billing amounts and dates read right in both UI languages: US dollars as $ (not US$) without needless decimals, and a date in another year carries its year, except the credits reset",
           .bug(id: "zh-money-us-dollar-prefix", "The Chinese UI showed US$24 where the design and English UI show $24"),
           .bug(id: "yearly-renewal-date-without-year", "A yearly plan showed its renewal a year out as month and day only, reading like a date just past"))
     func billingMoneyAndDatesRead() throws {
@@ -38,6 +38,8 @@ struct AccountPurchaseDisplayTests {
         let now = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 12)))
         let nextYear = try #require(Calendar.current.date(from: DateComponents(year: 2027, month: 6, day: 15, hour: 12)))
         let sameYear = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 7, day: 15, hour: 12)))
+        // Read in December, the next credits reset falls in January of the next year and still shows no year.
+        let januaryReset = try #require(Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 2, hour: 12, minute: 52)))
         for language in ["zh-Hans", "en"] {
             UserDefaults.standard.set(language, forKey: AppLocale.preferenceKey)
             #expect(AppFormat.money(2_400, currency: "usd") == "$24")
@@ -45,6 +47,7 @@ struct AccountPurchaseDisplayTests {
             #expect(AppFormat.shortDateTime(nextYear, now: now).contains("2027"))
             #expect(AppFormat.shortDate(nextYear, now: now).contains("2027"))
             #expect(!AppFormat.shortDateTime(sameYear, now: now).contains("2026"))
+            #expect(!AppFormat.monthDayTime(januaryReset).contains("2027"))
         }
     }
 
