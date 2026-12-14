@@ -119,6 +119,25 @@ public enum BackendEndpointConfiguration {
         }
     }
 
+    /// Account, quota and payment, on the backend origin (docs/modules/Account/account-api.md "Endpoints").
+    public enum Account {
+        public static let summaryPath = "/v1/account/summary"
+        public static let catalogPath = "/v1/account/catalog"
+        public static let checkoutPath = "/v1/account/checkout"
+        public static let cancelPath = "/v1/account/subscription/cancel"
+        public static let resumePath = "/v1/account/subscription/resume"
+        public static let upgradePath = "/v1/account/subscription/upgrade"
+        public static let cardSetupPath = "/v1/account/payment-method/setup"
+        public static let cardConfirmPath = "/v1/account/payment-method/confirm"
+        public static let invoicesPath = "/v1/account/invoices"
+        public static let invoiceRetryPath = "/v1/account/invoices/retry"
+        public static let billingAddressPath = "/v1/account/billing-address"
+
+        public static func url(from origin: String, path: String) -> URL {
+            BackendEndpointConfiguration.url(from: origin, path: path)
+        }
+    }
+
     private static func wsOrigin(from httpOrigin: String) -> String {
         guard var components = URLComponents(string: httpOrigin) else {
             preconditionFailure("Invalid backend HTTP origin: \(httpOrigin)")

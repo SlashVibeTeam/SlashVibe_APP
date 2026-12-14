@@ -19,7 +19,18 @@ enum Theme {
         /// Design spec `--accfill`: solid primary button, page number, switch knob; the same color day and night, with text on top using `onAccent`.
         static let accentFill = Color(hex: 0x72FF47)
         static let onAccent = Color(hex: 0x111111)
-        /// Accent button (design spec `.st-btn.acc`): outline with green text at night, neon-green solid with black text by day.
+        /// Full-window checkout: dark amount column on the left, white Stripe form on the right, in day and night.
+        static let checkoutSummaryFill = Color(hex: 0x1C1C1C)
+        static let checkoutSummaryText = Color(hex: 0xFCFCFB)
+        static let checkoutSummaryMuted = Color(hex: 0x8E8E8E)
+        static let checkoutSummaryLine = Color(hex: 0x2A2A2A)
+        static let checkoutFormFill = Color(hex: 0xFFFFFF)
+        /// Text and outlines the app draws itself in the right column (the bound card on the upgrade page); they match
+        /// the colors of `AccountStripeForm.html`.
+        static let checkoutFormText = Color(hex: 0x111111)
+        static let checkoutFormMuted = Color(hex: 0x8A8A8A)
+        static let checkoutFormLine = Color(hex: 0xE0E0E0)
+        /// Accent button (design spec `.st-btn.acc`): green outline at night, neon green fill with black text by day.
         static let accentOutlineText = Color.adaptive(dark: 0x72FF47, light: 0x111111)
         static let accentOutlineFill = Color.adaptive(dark: 0x242424, light: 0x72FF47)
         static let accentOutlineBorder = Color(hex: 0x72FF47)

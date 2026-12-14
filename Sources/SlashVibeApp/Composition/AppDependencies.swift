@@ -433,7 +433,8 @@ struct AppDependencies {
             ),
             devicePluginStore: devicePluginStore,
             keymap: agent.keymapCoordinator,
-            loginItem: loginItem
+            loginItem: loginItem,
+            account: AccountComposition.makeCoordinator(authenticatedSession: speech.authenticatedSession)
         )
 
         self.appServices.pluginNoticeFeed?.isDeveloperMode = {

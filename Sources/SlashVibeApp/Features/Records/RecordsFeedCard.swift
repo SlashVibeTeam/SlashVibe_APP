@@ -226,7 +226,7 @@ struct RecordsFeedCard: View {
             if record.status != .delivered { RecordsRecordStatusBadge(record: record) }
             SourceApplicationLabel(source: record.sourceContext)
             Spacer(minLength: 12)
-            Text(RecordsTimeFormatting.string(from: record.createdAt)).monospacedDigit()
+            Text(AppFormat.shortDateTime(record.createdAt)).monospacedDigit()
             if record.status == .delivered {
                 Button { onCopy(record.polishedText ?? record.rawText) } label: { SVIcon(asset: "OnboardingCopy", size: 16).frame(width: 28, height: 28).contentShape(Rectangle()) }
                     .buttonStyle(.svIcon).accessibilityLabel(L10n.Common.actionCopy).help(L10n.Common.actionCopy)
