@@ -40,8 +40,9 @@ def _load_sub_scripts(raw: Any) -> tuple[tuple[str, tuple[Turn, ...]], ...]:
 
 
 SESSION_KEYS = {"name", "prompt", "turns", "permission_mode", "mode", "sub_scripts"}
-# A scenario without `sessions` is one session itself, so it carries the session's fields as well.
-SCENARIO_KEYS = {"id", "harness", "summary", "sessions", "steps", "files"} | SESSION_KEYS
+# The scenario's own fields. A scenario without `sessions` is one session itself, so it carries the session's fields as well.
+SCENARIO_KEYS = {"id", "harness", "summary", "sessions", "steps", "files"}
+ONE_SESSION_SCENARIO_KEYS = SCENARIO_KEYS | SESSION_KEYS
 
 
 def _reject_unknown_keys(item: dict[str, Any], allowed: set[str], where: str, source: pathlib.Path) -> None:
@@ -57,12 +58,12 @@ def _load_sessions(data: dict[str, Any], source: pathlib.Path) -> tuple[SessionS
     """`sessions` lists several; without it the scenario's own `prompt` and `turns` are one session, named `main`."""
     if "sessions" in data:
         # The session fields belong to each session: at the top level a scenario with `sessions` reads none of them.
-        _reject_unknown_keys(data, {"id", "harness", "summary", "sessions", "steps", "files"}, "the scenario", source)
+        _reject_unknown_keys(data, SCENARIO_KEYS, "the scenario", source)
         items, default_name = data["sessions"], "session"
         for index, item in enumerate(items):
             _reject_unknown_keys(item, SESSION_KEYS, f"session {index + 1}", source)
     else:
-        _reject_unknown_keys(data, SCENARIO_KEYS, "the scenario", source)
+        _reject_unknown_keys(data, ONE_SESSION_SCENARIO_KEYS, "the scenario", source)
         items, default_name = [data], "main"
     return tuple(
         SessionSpec(
