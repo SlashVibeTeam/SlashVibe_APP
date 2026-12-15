@@ -40,7 +40,8 @@ A harness has scenarios when JSON files under `Tests/E2E/scenarios/agent_monitor
 | `claude-cli` | Claude | the Claude scenarios below |
 | `claude-desktop` | Claude | no scenario; the probe in [Desktop agents](#desktop-agents) decides whether the mock can stand in for its model |
 | `codex-cli` | Codex | the scenarios below |
-| `codex-desktop` | Codex | stays manual ([What stays manual or semi-automatic](#what-stays-manual-or-semi-automatic)) |
+| `codex-desktop` | Codex | Semi-automatic Waiting single and multiple choice from the real desktop window. See [Codex Desktop Waiting](../../../Tests/E2E/README.md#codex-desktop-waiting). |
+| `codex-desktop-server` | Codex | Automated Waiting hook verification with the bundled app-server. Check single and multiple selection, timeout and immediate pass-through without a screen. |
 | `opencode` | OpenCode | the OpenCode scenarios below |
 
 The Claude scenarios cover what a user meets in a Claude Code CLI session: choice questions in their shapes — single, multi-select, several in one request, long text, a second round, a second session — a request cancelled in the terminal, a tool permission request, and leaving plan mode. The Codex scenarios cover what a user meets in a Codex session: a question in plan mode, several questions in one request, a second round in the same session, a second window, and a command that asks to run outside the sandbox.
@@ -54,11 +55,11 @@ The CLI and the Desktop agents share the files under `~/.claude` and `~/.codex`,
 - Claude.app (`claude-desktop`): the shape of the GUI session store, `claude://resume` jumps, liveness probing, the GUI context of hook frames.
 - ChatGPT.app: the shape of the rollouts and threads it produces.
 
-Two probes decide whether Desktop can be orchestrated against the mock service: whether the Codex runtime of ChatGPT.app reads the custom provider in `~/.codex/config.toml`, and whether the Claude Code embedded in Claude.app honors `ANTHROPIC_BASE_URL`. If both pass, Desktop runs against the mock backend; if not, it falls back to a small smoke test against the real backend.
+The Codex Desktop test requires a matching asynchronous question in an isolated rollout. The local model holds its next response for up to 35 seconds to keep that turn open for the device. A successful answer must match the call and question index and contain exactly the expected choices. An initial `accepted: true` only confirms that Codex emitted the question. The separate app-server tests leave the mock unpaused and check the duration of the actual PostToolUse event. They do not start a GUI.
 
 ### What stays manual or semi-automatic
 
-- **Codex IPC lane**: the IPC server is the ChatGPT.app main process and cannot be replaced by a mock. The real app triggers the traffic and an assertion script checks the client's behavior.
+- **Codex IPC lane**: the IPC server is the ChatGPT.app main process and cannot be replaced by a mock. For the GUI cases the operator sends the initial prompt. SlashVibe then drives device keys and the runner checks the answer. The test never attaches to a personal desktop window.
 - **A Codex CLI approval answered on the Agent Island**: the device builds only the "Open on Mac" handoff for a CLI approval, and the terminal waits on the blocking hook without an approval prompt of its own until the hook returns; the Island's submit is the one path that answers it, and driving the Island by AX automation is not part of the suite. The reply's format is pinned by the hook lane's integration tests.
 - **Approval actions inside a GUI** (the execute button of `exit_plan_mode`): they stay inside the GUI, invisible to any external client, and go to the manual checklist.
 - **The hardware track**: what only a real device proves — USB transport (fragmentation, acknowledgement, retransmission, reconnect), firmware update, the TX controller, LED and power, the UAC2 microphone and speaker, and firmware versions other than the one the simulated device is pinned to. It is checked before a release and on a machine with a device attached.

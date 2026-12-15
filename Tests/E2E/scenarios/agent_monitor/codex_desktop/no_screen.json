@@ -1,0 +1,20 @@
+{
+  "id": "codex-desktop-server-no-screen",
+  "harness": "codex-desktop-server",
+  "summary": "with no screen the question continues immediately without a device answer",
+  "simulator": false,
+  "prompt": "Ask the SlashVibe Desktop offline test question.",
+  "turns": [
+    { "type": "tool_call", "id": "call_sv_noscreen", "name": "request_user_input_async",
+      "input": { "questions": [{
+        "title": "你希望屏幕首页显示哪些信息？可多选，在输入框填写字母组合（如 A、C）。",
+        "options": ["A. 时间和日期", "B. 设备电量", "C. 无线连接状态", "D. 麦克风音量"]
+      }] } },
+    { "type": "text", "text": "Offline test complete." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "assert_agent_reply", "acceptance_only": true, "hook_duration_ms": [0, 2500] },
+    { "action": "assert_no_log", "contains": "submitted Screen question response" }
+  ]
+}

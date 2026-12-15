@@ -31,6 +31,7 @@ class ScenarioCase:
     steps: tuple[dict[str, Any], ...]
     source: pathlib.Path
     files: tuple[tuple[str, str], ...] = ()
+    simulator: bool = True
 
 
 def _load_sub_scripts(raw: Any) -> tuple[tuple[str, tuple[Turn, ...]], ...]:
@@ -41,7 +42,7 @@ def _load_sub_scripts(raw: Any) -> tuple[tuple[str, tuple[Turn, ...]], ...]:
 
 SESSION_KEYS = {"name", "prompt", "turns", "permission_mode", "mode", "sub_scripts"}
 # The scenario's own fields. A scenario without `sessions` is one session itself, so it carries the session's fields as well.
-SCENARIO_KEYS = {"id", "harness", "summary", "sessions", "steps", "files"}
+SCENARIO_KEYS = {"id", "harness", "summary", "sessions", "steps", "files", "simulator"}
 ONE_SESSION_SCENARIO_KEYS = SCENARIO_KEYS | SESSION_KEYS
 
 
@@ -81,6 +82,11 @@ def _load_sessions(data: dict[str, Any], source: pathlib.Path) -> tuple[SessionS
 def load_scenario(path: pathlib.Path) -> ScenarioCase:
     data = json.loads(path.read_text(encoding="utf-8"))
     raw_files = data.get("files") or {}
+    simulator = data.get("simulator", True)
+    if not isinstance(simulator, bool):
+        raise ValueError(f"{path.name}: simulator must be a boolean")
+    if not simulator and any(step["action"] in {"device_keys", "open_detail"} for step in data["steps"]):
+        raise ValueError(f"{path.name}: a scenario without a simulator cannot send device keys")
     return ScenarioCase(
         id=str(data["id"]),
         harness=str(data["harness"]),
@@ -88,6 +94,7 @@ def load_scenario(path: pathlib.Path) -> ScenarioCase:
         sessions=_load_sessions(data, path),
         steps=tuple(dict(step) for step in data["steps"]),
         source=path,
+        simulator=simulator,
         files=tuple((str(name), str(content)) for name, content in raw_files.items()),
     )
 

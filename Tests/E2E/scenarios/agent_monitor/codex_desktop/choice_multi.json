@@ -1,0 +1,25 @@
+{
+  "id": "codex-desktop-choice-multi",
+  "harness": "codex-desktop",
+  "summary": "A and C stay local until Done, then reach the issuing Desktop turn together",
+  "prompt": "Ask the SlashVibe Desktop multi-select test question.",
+  "turns": [
+    { "type": "tool_call", "id": "call_sv_multi", "name": "request_user_input_async",
+      "input": { "questions": [{
+        "title": "你希望屏幕首页显示哪些信息？可多选，在输入框填写字母组合（如 A、C）。",
+        "options": ["A. 时间和日期", "B. 设备电量", "C. 无线连接状态", "D. 麦克风音量"]
+      }] } },
+    { "type": "text", "text": "Multiple choice test complete." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_log", "contains": "Screen Waiting applied kind=waiting type=multipleChoice options=5", "category": "display", "timeout": 8 },
+    { "action": "sleep", "seconds": 0.45 },
+    { "action": "open_detail", "attempts": 1 },
+    { "action": "device_keys", "delay": 0.75, "settle": 0.4, "keys": ["rotateNext", "pressPrimary", "rotateNext", "rotateNext", "pressPrimary", "rotateNext", "rotateNext", "rotateNext"] },
+    { "action": "assert_no_log", "contains": "submitted Screen question response" },
+    { "action": "device_keys", "keys": ["pressPrimary"] },
+    { "action": "wait_log", "contains": "submitted Screen question response", "category": "display", "timeout": 6 },
+    { "action": "assert_agent_reply", "answers": ["A. 时间和日期", "C. 无线连接状态"] }
+  ]
+}
