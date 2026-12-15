@@ -351,6 +351,42 @@ struct SimulatedDeviceTests {
         #expect(renderer.otherResults == [opened, final])
     }
 
+    @Test(.bug(id: "mirror-skips-question-while-recording-other",
+               "During Other dictation KEY3 skipped the question and KEY2 never reached voice input"),
+          arguments: [USBOtherDictationResult.Status.finalText, .failed])
+    func otherDictationOwnsSendAndCancelThroughTheirRelease(_ end: USBOtherDictationResult.Status) async throws {
+        let renderer = MirrorRendererStub()
+        renderer.ownsWaitingKeys = true
+        let device = SimulatedDevice(renderer: renderer)
+        let generation = EndpointBindingGeneration(rawValue: 2)
+        let inbound = StreamCollector(device.inboundEvents)
+        await device.activate(bindingGeneration: generation)
+        device.takeRenderer()
+        defer { device.releaseRenderer() }
+        let opened = USBOtherDictationResult(taskID: 2, waitingID: 501, optionID: 13, round: 9, status: .captureStarted)
+        device.sendKey(.key2Down)
+        try await device.sendOtherDictationResult(opened, expectedGeneration: generation)
+        device.sendKey(.key2Up)
+        #expect(renderer.keys == [.key2Down, .key2Up])
+        device.sendKey(.key2Down)
+        device.sendKey(.key2Up)
+        device.sendKey(.key3Down)
+        #expect(renderer.keys == [.key2Down, .key2Up])
+        let terminal = USBOtherDictationResult(taskID: 2, waitingID: 501, optionID: 13, round: 9,
+                                               status: end, text: end == .finalText ? "Answer" : nil)
+        try await device.sendOtherDictationResult(terminal, expectedGeneration: generation)
+        device.sendKey(.key3Up)
+        device.sendKey(.key3Down)
+        device.sendKey(.key3Up)
+        try #require(await eventuallyHolds { inbound.values.count >= 4 })
+        let keys = inbound.values.compactMap { observation -> ScreenPhysicalInputKind? in
+            guard case .physicalInput(let input) = observation.event else { return nil }
+            return input.kind
+        }
+        #expect(keys == [.key2Down, .key2Up, .key3Down, .key3Up])
+        #expect(renderer.keys == [.key2Down, .key2Up, .key3Down, .key3Up])
+    }
+
     @Test(.bug(id: "simulated-device-keys-never-reach-plugin-holder",
                "When the simulated device takes over, the window's keys and joystick do not reach the plugin in the slot: the on-screen service takes plugin input only from the real-device runtime"))
     func keysAndJoystickGoToThePluginWhileTheDisplayFaceIsStreaming() async throws {
@@ -586,6 +622,7 @@ private final class MirrorRendererStub: DeviceMirrorRenderer {
     func joystick(_ direction: ScreenJoystickDirection) { joysticks.append(direction) }
     var voiceReport: USBInputReport?
     private(set) var otherResults: [USBOtherDictationResult] = []
+    var otherDictationActive: Bool { otherResults.last?.status == .captureStarted }
     func waitingVoicePress(sampleMilliseconds: UInt32) -> USBInputReport? { voiceReport }
     func receiveOtherDictation(_ result: USBOtherDictationResult) -> Bool {
         otherResults.append(result)

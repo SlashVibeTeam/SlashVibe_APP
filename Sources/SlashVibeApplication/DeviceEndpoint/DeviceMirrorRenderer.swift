@@ -7,6 +7,7 @@ import SlashVibeDeviceProtocols
 @MainActor
 public protocol DeviceMirrorRenderer: AnyObject {
     var ownsWaitingKeys: Bool { get }
+    var otherDictationActive: Bool { get }
     func rejectWaitingAction(_ result: USBUserActionResult)
     /// A nil report on Waiting blocks the press, so it cannot become a generic paste.
     func waitingVoicePress(sampleMilliseconds: UInt32) -> USBInputReport?
@@ -30,6 +31,7 @@ public protocol DeviceMirrorRenderer: AnyObject {
 
 public extension DeviceMirrorRenderer {
     var ownsWaitingKeys: Bool { false }
+    var otherDictationActive: Bool { false }
     func rejectWaitingAction(_ result: USBUserActionResult) {}
     func waitingVoicePress(sampleMilliseconds: UInt32) -> USBInputReport? { nil }
     func receiveOtherDictation(_ result: USBOtherDictationResult) -> Bool { false }

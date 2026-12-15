@@ -58,7 +58,8 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     public nonisolated var deviceInfo: ScreenDeviceInfo { Self.facts }
     private var openedQuestion: ScreenSemanticInteractionAction?
     private var hostHasControl = false
-    private var waitingPresses: Set<ScreenPhysicalInputKind> = []
+    private enum KeyOwner { case waiting, voice }
+    private var releaseOwners: [ScreenPhysicalInputKind: KeyOwner] = [:]
     public nonisolated let supportsFragmentation = false
     public nonisolated let supportsBidirectionalEvents = true
 
@@ -116,7 +117,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         // The input destination and generation are built from scratch with the new binding: inputs held when yielding in the previous round are no longer continuous and do not count as held.
         inputDispatch = DeviceInputDispatch()
         isStreaming = false
-        waitingPresses = []
+        releaseOwners = [:]
         heldKeys = []
         heldJoystickDirection = .center
         connectionHub.yield(ScreenConnectionState(
@@ -205,7 +206,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
                     guard openedQuestion == nil,
                           let report = renderer.waitingVoicePress(sampleMilliseconds: sampled),
                           let target = report.keyTarget else {
-                        waitingPresses.insert(.key1Down)
+                        releaseOwners[.key1Up] = .waiting
                         log("simulated waiting voice press unavailable", .warning)
                         return
                     }
@@ -214,7 +215,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
                 }
             }
         case .key1Up:
-            if waitingPresses.remove(.key1Down) != nil { return }
+            if releaseOwners.removeValue(forKey: .key1Up) != nil { return }
         }
         inputSequence &+= 1
         dispatch(.physicalInput(ScreenInputEvent(
@@ -262,7 +263,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     /// on entering streaming a reset is sent to the plugin, and in both directions the host's input state is invalidated.
     public func displayModeChanged(enteringStreaming: Bool) {
         if enteringStreaming { returnToQuestion() }
-        waitingPresses.removeAll()
+        releaseOwners.removeAll()
         isStreaming = enteringStreaming
         if !enteringStreaming { releaseBoardPageJoystick() }
         guard let bindingGeneration else { return }
@@ -346,10 +347,25 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     /// The device's physical input: the destination follows `DeviceInputDispatch`, the same rule as the real device's `CDCInboundChannel`.
     /// When not the current device endpoint the window is read-only: input is not sent upstream.
     private func dispatch(_ event: ScreenInboundEvent) {
-        guard let bindingGeneration else { return }
+        guard bindingGeneration != nil else { return }
         switch inputDispatch.dispatch(event, streaming: isStreaming) {
         case .host(let hostEvent):
-            let local = ownsRenderer && renderer?.ownsWaitingKeys == true && !hostHasControl
+            // Voice owns send/cancel until the firmware accepts a terminal result or drops
+            // the question. A release follows the owner of its press across either change.
+            if case .physicalInput(let input) = hostEvent {
+                let release = input.kind.released
+                if ownsRenderer, let renderer, input.kind == .key2Down || input.kind == .key3Down {
+                    guard releaseOwners[release] == nil else { return }
+                    if renderer.otherDictationActive { releaseOwners[release] = .voice }
+                    else if renderer.ownsWaitingKeys && !hostHasControl { releaseOwners[release] = .waiting }
+                }
+                if let owner = releaseOwners[release] {
+                    if release == input.kind { releaseOwners.removeValue(forKey: release) }
+                    if owner == .voice { report(hostEvent) }
+                    else if openedQuestion == nil { driveFirmware(hostEvent) }
+                    return
+                }
+            }
             if let opened = openedQuestion, case .joystickDirection(let change) = hostEvent {
                 if change.direction == .left {
                     returnToQuestion()
@@ -366,22 +382,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
             } else if openedQuestion == nil {
                 driveFirmware(hostEvent)
             }
-            if case .physicalInput(let input) = hostEvent {
-                switch input.kind {
-                case .key2Down, .key3Down:
-                    if local {
-                        waitingPresses.insert(input.kind)
-                        return
-                    }
-                case .key2Up, .key3Up:
-                    if waitingPresses.remove(input.kind == .key2Up ? .key2Down : .key3Down) != nil {
-                        return
-                    }
-                default: break
-                }
-            }
-            inboundHub.yield(ScreenInboundObservation(
-                event: hostEvent, bindingGeneration: bindingGeneration))
+            report(hostEvent)
         case .plugin(let pluginEvent):
             pluginInputHub.yield(pluginEvent)
         case nil:

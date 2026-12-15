@@ -1,7 +1,7 @@
 {
   "id": "claude-resolved-at-source",
   "harness": "claude-cli",
-  "summary": "cancelling a pending question in the terminal clears the device detail page cleanly",
+  "summary": "terminal cancellation resolves the question without a Screen submission and left returns to the list",
   "prompt": "Ask me a choice question, I may cancel in the terminal.",
   "turns": [
     {
@@ -33,6 +33,11 @@
     { "action": "open_detail" },
     { "action": "sleep", "seconds": 1.0 },
     { "action": "terminal_keys", "text": "\u001b" },
+    { "action": "assert_transcript", "contains": "User rejected tool use" },
+    { "action": "wait_no_blocking_relay" },
+    { "action": "wait_log", "contains": "completion.upsert session=claudeCode", "category": "agent", "timeout": 30 },
+    { "action": "assert_no_log", "contains": "submitted Screen question response" },
+    { "action": "device_keys", "keys": ["switchBoardPrevious"] },
     { "action": "wait_log", "contains": "Screen navigation page=list", "category": "display", "timeout": 15 },
     { "action": "sleep", "seconds": 1.0 }
   ]

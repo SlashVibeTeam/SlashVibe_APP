@@ -166,14 +166,7 @@ public struct USBSnapshotCodec: Sendable {
         // The device requires a non-zero question number; interactions without a question number or prompt description are not sent down, so the device never emits an answer action.
         if let interaction = card.interaction, let field = waitingField(interaction) {
             fields[8] = field
-            if let metadata = interaction.waiting?.metadata {
-                var flags: UInt8 = 0
-                if metadata.canSkip { flags |= 1 }
-                if metadata.canOpen { flags |= 2 }
-                if metadata.completingOnMac { flags |= 4 }
-                fields[9] = Data([1, flags]) + USBBinaryCodec.uint16(metadata.index)
-                    + USBBinaryCodec.uint16(metadata.total)
-            }
+            fields[9] = interaction.waiting?.metadata?.usbField
         }
         let unchanged = previous?.fields == fields
         return USBSnapshotTask(
