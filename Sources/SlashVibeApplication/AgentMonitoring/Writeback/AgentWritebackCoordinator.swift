@@ -240,6 +240,15 @@ public actor AgentWritebackCoordinator: UserInputWritebackPort, UserInputRouteDr
         switch routeByInput[submission.requestID] {
         case .hook(let connectionID):
             let bytes = WritebackSerializer.serialize(submission)
+            if submission.requestID.sessionID.product == .codex {
+                // PostToolUse consumes exactly one line. Retire the route before suspending
+                // so a competing Island/Screen answer cannot also be acknowledged.
+                _ = removeRoutes(on: connectionID)
+                let delivered = await transport.sendResponse(bytes, on: connectionID)
+                await transport.closeConnection(connectionID)
+                guard delivered else { throw .routeUnavailable }
+                return CodexIPCSteerSerializer.answeredQuestions(submission)
+            }
             guard await transport.sendResponse(bytes, on: connectionID) else {
                 throw .transportFailed
             }

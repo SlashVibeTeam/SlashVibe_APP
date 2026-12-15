@@ -48,6 +48,8 @@ public enum CodexIPCSteerSerializer {
             return optionID.optionKey
         case .multipleChoice(let optionIDs, let freeformText):
             var labels = optionIDs.map(\.optionKey)
+                .filter { $0 != CodexAsyncQuestionParser.freeformOptionKey }
+                .sorted()
             if let freeformText, !freeformText.isEmpty {
                 labels.append(freeformText)
             }

@@ -8,7 +8,8 @@ enum RelayResponseSerializer {
     static func translate(
         source: RelaySource,
         wire: String,
-        originalPayload: [String: Any]
+        originalPayload: [String: Any],
+        codexQuestion: CodexPostToolQuestion?
     ) -> Data? {
         guard let data = wire.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -16,7 +17,11 @@ enum RelayResponseSerializer {
         }
         switch source {
         case .claude: return translateClaude(object: object, originalPayload: originalPayload)
-        case .codex: return translateCodex(object: object)
+        case .codex:
+            if originalPayload["hook_event_name"] as? String == "PostToolUse" {
+                return codexQuestion?.reply(to: object)
+            }
+            return translateCodex(object: object)
         case .opencode: return translateOpenCode(object: object)
         }
     }

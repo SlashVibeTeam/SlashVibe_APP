@@ -378,26 +378,8 @@ public enum CodexRolloutParser {
         for (index, raw) in rawQuestions.enumerated() {
             guard let title = JSONLineParser.nonEmptyString(raw["title"]) else { continue }
             let rawOptions = raw["options"] as? [String] ?? []
-            let mode: QuestionAnswerModeObservation
-            if rawOptions.isEmpty {
-                mode = .freeText
-            } else {
-                var options = rawOptions.compactMap { JSONLineParser.nonEmptyString($0) }
-                    .map { label in
-                        QuestionOptionObservation(
-                            optionKey: label, label: label,
-                            description: nil, allowsFreeform: false)
-                    }
-                options.append(QuestionOptionObservation(
-                    optionKey: CodexAsyncQuestionParser.freeformOptionKey, label: "Other",
-                    description: nil, allowsFreeform: true))
-                mode = .singleChoice(options: options)
-            }
-            items.append(QuestionItemObservation(
-                questionKey: CodexAsyncQuestionParser.questionKey(messageItemID: itemID, index: index),
-                header: nil,
-                text: title,
-                answerMode: mode))
+            items.append(CodexWaitingQuestion.item(
+                messageID: itemID, index: index, title: title, labels: rawOptions))
         }
         guard !items.isEmpty else { return nil }
         let request = UserInputRequestObservation.question(

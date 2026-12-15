@@ -1,6 +1,6 @@
 # Codex
 
-The CLI can answer manual approvals through a blocking hook. Desktop decisions require a live connection to the native request. A rollout can show what Codex asked without giving SlashVibe authority to answer. See [supported actions](../../support-status.md#capability-by-agent) and [external contracts](codex-contracts.md).
+The CLI can answer manual approvals through a blocking hook. Desktop approvals and synchronous answers require a live connection to the native request. A connected Screen can also answer an eligible asynchronous question through its own tool result. A rollout can show what Codex asked without giving SlashVibe authority to answer. See [supported actions](../../support-status.md#capability-by-agent) and [external contracts](codex-contracts.md).
 
 ## Where the evidence comes from
 
@@ -10,7 +10,7 @@ The thread list tells SlashVibe what exists. A rollout supplies the history. The
 
 Manage `~/.codex/hooks.json` and the corresponding `trusted_hash` entries in `config.toml`. Codex 0.129+ skips untrusted handlers. If the format changes, compare a manual `/hooks` result. A version gate that defers trust verification must not count as failed repair. Resume verification when trust can be asserted.
 
-Only `PermissionRequest` blocks. Omit `SessionEnd` because Desktop also fires it on session switches.
+Only `PermissionRequest` is registered as blocking. The relay can also wait on one [asynchronous question](codex-contracts.md#lifecycle-and-write-back-of-the-async-question) inside the existing `PostToolUse` hook. Omit `SessionEnd` because Desktop also fires it on session switches.
 
 ### Perception
 
@@ -47,7 +47,7 @@ Ignore frames without `transcript_path`, including ambient suggestions. A comman
 
 #### Yield rule
 
-[Yield](../reduction.md#hook-lane-yielding) to Desktop for GUI or unknown surfaces and to automatic decisions on CLI. A switch to automatic releases unsubmitted CLI approvals. A switch back affects future requests. A malformed or unwritable blocking request returns no decision. Desktop failure never restores a blocking hook.
+[Yield](../reduction.md#hook-lane-yielding) to Desktop for GUI or unknown surfaces and to automatic decisions on CLI. A switch to automatic releases unsubmitted CLI approvals. A switch back affects future requests. A malformed or unwritable blocking request returns no decision. Desktop failure never restores a blocking approval hook.
 
 ## How events become turns
 
@@ -71,7 +71,7 @@ Infer the target at discovery from the rollout holder, TTY and parent terminal. 
 
 Follow the existing Desktop socket. Never create or take it over. [Response correlation](codex-contracts.md#cross-channel-correlation-and-response) determines the route.
 
-- For a sync question, require an exact question-key match with the native request. A mismatch stays read-only. For an async question, submit through steering. Track each answer independently until all are answered or the turn ends.
+- For a sync question, require an exact question-key match with the native request. A mismatch stays read-only. For an async question, prefer desktop steering. If the socket is unavailable, an eligible question can instead use its own pending tool result. Track each answer independently until all are answered or the turn ends.
 - For approvals and forms, accept a full snapshot or contiguous patches from the same owner. Only absence from a complete list proves resolution. A missing patch, parse failure or disconnect cannot close a card.
 - On loss of synchronization revoke the route and resubscribe. Restore only unsubmitted requests on the new connection. Reject stale replies. Never replay a decision. Allow one outstanding submission per request. Dispatch alone cannot prove resolution. A known transport failure may permit manual retry. A lost route leaves the request pending and read-only.
 

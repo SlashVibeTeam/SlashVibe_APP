@@ -26,6 +26,16 @@ public final class DisplayCoordinator: ObservableObject {
     public var lastSentAt: Date? { storedLastSentAt }
     /// Snapshot sequence number most recently committed by the device. It may lag behind the latest local rebuild, which is still in flight.
     public var lastAppliedSequence: UInt64? { storedLastAppliedSequence }
+
+    public var onWaitingScreenLost: (@MainActor (EndpointBindingGeneration) -> Void)?
+
+    /// A connected endpoint may still be showing a tutorial or unable to accept an answer.
+    public var canAcceptWaitingQuestion: Bool {
+        screenEndpointPolicy.isReady && tutorial == nil && storedLastAppliedSequence != nil &&
+            storedConnectionState.deviceInfo?.supportsSemanticInteraction == true &&
+            storedConnectionState.deviceInfo?.supportsInputReturn == true
+    }
+
     public var navigationState: DisplayNavigationState? { storedNavigationState }
     /// Page and detail task reported by the device, for the simulated device mirror to follow; returns to nil on disconnect or device change.
     public var navigationStates: AnyPublisher<DisplayNavigationState?, Never> {
@@ -722,6 +732,11 @@ public final class DisplayCoordinator: ObservableObject {
         var voiceTargets: [UInt64: VoiceTarget] = [:]
         let grouped = Dictionary(grouping: snapshot.taskBoard?.cards ?? [], by: { TaskCardInteractionIdentifiers.taskID(for: $0.id) })
         for (taskID, cards) in grouped where cards.count == 1 {
+            if let interaction = cards[0].interaction, let waiting = interaction.waiting, waiting.metadata != nil,
+               publishedInteractionBindings.binding(forTaskID: taskID) != interaction {
+                let count = interaction.kind == .hostHandoff ? 0 : interaction.options.filter { $0.kind != .navigationBack }.count
+                logHandler("Screen Waiting applied kind=\(interaction.kind) type=\(waiting.questionType) options=\(count) task=\(taskID) snapshot=\(snapshotNumber)", .info)
+            }
             let matches = agentMonitorSnapshot.presences.values.filter { AgentMonitorDisplayProjection.cardID(for: $0.id) == cards[0].id }
             guard matches.count == 1, let presence = matches.first else { continue }
             if presence.id.product != .codex {
@@ -771,6 +786,7 @@ public final class DisplayCoordinator: ObservableObject {
         )
         screenEndpointPolicy = endpointPolicy
         if previousGeneration != endpointPolicy.expectedBindingGeneration || !endpointPolicy.isReady {
+            if wasReady, let previousGeneration { onWaitingScreenLost?(previousGeneration) }
             appliedTutorialSequence = nil
             tutorial?.invalidateDeviceNavigation()
             tutorial?.setReady(false)

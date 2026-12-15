@@ -43,7 +43,17 @@ enum AgentComposition {
         providerTokenUsageReader: any ProviderTokenUsageSource,
         usageStatsStore: any UsageStatsStore
     ) -> Result {
+        weak var screenDisplay: DisplayCoordinator?
+        var monitorInputs = AgentMonitorComposition.Inputs()
+        monitorInputs.waitingScreen = { [weak simulatedDevice] in
+            guard let display = screenDisplay, display.canAcceptWaitingQuestion else { return nil }
+            if display.connectionState.isLoopback, (simulatedDevice as? SimulatedDevice)?.canAnswerWaiting != true {
+                return nil
+            }
+            return display.connectionState.bindingGeneration
+        }
         let monitor = AgentMonitorComposition.make(
+            inputs: monitorInputs,
             providerTokenUsageReader: providerTokenUsageReader,
             usageStatsStore: usageStatsStore
         )
@@ -57,7 +67,6 @@ enum AgentComposition {
             },
             log: { SlashVibeLog.log($0, category: .voice, level: $1) }
         )
-        weak var screenDisplay: DisplayCoordinator?
         let txPowerCoordinator = TXPowerCoordinator(
             reader: DeviceRuntimeIPCDebugAdapter(transport: debugPort),
             endpoints: deviceEndpointStore,
@@ -121,6 +130,9 @@ enum AgentComposition {
         )
         tutorialDisplay = display.displayCoordinator
         screenDisplay = display.displayCoordinator
+        display.displayCoordinator.onWaitingScreenLost = { [weak ingress = monitor.ingress] generation in
+            Task { await ingress?.releaseScreenQuestions(for: generation) }
+        }
         monitorRuntime.islandOverlay.onCompletionCancelled = { [weak display = display.displayCoordinator] id in
             display?.cancelQuestionCompletion(id)
         }
