@@ -6,11 +6,24 @@ Scenarios that run the packaged Debug app and a real third-party program against
 ./Scripts/testing/run_e2e.sh --list   # what would run; the run itself names anything the machine is missing
 ```
 
-It needs the Debug build with the firmware rendering library, a GUI session, and no SlashVibe device attached. One run at a time per machine: the runs share the preference domain (`com.slashvibe.desktop.e2e`), and each seeds and deletes it, so a second run started while one is in progress leaves neither trustworthy.
+It needs the Debug build with the firmware rendering library and a GUI session. Disconnect physical devices unless the harness explicitly isolates them. One run at a time per machine: the runs share the preference domain (`com.slashvibe.desktop.e2e`), and each seeds and deletes it, so a second run started while one is in progress leaves neither trustworthy.
 
 - `runner.py` discovers every harness module under `harness/` that exports `HARNESS` and runs one scenario in a sandbox home; `harness/` holds the mocks and the drivers; `scenarios/` holds one scenario per JSON file.
 - What is covered, and why it drives the real agent: [Agent Monitor end-to-end testing](../../docs/modules/AgentMonitoring/end-to-end-testing.md). Each harness module under `harness/` drives one agent program against its local mock and the packaged Debug app, with the simulated device standing in for the screen.
 - Which layer a test belongs to: [Layered testing](../../docs/architecture/testing.md).
+
+## Codex Desktop Waiting
+
+Use a packaged Debug build with the screen library. Set `SLASHVIBE_E2E_APP` to the absolute path of a specific SlashVibe.app to override `dist/SlashVibe.app`. The two Codex Desktop harnesses use a temporary home, an isolated preferences domain, a loopback Responses provider and the firmware simulator. Their test processes cannot open the USB serial device.
+
+| Command | What it proves |
+|---|---|
+| `./Scripts/testing/run_e2e.sh --harnesses codex-desktop-server` | Automated. Starts the real app-server from the ChatGPT.app bundle, with no desktop IPC listener. The simulated Screen sends Beta or the pair A and C to the local model. An unchecked submission must never escape. A selection left unsubmitted times out after 30 seconds. With the simulator off, the tool proceeds immediately. Both non-answer cases require only the original acceptance. |
+| `SLASHVIBE_E2E_CODEX_DESKTOP=1 ./Scripts/testing/run_e2e.sh --harnesses codex-desktop` | Semi-automatic. Starts the actual desktop application. A single choice must deliver Beta. The four-option case must deliver A and C together only after Done. Both the issuing turn's rollout and the local model must contain that answer. |
+
+For the GUI run, use a dedicated macOS test account with ChatGPT and Codex Desktop closed. For each new isolated window, open the printed temporary work folder and send the printed prompt once within 120 seconds. Leave the question to the simulated screen. Do not sign in or use a personal conversation. The runner never sends a system-wide key or opens a global deep link. It refuses to attach to a running desktop. If the app cannot use the local provider, the run fails with its sandbox logs.
+
+Use `--scenarios codex-desktop-choice-multi` to run just the multiselect case. A mistyped or mismatched selector exits with code 2. An explicitly requested GUI run without its prerequisites is incomplete. A missing reply during a running GUI case is a failure. The server-only case gives no evidence of successful GUI writeback.
 
 ## Adding a harness
 
@@ -56,6 +69,7 @@ A step is `{"action": …}` with:
 | `wait_log` | Waits for an app log line that holds `contains`; `category` narrows it to one log category. |
 | `wait_glob` | Waits until a path under the sandbox matches `pattern`. |
 | `assert_no_log` | Fails when an app log line holds `contains`; `after_cursor` limits it to the lines that arrived after the previous step. |
+| `assert_agent_reply` | For Codex Desktop, verify the original question and turn in both the rollout and model input. Set `answers` to the exact selected labels or `acceptance_only` to true for a pass-through. The bundled server checks `hook_duration_ms` against its actual hook completion event. Use `"simulator": false` for the isolated no-device case. |
 | `assert_tool_result` | Waits for the agent to send back a tool result that holds `contains`, a string or several. |
 | `assert_request` | Waits until some message of the session's model requests holds `contains`: a tool result, a user message such as a background subagent's report, or the assistant's own turn. |
 | `assert_transcript` | Waits for the agent's transcript to hold `contains` on a tool result line. |

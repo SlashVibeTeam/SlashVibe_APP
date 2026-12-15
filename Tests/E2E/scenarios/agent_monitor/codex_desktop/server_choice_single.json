@@ -1,0 +1,20 @@
+{
+  "id": "codex-desktop-server-choice-single",
+  "harness": "codex-desktop-server",
+  "summary": "a device confirmation reaches the original app-server turn with exactly Beta",
+  "prompt": "Ask the SlashVibe Desktop single-choice test question.",
+  "turns": [
+    { "type": "tool_call", "id": "call_sv_single", "name": "request_user_input_async",
+      "input": { "questions": [{ "title": "Choose one project:", "options": ["Alpha", "Beta"] }] } },
+    { "type": "text", "text": "Single choice test complete." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_log", "contains": "Screen Waiting applied kind=waiting type=singleChoice options=3", "category": "display", "timeout": 8 },
+    { "action": "sleep", "seconds": 0.45 },
+    { "action": "open_detail", "attempts": 1 },
+    { "action": "device_keys", "delay": 0.75, "keys": ["rotateNext", "rotateNext", "pressPrimary"] },
+    { "action": "wait_log", "contains": "submitted Screen question response", "category": "display", "timeout": 6 },
+    { "action": "assert_agent_reply", "answers": ["Beta"] }
+  ]
+}

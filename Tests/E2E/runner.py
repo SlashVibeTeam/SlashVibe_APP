@@ -30,6 +30,7 @@ if str(E2E_ROOT) not in sys.path:
     sys.path.insert(0, str(E2E_ROOT))
 
 from harness.app import (  # noqa: E402
+    APP,
     DEBUG_INPUT_KEY,
     DEBUG_PREFERENCES_KEY,
     DEFAULT_PREFERENCES_DOMAIN,
@@ -246,6 +247,20 @@ class Run:
             else:
                 self.failed(f"log matched '{needle}'", log.tail(15, category=step.get("category")))
 
+        elif action == "assert_agent_reply":
+            name = str(step.get("session") or self.case.sessions[0].name)
+            _, agent = self.sessions[name]
+            verify = getattr(agent, "verify_reply", None)
+            if verify is None:
+                self.failed("agent reply", [f"{harness.name} does not implement this assertion"])
+            else:
+                try:
+                    evidence = verify(step)
+                except (ValueError, TypeError, KeyError, OSError) as error:
+                    self.failed("agent reply", [str(error), *log.tail(6, category="display")])
+                else:
+                    self.passed(f"session '{name}' {evidence}")
+
         elif action == "assert_tool_result":
             name = str(step.get("session") or self.case.sessions[0].name)
             mock, _ = self.sessions[name]
@@ -335,13 +350,13 @@ class Run:
                         [f"{path.relative_to(sandbox)} does not hold {needle!r}" for path, needle in marks
                          if not holds(path, needle)] + log.tail(15))
 
-        took_over = log.wait_for("Device window simulator active", timeout=60)
-        if took_over:
-            self.passed("the simulated device takes over the device endpoint")
-        else:
-            self.failed("the simulated device takes over the device endpoint",
-                        log.tail(40)
-                        + ["A SlashVibe device that is ready takes the endpoint over from the simulated one: unplug it."])
+        if self.case.simulator:
+            if log.wait_for("Device window simulator active", timeout=60):
+                self.passed("the simulated device takes over the device endpoint")
+            else:
+                self.failed("the simulated device takes over the device endpoint",
+                            log.tail(40)
+                            + ["A SlashVibe device that is ready takes the endpoint over from the simulated one: unplug it."])
 
         for step in self.case.steps:
             if self.failures:
@@ -349,6 +364,8 @@ class Run:
             self._run_step(app, step)
             self._report_mock_notes()
 
+        if not self.case.simulator and log.matches("Device window simulator active"):
+            self.failed("the simulator stays off for the whole scenario", log.tail(4, category="display"))
         if not self.failures and app.poll() is not None:
             self.failed(f"the app stayed running (exited with status {app.returncode})", log.tail(15))
 
@@ -367,16 +384,17 @@ class Run:
         # What the agent's home needs before the app starts: the app writes into that home too.
         if harness.prepare is not None:
             harness.prepare(sandbox)
-        seed_preferences(sandbox, harness.agent)
+        seed_preferences(sandbox, harness.agent, simulator=self.case.simulator)
         app = None
         app_output = open(sandbox / "app-output.log", "w")
         try:
-            app = subprocess.Popen(
-                # Window state is not restored: it would come from the user's real preferences.
-                [str(EXECUTABLE), "-ApplePersistenceIgnoreState", "YES"],
-                stdin=subprocess.PIPE, stdout=app_output, stderr=subprocess.STDOUT,
-                env=child_environment(sandbox, {DEBUG_INPUT_KEY: "stdin", DEBUG_PREFERENCES_KEY: PREFERENCES_DOMAIN}),
-                cwd=str(work))
+            # Window state is not restored: it would come from the user's real preferences.
+            command = [str(EXECUTABLE), "-ApplePersistenceIgnoreState", "YES"]
+            environment = child_environment(sandbox, {DEBUG_INPUT_KEY: "stdin", DEBUG_PREFERENCES_KEY: PREFERENCES_DOMAIN})
+            if harness.host_launch is not None:
+                command, environment = harness.host_launch(sandbox, command, environment)
+            app = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=app_output, stderr=subprocess.STDOUT,
+                                   env=environment, cwd=str(work))
             self.app_log = AppLog(app.pid)
             self.exercise(app)
             if self.verbose:
@@ -428,6 +446,23 @@ def selected_harnesses(requested: list[str] | None) -> list[AgentHarness]:
     return [harness for harness in HARNESSES.values() if harness.start is not None]
 
 
+def select_scenarios(selected: list[AgentHarness], ids: set[str], explicit: bool) -> list[AgentHarness]:
+    """Use the same cases in the plan and the run. A miss must never become a zero-case pass."""
+    if not ids:
+        raise ValueError("--scenarios requires at least one scenario id")
+    missing = ids - {case.id for harness in selected for case in harness.cases}
+    if missing:
+        raise ValueError(f"unknown scenario for the selected harnesses: {', '.join(sorted(missing))}")
+    matching = []
+    for harness in selected:
+        cases = tuple(case for case in harness.cases if case.id in ids)
+        if cases:
+            matching.append(dataclasses.replace(harness, cases=cases, scenario=_scenario_line(cases)))
+        elif explicit:
+            raise ValueError(f"no selected scenarios for requested harness: {harness.name}")
+    return matching
+
+
 def print_plan(selected: list[AgentHarness], requested: bool) -> tuple[list[AgentHarness], list[tuple[AgentHarness, str]]]:
     """Say what will run and what will not, before anything does."""
     running: list[AgentHarness] = []
@@ -444,7 +479,7 @@ def print_plan(selected: list[AgentHarness], requested: bool) -> tuple[list[Agen
     for harness in running:
         print(f"  {harness.name} ({harness.agent})", flush=True)
         print(f"    drives: {harness.program.describe()}", flush=True)
-        print(f"    for real: {harness.setup}; the packaged Debug app (dist/SlashVibe.app); the hooks the app installs", flush=True)
+        print(f"    for real: {harness.setup}; the packaged Debug app ({APP}); the hooks the app installs", flush=True)
         print("    replaced: the model backend (a mock on 127.0.0.1); the user's home (a sandbox under /tmp); "
               "the app's preferences (a domain of the run's own)", flush=True)
         print(f"    scenario: {harness.scenario}", flush=True)
@@ -454,7 +489,10 @@ def print_plan(selected: list[AgentHarness], requested: bool) -> tuple[list[Agen
     for harness, reason in held:
         tail = "" if requested else " — not asked for, so skipped"
         print(f"  {harness.name} ({harness.agent}): {reason}; on this machine: {harness.program.describe()}{tail}", flush=True)
-    unselected = [f"{harness.name} ({harness.agent})" for harness in HARNESSES.values() if harness not in selected]
+        if harness.scenario:
+            print(f"    scenario: {harness.scenario}", flush=True)
+    selected_names = {harness.name for harness in selected}
+    unselected = [f"{harness.name} ({harness.agent})" for harness in HARNESSES.values() if harness.name not in selected_names]
     if unselected:
         print(f"  {', '.join(unselected)}: not selected (--harnesses names the harnesses to test)", flush=True)
     if not held and not unselected:
@@ -492,21 +530,36 @@ def running_run_is_exclusive() -> str | None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="End-to-end run of Agent Monitor, one harness per way an agent runs.")
-    parser.add_argument("--harnesses", default="",
+    parser.add_argument("--harnesses",
                         help="the harnesses to test, comma-separated (known: " + ", ".join(HARNESSES) + "); "
                              "default: every harness that has a scenario")
-    parser.add_argument("--scenarios", default="",
+    parser.add_argument("--scenarios",
                         help="optional comma-separated scenario ids to run within the selected harnesses")
     parser.add_argument("--list", action="store_true", help="print the plan and exit")
     parser.add_argument("--keep", action="store_true", help="keep each sandbox home after a passing run")
     parser.add_argument("--verbose", action="store_true", help="print the app's log lines after each scenario")
     args = parser.parse_args(argv)
 
-    requested = [name.strip() for name in args.harnesses.split(",") if name.strip()] or None
+    requested = [name.strip() for name in (args.harnesses or "").split(",") if name.strip()] or None
+    if args.harnesses is not None and not requested:
+        print("--harnesses requires at least one harness name", file=sys.stderr)
+        return 2
     unknown = [name for name in (requested or []) if name not in HARNESSES]
     if unknown:
         print(f"unknown harness: {', '.join(unknown)} (known: {', '.join(HARNESSES)})", file=sys.stderr)
         return 2
+
+    if args.scenarios is None:
+        selected = selected_harnesses(requested)
+    else:
+        # A named scenario also requests its harness, including one that cannot start.
+        candidates = selected_harnesses(requested) if requested else list(HARNESSES.values())
+        ids = {s.strip() for s in args.scenarios.split(",") if s.strip()}
+        try:
+            selected = select_scenarios(candidates, ids, explicit=requested is not None)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 2
 
     missing = missing_app_prerequisites()
     if missing and not args.list:
@@ -524,10 +577,9 @@ def main(argv: list[str]) -> int:
               f"{PREFERENCES_DOMAIN_ENVIRONMENT_KEY}=<domain>.", file=sys.stderr)
         return 2
 
-    selected = selected_harnesses(requested)
     if PREFERENCES_DOMAIN != DEFAULT_PREFERENCES_DOMAIN:
         print(f"preferences domain: {PREFERENCES_DOMAIN} (named by {PREFERENCES_DOMAIN_ENVIRONMENT_KEY})", flush=True)
-    running, held = print_plan(selected, requested is not None)
+    running, held = print_plan(selected, requested is not None or args.scenarios is not None)
     if missing:
         print("the app side is not ready, so nothing can run:", flush=True)
         for item in missing:
@@ -535,14 +587,12 @@ def main(argv: list[str]) -> int:
     if args.list:
         return 0
 
-    scenario_filter = {s.strip() for s in args.scenarios.split(",") if s.strip()} or None
-
     failed: list[str] = []
     started_all = time.monotonic()
     if not running:
         print("nothing to run.", flush=True)
     for harness in running:
-        cases = [c for c in harness.cases if scenario_filter is None or c.id in scenario_filter]
+        cases = harness.cases
         print(f"\n[{harness.name}] ({len(cases)} scenario(s))", flush=True)
         started = time.monotonic()
         harness_passed = True

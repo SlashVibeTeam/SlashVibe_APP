@@ -1,0 +1,23 @@
+{
+  "id": "codex-desktop-server-no-ipc",
+  "harness": "codex-desktop-server",
+  "summary": "with no Desktop IPC, a local check without Done expires after 30 seconds without sending an answer",
+  "prompt": "Ask the SlashVibe Desktop offline test question.",
+  "turns": [
+    { "type": "tool_call", "id": "call_sv_offline", "name": "request_user_input_async",
+      "input": { "questions": [{
+        "title": "你希望屏幕首页显示哪些信息？可多选，在输入框填写字母组合（如 A、C）。",
+        "options": ["A. 时间和日期", "B. 设备电量", "C. 无线连接状态", "D. 麦克风音量"]
+      }] } },
+    { "type": "text", "text": "Offline test complete." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_log", "contains": "Screen Waiting applied kind=waiting type=multipleChoice options=5", "category": "display", "timeout": 8 },
+    { "action": "sleep", "seconds": 0.45 },
+    { "action": "open_detail", "attempts": 1 },
+    { "action": "device_keys", "delay": 0.75, "keys": ["rotateNext", "pressPrimary"] },
+    { "action": "assert_agent_reply", "acceptance_only": true, "hook_duration_ms": [28500, 35000] },
+    { "action": "assert_no_log", "contains": "submitted Screen question response" }
+  ]
+}

@@ -69,6 +69,8 @@ class AgentHarness:
     tool_result_markers: tuple[str, ...] = ('"tool_result"',)
     held_reason: Callable[[], str | None] | None = None
     clean_up: Callable[[pathlib.Path], None] | None = None
+    # A desktop driver can restrict both children to the same local-only profile.
+    host_launch: Callable[[pathlib.Path, list[str], dict[str, str]], tuple[list[str], dict[str, str]]] | None = None
     scenario: str | None = None
     cases: tuple[ScenarioCase, ...] = ()
 

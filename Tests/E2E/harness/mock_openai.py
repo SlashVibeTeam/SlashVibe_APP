@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Sequence
+from typing import Callable, Sequence
 
 from harness.mock_llm import TextReply, ToolCall, Turn, TurnScript
 
@@ -153,7 +153,8 @@ class _Stream:
 class MockOpenAI:
     """Local HTTP server speaking the OpenAI Responses SSE and recording every request."""
 
-    def __init__(self, turns: Sequence[Turn] = DEFAULT_TURNS, port: int = 0, prompt: str = DEFAULT_PROMPT) -> None:
+    def __init__(self, turns: Sequence[Turn] = DEFAULT_TURNS, port: int = 0, prompt: str = DEFAULT_PROMPT,
+                 *, before_reply: Callable[[dict], None] | None = None) -> None:
         self._script = TurnScript(turns)
         self._prompt = prompt
         self.requests: list[dict] = []
@@ -177,6 +178,10 @@ class MockOpenAI:
                     scripted = opens_the_conversation(body, mock._prompt)
                     turn = mock._script.next_turn(sorted(kinds)) if scripted else NOT_IN_SCENARIO
                     turn_index = len(mock.requests)
+                # An async question returns immediately. Its issuing turn has to stay alive
+                # while the device answers. Never block other requests or readers of the record.
+                if scripted and before_reply is not None:
+                    before_reply(body)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")

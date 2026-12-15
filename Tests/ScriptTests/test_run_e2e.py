@@ -113,6 +113,54 @@ class HarnessPlanTest(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertIn("unknown harness: nope (known: ready, no-scenario, not-installed)", err.getvalue())
 
+    def test_scenario_selection_rejects_empty_unknown_and_mismatched_requests_before_setup(self):
+        self.set_cases()
+        for args, message in (
+            (["--scenarios", " , "], "at least one scenario"),
+            (["--harnesses", ""], "at least one harness"),
+            (["--scenarios", "single,typo"], "unknown scenario for the selected harnesses: typo"),
+            (["--list", "--scenarios", "typo"], "unknown scenario"),
+            (["--harnesses", "ready", "--scenarios", "single,held"], "selected harnesses: held"),
+            (["--harnesses", "ready,not-installed", "--scenarios", "single"], "requested harness: not-installed"),
+        ):
+            with self.subTest(args=args), mock.patch.object(MODULE, "missing_app_prerequisites") as prerequisites, \
+                    mock.patch.object(MODULE, "Run") as run, contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(2, MODULE.main(args))
+                self.assertIn(message, err.getvalue())
+                prerequisites.assert_not_called()
+                run.assert_not_called()
+
+    def set_cases(self):
+        for name, ids in (("ready", ("single", "multiple")), ("not-installed", ("held", "unused"))):
+            cases = tuple(ScenarioCase(id=case, harness=name, summary=case, sessions=(), steps=(),
+                                       source=pathlib.Path(case + ".json")) for case in ids)
+            MODULE.HARNESSES[name] = dataclasses.replace(MODULE.HARNESSES[name], cases=cases)
+
+    @mock.patch.object(MODULE, "missing_app_prerequisites", return_value=[])
+    @mock.patch.object(MODULE, "running_run_is_exclusive", return_value=None)
+    def test_scenario_plan_and_execution_agree_and_held_cases_remain_visible(self, _exclusive, _prerequisites):
+        self.set_cases()
+        with mock.patch.object(MODULE, "Run") as run:
+            args = ["--harnesses", "ready,not-installed", "--scenarios", "single,held"]
+            with contextlib.redirect_stdout(io.StringIO()) as plan:
+                self.assertEqual(0, MODULE.main([*args, "--list"]))
+            run.assert_not_called()
+            self.assertIn("scenario: 1 scenario(s): single", plan.getvalue())
+            self.assertIn("scenario: 1 scenario(s): held", plan.getvalue())
+            self.assertNotIn("multiple", plan.getvalue())
+            self.assertNotIn("unused", plan.getvalue())
+            self.assertNotIn("ready (some-agent): not selected", plan.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(2, MODULE.main(["--scenarios", "held"]))
+            self.assertIn("RESULT: INCOMPLETE", out.getvalue())
+            run.assert_not_called()
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(0, MODULE.main(["--scenarios", "single"]))
+            run.assert_called_once()
+            self.assertEqual("single", run.call_args.args[1].id)
+            self.assertNotIn("RESULT not-installed", out.getvalue())
+            self.assertIn("RESULT: PASS", out.getvalue())
+
 
 class HarnessDiscoveryTest(unittest.TestCase):
     # A harness is a module under `harness/` that exports `HARNESS`; the runner takes everything else from that.

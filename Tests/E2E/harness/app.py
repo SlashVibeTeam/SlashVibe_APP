@@ -11,7 +11,7 @@ import threading
 import time
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
-APP = REPO / "dist" / "SlashVibe.app"
+APP = pathlib.Path(os.environ.get("SLASHVIBE_E2E_APP") or REPO / "dist" / "SlashVibe.app").expanduser().resolve()
 EXECUTABLE = APP / "Contents" / "MacOS" / "SlashVibeApp"
 FIRMWARE_LIBRARY = APP / "Contents" / "Frameworks" / "libSlashVibeFirmwareScreen.dylib"
 BUILD_COMMAND = "SIGNING_IDENTITY=- ./Scripts/build/build_app.sh --local-signing --firmware-screen"
@@ -31,7 +31,7 @@ def missing_app_prerequisites() -> list[str]:
     """What every harness needs and the machine does not have, each with the way to provide it."""
     missing = []
     if not EXECUTABLE.is_file():
-        missing.append(f"{EXECUTABLE.relative_to(REPO)} is not built.\n       build it: {BUILD_COMMAND}")
+        missing.append(f"{EXECUTABLE} is not built.\n       build it: {BUILD_COMMAND}")
     else:
         if not FIRMWARE_LIBRARY.is_file():
             missing.append("the app carries no firmware rendering library, so the simulated device has no screen.\n"
@@ -55,15 +55,15 @@ def child_environment(sandbox: pathlib.Path, extra: dict[str, str]) -> dict[str,
     return environment
 
 
-def seed_preferences(sandbox: pathlib.Path, agent: str) -> None:
-    """Seed an isolated preference domain: onboarding complete, agent consented, simulated device on, no account."""
+def seed_preferences(sandbox: pathlib.Path, agent: str, *, simulator: bool = True) -> None:
+    """Seed an isolated preference domain: onboarding complete, agent consented, simulated device as requested, no account."""
     discard_preferences()
     seed = sandbox / "preferences.plist"
     seed.write_bytes(plistlib.dumps({
         "onboarding.completed": True,
         "onboarding.accessibilityPrompted": True,
         "developer.mode": True,
-        "deviceWindow.enabled": True,
+        "deviceWindow.enabled": simulator,
         "agentIntegration.enabledProviders": [agent],
     }))
     subprocess.run(["defaults", "import", PREFERENCES_DOMAIN, str(seed)], check=True)
