@@ -683,10 +683,12 @@ final class AgentIslandModel: ObservableObject {
         case .needsAnswer:
             if let pending = presence.inputInbox.pendingQuestionStates
                 .first(where: { !skippedQuestionIDs.contains($0.request.id) }) {
-                return makeAnswerCard(
+                return IslandCard.waitingAnswer(
                     presence: presence,
                     question: pending.request,
                     answeredQuestions: pending.answeredQuestions,
+                    tools: activeTools(on: presence),
+                    subagents: subagentRows(on: presence),
                     todoList: todoList
                 )
             }
@@ -841,40 +843,6 @@ final class AgentIslandModel: ObservableObject {
                 IslandApprovalBody(
                     items: items,
                     approveAllCount: writeBackApprovals(in: presence).count
-                )
-            ),
-            toolCount: tools.count,
-            subagentCount: subs.count,
-            tools: tools,
-            subagents: subs,
-            todoList: todoList,
-            jumpAnchor: presence.jumpAnchor,
-            title: presence.session.title,
-            workingDirectory: presence.session.workingDirectory,
-            workStartedAt: nil,
-            turnProgressText: presence.currentMainTurn?.progress?.text
-        )
-    }
-
-    private func makeAnswerCard(
-        presence: AgentPresence,
-        question: QuestionRequest,
-        answeredQuestions: [QuestionID: String] = [:],
-        todoList: IslandTodoList?
-    ) -> IslandCard {
-        let tools = activeTools(on: presence)
-        let subs = subagentRows(on: presence)
-        return IslandCard(
-            id: .answer(question.id),
-            sessionID: presence.id,
-            product: presence.session.id.product,
-            status: .needsAnswer,
-            taskPrompt: presence.currentMainTurn?.taskPrompt,
-            body: .answer(
-                IslandAnswerBody(
-                    request: question,
-                    canWriteBack: question.responseCapability == .writeBack,
-                    answeredQuestions: answeredQuestions
                 )
             ),
             toolCount: tools.count,

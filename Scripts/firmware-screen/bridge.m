@@ -331,8 +331,14 @@ int nm_screen_other_result(const uint8_t *bytes, uint32_t length) {
     return 1;
 }
 
+int nm_screen_other_listening(void) {
+    return pool_mode && voice_reports.other.phase == SV_OTHER_LISTENING;
+}
+
 void nm_screen_key(uint32_t key) {
+    if((key == LV_KEY_ENTER || key == LV_KEY_ESC) && nm_screen_other_listening()) return;
     if(key == LV_KEY_ESC && nm_screen_owns_waiting_keys()) {
+        if(sv_dashboard_lvgl_adapter_detail_input_blocked(&adapter)) return;
         sv_detail_interaction_bounds_t bounds = {0};
         if(sv_dashboard_lvgl_detail_bounds(renderer, &bounds))
             reduce(sv_dashboard_action_detail_input(SV_DETAIL_INPUT_SKIP, bounds));

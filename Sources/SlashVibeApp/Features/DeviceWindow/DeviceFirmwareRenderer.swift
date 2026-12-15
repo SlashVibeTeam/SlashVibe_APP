@@ -49,6 +49,8 @@ final class DeviceFirmwareRenderer {
     }
     private let waitingOwner: @convention(c) () -> Int32
     var ownsWaitingKeys: Bool { waitingOwner() == 1 }
+    private let otherListening: @convention(c) () -> Int32
+    var otherDictationActive: Bool { otherListening() == 1 }
     private let voicePress: @convention(c) (UInt32, UnsafeMutablePointer<UInt8>?, UInt32) -> Int32
     private let otherResult: @convention(c) (UnsafePointer<UInt8>?, UInt32) -> Int32
     private let keyPress: @convention(c) (UInt32) -> Void
@@ -90,6 +92,7 @@ final class DeviceFirmwareRenderer {
               let submit = symbol("nm_screen_snapshot", as: (@convention(c) (UnsafePointer<CChar>) -> Int32).self),
               let handleWaitingResult = symbol("nm_screen_waiting_result", as: (@convention(c) (UInt32, UInt8) -> Void).self),
               let waitingOwner = symbol("nm_screen_owns_waiting_keys", as: (@convention(c) () -> Int32).self),
+              let otherListening = symbol("nm_screen_other_listening", as: (@convention(c) () -> Int32).self),
               let voicePress = symbol("nm_screen_waiting_voice_press",
                                       as: (@convention(c) (UInt32, UnsafeMutablePointer<UInt8>?, UInt32) -> Int32).self),
               let otherResult = symbol("nm_screen_other_result",
@@ -111,6 +114,7 @@ final class DeviceFirmwareRenderer {
         }
         self.handleWaitingResult = handleWaitingResult
         self.waitingOwner = waitingOwner
+        self.otherListening = otherListening
         self.voicePress = voicePress
         self.otherResult = otherResult
         self.frame = frame
