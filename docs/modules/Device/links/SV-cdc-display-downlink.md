@@ -97,6 +97,12 @@ The Grok Bot (13) and OpenCode (20) task providers require physical Screen firmw
 
 Application treats only committed snapshots as displayed on the Screen, updating its deduplication baseline and active interaction bindings from commit notifications.
 
+#### Waiting fields
+
+Waiting V2 sends fields 8 and 9 together. Field 8 carries the question, answer order, previous-question flag and draft. Field 9 carries version `1` and flags (one byte each), then the one-based position and total (little-endian u16 each). Flag bits 0, 1 and 2 allow skipping, allow opening the original conversation and indicate editing on Mac. SlashVibe leaves bit 2 clear. A delta replaces both fields together and clears removed fields with zero-length values. The digest includes field 9 when present.
+
+Accept Waiting actions only for a committed USB snapshot in which the interaction and answer order still match. The Mac publication sequence can differ after coalescing and retries. Screen firmware that rejects field 9 requires the older Mac payload. [Shared Waiting vectors](../../../../Tests/Fixtures/DeviceProtocols/README.md)
+
 ### Input and navigation
 
 Keys, joystick state, and page navigation travel uplink on address 1 with no ACK and no keep-alive.
@@ -107,6 +113,8 @@ Keys, joystick state, and page navigation travel uplink on address 1 with no ACK
 - **`0x1a` navigation change.** Decodes current page, detail task ID, and viewed snapshot number onto `inboundEvents` (list focus is omitted).
 - **Session gating and malformed frames.** Processed only while a normal device business binding is active (dropped during maintenance); frames with invalid length, reserved bits, or mismatched optional sections are logged and dropped without closing the session.
 
+On Waiting V2 pages, targeted KEY2 and KEY3 presses keep their owner through release. An active voice capture or Mac handoff retains input routing.
+
 See [how the Mac handles navigation and scrolling](controller-input-interface.md#input-and-navigation-via-p4).
 
 ### User actions and results
@@ -116,6 +124,8 @@ Semantic decisions made on the Screen and host outcomes exchange over address 1 
 - **`0x1d` user action.** Carries action kind (`1` submit answer, `2` open host session, `3` return to list, `4` previous question), nonzero operation number, task ID, viewed snapshot number, and action-specific question/choice/dictation-round fields. The subprocess deduplicates by `(kind, operationNumber, taskID)` per connection generation (retaining the latest 32 actions FIFO) before forwarding to `inboundEvents`.
 - **`0x28` action result.** Downlink only; echoes action kind, operation number, task ID, and a result byte: `openHostSession` replies `1` on takeover or `0` on failure (firmware hands the joystick to the host only on `1`), failed or rejected question submissions and previous-question actions reply `0`, and submissions referencing an expired `Other` dictation round reply `2` (keeping the question on screen). `returnHostSession` and successful question actions send no `0x28`.
 - **Session gating.** Uplink actions require an active normal binding; downlink results are fenced to the connection generation that received the action.
+
+Waiting V2 adds action `5` to skip the current question. Its payload appends the nonzero waiting ID (little-endian u64), and a rejected skip returns result `0`. In a Waiting handoff, action `3` ends Mac control.
 
 See [how the Mac validates a question or handoff](controller-input-interface.md#p4-semantic-action-reporting-interface).
 

@@ -24,12 +24,12 @@ enum DisplayComposition {
     }
 
     /// - Parameters:
-    ///   - monitor: observed for the snapshot, and answered through when the user answers a question on the device.
+    ///   - monitor: observed for the snapshot, and answered through when the user answers a question or an approval on the device.
     ///   - deviceEndpointStore: the endpoint registry the coordinator admits device events against.
     ///   - runtimePort, inputDiagnostics, pluginInput, projectionPort: the real device's ports; no device is connected while the simulated device is the current endpoint.
     ///   - simulatedDevice: nil when the host provides no simulated device.
     static func make(
-        monitor: any AgentMonitorSnapshotSource & AgentMonitorQuestionPort,
+        monitor: any AgentMonitorSnapshotSource & AgentMonitorResponsePort,
         deviceEndpointStore: DeviceEndpointStore,
         runtimePort: any ScreenRuntimeTransport,
         inputDiagnostics: any ScreenInputDiagnosticsPort,
@@ -63,7 +63,7 @@ enum DisplayComposition {
         let displayCoordinator = DisplayCoordinator(
             voiceCoordinator: voiceCoordinator,
             taskObservation: monitor,
-            questionResponsePort: monitor,
+            responsePort: monitor,
             displayBuilder: DefaultDisplaySnapshotBuilder(),
             transport: deviceEndpoint,
             projectionPublisher: deviceEndpoint,

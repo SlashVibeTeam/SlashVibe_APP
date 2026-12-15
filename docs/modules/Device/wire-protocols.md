@@ -16,7 +16,7 @@ The host encodes snapshots and tracks pending and confirmed content. Only the [d
 ## Wire format and shared test vectors
 
 - **Protocol ownership.** This module implements `usb-pw-hdlc-v1` on Mac. [SlashVibe Screen main](https://github.com/SlashVibeTeam/SlashVibe_Screen/tree/main) owns the firmware side. See the [Screen V6 cross-device protocol](https://github.com/SlashVibeTeam/SlashVibe_Screen/blob/main/docs/development/cross_device_protocol.md) for task snapshots, speaker volume, firmware admission and rollback, and UAC2.
-- **Lockstep changes.** Any wire format change lands on both ends together and updates the three shared vector files registered in [Tests/Fixtures/DeviceProtocols](../../../Tests/Fixtures/DeviceProtocols/README.md) (`usb-pw-hdlc-v1-vectors.json`, `usb-pw-hdlc-v1-screen-v6-vectors.json`, `host-display-state-v1-vectors.json`). Both the Mac Swift contract tests and the Screen SDK's `tools/verify_sdk.sh` host suite pass before merge. Host policies above the wire (send timing, retries, deduplication, arbitration) live in the owning documents under `docs/modules/Device/`.
+- **Lockstep changes.** Any wire format change lands on both ends together and updates the shared vector files registered in [Tests/Fixtures/DeviceProtocols](../../../Tests/Fixtures/DeviceProtocols/README.md) (`usb-pw-hdlc-v1-vectors.json`, `usb-pw-hdlc-v1-screen-v6-vectors.json`, `host-display-state-v1-vectors.json`, `waiting-protocol.json`). Both the Mac Swift contract tests and the Screen SDK's `tools/verify_sdk.sh` host suite pass before merge. Host policies above the wire (send timing, retries, deduplication, arbitration) live in the owning documents under `docs/modules/Device/`.
 
 ## Local screen debugging
 

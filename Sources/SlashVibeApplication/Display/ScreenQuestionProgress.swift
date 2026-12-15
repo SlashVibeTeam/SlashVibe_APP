@@ -11,11 +11,54 @@ public struct ScreenQuestionProgress: Equatable {
         let otherRound: UInt32?
     }
 
+    struct OtherDictation: Equatable {
+        let round: UInt32
+        let text: String
+    }
+
     var request: QuestionRequest
     var cursor: Int
     var stagedAnswers: [QuestionID: StagedAnswer]
-    /// The draft sent down when entering the current question; continuing to change the answer on this question does not change it, and it is recomputed only on switching question.
-    var draftShown: TaskCardWaitingDraft?
+    /// Restore on question entry or after a failed write. Unconfirmed dictation stays separate.
+    var draftShown: StagedAnswer?
     /// The whole group has been handed upstream, waiting for the snapshot to observe the answers; duplicate submissions are blocked meanwhile.
     var submissionInFlight = false
+    var awaitingAsyncAnswer: QuestionID?
+    var otherDictation: [QuestionID: OtherDictation] = [:]
+
+    var confirmedAnswers: [QuestionAnswer] {
+        request.prompt.questions.compactMap { stagedAnswers[$0.id]?.answer }
+    }
+
+    mutating func moveCursor(to index: Int) {
+        guard request.prompt.questions.indices.contains(index) else { return }
+        cursor = index
+        draftShown = stagedAnswers[request.prompt.questions[index].id]
+    }
+
+    func draft(for current: AgentMonitorDisplayProjection.ScreenAnswerableQuestion) -> TaskCardWaitingDraft? {
+        // A late source receipt can advance an async request after a local write failure.
+        guard let staged = draftShown, staged.answer.questionID == current.question.id else { return nil }
+        let waitingID = current.waitingID
+        let selectedIDs: [QuestionOptionID]
+        let freeformText: String?
+        switch staged.answer.value {
+        case .text:
+            return nil
+        case .singleChoice(let optionID, let text):
+            selectedIDs = [optionID]
+            freeformText = text
+        case .multipleChoice(let optionIDs, let text):
+            selectedIDs = Array(optionIDs)
+            freeformText = text
+        }
+        let ids = Set(selectedIDs.map {
+            TaskCardInteractionIdentifiers.optionID(waitingID: waitingID, optionKey: $0.optionKey)
+        })
+        let other = freeformText.flatMap { text in
+            staged.otherRound.map { TaskCardOtherDraft(round: $0, text: text) }
+        }
+        guard !ids.isEmpty else { return nil }
+        return TaskCardWaitingDraft(selectedOptionIDs: ids, other: other)
+    }
 }

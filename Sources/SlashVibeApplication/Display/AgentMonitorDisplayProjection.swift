@@ -79,7 +79,15 @@ public struct AgentMonitorDisplayProjection: Sendable {
         // If there is a rewritten short text use it (original reply → short text); otherwise it is the original reply.
         let completion = Self.completionText(from: turn.state) ?? ""
         let progress = progressText(for: presence, completion: completion)
-        let interaction = Self.interaction(for: presence, questionProgress: questionProgress)
+        var interaction = Self.interaction(
+            for: presence,
+            questionProgress: questionProgress
+        )
+        // A Mac-only prompt still owns the local keys until the user explicitly opens the app.
+        if interaction?.kind == .hostHandoff, state == .input || state == .approve {
+            interaction?.waiting?.metadata = TaskCardWaitingMetadata(
+                index: 1, total: 1, canSkip: false, canOpen: presence.jumpAnchor != nil, completingOnMac: false)
+        }
         // The terminal-state duration is fixed at the round-end event accepted by the host app; a refreshed snapshot cannot keep accumulating.
         let elapsedThrough: Date
         switch turn.state {

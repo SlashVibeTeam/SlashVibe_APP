@@ -80,7 +80,9 @@ enum AgentComposition {
             voiceInputHandler: { kind, target, otherCandidate in
                 if let otherCandidate, kind == .pushToTalkPressed {
                     // Dictation inside the Screen's Other row is started by the display coordinator, which reports to the device.
-                    screenDisplay?.beginScreenOtherDictation(otherCandidate)
+                    if screenDisplay?.beginScreenOtherDictation(otherCandidate) == false {
+                        deviceVoice.repeatActiveCapture()
+                    }
                     return
                 }
                 // Tutorial owns its capture target. The physical-control branch's contextual

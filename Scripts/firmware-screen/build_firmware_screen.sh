@@ -4,15 +4,26 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CACHE="$ROOT/.build/firmware-deps"
 TOOLS="$ROOT/.build/firmware-tools/bin"
 SCREEN_REVISION=ccd1565ea745296154005e048d0085264f9426aa
+SCREEN_SOURCE="${SLASHVIBE_SCREEN_SOURCE_ROOT:-$CACHE/screen-$SCREEN_REVISION}"
 mkdir -p "$CACHE"
+if [[ -z "${SLASHVIBE_SCREEN_SOURCE_ROOT:-}" && ! -f "$SCREEN_SOURCE/simulator/CMakeLists.txt" ]]; then
+    curl -L --fail --max-time 180 "https://api.github.com/repos/SlashVibeTeam/SlashVibe_Screen/tarball/$SCREEN_REVISION" -o "$CACHE/screen.tar.gz"
+    mkdir -p "$SCREEN_SOURCE"
+    tar -xzf "$CACHE/screen.tar.gz" --strip-components=1 -C "$SCREEN_SOURCE"
+fi
+if [[ ! -f "$SCREEN_SOURCE/simulator/CMakeLists.txt" ]]; then
+    echo "Set SLASHVIBE_SCREEN_SOURCE_ROOT to a Screen firmware checkout with a simulator." >&2
+    exit 2
+fi
+SCREEN_SOURCE="$(cd "$SCREEN_SOURCE" && pwd)"
+WAITING_HEADER="$SCREEN_SOURCE/components/sv_hostlink_tasks/include/sv_host_task_record.h"
+if ! grep -qs 'question_total' "$WAITING_HEADER" || ! grep -qs 'completing_on_mac' "$WAITING_HEADER"; then
+    echo "Screen source at $SCREEN_SOURCE lacks Waiting V2. Set SLASHVIBE_SCREEN_SOURCE_ROOT to a paired Screen checkout." >&2
+    exit 2
+fi
 if [[ ! -x "$TOOLS/cmake" ]]; then
     python3 -m venv "$ROOT/.build/firmware-tools"
     "$TOOLS/pip" install cmake==4.4.4 ninja==1.13.2
-fi
-if [[ ! -f "$CACHE/screen-$SCREEN_REVISION/simulator/CMakeLists.txt" ]]; then
-    curl -L --fail --max-time 180 "https://api.github.com/repos/SlashVibeTeam/SlashVibe_Screen/tarball/$SCREEN_REVISION" -o "$CACHE/screen.tar.gz"
-    mkdir -p "$CACHE/screen-$SCREEN_REVISION"
-    tar -xzf "$CACHE/screen.tar.gz" --strip-components=1 -C "$CACHE/screen-$SCREEN_REVISION"
 fi
 fetch_archive() {
     local name="$1" url="$2" checksum="$3"
@@ -32,13 +43,13 @@ BUILD="$ROOT/.build/firmware-screen"
 SOURCE="$ROOT/Scripts/firmware-screen"
 # CMake refuses a build tree whose cache names a different source directory. The cache outlives a move of this
 # directory, so a cache from the old location is discarded and the tree is generated again; only the cache goes,
-# the fetched sources under .build/firmware-deps stay.
+# the fetched dependencies under .build/firmware-deps stay.
 CACHE_FILE="$BUILD/CMakeCache.txt"
 if [[ -f "$CACHE_FILE" ]] && ! grep -qx "CMAKE_HOME_DIRECTORY:INTERNAL=$SOURCE" "$CACHE_FILE"; then
     rm -f "$CACHE_FILE"
 fi
 cmake -S "$SOURCE" -B "$BUILD" -G Ninja \
-    -DSLASHVIBE_SCREEN_SOURCE_ROOT="$CACHE/screen-$SCREEN_REVISION" \
+    -DSLASHVIBE_SCREEN_SOURCE_ROOT="$SCREEN_SOURCE" \
     -DSLASHVIBE_LVGL_SOURCE_ROOT="$CACHE/lvgl" \
     -DFETCHCONTENT_SOURCE_DIR_SDL2="$CACHE/sdl" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0

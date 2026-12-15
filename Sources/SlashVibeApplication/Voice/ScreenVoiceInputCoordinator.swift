@@ -92,6 +92,11 @@ public final class ScreenVoiceInputCoordinator: DisplayVoiceStateSource, Display
         }
     }
 
+    /// A second tap belongs to the existing Other capture, even if its result is already in flight.
+    public func repeatActiveCapture() {
+        if let id = activeCaptureID { capture.repeatCapturePress(id: id) }
+    }
+
     public func beginScreenOtherDictation(
         completion: @escaping @MainActor (VoiceSessionCompletion) -> Void
     ) throws(VoiceCaptureStartError) -> ScreenOtherStart {

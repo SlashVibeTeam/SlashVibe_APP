@@ -63,10 +63,13 @@ struct ActiveDeviceEndpointTests {
         endpoint.follow(arbitration.stream)
         let inbound = StreamCollector(endpoint.inboundEvents)
         let commits = StreamCollector(endpoint.commits)
+        let states = StreamCollector(endpoint.connectionStates)
 
         real.connections.continuation.yield(readyState(1))
         real.connections.continuation.yield(ScreenConnectionState(
             phase: .disconnected, bindingGeneration: generation(1)))
+        // The streams are independent. Generation 2 requires the real disconnect to be observed first.
+        try await eventually { states.values.last?.phase == .disconnected && states.values.count == 2 }
         arbitration.continuation.yield(.simulator)
         try await eventually { simulated.bindingGeneration == generation(2) }
 
@@ -74,7 +77,7 @@ struct ActiveDeviceEndpointTests {
         #expect(await endpoint.publish(envelope(2)) == .submitted)
         #expect(simulated.published.map(\.bindingGeneration) == [generation(2)])
         #expect(realPublisher.generations.isEmpty)
-        simulated.commitSource.continuation.yield(.applied(sequence: 9, snapshot: snapshot(9)))
+        simulated.commitSource.continuation.yield(.applied(snapshotNumber: 9, snapshot: snapshot(9)))
         real.inbound.continuation.yield(ScreenInboundObservation(
             event: .physicalInput(keyEdge(.key2Down, sequence: 1)), bindingGeneration: generation(2)))
         try await eventually { commits.values.count == 1 }

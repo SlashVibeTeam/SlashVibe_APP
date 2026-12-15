@@ -1,7 +1,7 @@
 {
   "id": "claude-choice-multi-question",
   "harness": "claude-cli",
-  "summary": "multi-question choice group navigates across questions on the device and submits both answers",
+  "summary": "skip runtime, choose pnpm, return to runtime on Screen and submit both answers",
   "prompt": "Ask me two quick setup questions, then summarize.",
   "turns": [
     {
@@ -33,17 +33,18 @@
     },
     {
       "type": "text",
-      "text": "Configured Bun with pnpm."
+      "text": "Configured Node with pnpm."
     }
   ],
   "steps": [
     { "action": "start_session" },
     { "action": "wait_blocking_relay" },
     { "action": "open_detail" },
-    { "action": "device_keys", "delay": 1.0, "keys": ["rotateNext", "rotateNext", "pressPrimary", "switchBoardNext"] },
-    { "action": "device_keys", "delay": 0.5, "keys": ["rotateNext", "rotateNext", "pressPrimary", "switchBoardNext"] },
+    { "action": "device_keys", "delay": 1.0, "keys": ["pressSecondary"] },
+    { "action": "device_keys", "delay": 0.5, "keys": ["rotateNext", "rotateNext", "pressPrimary"] },
+    { "action": "device_keys", "delay": 0.5, "keys": ["rotateNext", "pressPrimary"] },
     { "action": "wait_log", "contains": "submitted Screen question response", "category": "display" },
-    { "action": "assert_tool_result", "contains": ["Bun", "pnpm"] },
+    { "action": "assert_tool_result", "contains": ["Node", "pnpm"] },
     { "action": "sleep", "seconds": 2.0 },
     { "action": "assert_transcript", "contains": "pnpm" }
   ]

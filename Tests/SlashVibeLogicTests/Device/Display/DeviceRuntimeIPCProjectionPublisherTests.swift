@@ -22,7 +22,7 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
 
         harness.transport.deliver(.committed(version: full.targetVersion, digest: full.digest, duplicate: false), for: full)
         let first = await harness.commits.wait(until: 1)
-        #expect(first == [.applied(sequence: 1, snapshot: Self.snapshot(1, elapsed: 1))])
+        #expect(first == [.applied(snapshotNumber: 1, snapshot: Self.snapshot(1, elapsed: 1))])
 
         let next = await harness.publish(Self.snapshot(2, elapsed: 2))
         #expect(next == .submitted)
@@ -30,11 +30,19 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
         #expect(delta.mode == .delta && delta.snapshotNumber == 2 && delta.targetVersion == 2)
         harness.transport.deliver(.committed(version: delta.targetVersion, digest: delta.digest, duplicate: false), for: delta)
         let second = await harness.commits.wait(until: 2)
-        #expect(second.last == .applied(sequence: 2, snapshot: Self.snapshot(2, elapsed: 2)))
+        #expect(second.last == .applied(snapshotNumber: 2, snapshot: Self.snapshot(2, elapsed: 2)))
 
         let identical = await harness.publish(Self.snapshot(3, elapsed: 2))
         #expect(identical == .unchanged)
         #expect(harness.transport.writeCount == 2)
+
+        // The next device action references transaction 3, not the fourth projected snapshot.
+        let changed = Self.snapshot(4, elapsed: 3)
+        let receipt = await harness.publish(changed)
+        #expect(receipt == .submitted)
+        try await harness.commit(at: 2)
+        let applied = await harness.commits.wait(until: 3)
+        #expect(applied.last == .applied(snapshotNumber: 3, snapshot: changed))
     }
 
     @Test
@@ -169,7 +177,7 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
         let commits = await harness.commits.wait(until: 2)
         #expect(commits == [
             .rejected(sequence: 1, reason: Self.digestMismatch),
-            .applied(sequence: 2, snapshot: Self.snapshot(2, elapsed: 2)),
+            .applied(snapshotNumber: 2, snapshot: Self.snapshot(2, elapsed: 2)),
         ])
     }
 

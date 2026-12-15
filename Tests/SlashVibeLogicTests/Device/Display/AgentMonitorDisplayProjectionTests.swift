@@ -583,7 +583,8 @@ struct AgentMonitorDisplayProjectionTests {
         #expect(secondInteraction.question == "Choose a style")
         #expect(secondInteraction.options.map(\.label) == ["Simple", "Detailed", "Back"])
         #expect(secondInteraction.waitingID != firstInteraction.waitingID)
-        #expect(secondInteraction.waiting?.rightAction == .submitGroup)
+        // No answer was staged for the first question. Confirming the second must revisit it.
+        #expect(secondInteraction.waiting?.rightAction == .nextQuestion)
         #expect(secondInteraction.waiting?.allowsPreviousQuestion == true)
 
         let back = try #require(secondInteraction.options.last)

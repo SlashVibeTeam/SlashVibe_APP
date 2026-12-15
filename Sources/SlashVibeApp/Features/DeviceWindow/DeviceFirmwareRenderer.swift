@@ -43,6 +43,16 @@ final class DeviceFirmwareRenderer {
     let startedAt = ProcessInfo.processInfo.systemUptime
     private let frame: @convention(c) (UInt32) -> UnsafeRawPointer?
     private let submit: @convention(c) (UnsafePointer<CChar>) -> Int32
+    private let handleWaitingResult: @convention(c) (UInt32, UInt8) -> Void
+    func rejectWaitingAction(_ result: USBUserActionResult) {
+        handleWaitingResult(result.operationNumber, result.outcome.rawValue)
+    }
+    private let waitingOwner: @convention(c) () -> Int32
+    var ownsWaitingKeys: Bool { waitingOwner() == 1 }
+    private let otherListening: @convention(c) () -> Int32
+    var otherDictationActive: Bool { otherListening() == 1 }
+    private let voicePress: @convention(c) (UInt32, UnsafeMutablePointer<UInt8>?, UInt32) -> Int32
+    private let otherResult: @convention(c) (UnsafePointer<UInt8>?, UInt32) -> Int32
     private let keyPress: @convention(c) (UInt32) -> Void
     private let holdDirection: @convention(c) (Int32) -> Void
     private let intent: @convention(c) () -> UnsafePointer<CChar>?
@@ -80,6 +90,13 @@ final class DeviceFirmwareRenderer {
         guard let initialize = symbol("nm_screen_init", as: (@convention(c) () -> Int32).self),
               let frame = symbol("nm_screen_frame", as: (@convention(c) (UInt32) -> UnsafeRawPointer?).self),
               let submit = symbol("nm_screen_snapshot", as: (@convention(c) (UnsafePointer<CChar>) -> Int32).self),
+              let handleWaitingResult = symbol("nm_screen_waiting_result", as: (@convention(c) (UInt32, UInt8) -> Void).self),
+              let waitingOwner = symbol("nm_screen_owns_waiting_keys", as: (@convention(c) () -> Int32).self),
+              let otherListening = symbol("nm_screen_other_listening", as: (@convention(c) () -> Int32).self),
+              let voicePress = symbol("nm_screen_waiting_voice_press",
+                                      as: (@convention(c) (UInt32, UnsafeMutablePointer<UInt8>?, UInt32) -> Int32).self),
+              let otherResult = symbol("nm_screen_other_result",
+                                       as: (@convention(c) (UnsafePointer<UInt8>?, UInt32) -> Int32).self),
               let keyPress = symbol("nm_screen_key", as: (@convention(c) (UInt32) -> Void).self),
               let holdDirection = symbol("nm_screen_hold", as: (@convention(c) (Int32) -> Void).self),
               let intent = symbol("nm_screen_intent", as: (@convention(c) () -> UnsafePointer<CChar>?).self),
@@ -95,6 +112,11 @@ final class DeviceFirmwareRenderer {
             Self.logUnavailable("reason=init-failed")
             return nil
         }
+        self.handleWaitingResult = handleWaitingResult
+        self.waitingOwner = waitingOwner
+        self.otherListening = otherListening
+        self.voicePress = voicePress
+        self.otherResult = otherResult
         self.frame = frame
         self.submit = submit
         self.keyPress = keyPress
@@ -151,6 +173,22 @@ final class DeviceFirmwareRenderer {
     public func beginDeviceMirrorSession() { beginMirrorSessionFunction() }
     public func resetDeviceMirrorSession() { resetMirrorFunction() }
 
+    func waitingVoicePress(sampleMilliseconds: UInt32) -> USBInputReport? {
+        var bytes = [UInt8](repeating: 0, count: 61) // sv_input_report_t.bytes
+        let size = bytes.withUnsafeMutableBufferPointer {
+            Int(voicePress(sampleMilliseconds, $0.baseAddress, UInt32($0.count)))
+        }
+        guard (1...bytes.count).contains(size) else { return nil }
+        return USBInputReport(body: Data(bytes.prefix(size)))
+    }
+
+    func receiveOtherDictation(_ result: USBOtherDictationResult) -> Bool {
+        let body = Data([USBDeviceBusinessType.otherDictationResult.rawValue]) + result.encoded()
+        return body.withUnsafeBytes {
+            otherResult($0.bindMemory(to: UInt8.self).baseAddress, UInt32($0.count)) == 1
+        }
+    }
+
     /// Device downlink: feeds the same V6 snapshot transaction as the real device (device-side behavior is identical to the real device, see mirror_pipeline_test).
     /// Returns whether the rendering library accepted it; when rejected the caller discards the transaction chain, and the next dashboard change automatically turns into a full snapshot.
     public func submit(downlink payload: Data, frameSequence: UInt64) -> Bool {
@@ -173,7 +211,7 @@ final class DeviceFirmwareRenderer {
     }
 
     /// Take one firmware intent and convert it into a device-semantic interaction; nil when there is none or it is malformed.
-    /// Intent JSON (`nm_screen_intent`): kind 1 = answer a pending question, 2 = open a session.
+    /// Intent JSON (`nm_screen_intent`): kind 1 = answer/back, 2 = open a session, 3 = skip.
     public func takeIntent() -> ScreenSemanticInteractionAction? {
         guard let pointer = intent(),
               let firmware = try? JSONDecoder().decode(
@@ -182,7 +220,22 @@ final class DeviceFirmwareRenderer {
         switch firmware.kind {
         case 2:
             return ScreenSemanticInteractionAction(
-                kind: .openHostSession, taskID: firmware.taskID, snapshotSequence: firmware.snapshotSequence)
+                kind: .openHostSession, taskID: firmware.taskID, snapshotSequence: firmware.snapshotSequence,
+                waitingID: firmware.waitingID, operationNumber: firmware.operation ?? 0)
+        case 3 where firmware.waitingID != 0:
+            return ScreenSemanticInteractionAction(
+                kind: .skipQuestion, taskID: firmware.taskID, snapshotSequence: firmware.snapshotSequence,
+                waitingID: firmware.waitingID, operationNumber: firmware.operation ?? 0)
+        case 1 where firmware.waitingID != 0 && firmware.optionKind == 2:
+            return ScreenSemanticInteractionAction(
+                kind: .previousQuestion, taskID: firmware.taskID, snapshotSequence: firmware.snapshotSequence,
+                waitingID: firmware.waitingID, operationNumber: firmware.operation ?? 0)
+        case 1 where firmware.waitingID != 0 && (firmware.choices ?? 0) != 0:
+            return ScreenSemanticInteractionAction(
+                kind: .submitWaitingOption, taskID: firmware.taskID, snapshotSequence: firmware.snapshotSequence,
+                waitingID: firmware.waitingID, choices: firmware.choices,
+                dictationRound: firmware.round.flatMap { $0 == 0 ? nil : $0 },
+                operationNumber: firmware.operation ?? 0)
         case 1 where firmware.waitingID != 0 && firmware.optionID != 0:
             return ScreenSemanticInteractionAction(
                 kind: .submitWaitingOption,
@@ -230,6 +283,9 @@ private struct FirmwareIntent: Decodable {
     var snapshotSequence: UInt64
     var waitingID: UInt64
     var optionID: UInt64
+    var choices: UInt8?
+    var round: UInt32?
+    var operation: UInt32?
 }
 
 

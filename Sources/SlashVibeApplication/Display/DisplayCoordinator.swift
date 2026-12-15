@@ -34,7 +34,8 @@ public final class DisplayCoordinator: ObservableObject {
 
     private let voiceCoordinator: any DisplayVoiceStateSource
     private let taskObservation: (any AgentMonitorSnapshotSource)?
-    private let questionResponsePort: (any AgentMonitorQuestionPort)?
+    private let responsePort: (any AgentMonitorResponsePort)?
+    private var pendingApprovals: Set<UserInputID> = []
     private let displayBuilder: any DisplaySnapshotBuilder
     private let transport: any ScreenRuntimeTransport
     private let projectionPublisher: any DisplayProjectionPort
@@ -48,16 +49,7 @@ public final class DisplayCoordinator: ObservableObject {
     private var hostScroll: HostConversationScrollCoordinator?
     private let hostSessionHandoff: HostSessionHandoffCoordinator
     private let questionWorkflow = ScreenQuestionWorkflow()
-    /// Dictation inside the Screen's Other row; with no voice port, pressing a candidate produces no round.
-    private let screenOtherDictation: (any DisplayOtherDictationPort)?
-    /// The in-progress Other round: candidate, task, and the write task for the round-open confirmation (the terminal state waits for it to finish writing).
-    private struct ScreenOtherRound {
-        let candidate: USBInputReport.OtherCandidate
-        let taskID: UInt64
-        let generation: EndpointBindingGeneration
-        var startSend: Task<Void, Never>?
-    }
-    private var screenOtherRound: ScreenOtherRound?
+    private let screenOtherDictation: ScreenOtherDictationCoordinator
     private let projector: any DisplayProjector
     private let tokenMetricsObservation: (any TokenMetricsStreamSource)?
     private let tokenMetricsReader: (any TokenMetricsSnapshotSource)?
@@ -95,7 +87,7 @@ public final class DisplayCoordinator: ObservableObject {
     public init(
         voiceCoordinator: any DisplayVoiceStateSource,
         taskObservation: (any AgentMonitorSnapshotSource)? = nil,
-        questionResponsePort: (any AgentMonitorQuestionPort)? = nil,
+        responsePort: (any AgentMonitorResponsePort)? = nil,
         displayBuilder: any DisplaySnapshotBuilder,
         transport: any ScreenRuntimeTransport,
         projectionPublisher: any DisplayProjectionPort,
@@ -130,14 +122,13 @@ public final class DisplayCoordinator: ObservableObject {
         self.voiceInputResetHandler = voiceInputResetHandler
         self.txBatteryHandler = txBatteryHandler
         self.taskObservation = taskObservation
-        self.questionResponsePort = questionResponsePort
+        self.responsePort = responsePort
         self.displayBuilder = displayBuilder
         self.transport = transport
         self.projectionPublisher = projectionPublisher
         self.endpointStore = endpointStore
         let voiceTargetResolver = VoiceTargetResolver(policy: voiceRoutingPolicy)
         self.voiceTargetResolver = voiceTargetResolver
-        self.screenOtherDictation = screenOtherDictation
         self.screenEndpointPolicy = DeviceEndpointPolicy(
             registry: endpointStore.endpointRegistry,
             expectedBindingGeneration: nil
@@ -179,8 +170,13 @@ public final class DisplayCoordinator: ObservableObject {
             }
         )
         self.hostSessionHandoff = hostSessionHandoff
+        self.screenOtherDictation = ScreenOtherDictationCoordinator(
+            voicePort: screenOtherDictation, transport: transport, questionWorkflow: questionWorkflow,
+            hostSessionHandoff: hostSessionHandoff, logHandler: resolvedLogHandler)
         let inputRouter = ScreenInputRouter(contextualHandler: { kind, input in
-            if kind == .pushToTalkPressed,
+            // Inline Other is validated against the published question and never pastes into the previous app.
+            let inlineOther = input?.otherCandidate != nil && voiceInputHandler != nil
+            if kind == .pushToTalkPressed, !inlineOther,
                hostSessionHandoff.shouldBlockVoiceStart(
                    taskID: input?.target?.taskID, activity: voiceCoordinator.voiceActivity
                ) {
@@ -221,7 +217,8 @@ public final class DisplayCoordinator: ObservableObject {
                 canScroll: { [weak self] taskID in
                     guard let self else { return false }
                     return handoff.scrollAnchor(taskID: taskID, requireCompleted: true) != nil
-                        && !self.publishedInteractionBindings.hasSelectableWaitingOptions(forTaskID: taskID)
+                        && (handoff.controlsWaitingScroll(taskID: taskID)
+                            || !self.publishedInteractionBindings.hasSelectableWaitingOptions(forTaskID: taskID))
                 },
                 log: resolvedLogHandler
             )
@@ -251,6 +248,10 @@ public final class DisplayCoordinator: ObservableObject {
                 for await snapshot in snapshots {
                     guard let self else { return }
                     self.agentMonitorSnapshot = snapshot
+                    let activeApprovals = snapshot.presences.values.flatMap {
+                        $0.inputInbox.pendingApprovals.map(\.id)
+                    }
+                    self.pendingApprovals.formIntersection(activeApprovals)
                     self.questionWorkflow.reconcile(with: snapshot)
                     self.scheduleSnapshotRebuild(reason: "agent-monitor", forceSend: false)
                 }
@@ -339,7 +340,7 @@ public final class DisplayCoordinator: ObservableObject {
         orderingWakeTask = nil
         voiceTargetResolver.reset()
         storedNavigationState = nil
-        screenOtherRound = nil
+        screenOtherDictation.reset()
         voiceInputResetHandler()
         keymapGate?.reset()
         inputRouter.reset()
@@ -438,7 +439,7 @@ public final class DisplayCoordinator: ObservableObject {
             return rendered.options.contains { $0.id == action.optionID && $0.kind == action.optionKind }
         case .openHostSession, .returnHostSession:
             return rendered.kind == .hostHandoff
-        case .previousQuestion:
+        case .previousQuestion, .skipQuestion:
             // A tutorial question has only one question and no back slot.
             return false
         }
@@ -688,11 +689,11 @@ public final class DisplayCoordinator: ObservableObject {
     /// The device's commit result for a sent snapshot. Content that has been committed counts as shown on the device: it updates the send dedup baseline and registers interaction bindings.
     private func handleProjectionCommit(_ commit: DisplayProjectionCommit) {
         switch commit {
-        case .applied(_, let snapshot):
+        case .applied(let snapshotNumber, let snapshot):
             guard snapshot.taskBoard != nil else { return }
             storedLastAppliedSequence = snapshot.sequence
             lastPublishedContent = Self.contentComparableSnapshot(snapshot)
-            recordPublishedTaskBindings(snapshot)
+            recordPublishedTaskBindings(snapshot, snapshotNumber: snapshotNumber)
             storedLastSentAt = Date()
             consecutiveTransportFailures = 0
             logHandler("device applied display snapshot sequence=\(snapshot.sequence)", .debug)
@@ -705,7 +706,7 @@ public final class DisplayCoordinator: ObservableObject {
         }
     }
 
-    private func recordPublishedTaskBindings(_ snapshot: DisplaySnapshot) {
+    private func recordPublishedTaskBindings(_ snapshot: DisplaySnapshot, snapshotNumber: UInt64) {
         var voiceTargets: [UInt64: VoiceTarget] = [:]
         let grouped = Dictionary(grouping: snapshot.taskBoard?.cards ?? [], by: { TaskCardInteractionIdentifiers.taskID(for: $0.id) })
         for (taskID, cards) in grouped where cards.count == 1 {
@@ -721,7 +722,7 @@ public final class DisplayCoordinator: ObservableObject {
         }
         voiceTargetResolver.record(voiceTargets)
 
-        publishedInteractionBindings.record(snapshot.taskBoard)
+        publishedInteractionBindings.record(snapshot.taskBoard, sequence: snapshotNumber)
         if tutorialBoard != nil, snapshot.taskBoard == tutorialBoard, snapshot.sequence >= tutorialMinimumSequence {
             // applied has confirmed the current binding's state; content dedup produces no new frame or new sequence ACK.
             appliedTutorialSequence = snapshot.sequence
@@ -730,6 +731,7 @@ public final class DisplayCoordinator: ObservableObject {
         if publishedInteractionBindings.interactionsByTaskID.keys.contains(where: {
             publishedInteractionBindings.hasSelectableWaitingOptions(forTaskID: $0)
                 && hostSessionHandoff.scrollAnchor(taskID: $0, requireCompleted: false) != nil
+                && !hostSessionHandoff.controlsWaitingScroll(taskID: $0)
         }) {
             hostScroll?.cancel()
         }
@@ -779,7 +781,7 @@ public final class DisplayCoordinator: ObservableObject {
             voiceTargetResolver.reset()
             storedNavigationState = nil
             questionWorkflow.reset()
-            screenOtherRound = nil
+            screenOtherDictation.reset()
             hostScroll?.resetSession()
             hostSessionHandoff.reset()
         }
@@ -889,7 +891,8 @@ public final class DisplayCoordinator: ObservableObject {
                 return
             }
             // A task with optional questions has the device scroll the options itself and does not drive the host session.
-            if publishedInteractionBindings.hasSelectableWaitingOptions(forTaskID: target.taskID) {
+            if publishedInteractionBindings.hasSelectableWaitingOptions(forTaskID: target.taskID),
+               !hostSessionHandoff.controlsWaitingScroll(taskID: target.taskID) {
                 hostScroll?.cancel()
                 return
             }
@@ -898,7 +901,7 @@ public final class DisplayCoordinator: ObservableObject {
             ))
         case .inputStateInvalidated:
             // Not a user release: a held recording, key gesture, and host scrolling are all wound up as interrupted.
-            screenOtherRound = nil
+            screenOtherDictation.reset()
             voiceInputResetHandler()
             keymapGate?.reset()
             inputRouter.reset()
@@ -920,7 +923,7 @@ public final class DisplayCoordinator: ObservableObject {
             handleSemanticInteraction(action, rendered: nil, bindingGeneration: nil)
             return
         }
-        guard let renderedInteraction = publishedInteractionBindings.binding(forTaskID: action.taskID) else {
+        guard let renderedInteraction = publishedInteractionBindings.binding(for: action) else {
             logHandler(
                 "rejected Screen interaction: no published task binding kind=\(String(describing: action.kind)) task=\(action.taskID) sequence=\(action.snapshotSequence)",
                 .warning
@@ -961,13 +964,23 @@ public final class DisplayCoordinator: ObservableObject {
                     action,
                     tutorial.semantic(action) ? .succeeded : .failed,
                     bindingGeneration: bindingGeneration)
-            case .previousQuestion, .returnHostSession:
+            case .previousQuestion, .skipQuestion, .returnHostSession:
                 break
             }
             return
         }
+        if action.kind != .openHostSession,
+           hostSessionHandoff.controlsWaitingScroll(taskID: action.taskID) {
+            reportRejection(action, "rejected Screen input: Mac is handling the current session",
+                            bindingGeneration: bindingGeneration)
+            return
+        }
         switch action.kind {
         case .submitWaitingOption:
+            if renderedInteraction.kind == .approval {
+                submitApproval(action, rendered: renderedInteraction, bindingGeneration: bindingGeneration)
+                return
+            }
             guard renderedInteraction.kind == .waiting,
                   renderedInteraction.waitingID == action.waitingID else {
                 reportRejection(action, "rejected Screen waiting option: not present in rendered snapshot",
@@ -997,7 +1010,7 @@ public final class DisplayCoordinator: ObservableObject {
                                 bindingGeneration: bindingGeneration)
                 return
             }
-            guard questionResponsePort != nil else {
+            guard responsePort != nil else {
                 reportRejection(action, "rejected Screen waiting option: question write-back is unavailable",
                                 bindingGeneration: bindingGeneration)
                 return
@@ -1033,15 +1046,28 @@ public final class DisplayCoordinator: ObservableObject {
                 action: action,
                 bindingGeneration: bindingGeneration
             )
-        case .openHostSession:
-            // Opening the Mac input box for a given question also jumps to the session; the question number is only used to prove that the card the device saw is still the current card.
-            guard renderedInteraction.kind == .hostHandoff,
-                  action.waitingID == 0 || action.waitingID == renderedInteraction.waitingID,
-                  questionWorkflow.currentInteraction(
-                    forTaskID: action.taskID,
+        case .skipQuestion:
+            performQuestionMutation(
+                questionWorkflow.handleSkipQuestion(
+                    taskID: action.taskID,
+                    waitingID: action.waitingID,
+                    renderedInteraction: renderedInteraction,
                     snapshot: agentMonitorSnapshot,
-                    previousOrder: storedLastSnapshot?.taskBoard?.cards.map(\.id) ?? []
-                  ) == renderedInteraction,
+                    previousOrder: storedLastSnapshot?.taskBoard?.cards.map(\.id) ?? []),
+                action: action,
+                bindingGeneration: bindingGeneration
+            )
+        case .openHostSession:
+            let fromWaiting = renderedInteraction.kind == .waiting || renderedInteraction.kind == .approval
+            let permitted = fromWaiting
+                ? renderedInteraction.waiting?.metadata?.canOpen == true
+                    && action.waitingID == renderedInteraction.waitingID
+                    && !questionWorkflow.hasSubmissionInFlight(taskID: action.taskID)
+                : renderedInteraction.kind == .hostHandoff
+                    && renderedInteraction.waiting?.metadata?.canOpen != false
+                    && (action.waitingID == 0 || action.waitingID == renderedInteraction.waitingID)
+            guard permitted,
+                  currentInteraction(forTaskID: action.taskID) == renderedInteraction,
                   hostSessionHandoff.canOpen,
                   let anchor = AgentMonitorDisplayProjection.jumpAnchor(
                     forTaskID: action.taskID,
@@ -1053,9 +1079,50 @@ public final class DisplayCoordinator: ObservableObject {
             }
             hostScroll?.cancel()
             hostSessionHandoff.open(
-                action: action, anchor: anchor, bindingGeneration: bindingGeneration)
+                action: action, anchor: anchor, bindingGeneration: bindingGeneration,
+                openedFromWaiting: fromWaiting,
+                stillCurrent: { [weak self] in
+                    !fromWaiting || self?.currentInteraction(forTaskID: action.taskID) == renderedInteraction
+                })
         case .returnHostSession:
             assertionFailure("Host-session return must bypass rendered snapshot validation")
+        }
+    }
+
+    private func currentInteraction(forTaskID taskID: UInt64) -> TaskCardInteractionSnapshot? {
+        questionWorkflow.currentInteraction(
+            forTaskID: taskID,
+            snapshot: agentMonitorSnapshot,
+            previousOrder: storedLastSnapshot?.taskBoard?.cards.map(\.id) ?? [])
+    }
+
+    private func submitApproval(
+        _ action: ScreenSemanticInteractionAction,
+        rendered: TaskCardInteractionSnapshot,
+        bindingGeneration: EndpointBindingGeneration?
+    ) {
+        guard rendered.waitingID == action.waitingID,
+              action.dictationRound == nil,
+              let selection = Self.selection(from: action, rendered: rendered), selection.count == 1,
+              let option = selection.first,
+              let responsePort,
+              let submission = ScreenApproval.submission(
+                  taskID: action.taskID, selectedOptionID: option,
+                  rendered: rendered, snapshot: agentMonitorSnapshot),
+              pendingApprovals.insert(submission.requestID).inserted else {
+            reportRejection(action, "rejected Screen approval: no matching writable pending decision",
+                            bindingGeneration: bindingGeneration)
+            return
+        }
+        Task { [weak self] in
+            do {
+                try await responsePort.submit(submission)
+            } catch {
+                guard let self else { return }
+                self.pendingApprovals.remove(submission.requestID)
+                self.logHandler("failed to submit Screen approval: \(error)", .warning)
+                self.reportActionOutcome(action, .failed, bindingGeneration: bindingGeneration)
+            }
         }
     }
 
@@ -1100,10 +1167,10 @@ public final class DisplayCoordinator: ObservableObject {
                 logHandler(message, mutation.level)
             }
             guard let submission = mutation.submission,
-                  let questionResponsePort else { return }
+                  let responsePort else { return }
             Task {
                 do {
-                    try await questionResponsePort.submit(submission.value)
+                    try await responsePort.submit(submission.value)
                     logHandler("submitted Screen question response", .info)
                 } catch {
                     if self.questionWorkflow.releaseSubmission(
@@ -1132,13 +1199,13 @@ public final class DisplayCoordinator: ObservableObject {
     }
 
     /// An action from the device wants a result: a successful answer is presented by the snapshot, and only explicit failures, round invalidation, and open results reply with `0x28`.
-    /// Actions from the simulated screen have no operation number and get no reply.
+    /// Unnumbered actions get no reply.
     private func reportActionOutcome(
         _ action: ScreenSemanticInteractionAction,
         _ outcome: USBUserActionResult.Outcome,
         bindingGeneration: EndpointBindingGeneration?
     ) {
-        guard let kind = Self.usbActionKind(for: action.kind) else { return }
+        guard let kind = action.kind.resultKind else { return }
         Self.sendOutcome(
             kind,
             operationNumber: action.operationNumber,
@@ -1150,18 +1217,7 @@ public final class DisplayCoordinator: ObservableObject {
         )
     }
 
-    private static func usbActionKind(
-        for kind: ScreenSemanticInteractionActionKind
-    ) -> USBUserAction.Kind? {
-        switch kind {
-        case .submitWaitingOption: .submitWaitingOption
-        case .previousQuestion: .previousQuestion
-        case .openHostSession: .openHostSession
-        case .returnHostSession: nil
-        }
-    }
-
-    /// The operation result goes back to the device via address 1, and the device hands the joystick to the host only after receiving success. Actions from the simulated screen have no operation number and get no reply.
+    /// The operation result goes back to the device via address 1, and the device hands the joystick to the host only after receiving success. Unnumbered actions get no reply.
     private static func sendOutcome(
         _ kind: USBUserAction.Kind,
         operationNumber: UInt32,
@@ -1183,122 +1239,12 @@ public final class DisplayCoordinator: ObservableObject {
         }
     }
 
-    /// The device presses KEY1 on the Other row: the candidate must land on a currently published answerable question, and a round is then opened with `.screenOther`.
-    /// The round-open confirmation writes `0x29` state 2 first; the terminal state waits for it to finish before being written, and on failure the original draft on the device is kept.
-    public func beginScreenOtherDictation(_ candidate: USBInputReport.OtherCandidate) {
-        guard screenOtherRound == nil else {
-            logHandler("ignored Screen Other candidate: a round is already active", .warning)
-            return
-        }
-        guard let port = screenOtherDictation,
-              let generation = screenEndpointPolicy.expectedBindingGeneration,
-              let taskID = screenOtherTaskID(for: candidate) else {
-            logHandler("rejected Screen Other candidate: not on the current published question", .warning)
-            return
-        }
-        screenOtherRound = ScreenOtherRound(
-            candidate: candidate, taskID: taskID, generation: generation)
-        do {
-            let start = try port.beginScreenOtherDictation { [weak self] completion in
-                self?.finishScreenOtherDictation(candidate, completion: completion)
-            }
-            switch start {
-            case .started:
-                sendScreenOtherResult(
-                    candidate, taskID: taskID, status: .captureStarted, text: nil,
-                    generation: generation)
-            case .stoppedPrevious:
-                // This press only stopped the old recording and does not confirm a new candidate.
-                screenOtherRound = nil
-            }
-        } catch {
-            screenOtherRound = nil
-            logHandler("Screen Other dictation failed to start: \(error)", .warning)
-            sendScreenOtherResult(
-                candidate, taskID: taskID, status: .failed, text: nil, generation: generation)
-        }
-    }
-
-    /// The candidate must land on an answerable question of some published card and point to the Other option.
-    private func screenOtherTaskID(for candidate: USBInputReport.OtherCandidate) -> UInt64? {
-        let matches = agentMonitorSnapshot.presences.values.compactMap { presence -> UInt64? in
-            guard presence.currentMainTurn != nil else { return nil }
-            let taskID = TaskCardInteractionIdentifiers.taskID(
-                for: AgentMonitorDisplayProjection.cardID(for: presence.id))
-            guard let binding = publishedInteractionBindings.binding(forTaskID: taskID),
-                  binding.kind == .waiting,
-                  binding.waitingID == candidate.waitingID,
-                  binding.options.contains(where: {
-                      $0.id == candidate.optionID && $0.kind == .other
-                  }) else { return nil }
-            return taskID
-        }
-        return matches.count == 1 ? matches[0] : nil
-    }
-
-    private func finishScreenOtherDictation(
-        _ candidate: USBInputReport.OtherCandidate,
-        completion: VoiceSessionCompletion
-    ) {
-        guard let round = screenOtherRound, round.candidate == candidate else { return }
-        screenOtherRound = nil
-        guard case .deliveredToScreen(let result) = completion.kind else {
-            sendScreenOtherResult(
-                candidate, taskID: round.taskID, status: .failed, text: nil,
-                generation: round.generation, awaiting: round.startSend)
-            return
-        }
-        let text = result.original
-        let byteCount = text.utf8.count
-        guard (1...USBOtherDictationResult.maximumTextBytes).contains(byteCount) else {
-            logHandler(
-                "Screen Other answer is \(byteCount) bytes; the device limit is \(USBOtherDictationResult.maximumTextBytes)",
-                .warning)
-            sendScreenOtherResult(
-                candidate, taskID: round.taskID, status: .failed, text: nil,
-                generation: round.generation, awaiting: round.startSend)
-            return
-        }
-        guard screenOtherTaskID(for: candidate) != nil,
-              questionWorkflow.stageOtherDictation(
-                  taskID: round.taskID,
-                  waitingID: candidate.waitingID,
-                  optionID: candidate.optionID,
-                  round: candidate.round,
-                  text: text,
-                  snapshot: agentMonitorSnapshot) else {
-            logHandler("dropped Screen Other answer: the question moved on", .warning)
-            return
-        }
-        sendScreenOtherResult(
-            candidate, taskID: round.taskID, status: .finalText, text: text,
-            generation: round.generation, awaiting: round.startSend)
-    }
-
-    /// `0x29` belongs only to the connection generation at which the candidate arrived; within the same round the round-open confirmation is written first, and the terminal state waits for it to finish.
-    private func sendScreenOtherResult(
-        _ candidate: USBInputReport.OtherCandidate,
-        taskID: UInt64,
-        status: USBOtherDictationResult.Status,
-        text: String?,
-        generation: EndpointBindingGeneration,
-        awaiting pending: Task<Void, Never>? = nil
-    ) {
-        let result = USBOtherDictationResult(
-            taskID: taskID, waitingID: candidate.waitingID, optionID: candidate.optionID,
-            round: candidate.round, status: status, text: text)
-        let transport = transport
-        let log = logHandler
-        let task = Task {
-            await pending?.value
-            do {
-                try await transport.sendOtherDictationResult(result, expectedGeneration: generation)
-            } catch {
-                log("failed to report Screen Other dictation: \(error)", .warning)
-            }
-        }
-        if status == .captureStarted {
-            screenOtherRound?.startSend = task
+    /// Return false only for a repeat press during the active Other capture.
+    @discardableResult
+    public func beginScreenOtherDictation(_ candidate: USBInputReport.OtherCandidate) -> Bool {
+        screenOtherDictation.begin(candidate, generation: screenEndpointPolicy.expectedBindingGeneration) { [weak self] in
+            guard let self else { return nil }
+            return .init(snapshot: self.agentMonitorSnapshot, bindings: self.publishedInteractionBindings)
         }
     }
 

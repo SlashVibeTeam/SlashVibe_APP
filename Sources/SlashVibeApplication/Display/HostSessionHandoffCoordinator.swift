@@ -10,6 +10,7 @@ final class HostSessionHandoffCoordinator {
         let bindingGeneration: EndpointBindingGeneration?
         let anchor: JumpAnchor
         let processIdentifier: pid_t?
+        let openedFromWaiting: Bool
         var taskID: UInt64 { action.taskID }
         var jumpCompleted: Bool
         var jumpFailed: Bool
@@ -49,7 +50,9 @@ final class HostSessionHandoffCoordinator {
     func open(
         action: ScreenSemanticInteractionAction,
         anchor: JumpAnchor,
-        bindingGeneration: EndpointBindingGeneration?
+        bindingGeneration: EndpointBindingGeneration?,
+        openedFromWaiting: Bool = false,
+        stillCurrent: @escaping @MainActor () -> Bool = { true }
     ) {
         guard let jumpPort else { return }
         let origin: pid_t?
@@ -70,6 +73,7 @@ final class HostSessionHandoffCoordinator {
             bindingGeneration: bindingGeneration,
             anchor: anchor,
             processIdentifier: origin,
+            openedFromWaiting: openedFromWaiting,
             jumpCompleted: false,
             jumpFailed: false,
             returnRequested: false,
@@ -81,12 +85,20 @@ final class HostSessionHandoffCoordinator {
             // Serialize jumps so returning cannot be followed by an older jump.
             await previousJump?.value
             guard let self, self.pendingReturn?.id == id else { return }
+            guard stillCurrent() else {
+                self.discardStaleOpen(id, opened: false)
+                return
+            }
             do {
                 try await jumpPort.open(anchor)
+                guard stillCurrent() else {
+                    self.discardStaleOpen(id, opened: true)
+                    return
+                }
                 if let opened = self.completeJump(id) {
                     self.settleOpen(opened, taken: true)
+                    self.log("opened host session from Screen detail", .info)
                 }
-                self.log("opened host session from Screen detail", .info)
             } catch {
                 if let opened = self.cancel(id) {
                     self.settleOpen(opened, taken: false)
@@ -102,6 +114,10 @@ final class HostSessionHandoffCoordinator {
               pending.taskID == taskID,
               !requireCompleted || pending.jumpCompleted else { return nil }
         return pending.anchor
+    }
+
+    func controlsWaitingScroll(taskID: UInt64) -> Bool {
+        pendingReturn?.openedFromWaiting == true && scrollAnchor(taskID: taskID, requireCompleted: true) != nil
     }
 
     /// Screen keeps the detail card visible after opening its host conversation.
@@ -181,6 +197,14 @@ final class HostSessionHandoffCoordinator {
             }
         }
         return pending
+    }
+
+    private func discardStaleOpen(_ id: UUID, opened: Bool) {
+        guard let pending = pendingReturn, pending.id == id else { return }
+        pendingReturn = nil
+        jumpTask = nil
+        if opened { restore(processIdentifier: pending.processIdentifier) }
+        settleOpen(pending, taken: false)
     }
 
     private func cancel(_ id: UUID) -> PendingReturn? {

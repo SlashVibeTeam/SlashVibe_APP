@@ -2,7 +2,6 @@ import Foundation
 import SlashVibeDomain
 import Testing
 @testable import SlashVibeApplication
-@testable import SlashVibeInfrastructure
 @testable import SlashVibeDeviceProtocols
 
 @MainActor
@@ -43,6 +42,17 @@ struct ScreenQuestionWorkflowTests {
                                    state: .working(lastActivityAt: now))]
         )
         return AgentMonitorSnapshot(presences: [session: presence])
+    }
+
+    @Test
+    func reusingAProviderQuestionKeyCannotReuseTheBitmapAfterReordering() throws {
+        let request = try #require(snapshot(blocking: true).presences.values.first?.inputInbox.nextQuestion)
+        let question = try #require(request.prompt.questions.first)
+        let options = try #require(AgentMonitorDisplayProjection.answerOptions(for: question))
+        let reordered = QuestionItem(id: question.id, text: question.text,
+                                     answerMode: .singleChoice(options: Array(options.reversed())))
+        let originalID = AgentMonitorDisplayProjection.waitingID(for: question, cardID: "card")
+        #expect(AgentMonitorDisplayProjection.waitingID(for: reordered, cardID: "card") != originalID)
     }
 
     private func card(
@@ -210,5 +220,214 @@ struct ScreenQuestionWorkflowTests {
             previousOrder: []) else {
             Issue.record("An unknown dictation round must be reported as stale"); return
         }
+    }
+
+    @Test
+    func answeringTheFirstGapSubmitsTheGroupInOriginalOrder() throws {
+        let workflow = ScreenQuestionWorkflow()
+        let source = snapshot(blocking: true)
+        let first = try card(source, workflow: workflow)
+        guard case .mutated(let skipped) = try skip(first, workflow: workflow, snapshot: source) else {
+            Issue.record("Expected the first question to be skipped")
+            return
+        }
+        #expect(skipped.submission == nil)
+        let second = try card(source, workflow: workflow)
+        let interaction = try #require(second.interaction)
+        #expect(interaction.waiting?.metadata?.index == 2)
+        #expect(interaction.waiting?.metadata?.total == 2)
+
+        guard case .mutated(let edited) = try select(
+            interaction.options[1], on: second, workflow: workflow, snapshot: source) else {
+            Issue.record("Expected the missing question to return to Screen")
+            return
+        }
+        #expect(edited.submission == nil)
+        let resumed = try card(source, workflow: workflow)
+        let gap = try #require(resumed.interaction)
+        #expect(gap.question == "Question 0")
+        #expect(gap.waiting?.metadata?.completingOnMac == false)
+        #expect(gap.waiting?.metadata?.canSkip == false)
+        #expect(gap.waiting?.rightAction == .submitGroup)
+        guard case .mutated(let final) = try select(
+            gap.options[0], on: resumed, workflow: workflow, snapshot: source) else {
+            Issue.record("Expected the completed group to submit")
+            return
+        }
+        let answers = try #require(final.submission?.value.answers)
+        #expect(answers.map(\.questionID.questionKey) == ["q0", "q1"])
+        let choices = answers.compactMap { answer -> String? in
+            guard case .singleChoice(let id, _) = answer.value else { return nil }
+            return id.optionKey
+        }
+        #expect(choices == ["yes", "no"])
+    }
+
+    @Test
+    func skippedAsyncQuestionReturnsToScreenAfterTheNextAnswerIsObserved() throws {
+        let workflow = ScreenQuestionWorkflow()
+        let source = snapshot()
+        let first = try card(source, workflow: workflow)
+        guard case .mutated = try skip(first, workflow: workflow, snapshot: source) else {
+            Issue.record("Expected the first question to be skipped")
+            return
+        }
+        let second = try card(source, workflow: workflow)
+        let option = try #require(second.interaction?.options.first)
+        guard case .mutated(let edited) = try select(
+            option, on: second, workflow: workflow, snapshot: source) else {
+            Issue.record("Expected the second question to submit separately")
+            return
+        }
+        #expect(edited.submission?.value.answers.map(\.questionID.questionKey) == ["q1"])
+        workflow.reconcile(with: source)
+        let pending = try card(source, workflow: workflow)
+        #expect(pending.interaction?.question == "Question 1")
+        let observed = snapshot(answered: [1])
+        workflow.reconcile(with: observed)
+        let resumed = try card(observed, workflow: workflow)
+        let resumedInteraction = try #require(resumed.interaction)
+        #expect(resumedInteraction.question == "Question 0")
+        #expect(resumedInteraction.waiting?.metadata?.completingOnMac == false)
+        guard case .mutated(let answered) = try select(
+            resumedInteraction.options[0], on: resumed, workflow: workflow, snapshot: observed) else {
+            Issue.record("Expected Screen to answer the skipped question")
+            return
+        }
+        #expect(answered.submission?.value.answers.map(\.questionID.questionKey) == ["q0"])
+    }
+
+    @Test
+    func unconfirmedOtherDictationDoesNotAnswerASkippedQuestion() throws {
+        let workflow = ScreenQuestionWorkflow()
+        let source = snapshot(blocking: true)
+        let first = try card(source, workflow: workflow)
+        let firstInteraction = try #require(first.interaction)
+        let other = try #require(firstInteraction.options.first(where: { $0.kind == .other }))
+        let staged = workflow.stageOtherDictation(
+            taskID: TaskCardInteractionIdentifiers.taskID(for: first.id),
+            waitingID: firstInteraction.waitingID, optionID: other.id,
+            round: 5, text: "Unconfirmed speech", snapshot: source)
+        #expect(staged)
+        guard case .mutated = try skip(first, workflow: workflow, snapshot: source) else {
+            Issue.record("Expected an unconfirmed dictation to leave the question skippable")
+            return
+        }
+        let second = try card(source, workflow: workflow)
+        guard case .mutated(let skipped) = try skip(second, workflow: workflow, snapshot: source) else {
+            Issue.record("Expected to wrap to the first question")
+            return
+        }
+        let resumed = try card(source, workflow: workflow)
+        #expect(resumed.interaction?.question == "Question 0")
+        #expect(resumed.interaction?.waiting?.draft == nil)
+        #expect(skipped.submission == nil)
+    }
+
+    @Test(.bug(id: "waiting-back-then-skip"))
+    func skippingAnEarlierAnswerAfterBackReturnsToItWithoutTheOldDraft() throws {
+        let workflow = ScreenQuestionWorkflow()
+        let source = snapshot(blocking: true)
+        func shown() throws -> TaskCardSnapshot {
+            try card(source, workflow: workflow)
+        }
+        let first = try shown()
+        _ = try select(try #require(first.interaction?.options.first), on: first, workflow: workflow, snapshot: source)
+        let second = try shown()
+        _ = try select(try #require(second.interaction?.options.last), on: second, workflow: workflow, snapshot: source)
+        let previous = try shown()
+        #expect(previous.interaction?.waiting?.draft != nil)
+        _ = try skip(previous, workflow: workflow, snapshot: source)
+        let last = try shown()
+        guard case .mutated(let result) = try select(
+            try #require(last.interaction?.options[1]), on: last, workflow: workflow, snapshot: source) else {
+            Issue.record("Expected the missing question to return to Screen"); return
+        }
+        #expect(result.submission == nil)
+        let gap = try shown()
+        #expect(gap.interaction?.question == "Question 0")
+        #expect(gap.interaction?.waiting?.draft == nil)
+    }
+
+    @Test(.bug(id: "waiting-retry-draft-and-skip"))
+    func aFailedGroupRestoresTheLastAnswerForRetry() throws {
+        let workflow = ScreenQuestionWorkflow()
+        let source = snapshot(blocking: true, multipleChoice: true)
+        let first = try card(source, workflow: workflow)
+        _ = try select(try #require(first.interaction?.options.first), on: first, workflow: workflow, snapshot: source)
+        let last = try card(source, workflow: workflow)
+        let interaction = try #require(last.interaction)
+        let selection = Set(interaction.options.prefix(2).map(\.id))
+        guard case .mutated(let attempt) = workflow.handleWaitingSelection(
+            taskID: TaskCardInteractionIdentifiers.taskID(for: last.id), waitingID: interaction.waitingID,
+            selection: selection, dictationRound: nil, renderedInteraction: interaction,
+            snapshot: source, previousOrder: []) else {
+            Issue.record("Expected the complete group to submit"); return
+        }
+        let submission = try #require(attempt.submission)
+        #expect(workflow.releaseSubmission(cardID: last.id, request: submission.request))
+        let reopened = try card(source, workflow: workflow)
+        #expect(reopened.interaction?.waiting?.draft?.selectedOptionIDs == selection)
+        #expect(reopened.interaction?.waiting?.metadata?.canSkip == false)
+        guard case .rejected = try skip(reopened, workflow: workflow, snapshot: source) else {
+            Issue.record("No other unanswered question is available")
+            return
+        }
+        let retry = try card(source, workflow: workflow)
+        #expect(retry.interaction?.waiting?.draft?.selectedOptionIDs == selection)
+    }
+
+    @Test(.bug(id: "waiting-async-retry-draft"))
+    func failedAsyncOtherRestoresItsOwnRoundForTheOnlyRemainingQuestion() throws {
+        let workflow = ScreenQuestionWorkflow()
+        let source = snapshot(answered: [0])
+        let current = try card(source, workflow: workflow)
+        let interaction = try #require(current.interaction)
+        let task = TaskCardInteractionIdentifiers.taskID(for: current.id)
+        let other = try #require(interaction.options.first { $0.kind == .other })
+        #expect(workflow.stageOtherDictation(
+            taskID: task, waitingID: interaction.waitingID, optionID: other.id, round: 17,
+            text: "Offline", snapshot: source))
+        guard case .mutated(let attempt) = workflow.handleWaitingSelection(
+            taskID: task, waitingID: interaction.waitingID, selection: [other.id], dictationRound: 17,
+            renderedInteraction: interaction, snapshot: source, previousOrder: []) else {
+            Issue.record("Expected an async answer"); return
+        }
+        let submission = try #require(attempt.submission)
+        #expect(workflow.releaseSubmission(cardID: current.id, request: submission.request))
+        let reopened = try card(source, workflow: workflow)
+        #expect(reopened.interaction?.waiting?.draft?.other == TaskCardOtherDraft(round: 17, text: "Offline"))
+        #expect(reopened.interaction?.waiting?.metadata?.canSkip == false)
+    }
+
+    @Test(.bug(id: "waiting-async-late-receipt"))
+    func aLateReceiptCannotApplyAFailedAnswerToTheNextQuestion() throws {
+        let workflow = ScreenQuestionWorkflow()
+        let source = snapshot()
+        let first = try card(source, workflow: workflow)
+        let option = try #require(first.interaction?.options.first)
+        guard case .mutated(let attempt) = try select(option, on: first, workflow: workflow, snapshot: source),
+              let submission = attempt.submission else {
+            Issue.record("Expected an async submission"); return
+        }
+        #expect(workflow.releaseSubmission(cardID: first.id, request: submission.request))
+        let observed = snapshot(answered: [0])
+        workflow.reconcile(with: observed)
+        let next = try card(observed, workflow: workflow)
+        #expect(next.interaction?.question == "Question 1")
+        #expect(next.interaction?.waiting?.draft == nil)
+        #expect(next.interaction?.waiting?.metadata?.canSkip == false)
+    }
+
+    private func skip(
+        _ card: TaskCardSnapshot,
+        workflow: ScreenQuestionWorkflow,
+        snapshot: AgentMonitorSnapshot
+    ) throws -> ScreenQuestionWorkflow.Result {
+        let interaction = try #require(card.interaction)
+        return workflow.handleSkipQuestion(
+            taskID: TaskCardInteractionIdentifiers.taskID(for: card.id),
+            waitingID: interaction.waitingID,
+            renderedInteraction: interaction, snapshot: snapshot, previousOrder: [])
     }
 }

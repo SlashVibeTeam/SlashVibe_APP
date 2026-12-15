@@ -3,34 +3,6 @@ import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
-/// Firmware rendering library capabilities borrowed by the simulated device screen: mirror session on/off, feeding snapshot transactions, reading intents, and delivering physical input.
-/// Only the device's vocabulary is spoken here (physical key edges, joystick directions); what a key means on a dashboard page and what format an intent has
-/// are converted by the adapter (`DeviceFirmwareRenderer`) according to the firmware.
-@MainActor
-public protocol DeviceMirrorRenderer: AnyObject {
-    /// Open the device mirror session: the receiver's channel and session reset; the next one must be a full snapshot.
-    func beginDeviceMirrorSession()
-    /// Reset the device mirror session: the rendering library returns to the JSON channel, which takes effect for the Settings page preview picture.
-    func resetDeviceMirrorSession()
-    /// Feed a V6 snapshot transaction; returns whether the rendering library accepted it.
-    func submit(downlink payload: Data, frameSequence: UInt64) -> Bool
-    /// Fetch one firmware intent (open a session, answer a pending question), already a device-semantic interaction; nil when there is none.
-    func takeIntent() -> ScreenSemanticInteractionAction?
-    /// Whether the firmware is currently on the detail page, and the detail page's task (0 = none).
-    func isShowingDetail() -> Bool
-    func focusedTaskID() -> UInt64
-    /// The dashboard page receives one physical key edge from the device; a key edge the page does not consume has no effect.
-    func key(_ kind: ScreenPhysicalInputKind)
-    /// The dashboard page receives one joystick direction change from the device; return-to-center counts as one too.
-    func joystick(_ direction: ScreenJoystickDirection)
-}
-
-/// Things the simulated device cannot do.
-enum SimulatedDeviceError: Error {
-    /// An input command the real device does not support either.
-    case unsupportedInputCommand(ScreenInputEventKind)
-}
-
 /// Simulated device: acts as a SlashVibe device endpoint on the Mac. To the host it is one device on several ports — transport, projection publishing, and plugin input:
 /// keys, joystick, and on-screen intents in the window are upstream events, and the dashboard snapshot is composed through `USBSnapshotTransactionChain`
 /// (the same transaction chain as the real device link) into V6 snapshot transactions fed to the firmware rendering library. The renderer uses its own set of supported task provider codes.
@@ -84,6 +56,10 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         pluginInputHub.subscribe(.bufferingOldest(256))
     }
     public nonisolated var deviceInfo: ScreenDeviceInfo { Self.facts }
+    private var openedQuestion: ScreenSemanticInteractionAction?
+    private var hostHasControl = false
+    private enum KeyOwner { case waiting, voice }
+    private var releaseOwners: [ScreenPhysicalInputKind: KeyOwner] = [:]
     public nonisolated let supportsFragmentation = false
     public nonisolated let supportsBidirectionalEvents = true
 
@@ -141,6 +117,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         // The input destination and generation are built from scratch with the new binding: inputs held when yielding in the previous round are no longer continuous and do not count as held.
         inputDispatch = DeviceInputDispatch()
         isStreaming = false
+        releaseOwners = [:]
         heldKeys = []
         heldJoystickDirection = .center
         connectionHub.yield(ScreenConnectionState(
@@ -153,6 +130,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         guard let bindingGeneration else { return }
         // After yielding the window is read-only and cannot wait for the user's release: held inputs return to released before the endpoint is given up.
         endSustainedInput()
+        returnToQuestion()
         self.bindingGeneration = nil
         connectionHub.yield(ScreenConnectionState(
             phase: .disconnected, bindingGeneration: bindingGeneration))
@@ -170,7 +148,8 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         case .unchanged: return .unchanged
         case .rejected: return .rejected
         case .applied:
-            commitHub.yield(.applied(sequence: envelope.snapshot.sequence, snapshot: envelope.snapshot))
+            guard let acceptedSnapshotNumber else { preconditionFailure("Applied mirror has no snapshot number") }
+            commitHub.yield(.applied(snapshotNumber: acceptedSnapshotNumber, snapshot: envelope.snapshot))
             return .submitted
         }
     }
@@ -203,6 +182,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         }
         chain.acknowledge(transaction)
         acceptedSnapshotNumber = transaction.snapshotNumber
+        if let opened = openedQuestion, !snapshot.taskBoardHasQuestion(opened) { returnToQuestion() }
         return .applied
     }
 
@@ -210,24 +190,37 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
 
     /// One edge of a physical key.
     public func sendKey(_ kind: ScreenPhysicalInputKind) {
+        let sampled = uptimeMilliseconds()
+        var voiceTarget: USBInputReport.Target?
+        var other: USBInputReport.OtherCandidate?
         switch kind {
         case .key2Down, .key3Down: heldKeys.insert(kind)
         case .key2Up: heldKeys.remove(.key2Down)
         case .key3Up: heldKeys.remove(.key3Down)
-        case .key1Down, .key1Up: break
+        case .key1Down:
+            if bindingGeneration != nil, ownsRenderer, !isStreaming, let renderer, renderer.ownsWaitingKeys {
+                if let opened = openedQuestion, hostHasControl {
+                    voiceTarget = .init(taskID: opened.taskID,
+                                        snapshotNumber: acceptedSnapshotNumber ?? opened.snapshotSequence)
+                } else {
+                    guard openedQuestion == nil,
+                          let report = renderer.waitingVoicePress(sampleMilliseconds: sampled),
+                          let target = report.keyTarget else {
+                        releaseOwners[.key1Up] = .waiting
+                        log("simulated waiting voice press unavailable", .warning)
+                        return
+                    }
+                    voiceTarget = target
+                    other = report.otherCandidate
+                }
+            }
+        case .key1Up:
+            if releaseOwners.removeValue(forKey: .key1Up) != nil { return }
         }
         inputSequence &+= 1
         dispatch(.physicalInput(ScreenInputEvent(
-            kind: kind, sequence: inputSequence, sampleMilliseconds: uptimeMilliseconds())))
-    }
-
-    /// A click of a physical key: release edge 80 ms after the press edge.
-    func tapKey(_ down: ScreenPhysicalInputKind) {
-        sendKey(down)
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(80))
-            sendKey(down.released)
-        }
+            kind: kind, sequence: inputSequence, sampleMilliseconds: sampled,
+            target: voiceTarget, otherCandidate: other)))
     }
 
     /// Press edge of key 4. On the real device the device runtime derives this event from the input state report, and the host consumes it itself to switch
@@ -252,15 +245,6 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
             direction: direction, sampleMilliseconds: uptimeMilliseconds())))
     }
 
-    /// Joystick click: one direction change, return-to-center after 80 ms.
-    func tapJoystick(_ direction: ScreenJoystickDirection) {
-        sendJoystick(direction)
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(80))
-            sendJoystick(.center)
-        }
-    }
-
     /// When a held input cannot receive its release (window loses focus, collapses, input is turned off): the device's keys and joystick return to released. The release edge and
     /// return-to-center are dispatched as usual by display mode — so during streaming the plugin does not keep receiving a held direction.
     public func endSustainedInput() {
@@ -278,6 +262,8 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     /// The display surface entering and leaving streaming (opening and releasing of `SimulatedDeviceDisplaySink`), the same rule as the real device switching display mode:
     /// on entering streaming a reset is sent to the plugin, and in both directions the host's input state is invalidated.
     public func displayModeChanged(enteringStreaming: Bool) {
+        if enteringStreaming { returnToQuestion() }
+        releaseOwners.removeAll()
         isStreaming = enteringStreaming
         if !enteringStreaming { releaseBoardPageJoystick() }
         guard let bindingGeneration else { return }
@@ -306,25 +292,28 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
             bindingGeneration: bindingGeneration))
     }
 
-    /// Joystick direction for each arrow key: 123 left, 124 right, 125 down, 126 up.
-    public nonisolated static func joystickDirection(keyCode: UInt16) -> ScreenJoystickDirection {
-        switch keyCode {
-        case 123: .left
-        case 124: .right
-        case 125: .down
-        case 126: .up
-        default: .center
-        }
-    }
-
-    /// Take the firmware's intent from the rendering library and send it upstream: on-screen open-session, answering questions, and page turns. Called on the window's render beat.
+    /// Rendering can produce deferred intents in addition to those produced directly by input.
     public func pollRenderer() {
         guard let renderer else { return }
-        // The intent carries the transaction number it is based on: once the dashboard is replaced on screen, an intent based on an old transaction is stale and is not sent upstream.
-        if let intent = renderer.takeIntent(), intent.snapshotSequence == acceptedSnapshotNumber {
-            report(.semanticInteraction(intent))
-        }
+        forwardIntent(from: renderer)
         reportNavigation()
+    }
+
+    private func forwardIntent(from renderer: any DeviceMirrorRenderer) {
+        guard let intent = renderer.takeIntent() else { return }
+        guard intent.snapshotSequence == acceptedSnapshotNumber else {
+            // Dropping a stale answer without a result leaves the mirror waiting for a reply forever.
+            if intent.operationNumber != 0, let kind = intent.kind.resultKind {
+                renderer.rejectWaitingAction(.init(kind: kind, operationNumber: intent.operationNumber,
+                                                   taskID: intent.taskID, outcome: .failed))
+            }
+            return
+        }
+        if intent.kind == .openHostSession, intent.operationNumber != 0, renderer.ownsWaitingKeys {
+            openedQuestion = intent
+            hostHasControl = false
+        }
+        report(.semanticInteraction(intent))
     }
 
     private func reportNavigation() {
@@ -358,12 +347,42 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     /// The device's physical input: the destination follows `DeviceInputDispatch`, the same rule as the real device's `CDCInboundChannel`.
     /// When not the current device endpoint the window is read-only: input is not sent upstream.
     private func dispatch(_ event: ScreenInboundEvent) {
-        guard let bindingGeneration else { return }
+        guard bindingGeneration != nil else { return }
         switch inputDispatch.dispatch(event, streaming: isStreaming) {
         case .host(let hostEvent):
-            driveFirmware(hostEvent)
-            inboundHub.yield(ScreenInboundObservation(
-                event: hostEvent, bindingGeneration: bindingGeneration))
+            // Voice owns send/cancel until the firmware accepts a terminal result or drops
+            // the question. A release follows the owner of its press across either change.
+            if case .physicalInput(let input) = hostEvent {
+                let release = input.kind.released
+                if ownsRenderer, let renderer, input.kind == .key2Down || input.kind == .key3Down {
+                    guard releaseOwners[release] == nil else { return }
+                    if renderer.otherDictationActive { releaseOwners[release] = .voice }
+                    else if renderer.ownsWaitingKeys && !hostHasControl { releaseOwners[release] = .waiting }
+                }
+                if let owner = releaseOwners[release] {
+                    if release == input.kind { releaseOwners.removeValue(forKey: release) }
+                    if owner == .voice { report(hostEvent) }
+                    else if openedQuestion == nil { driveFirmware(hostEvent) }
+                    return
+                }
+            }
+            if let opened = openedQuestion, case .joystickDirection(let change) = hostEvent {
+                if change.direction == .left {
+                    returnToQuestion()
+                } else if hostHasControl {
+                    let scroll: USBInputReport.HostScroll = switch change.direction {
+                    case .up: .up
+                    case .down: .down
+                    default: .none
+                    }
+                    let target = USBInputReport.Target(taskID: opened.taskID,
+                        snapshotNumber: acceptedSnapshotNumber ?? opened.snapshotSequence)
+                    report(.hostScroll(.init(direction: scroll, target: scroll == .none ? nil : target)))
+                }
+            } else if openedQuestion == nil {
+                driveFirmware(hostEvent)
+            }
+            report(hostEvent)
         case .plugin(let pluginEvent):
             pluginInputHub.yield(pluginEvent)
         case nil:
@@ -378,36 +397,50 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         switch event {
         case .physicalInput(let input): renderer.key(input.kind)
         case .joystickDirection(let change): renderer.joystick(change.direction)
-        default: break
+        default: return
         }
+        // A snapshot can replace the intent before the next render beat.
+        forwardIntent(from: renderer)
     }
 
     private func uptimeMilliseconds() -> UInt32 {
         UInt32(ProcessInfo.processInfo.systemUptime * 1000)
     }
 
-    // MARK: - Remaining members of the transport protocol
+    // MARK: - Session and action results
 
-    /// The host presses keys on the user's behalf, using the same mapping as the real device's debug keys: up/down are joystick holds, left/right are single clicks, confirm and back are keys.
-    /// The same path as the keys in the window: dispatched by the current display mode.
-    public func sendInputCommand(_ input: ScreenInputEventKind) async throws {
-        switch input {
-        case .rotateNext: tapJoystick(.down)
-        case .rotatePrevious: tapJoystick(.up)
-        case .switchBoardNext: tapJoystick(.right)
-        case .switchBoardPrevious: tapJoystick(.left)
-        case .pressPrimary: tapKey(.key2Down)
-        case .pressSecondary, .dismissSelected: tapKey(.key3Down)
-        case .pushToTalkPressed, .pushToTalkReleased:
-            throw SimulatedDeviceError.unsupportedInputCommand(input)
+    private func returnToQuestion() {
+        guard let opened = openedQuestion else { return }
+        openedQuestion = nil
+        hostHasControl = false
+        report(.semanticInteraction(.init(
+            kind: .returnHostSession, taskID: opened.taskID, snapshotSequence: opened.snapshotSequence,
+            operationNumber: opened.operationNumber)))
+    }
+
+    public func sendUserActionResult(
+        _ result: USBUserActionResult, expectedGeneration: EndpointBindingGeneration
+    ) async throws {
+        guard expectedGeneration == bindingGeneration, ownsRenderer else { return }
+        if result.kind == .openHostSession {
+            guard openedQuestion?.operationNumber == result.operationNumber,
+                  openedQuestion?.taskID == result.taskID else { return }
+            hostHasControl = result.outcome == .succeeded
+            if !hostHasControl { openedQuestion = nil }
+        } else if result.outcome != .succeeded {
+            renderer?.rejectWaitingAction(result)
         }
     }
 
-    /// The mirror does not consume user actions or dictation results.
-    public func sendUserActionResult(_ result: USBUserActionResult, expectedGeneration: EndpointBindingGeneration) async throws {}
     public func sendOtherDictationResult(
         _ result: USBOtherDictationResult, expectedGeneration: EndpointBindingGeneration
-    ) async throws {}
+    ) async throws {
+        guard expectedGeneration == bindingGeneration, ownsRenderer,
+              renderer?.receiveOtherDictation(result) == true else {
+            log("discarded a stale simulated Other dictation result", .debug)
+            return
+        }
+    }
 
     // MARK: - Rendering library ownership (called by the simulated device window)
 
@@ -423,6 +456,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         guard ownsRenderer else { return }
         // After the window collapses the user's release cannot be awaited: held inputs return to released.
         endSustainedInput()
+        returnToQuestion()
         ownsRenderer = false
         acceptedSnapshotNumber = nil
         renderer?.resetDeviceMirrorSession()
@@ -448,15 +482,12 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     }
 }
 
-private extension ScreenPhysicalInputKind {
-    /// The release edge of the same key.
-    var released: ScreenPhysicalInputKind {
-        switch self {
-        case .key1Down: .key1Up
-        case .key2Down: .key2Up
-        case .key3Down: .key3Up
-        case .key1Up, .key2Up, .key3Up: self
-        }
+private extension DisplaySnapshot {
+    func taskBoardHasQuestion(_ action: ScreenSemanticInteractionAction) -> Bool {
+        taskBoard?.cards.contains {
+            TaskCardInteractionIdentifiers.taskID(for: $0.id) == action.taskID &&
+                $0.interaction?.waitingID == action.waitingID &&
+                $0.interaction?.waiting?.metadata?.canOpen == true
+        } == true
     }
 }
-

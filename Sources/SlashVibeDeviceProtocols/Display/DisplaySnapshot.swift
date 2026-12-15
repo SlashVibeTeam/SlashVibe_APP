@@ -191,9 +191,9 @@ public struct ScreenDeviceInfo: Sendable, Equatable, Codable {
         screenWidth: Int = 0,
         screenHeight: Int = 0,
         transportKind: ScreenTransportKind = .cdc,
-    supportsInputReturn: Bool = false,
-    supportsConfigSyncV2: Bool = false,
-    supportsSemanticInteraction: Bool = false,
+        supportsInputReturn: Bool = false,
+        supportsConfigSyncV2: Bool = false,
+        supportsSemanticInteraction: Bool = false
     ) {
         self.deviceID = deviceID
         self.firmwareVersion = firmwareVersion
@@ -330,6 +330,18 @@ public enum ScreenSemanticInteractionActionKind: Sendable, Equatable, Codable {
     case openHostSession
     case returnHostSession
     case previousQuestion
+    case skipQuestion
+
+    /// Returning control has no result packet. All other actions echo their original kind.
+    public var resultKind: USBUserAction.Kind? {
+        switch self {
+        case .submitWaitingOption: .submitWaitingOption
+        case .previousQuestion: .previousQuestion
+        case .skipQuestion: .skipQuestion
+        case .openHostSession: .openHostSession
+        case .returnHostSession: nil
+        }
+    }
 }
 
 public struct ScreenSemanticInteractionAction: Sendable, Equatable, Codable {
@@ -339,11 +351,11 @@ public struct ScreenSemanticInteractionAction: Sendable, Equatable, Codable {
     public let snapshotSequence: UInt64
     public let waitingID: UInt64
     public let optionID: UInt64
-    /// The checked bitmap submitted by the device, with bit 0–5 corresponding to the delivery order of the current options; the simulated screen uses `optionID` when submitting.
+    /// The checked bitmap submitted by the device, with bit 0–5 corresponding to the delivery order of the current options; older mirrors may send `optionID` instead.
     public let choices: UInt8?
     /// The dictation round carried when Other is selected on submit.
     public let dictationRound: UInt32?
-    /// The operation number the device gave this user action, by which the host returns the operation result. Actions issued by the simulated screen have no operation number and use 0.
+    /// The operation number the device gave this user action, by which the host returns the operation result. An unnumbered action uses 0 and requires no reply.
     public let operationNumber: UInt32
 
     public init(
@@ -365,7 +377,7 @@ public struct ScreenSemanticInteractionAction: Sendable, Equatable, Codable {
             precondition(waitingID != 0)
             // Choose either the device's bitmap or the simulated screen's stable ID.
             precondition((optionID != 0) != (choices != nil))
-        case .previousQuestion:
+        case .previousQuestion, .skipQuestion:
             precondition(optionKind == .normal)
             precondition(waitingID != 0)
             precondition(optionID == 0 && choices == nil)

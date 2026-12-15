@@ -31,6 +31,67 @@ struct SimulatedDeviceTests {
         #expect(states.values.last?.bindingGeneration == generation)
     }
 
+    @Test(.bug(id: "waiting-confirm-before-snapshot",
+               "A snapshot between KEY2 and the next rendered frame swallowed the answer and left the screen locked."))
+    func aWaitingAnswerSurvivesARefreshBeforeTheNextFrame() async throws {
+        let renderer = MirrorRendererStub()
+        renderer.ownsWaitingKeys = true
+        let device = SimulatedDevice(renderer: renderer)
+        let generation = EndpointBindingGeneration(rawValue: 1)
+        let inbound = StreamCollector(device.inboundEvents)
+        await device.activate(bindingGeneration: generation)
+        device.takeRenderer()
+        defer { device.releaseRenderer() }
+        let first = await device.publish(envelope(sequence: 1, board: board(ordering: .freshness), generation: generation))
+        try #require(first == .submitted)
+        let answer = ScreenSemanticInteractionAction(
+            kind: .submitWaitingOption, taskID: 1007, snapshotSequence: 1,
+            waitingID: 501, choices: 2, operationNumber: 7)
+        renderer.intent = answer
+        device.sendKey(.key2Down)
+        let refresh = await device.publish(envelope(sequence: 2, board: board(ordering: .needsYouFirst), generation: generation))
+        try #require(refresh == .submitted)
+        device.pollRenderer()
+        device.sendKey(.key2Up)
+        try #require(await eventuallyHolds { !semanticInteractions(inbound.values).isEmpty })
+        #expect(semanticInteractions(inbound.values) == [answer])
+        #expect(renderer.rejectedActions.isEmpty)
+
+        renderer.intent = answer
+        device.pollRenderer()
+        #expect(renderer.rejectedActions == [.init(
+            kind: .submitWaitingOption, operationNumber: 7, taskID: 1007, outcome: .failed)])
+    }
+
+    @Test
+    func firstLeftAfterWaitingHandoffReturnsTheOriginalOperationAndKeepsTheDetail() async throws {
+        let renderer = MirrorRendererStub()
+        renderer.ownsWaitingKeys = true
+        let device = SimulatedDevice(renderer: renderer)
+        let generation = EndpointBindingGeneration(rawValue: 1)
+        let inbound = StreamCollector(device.inboundEvents)
+        await device.activate(bindingGeneration: generation)
+        device.takeRenderer()
+        defer { device.releaseRenderer() }
+        let first = await device.publish(envelope(sequence: 5, board: board(ordering: .freshness), generation: generation))
+        #expect(first == .submitted)
+        renderer.intent = ScreenSemanticInteractionAction(
+            kind: .openHostSession, taskID: 1007, snapshotSequence: 1, waitingID: 501, operationNumber: 7)
+        device.pollRenderer()
+        try await device.sendUserActionResult(.init(kind: .openHostSession, operationNumber: 7,
+                                                    taskID: 1007, outcome: .succeeded), expectedGeneration: generation)
+        device.sendJoystick(.down)
+        device.sendJoystick(.center)
+        device.sendJoystick(.left)
+        #expect(renderer.joysticks.isEmpty)
+        await eventuallyHolds { semanticInteractions(inbound.values).count == 2 }
+        let released = try #require(semanticInteractions(inbound.values).last)
+        #expect(released.kind == .returnHostSession && released.operationNumber == 7)
+        device.sendJoystick(.center)
+        device.sendJoystick(.left)
+        #expect(renderer.joysticks.last == .left)
+    }
+
     @Test(.bug(id: "simulated-screen-intent-compared-with-preview-sequence",
                "The simulated screen's intents are judged stale by the settings-page preview's dashboard sequence number, so opening a session, answering, and going back mostly fail"))
     func intentIsCurrentOnlyAgainstTheLastAcceptedTransaction() async throws {
@@ -45,7 +106,7 @@ struct SimulatedDeviceTests {
         let first = await device.publish(envelope(sequence: 1, board: board(ordering: .freshness), generation: generation))
         #expect(first == .submitted)
         try #require(await eventuallyHolds { commits.values.count >= 1 })
-        #expect(commits.values == [.applied(sequence: 1, snapshot: snapshot(sequence: 1, board: board(ordering: .freshness)))])
+        #expect(commits.values == [.applied(snapshotNumber: 1, snapshot: snapshot(sequence: 1, board: board(ordering: .freshness)))])
 
         // A firmware intent carries the transaction number it is based on.
         renderer.intent = openHostSession(taskID: 1007, snapshotSequence: 1)
@@ -249,6 +310,81 @@ struct SimulatedDeviceTests {
             try await Task.sleep(for: .milliseconds(1))
         }
         #expect(inbound.values.count == 1)
+    }
+
+    @Test(.bug(id: "simulated-other-dictation-sent-to-foreground",
+               "The mirror sent a plain voice key for Other and discarded the answer returned to the screen"))
+    func waitingVoiceCarriesTheFirmwareCandidateAndReturnsOnlyThisSessionsTranscription() async throws {
+        let renderer = MirrorRendererStub()
+        renderer.ownsWaitingKeys = true
+        let device = SimulatedDevice(renderer: renderer)
+        let generation = EndpointBindingGeneration(rawValue: 2)
+        let inbound = StreamCollector(device.inboundEvents)
+        await device.activate(bindingGeneration: generation)
+        device.takeRenderer()
+        defer { device.releaseRenderer() }
+
+        // A pending transition supplies no report. Its press and release must both stay local.
+        device.sendKey(.key1Down)
+        device.sendKey(.key1Up)
+        var report = Data([0x19, 0x0c, 1, 0x11, 0, 0, 0, 0, 0])
+        for id: UInt64 in [2, 103, 501, 13] { report.append(USBBinaryCodec.uint64(id)) }
+        report.append(USBBinaryCodec.uint32(9))
+        renderer.voiceReport = try #require(USBInputReport(body: report))
+        device.sendKey(.key1Down)
+        device.sendKey(.key1Up)
+        try #require(await eventuallyHolds { inbound.values.count >= 2 })
+        guard case .physicalInput(let press) = inbound.values[0].event,
+              case .physicalInput(let release) = inbound.values[1].event else {
+            Issue.record("Expected the KEY1 press and release")
+            return
+        }
+        #expect(press.kind == .key1Down && press.target == USBInputReport.Target(taskID: 2, snapshotNumber: 103))
+        #expect(press.otherCandidate == USBInputReport.OtherCandidate(waitingID: 501, optionID: 13, round: 9))
+        #expect(release.kind == .key1Up && release.otherCandidate == nil)
+        let opened = USBOtherDictationResult(taskID: 2, waitingID: 501, optionID: 13, round: 9, status: .captureStarted)
+        let final = USBOtherDictationResult(taskID: 2, waitingID: 501, optionID: 13, round: 9,
+                                            status: .finalText, text: "Another option")
+        try await device.sendOtherDictationResult(opened, expectedGeneration: generation)
+        try await device.sendOtherDictationResult(final, expectedGeneration: .init(rawValue: 1))
+        try await device.sendOtherDictationResult(final, expectedGeneration: generation)
+        #expect(renderer.otherResults == [opened, final])
+    }
+
+    @Test(.bug(id: "mirror-skips-question-while-recording-other",
+               "During Other dictation KEY3 skipped the question and KEY2 never reached voice input"),
+          arguments: [USBOtherDictationResult.Status.finalText, .failed])
+    func otherDictationOwnsSendAndCancelThroughTheirRelease(_ end: USBOtherDictationResult.Status) async throws {
+        let renderer = MirrorRendererStub()
+        renderer.ownsWaitingKeys = true
+        let device = SimulatedDevice(renderer: renderer)
+        let generation = EndpointBindingGeneration(rawValue: 2)
+        let inbound = StreamCollector(device.inboundEvents)
+        await device.activate(bindingGeneration: generation)
+        device.takeRenderer()
+        defer { device.releaseRenderer() }
+        let opened = USBOtherDictationResult(taskID: 2, waitingID: 501, optionID: 13, round: 9, status: .captureStarted)
+        device.sendKey(.key2Down)
+        try await device.sendOtherDictationResult(opened, expectedGeneration: generation)
+        device.sendKey(.key2Up)
+        #expect(renderer.keys == [.key2Down, .key2Up])
+        device.sendKey(.key2Down)
+        device.sendKey(.key2Up)
+        device.sendKey(.key3Down)
+        #expect(renderer.keys == [.key2Down, .key2Up])
+        let terminal = USBOtherDictationResult(taskID: 2, waitingID: 501, optionID: 13, round: 9,
+                                               status: end, text: end == .finalText ? "Answer" : nil)
+        try await device.sendOtherDictationResult(terminal, expectedGeneration: generation)
+        device.sendKey(.key3Up)
+        device.sendKey(.key3Down)
+        device.sendKey(.key3Up)
+        try #require(await eventuallyHolds { inbound.values.count >= 4 })
+        let keys = inbound.values.compactMap { observation -> ScreenPhysicalInputKind? in
+            guard case .physicalInput(let input) = observation.event else { return nil }
+            return input.kind
+        }
+        #expect(keys == [.key2Down, .key2Up, .key3Down, .key3Up])
+        #expect(renderer.keys == [.key2Down, .key2Up, .key3Down, .key3Up])
     }
 
     @Test(.bug(id: "simulated-device-keys-never-reach-plugin-holder",
@@ -458,9 +594,12 @@ private final class StreamCollector<Element: Sendable>: @unchecked Sendable {
 /// Stand-in for the firmware screen: records the transaction numbers fed in and the key edges and joystick directions the dashboard page received; `intent` is the firmware intent taken next.
 @MainActor
 private final class MirrorRendererStub: DeviceMirrorRenderer {
+    var ownsWaitingKeys = false
     private(set) var submittedFrameSequences: [UInt64] = []
     private(set) var lastSubmittedPayload: Data?
     var intent: ScreenSemanticInteractionAction?
+    private(set) var rejectedActions: [USBUserActionResult] = []
+    func rejectWaitingAction(_ result: USBUserActionResult) { rejectedActions.append(result) }
     private(set) var keys: [ScreenPhysicalInputKind] = []
     private(set) var joysticks: [ScreenJoystickDirection] = []
 
@@ -481,4 +620,12 @@ private final class MirrorRendererStub: DeviceMirrorRenderer {
     func focusedTaskID() -> UInt64 { 0 }
     func key(_ kind: ScreenPhysicalInputKind) { keys.append(kind) }
     func joystick(_ direction: ScreenJoystickDirection) { joysticks.append(direction) }
+    var voiceReport: USBInputReport?
+    private(set) var otherResults: [USBOtherDictationResult] = []
+    var otherDictationActive: Bool { otherResults.last?.status == .captureStarted }
+    func waitingVoicePress(sampleMilliseconds: UInt32) -> USBInputReport? { voiceReport }
+    func receiveOtherDictation(_ result: USBOtherDictationResult) -> Bool {
+        otherResults.append(result)
+        return true
+    }
 }
