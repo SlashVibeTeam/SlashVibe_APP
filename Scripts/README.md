@@ -24,7 +24,6 @@ Official repo automation. Keep this directory small and documented. Pass `--help
 | `dev.sh` | Debug build → signature check → install to `/Applications/SlashVibe.app` (moving old installs to Trash) → launch; keeps TCC/data by default (`SLASHVIBE_RESET_TCC=1`, `SLASHVIBE_RERUN_ONBOARDING=1`). `--hot` enables InjectionIII ([debug-ui-hot-reload.md](../docs/modules/App/debug-ui-hot-reload.md)). |
 | `capture_hot_ui_commands.py` | Internal helper for `dev.sh --hot`: captures Swift frontend compile commands from a Debug build for InjectionIII. |
 | `test_app_signing.zsh` | Signing regression check: rejects local certs for distribution Release, verifies timestamp policy and library validation. |
-| `render_onboarding_blender.py` | Headless Blender 5.1+ renderer for `Onboarding_Master.blend`. Rejects already-derived `.blend` files and skips existing PNGs (use a new `--output` dir when changing visual parameters). |
 | `prepare_agent_transfer.py` | Prepares the three-terminal HTML demo for deterministic video capture (requires Pillow). Ship only the recorded MP4/JPEG, never Base64 assets or the web runtime. |
 
 ### `build/`
