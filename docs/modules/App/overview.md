@@ -1,66 +1,40 @@
-# SlashVibeApp
+# Mac app
+
+The main window, menu bar and overlays show the same underlying work. Closing a window and quitting the app have different effects.
 
 ## Responsibilities
 
-`SlashVibeApp` is the executable app target. It owns the macOS process lifecycle, dependency composition, the menu bar and main window, and the display of user-visible state. Business truth lives elsewhere: domain protocols and events, voice and Agent Monitor state, and provider infrastructure belong to `SlashVibeDomain`, `SlashVibeApplication`, and `SlashVibeInfrastructure`.
-
-- **Process and Scenes**: `SlashVibeApp` / `AppDelegate` is the process entry (single instance via `AppSingletonGate`), declares the `MenuBarExtra` and `Window(id: "home")` Scenes, and handles URL open, reopen, and terminate. Lifecycle and activation policy are in [application-shell](application-shell.md).
-- **Composition**: `AppCompositionRoot` holds `AppDependencies`, the only composition root (builder split in [Composition](#composition)).
-- **Menu bar**: `MenuBarExtra` + `StatusBarRootView`: device connection and TX battery, navigation to Dashboard / Records / Dictionary / Settings / Help, and quit.
-- **Main window**: `Window(id: "home")` + `AppRootView`: the main window's SwiftUI navigation sections.
-- **Stores**: stores such as `AudioInputSettingsStore`, `SpeechSettingsStore`, and `HookIntegrationStore` hold user settings.
-- **Overlays**: `AgentIslandOverlayController` + `AgentIslandModel` (Agent Island) and `RecordingOverlayController` (recording pill, window-switch overlay).
-- **New UI**: main-window content goes in `Features/`, menu bar in `StatusBar/`, `NSPanel` overlays in `Overlays/<name>/`; appearance and panel rules are in [Design system rules](design-system.md).
+The shell runs one app instance and routes launches and navigation. It connects settings and services to the windows and panels that use them.
 
 ## Core Contract
 
-Only a coordinator writes business state; the app subscribes, projects and forwards.
+Setup progress, window visibility and the lifetime of the app change independently. A user can finish setup, close the window and still dictate from the menu bar.
 
-- The UI reads only the state coordinators and stores publish; feature screens project snapshots into view state and keep observation scoped ([View State and Observation](#view-state-and-observation)).
-- App settings are written to UserDefaults through stores and read by runtime dependencies; every store and every `@AppStorage` is handed `AppPreferenceStore.current`, the one place that names the standard domain. A UI store may cache display data but never becomes a cross-module business source of truth.
-- Behavior that needs user permissions is verified through the app bundle launch path; a `.build` Mach-O does not substitute for it.
+### First launch and return
 
-### Composition
+| Situation | User-visible behavior |
+|---|---|
+| First preparation, signed out | The account page comes first. Signing in advances it. Next asks for confirmation before continuing signed out. Back from preparation can reopen a skipped account page. |
+| Screen Recording granted during setup | Save progress across the required relaunch, including whether the account page was passed. Accessibility alone does not require a restart. |
+| Onboarding finished or skipped | Open the workbench even when signed out. Rerunning the tutorial is distinct from a first install. |
+| A lesson lacks prerequisites | Next remains available. Explain what is missing and pause only the affected practice. Reconnection takes priority over a permission notice. |
 
-Composition is split by business capability into primary builders (plus domain-specific builders under `Composition/`), all compiled into the `SlashVibeApp` target; no separate composition target is added ([ADR-0003](../../adr/0003-retain-four-target-layout.md)).
+Voice practice previews text inside the tutorial without pasting into another app. All practice needs a ready device. Voice practice also needs microphone permission. Accessibility limits jumps and text insertion. Screen Recording adds context. Neither blocks practice. First-run connection confirmation requires verified communication (a battery reading) on physical hardware. A ready simulator has no battery to verify.
 
-| Builder | Responsibility |
-|---------|---------|
-| `PhysicalControlComposition` | Host-side physical-control sources and their merging, the switchable audio input, the plugin microphone capture source, and the simulated device's level |
-| `SpeechComposition` | Auth session, speech engine router (cloud / plugin), `VoiceSessionCoordinator`, the transcript publish chain |
-| `AgentMonitorComposition` | `AgentMonitorCoordinator` and one `ProviderDataPlane` per agent, each built in that agent's branch of `AgentRegistration.make`; the hook lane and the installer, which take the machine's sockets and paths as inputs (`Inputs`); quota and token usage. One recipe for the product and for the monitoring integration tests |
-| `DisplayComposition` | The display side: `DisplayCoordinator` over the current device endpoint (`ActiveDeviceEndpoint`, real device and simulated device relayed); one recipe for the product and for the display side's integration tests |
-| `AgentComposition` | The device-side coordinators, and the display side over the monitor's coordinator, jump executor and scroll |
-| `AccountComposition` | `AccountCoordinator` over the backend account client (in a Debug build, the offline `PreviewAccountClient` when the preference `account.preview.useFake` is on) ([Account API](../Account/account-api.md)) |
-| `AppPreferenceStore` | The app's preference store: the standard domain; a Debug build opens the domain `SLASHVIBE_DEBUG_PREFERENCES_DOMAIN` names instead, for the end-to-end run |
-| `DebugDeviceInputComposition` | Debug builds only: with `SLASHVIBE_DEBUG_DEVICE_INPUT=stdin`, the device's debug keys from standard input, sent to the current device endpoint — the end-to-end run's way to press the simulated device's keys without taking the keyboard focus; under that launch the app opens no home window and does not activate itself, and the simulated device's screen keeps running while its window is covered |
-| `AppDependencies` | Chains the builders above, Combine subscriptions, starts coordinators, creates UI controllers |
+See [permissions](permissions.md) for prompts and [persistent state](persistent-state.md) for checkpoints and isolated test preferences. Verify permission behavior with the bundled app. [Onboarding tests](../../../Tests/SlashVibeTests/Onboarding/) cover gating and recovery.
 
-### View State and Observation
+### Closing, returning and quitting
 
-App-layer models project coordinator snapshots into view state without blocking SwiftUI layout or triggering unrelated relayouts.
+Closing the main window keeps services available in the menu bar. A dictation overlay can appear without bringing the main window forward. [Window and process behavior](application-shell.md) explains when work ends and how a relaunch preserves setup.
 
-- **Screen models**: complex screens and overlays (`RecordsPageModel`, `DictionaryImportModel`, `SoftwareUpdateModel`, `ScreenFirmwareUpdateModel`, `AgentIslandModel`) subscribe to coordinator snapshots (`@Published` or `makeSnapshotStream()`), run async effects inside a `Task`, and commit a single consolidated `uiState` per update.
-- **Effects off the layout path**: defer observable mutations triggered from callbacks or layout transitions with `Task { @MainActor in ... }` so disk, network, or diagnostic work does not cascade synchronous relayouts through `NSHostingView`.
-- **Scoped `AppServices` forwarding**: `AppServices` forwards `objectWillChange` only for cross-surface, low-churn stores (`recording`, `credentials`, `speechSettings`, `updateBadgeStore`); high-churn or screen-scoped stores and coordinators (`devicePlugins`, `deviceMicAccess`, `recordsPageModel`, `dictationHistory`, `userDictionary`, `usageStatsStore`, `notices`, `account`) are observed directly by the views that use them.
+### View state and observation
 
-## Related
+The dashboard, menu bar and overlays each show the relevant part of the same business state. A coordinator publishes one coherent change. Keep network, disk and diagnostics off the layout path. Defer changes that would trigger synchronous layout again. Share infrequent updates globally and observe fast changes only where displayed.
 
-- Related: [[modules/App/application-shell]]
-- Related: [[modules/App/design-system]]
-- Related: [[adr/0003-retain-four-target-layout]]
-- Related: [[modules/VoiceInput/overview]]
-- Related: [[modules/Device/overview#Device bridge]]
-- Implemented by: `Sources/SlashVibeApp/AppShell/AppCompositionRoot.swift`
-- Implemented by: `Sources/SlashVibeApp/AppShell/ApplicationShell.swift`
-- Implemented by: `Sources/SlashVibeApp/AppShell/SlashVibeApp.swift`
-- Implemented by: `Sources/SlashVibeApp/Composition/AppDependencies.swift`
-- Implemented by: `Sources/SlashVibeApp/Composition/PhysicalControlComposition.swift`
-- Implemented by: `Sources/SlashVibeApp/Composition/SpeechComposition.swift`
-- Implemented by: `Sources/SlashVibeApp/Composition/AgentMonitorComposition.swift`
-- Implemented by: `Sources/SlashVibeApp/Composition/AgentComposition.swift`
-- Implemented by: `Sources/SlashVibeApp/Composition/DisplayComposition.swift`
-- Implemented by: `Sources/SlashVibeApp/Composition/DebugDeviceInputComposition.swift`
-- Implemented by: `Sources/SlashVibeApp/Composition/AppPreferenceStore.swift`
-- Implemented by: `Sources/SlashVibeApp/StatusBar/StatusBarExtraContent.swift`
-- Implemented by: `Sources/SlashVibeApp/AppShell/AppRootView.swift`
+For example, completing a dictation can change both [history](../VoiceInput/dictation-records.md) and [monthly statistics](usage-stats-system.md). They measure different things even on the same dashboard.
+
+## Working on the Mac app
+
+- For window behavior and appearance, follow the [design system](design-system.md) and [Debug hot reload guide](debug-ui-hot-reload.md).
+- For shared state, read [state and data flow](../../architecture/state-and-data-flow.md) and the [composition root rules](../../architecture/layer-guidance.md#7-composition-root-rules). Assemble services once. Production and tests share the monitoring and display assembly.
+- Settings and credentials use the shared preference domain. [End-to-end tests](../AgentMonitoring/end-to-end-testing.md) can isolate preferences and device input.

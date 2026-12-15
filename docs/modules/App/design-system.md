@@ -56,5 +56,3 @@ The app defaults to dark; the account menu switches between dark and light (`app
 ## Related
 
 - Related: [[modules/App/overview]]
-- Implemented by: `Sources/SlashVibeApp/DesignSystem/Theme.swift`
-- Implemented by: `Sources/SlashVibeApp/DesignSystem/Typography.swift`

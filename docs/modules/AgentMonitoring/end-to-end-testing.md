@@ -1,12 +1,14 @@
 # Agent Monitor end-to-end testing
 
-The harnesses with scenarios run the real app and the real agent program against a mock model, with the user's part played on the simulated device or in the agent's terminal; [What is in place](#what-is-in-place) lists each harness and its state. The harnesses without a scenario and the pinned-version track are target design, and each says so where it appears. The layers are in [Layered testing](../../architecture/testing.md); how the suite is laid out, how a harness is added and how a scenario is written are in its README under `Tests/E2E/`.
+An end-to-end scenario asks whether a user action in the packaged app reaches the real agent. The agent and app are real, the model is simulated. See [current coverage](#what-is-in-place) before relying on an automated check. The pinned-version track and harnesses without scenarios describe planned coverage only.
+
+Use [the suite guide](../../../Tests/E2E/README.md) to run or add a scenario. For a rule that can be verified without a real agent, choose a [lower test layer](../../architecture/testing.md).
 
 ## Why a script drives the real agent
 
 Replay fixtures of real captures go stale with every update of the agent, and re-capturing them is manual and expensive. A scenario drives the official agent instead, so every run produces the truth of the current version and nothing needs re-capturing. The scenario file is the executable definition of the scenario.
 
-## Design
+## Tracing an answer across the app and the agent
 
 ```
 Scenario file → mock LLM service → official agent CLI → SlashVibe (relay → ingress → coordinator)
@@ -19,7 +21,7 @@ Scenario file → mock LLM service → official agent CLI → SlashVibe (relay �
 - **The device screen is the user's surface**, and the simulated device stands in for it. It runs the screen firmware and receives the same snapshot transactions as a real device, so a scenario answers from the device with key presses. The presses go in through the app's debug input channel: in a Debug build started with `SLASHVIBE_DEBUG_DEVICE_INPUT=stdin`, standard input carries the device's debug keys, one `ScreenInputEventKind` name a line, and each is sent to the current device endpoint as the debug keys are. Nothing takes the keyboard focus: under that launch the app activates itself for nobody and opens no home window, as it otherwise does on a cold launch. The device window may be covered by other windows or sit on another desktop: under that launch the simulated device's screen keeps running while it is covered, as it otherwise runs only while it is on screen. The Agent Island is a debug surface; driving it by AX automation is optional.
 - **One sandbox home** serves the app and the agent: both are started with the sandbox as the home directory (`HOME`, `CFFIXED_USER_HOME`), and every file follows it — the agent's settings and sessions, the app's support directory, the hook socket. The app's preferences cannot follow a home directory: macOS answers `UserDefaults` from the user's real preferences whatever the home says. They get a domain of the run's own instead (`SLASHVIBE_DEBUG_PREFERENCES_DOMAIN`, `com.slashvibe.desktop.e2e`), seeded before the run — onboarding complete, the harness's agent integration consented, the simulated device window on, no account — and deleted after it. One run per machine at a time follows from that: a second run seeds and deletes the same domain. Monitoring then starts with no one at the keyboard, and a run leaves the user's agent configuration, sessions and app settings untouched.
 
-## Three assertion surfaces
+### Three assertion surfaces
 
 | Surface | Asserts | Read from |
 |---|---|---|
@@ -45,7 +47,7 @@ The Claude scenarios cover what a user meets in a Claude Code CLI session: choic
 
 The OpenCode scenarios run the TUI in a pseudo-terminal with the sandbox's background service and cover what a user meets there: a plain turn, a shell approval that holds the blocking relay until the TUI answers, a question answered in the TUI, an interrupted running tool, and a subagent that reports back in the background. The model stands in as a custom provider in the sandbox's `opencode.json`; the plugin files the app installs are loaded by the real service and the real TUI. A turn without a blocking request produces no resolved ancestor chain, so a scenario asserts what the app concluded (`completion.upsert session=openCode`, no `ingress.rejected`) rather than `hookLane.ancestry`, which only a blocking relay's frame carries.
 
-## Desktop agents
+### Desktop agents
 
 The CLI and the Desktop agents share the files under `~/.claude` and `~/.codex`, and the shared read paths — rollout tail reading, hook configuration — are covered by the CLI runs above. The Desktop layer adds only incremental contracts:
 
@@ -54,7 +56,7 @@ The CLI and the Desktop agents share the files under `~/.claude` and `~/.codex`,
 
 Two probes decide whether Desktop can be orchestrated against the mock service: whether the Codex runtime of ChatGPT.app reads the custom provider in `~/.codex/config.toml`, and whether the Claude Code embedded in Claude.app honors `ANTHROPIC_BASE_URL`. If both pass, Desktop runs against the mock backend; if not, it falls back to a small smoke test against the real backend.
 
-## What stays manual or semi-automatic
+### What stays manual or semi-automatic
 
 - **Codex IPC lane**: the IPC server is the ChatGPT.app main process and cannot be replaced by a mock. The real app triggers the traffic and an assertion script checks the client's behavior.
 - **A Codex CLI approval answered on the Agent Island**: the device builds only the "Open on Mac" handoff for a CLI approval, and the terminal waits on the blocking hook without an approval prompt of its own until the hook returns; the Island's submit is the one path that answers it, and driving the Island by AX automation is not part of the suite. The reply's format is pinned by the hook lane's integration tests.

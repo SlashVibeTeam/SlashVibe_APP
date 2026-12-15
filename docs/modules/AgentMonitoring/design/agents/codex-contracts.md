@@ -2,7 +2,9 @@
 
 A single user interaction can leave a tool call, a hook, a host request and a session record behind at the same time. SlashVibe reads them from four entry points and correlates them into one pending item.
 
-This document holds the Codex-side facts: what Codex emits, under which name, and which method answers it. SlashVibe's reading and response rules are in [codex.md](codex.md); what each surface offers is in the [support status](../../support-status.md#capability-by-agent). A row is cited by its behavior name.
+Use the [Codex profile](codex.md) to understand SlashVibe’s behavior and [support status](../../support-status.md#capability-by-agent) for available actions. This reference lists native events and response methods by behavior.
+
+For a single interaction, find its row in the [catalog](#monitoring-point-catalog). Follow the relevant section on [approvals](#how-approvals-pass-through-hook-and-host), [questions](#synchronous-and-asynchronous-questions), [plans](#plan-confirmation-and-the-option-picker) or [MCP](#mcp-elicitation). Check [correlation keys](#cross-channel-correlation-and-response) before sending any response.
 
 ## Evidence
 
@@ -46,7 +48,7 @@ Two reading conventions:
 - **The same behavior may pass through hook and host request in turn** (the four approval rows). When a hook returns a decision the approval ends; only without a stance does it enter auto review or a native user request (see [How approvals pass through hook and host](#how-approvals-pass-through-hook-and-host)).
 - **Classify by business meaning, map by verified request content.** The same elicitation may ask for confirmation, for information or for a sign-in; the tool name or the method name alone is not enough.
 
-## Messages and auxiliary events
+### Messages and auxiliary events
 
 These signals are recognized by their meaning. A message alone builds no user input card.
 
@@ -61,7 +63,11 @@ These signals are recognized by their meaning. A message alone builds no user in
 | Rollout `task_complete` with an `error` object | The source judged the turn failed (security policy, rate limit, stream disconnect) | The turn reduces to failed and `error.message` goes into the completion card |
 | Rollout `require_escalated` | Escalation intent declared by the tool | Tool activity only; the real approval arrives through a catalog row |
 
-## How approvals pass through hook and host
+## Responding to a request
+
+Identify which interaction the user sees before choosing a reply channel. An approval, a synchronous form and a message that accepts later answers have different owners.
+
+### How approvals pass through hook and host
 
 ```mermaid
 flowchart TD
@@ -87,7 +93,7 @@ After entering the public `request_approval` the order is **PermissionRequest �
 
 This explains why automatic approval hangs: if the island waits for a human inside the hook, Codex has not yet run the later auto review. `AgentMonitorBridgeIngress` therefore yields an approval for GUI surfaces and for the CLI in auto mode: it builds no card, registers no route, releases the connection and gives no decision (see [hook lane yielding](../reduction.md#hook-lane-yielding)). An empty response means no decision, and Codex continues undecided.
 
-### Mapping rules
+#### Mapping rules
 
 | Approval action | `tool_name` / content of `PermissionRequest` | Method when the host must respond |
 |---|---|---|
@@ -103,7 +109,7 @@ Hook names have compatibility aliases: the matcher of `apply_patch` also accepts
 
 Business effect and tool path are separate: writing a file through an ordinary shell script is command execution, and a network prompt reuses the command approval protocol with `networkApprovalContext`.
 
-### Exception for extra permission requests
+#### Exception for extra permission requests
 
 `request_permissions` checks the policy first; `never` or a granular policy that forbids this kind of request returns an empty grant at once. When allowed, `request_permissions_for_environment` calls `request_guardian_approval` directly, and only when no auto review decision is obtained is `RequestPermissions` sent, which the app-server converts into `item/permissions/requestApproval` ([S4], [S5]).
 
@@ -111,7 +117,7 @@ This path has the generic `PreToolUse` / `PostToolUse` after success but bypasse
 
 The response carries the allowed permission subset `permissions` and the validity `scope` (`turn` or `session`). SlashVibe's binary approval cannot express a subset with a validity, and `request_permissions` is an experimental feature that is off by default, so SlashVibe builds no card for it.
 
-## Synchronous and asynchronous questions
+### Synchronous and asynchronous questions
 
 The chain of the built-in synchronous question ([S3], [S4], [S5]):
 
@@ -132,7 +138,7 @@ Model calls request_user_input
 
 `request_user_input_async` instead sends an `AgentMessage` carrying `delivery=async` and `questions`, delivered through the item start and complete events, and returns `accepted=true` at once ([S7]). It waits for a later steer, which is a different path from the pending-request response.
 
-### Lifecycle and write-back of the async question
+#### Lifecycle and write-back of the async question
 
 Confirmed jointly by upstream source, the installed desktop version and device sampling.
 
@@ -164,13 +170,13 @@ Confirmed jointly by upstream source, the installed desktop version and device s
 
 **On-disk shape.** The rollout question-emission triple: `function_call` (name `request_user_input_async`, `call_id` is the message item id) → `AgentMessage` of `item_completed` (`delivery:"async"` + `questions`) → `function_call_output` (`{"accepted":true}`). The answer pair: `response_item` `message` (`role:"user"`, `input_text` is the envelope text) + `UserMessage` of `item_completed`, linked by `client_id`. Only an `accepted` steering message counts as answered. The idempotency key is the message item id plus the question index.
 
-## Plan confirmation and the option picker
+### Plan confirmation and the option picker
 
 **Plan confirmation has no external response.** The request is synthesized locally on the desktop (id `implement-plan:<turnId>`, params with `planContent`) and is visible to followers in the snapshot `requests[]`, but there is no protocol-level response: removing the request is a local state change, and the app-server has no pending request. Clicking Yes on the desktop removes the request, switches to default mode and submits the synthesized message `PLEASE IMPLEMENT THIS PLAN:\n<full plan text>` through the composer. An external follower cannot replicate this: the initiating methods `start-turn` and `update-thread-settings` return `no-client-found` for every client type, and at approval time the plan turn is already over, so a steer is rejected as well. SlashVibe therefore shows a read-only plan card.
 
 **Option picker.** The desktop handles `item/tool/requestOptionPicker`, and there are dynamic tools such as `request_option_picker`, `request_onboarding_input` and `request_environment_input`. Whether the hook triggers and whether the follower snapshot shows the request are unsampled, so SlashVibe does not treat these tools as user interactions.
 
-## MCP elicitation
+### MCP elicitation
 
 Three sources agree: the `app.asar` of the installed desktop version, the openai/codex source (`codex-mcp/src/elicitation.rs` and the `app-server-protocol` types) and a device run with a self-built stdio server (`sv_elicitation_probe`).
 
@@ -206,7 +212,7 @@ The `itemId` of a public app-server request, the JSON-RPC request `id` and the s
 
 Upstream `item/...` methods describe the protocol between the engine and the host; desktop follower methods describe the protocol between external clients and the host. A running desktop task needs the latter; a standalone CLI session cannot use the desktop follower response.
 
-## Exceptions and current constraints
+### Exceptions and current constraints
 
 - Observing `PreToolUse` builds tool activity only; question cards come from rollout parsing. A hook capability in the source is not an answer path in SlashVibe.
 - When a rollout question matches no IPC request it stays `sourceOnly`. A connection reset revokes the route and allows a new pairing. A failed submission stays pending.

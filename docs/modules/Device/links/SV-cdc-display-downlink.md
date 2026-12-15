@@ -1,8 +1,8 @@
-# CDC Display Downlink
+# How the Screen and Mac exchange a board and its actions
 
-Mac communicates with the ESP32-P4 Screen over a single USB CDC link: display snapshots travel downlink, while input, acknowledgements, and debug text travel uplink. The host builds the projection snapshot, and `CDCTransport` inside the device subprocess `slashvibe-device-runtime` owns the Screen serial port, read loop, and serialized writer ([Device bridge](../overview.md#device-bridge)).
+One USB CDC link carries the board to the Screen and returns input, acknowledgements and diagnostics. The [device bridge](../overview.md#device-bridge) owns the serial port. This contract describes the Mac side of `usb-pw-hdlc-v1`.
 
-The wire format is `usb-pw-hdlc-v1`, implemented in `Sources/SlashVibeDeviceProtocols/USBHDLC/`; this page documents Mac-side link behavior and constraints.
+For an ordinary interaction, follow [connection](#discovery-handshake-and-reconnection), [board commit](#snapshot-downlink-and-acknowledgement), [input](#input-and-navigation) and [action results](#user-actions-and-results). Settings and installation use [separate channels](#control-debug-and-maintenance-channels) on the same link.
 
 ## Carrier
 
@@ -20,6 +20,8 @@ The wire format is `usb-pw-hdlc-v1`, implemented in `Sources/SlashVibeDeviceProt
 | 5 Maintenance | Maintenance requests and replies | Forwarded to the active maintenance reservation while held; outside maintenance, matched against lightweight TX (`0x24`) / RX (`0x54`) status queries; unmatched or malformed replies are logged only |
 
 ## Discovery, handshake, and reconnection
+
+Finding the USB port identifies a candidate. Establish a session and confirm the display mode before trusting any board or accepting an action.
 
 ### Port discovery and opening
 
@@ -43,13 +45,90 @@ Each established serial connection allocates a new generation and a nonzero rand
 
 When disconnected outside maintenance, a 1-second discovery loop re-scans ports; while connected, Mac performs no polling. Serial EOF, receive buffer overflow, terminal I/O errors, non-fenced write failures, and handshake timeouts trigger reconnection. While a maintenance reservation is active, disconnect or open failures retry the reserved path every 250 ms.
 
-Teardown clears the active session and fails pending waiters (bind, board LED, inspection/restart, TXUSB, and lightweight status), resets the inbound channel, revokes the write permit, resets `USBHDLCFrameDecoder`, and closes the serial port. Once a new serial connection opens, Mac increments `connectionGeneration`, resets `CDCControlMessageClient` (failing any remaining in-flight control requests as disconnected and resetting request IDs to `hello`), and starts a fresh handshake. Old ACKs, retries, and write permits cannot affect the new session ([CDC runtime state ownership](../overview.md#cdc-runtime-state-ownership)).
+Teardown clears the active session and fails pending waiters (bind, board LED, inspection/restart, TXUSB, and lightweight status), resets the inbound channel, revokes the write permit, resets `USBHDLCFrameDecoder`, and closes the serial port. Once a new serial connection opens, Mac increments `connectionGeneration`, resets `CDCControlMessageClient` (failing any remaining in-flight control requests as disconnected and resetting request IDs to `hello`), and starts a fresh handshake. Old ACKs, retries, and write permits cannot affect the new session ([CDC runtime state ownership](#cdc-runtime-state-ownership)).
+
+### CDC runtime state ownership
+
+- **Fixed lock order:** `ownershipTransitionLock -> short-lived stateLock -> serialized writer`. Handlers never reference each other or nest locks. Inside an `NSLock` critical section, never `await`, call test hooks, invoke external closures, or `yield` a stream — form an immutable decision under lock, unlock, then `yield`.
+- **Session reset sequence:** revoke the write permit, advance generation, and clear session inside the runtime lock; after unlocking, settle handshake and sound waiters, invalidate LED and inspection handlers, and reset the inbound channel so old waiters converge cleanly and old retries cannot write to a new connection.
+- **Single physical owner:** keep discovery, connection, read loop, writer, and maintenance ownership handoff unified inside `CDCTransport`; never split out a second opener, reader, writer, or session authority to reduce line count.
 
 ### Device info
 
 Handshake replies directly populate `ScreenDeviceInfo`: `firmwareVersion`, `board`, and `mode` from `hello`; `taskCapacity` from `0x02`; and `controlMethods` from `list`. Mac keeps no product-level capability-bit model: normal application mode always enables input return and semantic interactions, while settings sync (`supportsConfigSyncV2`) requires both `settings.screen.read` and `settings.screen.apply` in `controlMethods`. Standalone Recovery reports `taskCapacity = 0` and no control method list.
 
+## From a board update to a user action
+
+A board becomes actionable only after the Screen confirms its contents. Input reports describe physical state. A semantic action identifies what the user meant to do with the displayed task. The host also tells the Screen when the Mac display goes to sleep.
+
+### Snapshot downlink and acknowledgement
+
+A snapshot is one address-1 transaction: a 22-byte header (version `6`, full or delta mode, snapshot number, base version, target version, result digest), a list of `(op u8, length u32, body)` operations (add/update/remove task, order, selection, Token metrics, board metadata), and a trailing CRC32.
+
+#### Task providers
+
+Task field 1 uses the [provider codes sent by Mac](../../../../Sources/SlashVibeDeviceProtocols/Display/ScreenTaskProviderCode.swift). The [Screen task snapshot specification](https://github.com/SlashVibeTeam/SlashVibe_Screen/blob/main/docs/development/cross_device_protocol.md#task-snapshots) defines the field. The firmware uses the code to look up the task provider name and icon.
+
+| Mac Agent Monitor | Screen V6 ID | Firmware label |
+| --- | ---: | --- |
+| Claude Code (CLI and desktop) | 1 | Claude Code |
+| Codex CLI | 2 | Codex CLI |
+| Codex.app | 5 | Codex |
+| Grok Bot | 13 | Grok Bot |
+| OpenCode | 20 | OpenCode |
+
+A Codex session whose surface is still unknown uses 5 (Codex icon). Top-bar Token metrics keep their existing provider IDs.
+
+The Grok Bot (13) and OpenCode (20) task providers require physical Screen firmware 0.3.193 or later. The bundled macOS Screen renderer (built from V6 firmware) accepts the full V6 provider ID table (0–27) directly.
+
+#### Snapshot transaction
+
+1. **Encoding.** The host's `DeviceRuntimeIPCProjectionPublisher` encodes a full snapshot when no baseline is confirmed, and deltas against the last confirmed state thereafter. Deltas exceeding 64 combined task mutations (adds, updates, and removes) fall back to a full snapshot so firmware does not reject with capacity exceeded. Full and delta transactions reaching the same state yield the same digest. Text strips NUL bytes and truncates on UTF-8 character boundaries to device limits (e.g., title 64 B, progress 128 B, prompt 160 B, reply 4096 B; [`USBSnapshotTransaction`](../../../../Sources/SlashVibeDeviceProtocols/USBHDLC/USBSnapshotTransaction.swift)).
+2. **Fragmentation.** Each `0x18` frame prepends a 16-byte fragment header (snapshot number, fragment index, fragment count, total byte length). Non-final fragments carry 256 payload bytes, and a whole transaction is capped at 256 KiB.
+3. **Sending.** `CDCProjectionHandler` validates the active binding and writes fragments in order on `CDCWriter`'s `.snapshot` queue, yielding 1 ms after every 4 fragments so higher-priority `.control` traffic (address 2/4, action results, host display state) can interleave on the same serial writer. Writing returns immediately without waiting for a device reply; at most one snapshot is in flight, so snapshots never interleave with one another.
+4. **In-flight and resend.** Only one transaction stays in flight with no ACK timer; newer snapshots overwrite only the single pending slot. When new content arrives while an earlier transaction remains unconfirmed, Mac resends the exact original fragments and snapshot number once; further arrivals only replace pending content. Missing confirmations alone never trigger queries, full resends, or reconnects.
+5. **Confirmation.** Firmware replies `0x7e` (snapshot number, committed version, digest, duplicate flag). The host matches generation, snapshot number, target version, and digest (logging a fault and keeping the transaction in flight on version/digest mismatch), advances the baseline, notifies Application, and immediately sends any pending content as the next delta. Because no timer clears in-flight state, late valid confirmations advance normally.
+6. **Rejection.** Firmware replies `0x7f` (snapshot number, reason) while preserving its last committed state:
+   - Reason `1` (baseline mismatch): clear the baseline and resend the latest content as a full snapshot.
+   - Reason `2` (invalid payload; also returned on internal device lock timeout): start one new transaction with the latest content; a second rejection reports and gives up on that content.
+   - Reason `3` (capacity exceeded), reason `4` (digest mismatch), and other codes: report and give up on that content.
+
+   Giving up applies only to the rejected content (compared with sequence, timestamps, and waveform samples stripped): identical content is skipped until it changes, which restores the reason-2 retry allowance, while newer pending content proceeds normally.
+
+Application treats only committed snapshots as displayed on the Screen, updating its deduplication baseline and active interaction bindings from commit notifications.
+
+### Input and navigation
+
+Keys, joystick state, and page navigation travel uplink on address 1 with no ACK and no keep-alive.
+
+- **`0x19` input state.** Reports the full state of four keys and the five-state joystick; KEY1 presses may attach a task target and an `Other` dictation candidate. The subprocess diffs adjacent reports per session to emit key edges (presses before releases within one report), joystick direction changes, and host scroll directives tagged with generation. Before a baseline is established (for example after USB suspend recovery or a display-mode switch), only keys flagged in `pressed` emit key-down edges and no releases are synthesized.
+- **Display-mode routing and KEY4.** KEY4 always emits `.sourceSwitchRequested` to host `inboundEvents` and never reaches plugins. In `streaming` display mode, all other key edges and joystick changes route to `pluginInputEvents`. Entering or leaving `streaming` resets tracked input state and sends `.inputStateInvalidated` to `inboundEvents`; entering `streaming` also sends `.reset` (advancing `inputGeneration`) to `pluginInputEvents`, and any input invalidation during `streaming` likewise translates into a plugin `.reset`.
+- **Baseline and source invalidation.** `.baseline` adopts the reported keys and direction as the new starting point, while `.sourceLost` clears state to zero; both clear active host scroll and emit one `.inputStateInvalidated` (distinct from a user release) whenever a key was held, the joystick was deflected, or scrolling was active.
+- **`0x1a` navigation change.** Decodes current page, detail task ID, and viewed snapshot number onto `inboundEvents` (list focus is omitted).
+- **Session gating and malformed frames.** Processed only while a normal device business binding is active (dropped during maintenance); frames with invalid length, reserved bits, or mismatched optional sections are logged and dropped without closing the session.
+
+See [how the Mac handles navigation and scrolling](controller-input-interface.md#input-and-navigation-via-p4).
+
+### User actions and results
+
+Semantic decisions made on the Screen and host outcomes exchange over address 1 with no ACK.
+
+- **`0x1d` user action.** Carries action kind (`1` submit answer, `2` open host session, `3` return to list, `4` previous question), nonzero operation number, task ID, viewed snapshot number, and action-specific question/choice/dictation-round fields. The subprocess deduplicates by `(kind, operationNumber, taskID)` per connection generation (retaining the latest 32 actions FIFO) before forwarding to `inboundEvents`.
+- **`0x28` action result.** Downlink only; echoes action kind, operation number, task ID, and a result byte: `openHostSession` replies `1` on takeover or `0` on failure (firmware hands the joystick to the host only on `1`), failed or rejected question submissions and previous-question actions reply `0`, and submissions referencing an expired `Other` dictation round reply `2` (keeping the question on screen). `returnHostSession` and successful question actions send no `0x28`.
+- **Session gating.** Uplink actions require an active normal binding; downlink results are fenced to the connection generation that received the action.
+
+See [how the Mac validates a question or handoff](controller-input-interface.md#p4-semantic-action-reporting-interface).
+
+### Host display state
+
+Mac reports whether all its displays are asleep via address-1 `0x33` plus a 4-byte payload (5-byte body in [`USBHostDisplayStatePayload`](../../../../Sources/SlashVibeDeviceProtocols/USBHDLC/USBHostDisplayStatePayload.swift)), with no reply and no capability negotiation; the device decides its own screen-off policy.
+
+- **Collection.** [`HostDisplayPowerMonitor`](../../../../Sources/SlashVibeInfrastructure/HostEnvironment/HostDisplayPowerMonitor.swift) observes `NSWorkspace.screensDidSleepNotification`, `screensDidWakeNotification`, and `NSApplication.didChangeScreenParametersNotification`, reading CoreGraphics online displays (`CGDisplayIsAsleep`) at startup and reconciling topology changes over 12 stable 250 ms samples so transient enumeration never overrides a power event. Multiple displays report asleep only when every display is asleep; a locked screen with lit displays stays awake.
+- **Delivery and retries.** [`DeviceRuntimeIPCHostStateRelay`](../../../../Sources/SlashVibeDeviceClient/HostState/DeviceRuntimeIPCHostStateRelay.swift) sends the latest state when a binding becomes ready and on state changes thereafter, keeping one send in flight without replaying offline transitions. Starting a send clears the prior confirmation so a failed send never causes a later reversal to be skipped. Temporarily unwriteable errors (closed IPC connection, timeout, writer queue full, disconnected device, maintenance pause, stale write permit) retry at 250 ms, 500 ms, 1 s, and 2 s (up to 4 retries); exhausting retries or hitting a non-retryable error (such as an unreachable runtime process) logs the failure and pauses retries until the next ready event (including recovery within the same generation) or state change. Because USB suspend may precede frame delivery on sleep, Mac re-syncs both on wake and on next ready.
+
 ## Control, debug, and maintenance channels
+
+For microphone supply counters, use address 4 after the app has released the serial port. `SVDBG:HOSTLINK AUDIO_DIAGNOSTICS` reports `i2s_frames`, `underflows` and `mic_data_packets`. `SVDBG:STATUS AUDIO` reports `SVDBG:MIC`, `SVDBG:MIC_PCM` and `SVDBG:MIC_SPEAKER`.
 
 ### Settings sync (address 2)
 
@@ -72,75 +151,10 @@ Firmware update and initialization coordinators call `acquireFirmwareUpdateSessi
 - **Lightweight status outside maintenance.** When no maintenance session is active, update checks may issue single TX (`0x24`) or RX (`0x54`) status queries under the regular runtime write permit without opening a maintenance reservation or disrupting address 1; mutually exclusive with maintenance sessions.
 - **Maintenance address-4 commands.** Commands containing CR, LF, or NUL are rejected before sending because firmware drops such frames; used for `SVDBG:TXUSB ...` and `SVDBG:HALL ...` workflows ([Device firmware update](../device-firmware-update.md), [Online device initialization](../device-initialization.md)).
 
-## Snapshot downlink and acknowledgement
-
-A snapshot is one address-1 transaction: a 22-byte header (version `6`, full or delta mode, snapshot number, base version, target version, result digest), a list of `(op u8, length u32, body)` operations (add/update/remove task, order, selection, Token metrics, board metadata), and a trailing CRC32.
-
-Task field 1 uses the [provider codes sent by Mac](../../../../Sources/SlashVibeDeviceProtocols/Display/ScreenTaskProviderCode.swift). The [Screen task snapshot specification](https://github.com/SlashVibeTeam/SlashVibe_Screen/blob/main/docs/development/cross_device_protocol.md#task-snapshots) defines the field. The firmware uses the code to look up the task provider name and icon.
-
-| Mac Agent Monitor | Screen V6 ID | Firmware label |
-| --- | ---: | --- |
-| Claude Code (CLI and desktop) | 1 | Claude Code |
-| Codex CLI | 2 | Codex CLI |
-| Codex.app | 5 | Codex |
-| Grok Bot | 13 | Grok Bot |
-| OpenCode | 20 | OpenCode |
-
-A Codex session whose surface is still unknown uses 5 (Codex icon). Top-bar Token metrics keep their existing provider IDs.
-
-The Grok Bot (13) and OpenCode (20) task providers require physical Screen firmware 0.3.193 or later. The bundled macOS Screen renderer (built from V6 firmware) accepts the full V6 provider ID table (0–27) directly.
-
-1. **Encoding.** The host's `DeviceRuntimeIPCProjectionPublisher` encodes a full snapshot when no baseline is confirmed, and deltas against the last confirmed state thereafter. Deltas exceeding 64 combined task mutations (adds, updates, and removes) fall back to a full snapshot so firmware does not reject with capacity exceeded. Full and delta transactions reaching the same state yield the same digest. Text strips NUL bytes and truncates on UTF-8 character boundaries to device limits (e.g., title 64 B, progress 128 B, prompt 160 B, reply 4096 B; [`USBSnapshotTransaction`](../../../../Sources/SlashVibeDeviceProtocols/USBHDLC/USBSnapshotTransaction.swift)).
-2. **Fragmentation.** Each `0x18` frame prepends a 16-byte fragment header (snapshot number, fragment index, fragment count, total byte length). Non-final fragments carry 256 payload bytes, and a whole transaction is capped at 256 KiB.
-3. **Sending.** `CDCProjectionHandler` validates the active binding and writes fragments in order on `CDCWriter`'s `.snapshot` queue, yielding 1 ms after every 4 fragments so higher-priority `.control` traffic (address 2/4, action results, host display state) can interleave on the same serial writer. Writing returns immediately without waiting for a device reply; at most one snapshot is in flight, so snapshots never interleave with one another.
-4. **In-flight and resend.** Only one transaction stays in flight with no ACK timer; newer snapshots overwrite only the single pending slot. When new content arrives while an earlier transaction remains unconfirmed, Mac resends the exact original fragments and snapshot number once; further arrivals only replace pending content. Missing confirmations alone never trigger queries, full resends, or reconnects.
-5. **Confirmation.** Firmware replies `0x7e` (snapshot number, committed version, digest, duplicate flag). The host matches generation, snapshot number, target version, and digest (logging a fault and keeping the transaction in flight on version/digest mismatch), advances the baseline, notifies Application, and immediately sends any pending content as the next delta. Because no timer clears in-flight state, late valid confirmations advance normally.
-6. **Rejection.** Firmware replies `0x7f` (snapshot number, reason) while preserving its last committed state:
-   - Reason `1` (baseline mismatch): clear the baseline and resend the latest content as a full snapshot.
-   - Reason `2` (invalid payload; also returned on internal device lock timeout): start one new transaction with the latest content; a second rejection reports and gives up on that content.
-   - Reason `3` (capacity exceeded), reason `4` (digest mismatch), and other codes: report and give up on that content.
-
-   Giving up applies only to the rejected content (compared with sequence, timestamps, and waveform samples stripped): identical content is skipped until it changes, which restores the reason-2 retry allowance, while newer pending content proceeds normally.
-
-[Publisher](../../../../Sources/SlashVibeDeviceClient/Display/DeviceRuntimeIPCProjectionPublisher.swift) · [Fragment writing](../../../../Sources/SlashVibeDeviceRuntimeCore/Transport/CDCProjectionHandler.swift)
-
-Application treats only committed snapshots as displayed on the Screen, updating its deduplication baseline and active interaction bindings from commit notifications.
-
-## Input and navigation
-
-Keys, joystick state, and page navigation travel uplink on address 1 with no ACK and no keep-alive.
-
-- **`0x19` input state.** Reports the full state of four keys and the five-state joystick; KEY1 presses may attach a task target and an `Other` dictation candidate. The subprocess diffs adjacent reports per session to emit key edges (presses before releases within one report), joystick direction changes, and host scroll directives tagged with generation. Before a baseline is established (for example after USB suspend recovery or a display-mode switch), only keys flagged in `pressed` emit key-down edges and no releases are synthesized.
-- **Display-mode routing and KEY4.** KEY4 always emits `.sourceSwitchRequested` to host `inboundEvents` and never reaches plugins. In `streaming` display mode, all other key edges and joystick changes route to `pluginInputEvents`. Entering or leaving `streaming` resets tracked input state and sends `.inputStateInvalidated` to `inboundEvents`; entering `streaming` also sends `.reset` (advancing `inputGeneration`) to `pluginInputEvents`, and any input invalidation during `streaming` likewise translates into a plugin `.reset`.
-- **Baseline and source invalidation.** `.baseline` adopts the reported keys and direction as the new starting point, while `.sourceLost` clears state to zero; both clear active host scroll and emit one `.inputStateInvalidated` (distinct from a user release) whenever a key was held, the joystick was deflected, or scrolling was active.
-- **`0x1a` navigation change.** Decodes current page, detail task ID, and viewed snapshot number onto `inboundEvents` (list focus is omitted).
-- **Session gating and malformed frames.** Processed only while a normal device business binding is active (dropped during maintenance); frames with invalid length, reserved bits, or mismatched optional sections are logged and dropped without closing the session.
-
-[Input state tracking](../../../../Sources/SlashVibeDeviceRuntimeCore/Transport/CDCInboundChannel.swift) · [Host-side handling](controller-input-interface.md#input-and-navigation-via-p4)
-
-## User actions and results
-
-Semantic decisions made on the Screen and host outcomes exchange over address 1 with no ACK.
-
-- **`0x1d` user action.** Carries action kind (`1` submit answer, `2` open host session, `3` return to list, `4` previous question), nonzero operation number, task ID, viewed snapshot number, and action-specific question/choice/dictation-round fields. The subprocess deduplicates by `(kind, operationNumber, taskID)` per connection generation (retaining the latest 32 actions FIFO) before forwarding to `inboundEvents`.
-- **`0x28` action result.** Downlink only; echoes action kind, operation number, task ID, and a result byte: `openHostSession` replies `1` on takeover or `0` on failure (firmware hands the joystick to the host only on `1`), failed or rejected question submissions and previous-question actions reply `0`, and submissions referencing an expired `Other` dictation round reply `2` (keeping the question on screen). `returnHostSession` and successful question actions send no `0x28`.
-- **Session gating.** Uplink actions require an active normal binding; downlink results are fenced to the connection generation that received the action.
-
-[User action codec](../../../../Sources/SlashVibeDeviceProtocols/USBHDLC/USBUserAction.swift) · [Result codec](../../../../Sources/SlashVibeDeviceProtocols/USBHDLC/USBUserActionResult.swift) · [Host-side handling](controller-input-interface.md#p4-semantic-action-reporting-interface)
-
-## Host display state
-
-Mac reports whether all its displays are asleep via address-1 `0x33` plus a 4-byte payload (5-byte body in [`USBHostDisplayStatePayload`](../../../../Sources/SlashVibeDeviceProtocols/USBHDLC/USBHostDisplayStatePayload.swift)), with no reply and no capability negotiation; the device decides its own screen-off policy.
-
-- **Collection.** [`HostDisplayPowerMonitor`](../../../../Sources/SlashVibeInfrastructure/HostEnvironment/HostDisplayPowerMonitor.swift) observes `NSWorkspace.screensDidSleepNotification`, `screensDidWakeNotification`, and `NSApplication.didChangeScreenParametersNotification`, reading CoreGraphics online displays (`CGDisplayIsAsleep`) at startup and reconciling topology changes over 12 stable 250 ms samples so transient enumeration never overrides a power event. Multiple displays report asleep only when every display is asleep; a locked screen with lit displays stays awake.
-- **Delivery and retries.** [`DeviceRuntimeIPCHostStateRelay`](../../../../Sources/SlashVibeDeviceClient/HostState/DeviceRuntimeIPCHostStateRelay.swift) sends the latest state when a binding becomes ready and on state changes thereafter, keeping one send in flight without replaying offline transitions. Starting a send clears the prior confirmation so a failed send never causes a later reversal to be skipped. Temporarily unwriteable errors (closed IPC connection, timeout, writer queue full, disconnected device, maintenance pause, stale write permit) retry at 250 ms, 500 ms, 1 s, and 2 s (up to 4 retries); exhausting retries or hitting a non-retryable error (such as an unreachable runtime process) logs the failure and pauses retries until the next ready event (including recovery within the same generation) or state change. Because USB suspend may precede frame delivery on sleep, Mac re-syncs both on wake and on next ready.
-
 ## Related
 
 - Related: [[modules/Device/overview#Device bridge]]
-- Related: [[modules/Device/overview#CDC runtime state ownership]]
+- Related: [[modules/Device/overview#Device bridge]]
 - Related: [[modules/Device/device-settings]]
 - Related: [[modules/Device/device-firmware-update]]
 - Related: [[modules/Device/links/controller-input-interface#Audio]]
-- Implemented by: `Sources/SlashVibeDeviceProtocols/USBHDLC/`
-- Implemented by: `Sources/SlashVibeDeviceRuntimeCore/Transport/`

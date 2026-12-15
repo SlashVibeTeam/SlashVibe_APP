@@ -4,7 +4,9 @@ kind: reference
 
 # Persistent state
 
-Inventory of all persistent state the app writes to the system: what to clear when simulating a new user's first launch, and what remains after uninstalling. The app does not enable App Sandbox, so there is no `~/Library/Containers/`; it registers no LaunchAgent or privileged helper (Release builds register a standard Login Item through `SMAppService.mainApp` once on first launch, gated by `app.launchAtLogin.defaultApplied`). The Keychain holds only legacy API keys of removed recognition protocols, one entry per protocol.
+Deleting the app can leave settings, recordings, plugins and third-party hooks behind. For a clean onboarding run start with [the reset procedure](#reset-for-a-first-launch-test). For a migration, identify the affected defaults, files and external tools below.
+
+SlashVibe does not use App Sandbox, LaunchAgents or privileged helpers. Release builds register a standard Login Item once, guarded by `app.launchAtLogin.defaultApplied`. The Keychain holds only legacy speech keys.
 
 Preference keys are declared in [AppPreferenceKeys.swift](../../../Sources/SlashVibeApp/Stores/AppPreferenceKeys.swift); Infrastructure storage keys in [InfrastructureStorageKeys.swift](../../../Sources/SlashVibeInfrastructure/Storage/InfrastructureStorageKeys.swift). For TCC permission semantics see [System permissions inventory](permissions.md).
 
@@ -12,28 +14,28 @@ Preference keys are declared in [AppPreferenceKeys.swift](../../../Sources/Slash
 
 > The defaults domain is `com.slashvibe.desktop`. A machine that ran an earlier self-signed build may still hold a `com.slashvibe.desktop.local` domain; it is only a leftover, and `reset_first_launch.sh` cleans it up.
 
-| Key | Purpose | Owner |
-|----|------|------|
-| `onboarding.completed` / `onboarding.pendingStep` | Onboarding completion flag / resume-from-step marker; **first-launch gate** | `OnboardingStateStore` |
-| `onboarding.accessibilityPrompted` / `onboarding.tutorial` / `onboarding.outcome` | One-time accessibility-permission prompt flag during onboarding / device tutorial checkpoint snapshot (JSON) / first-launch determination and outcome (`completed` / `skipped`) | `OnboardingStateStore` |
-| `onboarding.accountSkipped` | The account page was passed signed out; kept across the Screen Recording relaunch, cleared on completion and rerun | `OnboardingStateStore` |
-| `permissions.accessibility.promptRequested` | One-time accessibility-permission prompt flag; if not cleared, the prompt is not shown again | `AccessibilityPermissionManager` (Infrastructure) |
-| `credentials.com.slashvibe.desktop.slashvibe-access-token` / `-refresh-token` | Login state (JWT) | `LocalCredentialStore` (Infrastructure) |
-| `slashvibe.auth.username` / `slashvibe.auth.displayName` | Logged-in user profile | `SlashVibeAuthSession` (Infrastructure) |
-| `agentIntegration.enabledProviders` | Set of agents that agreed to install hooks (string array) | `HookIntegrationStore` |
-| `agentIntegration.grokBotEnabled` | Grok Bot read-only source switch; a corrupted or wrong-type value is treated as true | `HookIntegrationStore` |
-| `device.firmware.versionRecord.v1` | Cache of firmware versions actually read from the three endpoints; input for background update-reminder decisions (single-key JSON; a corrupt record is cleared and treated as a miss) | `UserDefaultsDeviceFirmwareVersionCache` (Composition) |
-| Other UI / settings keys (language, audio device, voice config, etc.) | See [AppPreferenceKeys.swift](../../../Sources/SlashVibeApp/Stores/AppPreferenceKeys.swift) (each key carries a doc comment) | Each store |
+| Key | Purpose |
+|----|------|
+| `onboarding.completed` / `onboarding.pendingStep` | Onboarding completion flag / resume-from-step marker; **first-launch gate** |
+| `onboarding.accessibilityPrompted` / `onboarding.tutorial` / `onboarding.outcome` | One-time accessibility-permission prompt flag during onboarding / device tutorial checkpoint snapshot (JSON) / first-launch determination and outcome (`completed` / `skipped`) |
+| `onboarding.accountSkipped` | The account page was passed signed out; kept across the Screen Recording relaunch, cleared on completion and rerun |
+| `permissions.accessibility.promptRequested` | One-time accessibility-permission prompt flag; if not cleared, the prompt is not shown again |
+| `credentials.com.slashvibe.desktop.slashvibe-access-token` / `-refresh-token` | Login state (JWT) |
+| `slashvibe.auth.username` / `slashvibe.auth.displayName` | Logged-in user profile |
+| `agentIntegration.enabledProviders` | Set of agents that agreed to install hooks (string array) |
+| `agentIntegration.grokBotEnabled` | Grok Bot read-only source switch; a corrupted or wrong-type value is treated as true |
+| `device.firmware.versionRecord.v1` | [Completed installs](../Device/update-distribution.md) for background update planning. Live probes never write this record. Discard corrupt JSON. |
+| Other UI / settings keys (language, audio device, voice config, etc.) | See [AppPreferenceKeys.swift](../../../Sources/SlashVibeApp/Stores/AppPreferenceKeys.swift) (each key carries a doc comment) |
 
 Keychain (login keychain, generic password items):
 
-| service / account | Purpose | Owner |
-|----|------|------|
-| `com.slashvibe.desktop` / `speech.custom.<protocol>.apiKey` | API keys written by speech-recognition adapters and removed platform protocols (`local-command`, `openai-compatible`, `elevenlabs-scribe`, `deepgram`). The app does not read them and does not delete them proactively (the recognition plugin's key lives in the plugin-managed config); `reset_first_launch.sh` clears them | None (unused entries) |
+| service / account | Purpose |
+|----|------|
+| `com.slashvibe.desktop` / `speech.custom.<protocol>.apiKey` | API keys written by speech-recognition adapters and removed platform protocols (`local-command`, `openai-compatible`, `elevenlabs-scribe`, `deepgram`). The app does not read them and does not delete them proactively (the recognition plugin's key lives in the plugin-managed config); `reset_first_launch.sh` clears them |
 
-All keys go through one store, `AppPreferenceStore.current` — the standard domain, handed out by Composition — with **no custom suite** in the product, so deleting the whole standard domain clears everything. A Debug build opens another domain instead when `SLASHVIBE_DEBUG_PREFERENCES_DOMAIN` names one: the end-to-end run uses `com.slashvibe.desktop.e2e` for that and deletes it when it is done.
+Deleting the standard defaults domain clears preferences and current login tokens. Legacy Keychain items require separate cleanup. A Debug build opens another domain instead when `SLASHVIBE_DEBUG_PREFERENCES_DOMAIN` names one: the end-to-end run uses `com.slashvibe.desktop.e2e` for that and deletes it when it is done.
 
-## Known dead keys
+### Known dead keys
 
 These keys have no code references and exist only on machines that ran earlier builds:
 `recording.shortcut.keyCode` / `recording.shortcut.modifiers`, `asr.lab.settings.configuration`, `app.previewLocale`,
@@ -43,29 +45,26 @@ These keys have no code references and exist only on machines that ran earlier b
 `next.dev.mode` (unused developer-mode key; the active key is `developer.mode`). Inspect residue with
 `defaults read com.slashvibe.desktop`; a reset clears the whole domain.
 
-`onboarding.*` and `device.firmware.versionRecord.v1` are in `AppPreferenceKeys` (`Onboarding` / `SoftwareUpdate`);
-`agentIntegration.*` in `HookIntegration`.
-
 ## On-disk state (Application Support / WebKit / `~/.slashvibe`)
 
-| Path | Content | Code entry point |
-|------|------|----------|
-| `~/Library/Application Support/SlashVibe/slashvibe.sqlite` (+`-wal`/`-shm`) | The only business database: dictation records (with the source context frozen at capture time), dictionary entries and rejected auto-learned words, voice and token statistics, local usage counters | `AppSQLiteDatabase` |
-| `…/SlashVibe/DictationRecords/` | Dictation WAV audio | `DictationRecordPaths` |
-| `…/SlashVibe/hook-relay` + `hook-manifest.json` | Deployed `agent-hook-bridge` binary + hook installation self-record | `RelayBinaryDeployer`, `AgentMonitorPaths` |
-| `…/SlashVibe/AgentMonitor/state/` | Per-agent Unix sockets (`claude-code.sock`, `codex-cli.sock`, `opencode.sock`, `claude-quota.sock`), `claude-quota-cache.json`, `opencode-viewers/` | `AgentMonitorPaths` |
-| `…/SlashVibe/Runtime/` | Single-instance lock `app-runtime.lock`, `screen-ota.sock`/`.lock`, `screen-debug.sock`/`.lock` | `AppSingletonGate`, `ScreenFirmwareUpdateComposition`, `SlashVibeDeviceRuntime` |
-| `…/SlashVibe/FirmwareUpdate/` | OTA activation journals (`screen-activation.json`, `mic-activation.json`) and `Archived/` | `ScreenFirmwareUpdateComposition`, `FirmwareActivationArchive` |
-| `…/SlashVibe/keymap.json` | User keymap bindings | `FileKeymapStore` |
-| `…/SlashVibe/software-update-state.json` | Software update check state | `FileSoftwareUpdateStateStore` |
-| `~/.slashvibe/plugins/<folder>/` | Third-party plugin install directory: dropped in manually by the user, scanned read-only by the app (a missing directory is just an empty state); opening the folder from the app creates it when missing. Preserved on reset, since user content is not app state | `DevicePluginPaths` / `DevicePluginManifestReader` (Infrastructure/DevicePlugins) |
-| `~/.slashvibe/plugin-configs/<plugin-id>.json` | Third-party plugin managed config (effective values: user values merged with manifest defaults; secrets in the same file) | `DevicePluginPaths` / `DevicePluginConfigStore` (Infrastructure/DevicePlugins); directory 0700, file 0600 |
-| `~/.slashvibe/plugin-state.json` | Third-party plugin enablement state: records only disabled plugin ids (`{"disabled": […]}`); a missing file means everything is enabled. Enable/disable, install and uninstall write it (install and uninstall drop the id from the disabled set). After a reset, all installed plugins are launched automatically on next start | `DevicePluginPaths` / `DevicePluginEnablementStore` (Infrastructure/DevicePlugins) |
-| `~/.slashvibe/plugin-data/<plugin-id>/` | Plugin private data directory (created by the host, 0700; not deleted on uninstall, contents are managed by the plugin) | `DevicePluginPaths.dataDirectoryURL` (`DevicePluginComposition`) |
-| `~/.slashvibe/.import-staging/` | Plugin package unpack staging (dot directory, not in the scan surface); removed with the root after a successful import, and any abandoned staging is cleared entirely at the next import. Reset does not clear it | `DevicePluginPaths.importStagingRootURL` / `DevicePluginPackageInstaller` (Infrastructure/DevicePlugins) |
-| `…/SlashVibe/Updates/` | Staging for app update packages and device firmware images: files are content-addressed by the manifest's sha256, `<sha256>.part` is a resumable-download fragment, `<sha256>.txrx-manifest.json` is the device firmware sidecar, and `manual/` holds the `.app` copied out when the install location is not writable, guiding a manual drag. Installed packages are removed per package; the directory itself is not guaranteed empty (`removeAllStagedFiles` has no caller), and reset deletes it with the `SlashVibe` directory | `UpdateStagingPaths`, `UpdatePackageDownloader`, `RemoteDeviceFirmwareStager`, `AppPackageInstaller` |
-| `~/Library/Caches/com.slashvibe.desktop/WebsiteFavicons/` | On-disk favicon cache for dictation source websites, named by host hash, expires after 7 days | `WebsiteFaviconLoader` (Infrastructure) |
-| `~/Library/WebKit/com.slashvibe.desktop` and the same-named directory under `~/Library/Caches/` | WKWebView default persistent storage (plugin pages; small, but the directory gets created) | `PluginPageHost` (default `WKWebsiteDataStore`) |
+| Path | Content |
+|------|------|
+| `~/Library/Application Support/SlashVibe/slashvibe.sqlite` (+`-wal`/`-shm`) | The only business database: dictation records (with the source context frozen at capture time), dictionary entries and rejected auto-learned words, voice and token statistics, local usage counters |
+| `…/SlashVibe/DictationRecords/` | Dictation WAV audio |
+| `…/SlashVibe/hook-relay` + `hook-manifest.json` | Deployed `agent-hook-bridge` binary + hook installation self-record |
+| `…/SlashVibe/AgentMonitor/state/` | Per-agent Unix sockets (`claude-code.sock`, `codex-cli.sock`, `opencode.sock`, `claude-quota.sock`), `claude-quota-cache.json`, `opencode-viewers/` |
+| `…/SlashVibe/Runtime/` | Single-instance lock `app-runtime.lock`, `screen-ota.sock`/`.lock`, `screen-debug.sock`/`.lock` |
+| `…/SlashVibe/FirmwareUpdate/` | OTA activation journals (`screen-activation.json`, `mic-activation.json`) and `Archived/` |
+| `…/SlashVibe/keymap.json` | User keymap bindings |
+| `…/SlashVibe/software-update-state.json` | Software update check state |
+| `~/.slashvibe/plugins/<folder>/` | Third-party plugin install directory: dropped in manually by the user, scanned read-only by the app (a missing directory is just an empty state); opening the folder from the app creates it when missing. Preserved on reset, since user content is not app state |
+| `~/.slashvibe/plugin-configs/<plugin-id>.json` | Third-party plugin managed config (effective values: user values merged with manifest defaults; secrets in the same file). Keep the directory at 0700 and files at 0600. |
+| `~/.slashvibe/plugin-state.json` | Third-party plugin enablement state: records only disabled plugin ids (`{"disabled": […]}`); a missing file means everything is enabled. Enable/disable, install and uninstall write it (install and uninstall drop the id from the disabled set). After a reset, all installed plugins are launched automatically on next start |
+| `~/.slashvibe/plugin-data/<plugin-id>/` | Plugin private data directory (created by the host, 0700; not deleted on uninstall, contents are managed by the plugin) |
+| `~/.slashvibe/.import-staging/` | Plugin package unpack staging (dot directory, not in the scan surface); removed with the root after a successful import, and any abandoned staging is cleared entirely at the next import. Reset does not clear it |
+| `…/SlashVibe/Updates/` | Staging for app update packages and device firmware images: files are content-addressed by the manifest's sha256, `<sha256>.part` is a resumable-download fragment, `<sha256>.txrx-manifest.json` is the device firmware sidecar, and `manual/` holds the `.app` copied out when the install location is not writable, guiding a manual drag. Installed packages are removed per package; the directory itself is not guaranteed empty, and reset deletes it with the `SlashVibe` directory |
+| `~/Library/Caches/com.slashvibe.desktop/WebsiteFavicons/` | On-disk favicon cache for dictation source websites, named by host hash, expires after 7 days |
+| `~/Library/WebKit/com.slashvibe.desktop` and the same-named directory under `~/Library/Caches/` | WKWebView default persistent storage (plugin pages; small, but the directory gets created) |
 
 Note: the current implementation does not write `~/Library/Application Support/StartUpSpeechBar/`; a directory with that name left on disk is cleaned up by `reset_first_launch.sh`.
 
@@ -103,7 +102,3 @@ The self-record is `hook-manifest.json`.
 ## Related
 
 - Related: [[modules/App/permissions]]
-- Implemented by: `Sources/SlashVibeInfrastructure/AgentMonitoring/AgentMonitorPaths.swift`
-- Implemented by: `Sources/SlashVibeInfrastructure/DevicePlugins/DevicePluginPaths.swift`
-- Implemented by: `Sources/SlashVibeInfrastructure/Storage/AppSQLiteDatabase.swift`
-- Implemented by: `Sources/SlashVibeApp/Features/Onboarding/OnboardingStateStore.swift`

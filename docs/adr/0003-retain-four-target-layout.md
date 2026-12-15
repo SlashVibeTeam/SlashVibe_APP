@@ -1,20 +1,14 @@
 # 0003 Retain the Four-Target Layout
 
-Keep the app side at four targets (`SlashVibeDomain`, `SlashVibeApplication`, `SlashVibeInfrastructure`, `SlashVibeApp`) and organize composition and domain areas by directory instead of adding library targets.
+Keep the four app layers. A new business capability alone does not warrant a new library.
 
 ## Context
 
-The app side of the Xcode project is split into four layering targets: `SlashVibeDomain`, `SlashVibeApplication`, `SlashVibeInfrastructure`, and `SlashVibeApp` (executable product `SlashVibe`). Device-side targets (`SlashVibeDeviceProtocols`, `SlashVibeDeviceRuntimeCore`, `SlashVibeDeviceClient`, `SlashVibeDeviceRuntime`, `SlashVibeDeviceBridge`) are governed separately by [0009](0009-device-runtime-process-isolation.md) and [0010](0010-host-device-contract-separation.md), and the `SlashVibeAgentBridge` helper executable stands alone.
-
-This decision evaluates whether to split the app side further into a `SlashVibeComposition` library or per-feature domain targets such as `AgentMonitorDomain` and `EmbeddedDisplayDomain`.
+The app already separates domain, application, infrastructure and presentation. Composition uses app settings, and extracting it solely for testing would require exposing those dependencies. The [device process](0009-device-runtime-process-isolation.md), its [contract boundary](0010-host-device-contract-separation.md) and the standalone agent helper solve separate isolation problems.
 
 ## Decision
 
-Keep the four app-side targets unchanged and add no further app-side library targets.
-
-Composition wiring lives under `Sources/SlashVibeApp/Composition/`, and domain boundaries are expressed by subdirectories inside `SlashVibeDomain`.
-
-Revisit this boundary only if composition logic must be reused in a second executable or framework, or if a subsystem requires hard compile-time isolation.
+Group features within the existing layers and keep composition in the executable. Revisit the split when another executable must reuse composition or a subsystem needs compile-time isolation. [Layer guidance](../architecture/layer-guidance.md) owns the dependency matrix.
 
 ## Consequences
 
@@ -32,5 +26,3 @@ Revisit this boundary only if composition logic must be reused in a second execu
 
 - Authority: [[adr/0001-macos-app-as-business-source]]
 - Related: [[modules/App/overview]]
-- Implemented by: `SlashVibe.xcodeproj/project.pbxproj`
-- Implemented by: `Sources/SlashVibeApp/Composition/AppDependencies.swift`

@@ -5,8 +5,8 @@ Checks every Markdown file under docs/ against docs/governance.md: the length
 budget of its kind, the skeleton headings of its kind, a flat structure, and
 internal links and wikilinks that resolve (file and anchor). The kind follows
 the path; the front matter may only declare `kind: reference` — there is no
-status, presence means adopted. A budget counts non-blank lines outside the
-front matter and code blocks.
+status field. The ADR path determines whether a decision is active. A budget
+counts non-blank lines outside the front matter and code blocks.
 
 Run with --report to print the findings without failing.
 """
@@ -20,10 +20,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 DOCS = ROOT / "docs"
+ADR = DOCS / "adr"
+ARCHIVE = ADR / "archive"
 
 # kind -> budget in counted lines; a kind missing here has no budget. The kind
-# follows the path (docs/governance.md "Kinds of document"); `kind: reference`
-# in the front matter overrides it.
+# follows docs/governance.md "Kinds of document".
 BUDGET = {"index": 100, "overview": 120, "explanation": 180, "adr": 100, "pitfall": 80}
 # kind -> one group of accepted headings per required section, lowercase; the order must hold.
 SKELETON = {
@@ -96,14 +97,14 @@ def scan_body(body: str, first_line: int):
 
 
 def kind_of(path: Path, meta: dict) -> str | None:
-    if meta.get("kind") == "reference":
-        return "reference"
     if path.name == "README.md":
         return "index"
     if path == DOCS / "governance.md":
         return "governance"
-    if path.parent.name == "adr":
+    if ADR in path.parents:
         return "adr"
+    if meta.get("kind") == "reference":
+        return "reference"
     if path.parent.name == "pitfalls":
         return "pitfall"
     return "overview" if path.name == "overview.md" else "explanation"
@@ -174,6 +175,14 @@ def main(argv: list[str]) -> int:
     def add(path: Path, line: int, category: str, message: str):
         findings.append((str(path.relative_to(ROOT)), line, category, message))
 
+    def check_archive_link(source: Path, line: int, dest: Path):
+        if ARCHIVE in source.parents or not dest.is_relative_to(ARCHIVE):
+            return
+        if source == ADR / "README.md" and dest == ARCHIVE / "README.md":
+            return
+        add(source, line, "archive", "current documents must link to an active contract")
+
+    numbers: dict[str, Path] = {}
     for path in files:
         text = path.read_text(encoding="utf-8", errors="replace")
         meta, body, first = split_front_matter(text)
@@ -184,6 +193,24 @@ def main(argv: list[str]) -> int:
 
         counted, titles = scan_body(body, first)
         kind = kind_of(path, meta)
+        if kind == "adr":
+            if meta:
+                add(path, 1, "adr", "ADR status comes from its directory, remove front matter")
+            match = re.fullmatch(r"([0-9]{4})-.+\.md", path.name)
+            if not match or path.parent not in (ADR, ARCHIVE):
+                add(path, 1, "adr", "expected adr/[archive/]NNNN-title.md")
+            else:
+                number = match.group(1)
+                if number in numbers:
+                    add(path, 1, "adr", f"duplicate ADR {number} in {numbers[number].name}")
+                numbers[number] = path
+                if not body.lstrip().startswith(f"# {number} "):
+                    add(path, first, "adr", f"title must start with # {number} ")
+            notice = body.lstrip().partition("\n")[2].lstrip()
+            if path.parent == ADR and notice.startswith("> Archived"):
+                add(path, first, "archive", "move retired decisions to adr/archive/")
+            if path.parent == ARCHIVE and not re.match(r"> Archived — [ \t]*\S", notice):
+                add(path, first, "archive", "explain retirement below the title with > Archived — reason")
         if kind in KINDS:
             budget = BUDGET.get(kind)
             if budget is not None and counted > budget:
@@ -221,6 +248,7 @@ def main(argv: list[str]) -> int:
                     continue
                 name, _, anchor = target.partition("#")
                 dest = (path.parent / urllib.parse.unquote(name)).resolve() if name else path
+                check_archive_link(path, line_number, dest)
                 if name and not dest.exists():
                     add(path, line_number, "link", f"not found: {target}")
                 elif not has_anchor(dest, anchor, headings, verbatim=False):
@@ -228,6 +256,8 @@ def main(argv: list[str]) -> int:
             for match in WIKILINK.finditer(line):
                 target = match.group(1).split("|")[0]
                 dest, anchor = resolve_wikilink(path, target)
+                if dest is not None:
+                    check_archive_link(path, line_number, dest.resolve())
                 if dest is None:
                     add(path, line_number, "link", f"not found: [[{target}]]")
                 elif not anchor.startswith("^") and not has_anchor(

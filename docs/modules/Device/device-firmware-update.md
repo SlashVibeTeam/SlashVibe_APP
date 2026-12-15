@@ -1,44 +1,29 @@
-# P4 / TX / RX firmware installation and recovery
+# Installing and recovering device firmware
 
-This document covers firmware installation once packages are staged locally: batch order, wire transfer protocols, observation-driven recovery, failure diagnostics, and engineering CLI commands. For Settings-page update checks, remote downloads, and button states, see [update distribution](update-distribution.md#settings-page-entry-and-download).
+A transfer can reach 100% while activation is still uncertain. First establish which targets are safe to write. After sending the final command, use [live evidence](#observation-driven-convergence) to distinguish success, failure and a pending restart.
+
+[Update distribution](update-distribution.md#settings-page-entry-and-download) covers checks and staging. The app bundles no firmware. Settings and an explicit engineering image follow the same verification rules. Pairing and calibration never use these packages.
 
 ## Installation order and connection conditions
 
-`DeviceFirmwareWorkflowCoordinator` orchestrates a batch, and `DeviceFirmwareUpdateCoordinator` runs per-target preflight, inspection, installation, and reconciliation. P4 (Screen) updates over Screen CDC, TX (Controller) over P4 USB Host/POGO, and RX (Receiver) over P4 UART. The app ships no bundled firmware; remote downloads from Settings and explicit `--image` engineering runs share this executor ([batch workflow](../../../Sources/SlashVibeApplication/FirmwareUpdate/DeviceFirmwareWorkflowCoordinator.swift), [per-target executor](../../../Sources/SlashVibeApplication/FirmwareUpdate/DeviceFirmwareUpdateCoordinator.swift)).
+1. **Resolve any prior activation.** Check the journal even for an empty batch or one that omits the pending target. With no pending record an empty batch returns to idle. Otherwise preflight all staged artifacts.
+2. **Keep the Screen available.** Normally update controller (TX), receiver (RX), then Screen (P4). The Screen carries both peripheral links, so it restarts last. See the bootstrap exception below.
+3. **Inspect each target immediately before writing.** Skip equal or newer live versions. A connected target with unknown version may install. Cancel only while waiting for TX enumeration.
+4. **Record actual outcomes.** Continue past an unavailable peripheral. Stop on a failed Screen inspection, busy maintenance channel, unresolved journal or install failure. Fail explicitly if every target is unreachable and none was already current. Keep completed targets and check live state again on retry.
 
-Staged packages travel by value. `DeviceFirmwareRemoteUpdateFlow` passes the batch files to `DeviceFirmwareWorkflowCoordinator.startStagedUpdate(files:)`, and the workflow hands each target its own files at preflight and install through `DeviceFirmwareWorkflowPort` rather than reading from a shared directory. The workflow retains those files for the lifetime of the batch and replaces them on the next start: within one app session, `workflow-reconcile` resumes the remaining plan after confirming the pending target; after an app restart, the batch is gone and reconciliation only verifies the pending target. First-time pairing, repair, and Hall calibration never use staged firmware.
+### When the Screen must go first
 
-1. **Pre-check.** Before preflighting targets, the workflow checks for a pending activation journal. Even an empty batch or one omitting the pending target must resolve the prior commit first. With no pending record and an empty batch, the workflow returns to idle; otherwise it preflights every target artifact.
-2. **Ordering and P4 bootstrap.** A batch normally installs TX → RX → P4 so the P4 hosting both peripheral links restarts last. When P4 lacks unified OTA page support (no bit 4 in `0x85`), the batch requires a newer P4 artifact (same-version packages are rejected for bootstrap): it installs P4 first using the legacy screen OTA page — requiring only Mac↔P4 online, without checking TX USB — confirms the unified OTA page capability, and then continues with the remaining targets.
-3. **Per-target version and presence check.** Before writing each target, the workflow inspects its live state. A running version equal to or higher than the candidate is recorded in `alreadyCurrentTargets` and skipped; an online target with an unknown version is allowed to install. The P4 application image contains its UI resources. TX must report `state=READY usb_now=1 enum=1 protocol=1` within a 5-second settle window (polled every 1 second); RX is checked independently over UART. Neither P4 nor RX requires TX to be connected.
-4. **Wrap-up and interruption.** A TX enumeration timeout or an unreadable peripheral is recorded in `unavailableTargets` and the batch continues. A P4 inspection failure, busy maintenance channel, unresolved activation journal, or actual install failure stops the batch. If every planned target is unreachable with no `alreadyCurrentTargets`, the batch fails explicitly. Completed targets stay in `completedTargets`, and later retries re-inspect live device state.
+If the Screen lacks the unified update page (bit 4 in `0x85`), require a strictly newer Screen image. Install it over CDC using the legacy page. This needs only the Mac–Screen connection. Confirm support for the new page before continuing.
 
-The workflow snapshot exposes `plannedTargets`, `currentTarget`, the three outcome sets, `phase`, `currentUpdate`, and `failure`; each per-target snapshot carries `operationID`, image metadata, phase, progress, and device observations. Reaching 100% transferred bytes still requires post-transfer verification. Cancellation is supported only while waiting for TX enumeration. Transfer and confirmation hold an exclusive maintenance session; status queries during an active install read the in-memory snapshot.
+| Target | Required connection |
+|---|---|
+| Controller | P4 USB Host/POGO. Check once a second for `state=READY usb_now=1 enum=1 protocol=1` for up to five seconds. |
+| Receiver | P4 UART, independently of the controller |
+| Screen | Mac USB CDC. The application image includes UI resources. |
 
-## Manual commands
+### What survives interruption
 
-Run the `slashvibe-device-bridge` binary from the same build as the running app while the app is active and connected to the Screen. For a ROM installation or migration, see the [Screen V6 ROM flashing guide](https://github.com/SlashVibeTeam/SlashVibe_Screen/blob/main/docs/development/rom_flash_v6.md).
-
-Settings starts staged batches; engineering commands observe, cancel waiting, reconcile, or reset a failed batch. Explicit `--target` `preflight` and `install` commands always require an absolute `--image` path because the app carries no fallback firmware ([control handler](../../../Sources/SlashVibeApplication/FirmwareUpdate/ScreenFirmwareUpdateControlHandler.swift)).
-
-```sh
-HELPER=./dist/SlashVibe.app/Contents/Resources/Helpers/slashvibe-device-bridge
-
-"$HELPER" ota workflow-status    # batch progress and completed/skipped targets
-"$HELPER" ota cancel-waiting     # valid only while waiting for TX enumeration
-"$HELPER" ota workflow-reconcile # verify pending target, then resume same-session batch
-"$HELPER" ota reset-failed       # end failed task locally: archive journal and allow retry
-
-# Single-target inspection, preflight, and post-END reconciliation
-"$HELPER" ota inspect --target tx
-"$HELPER" ota preflight --target tx --image /absolute/file.bin
-"$HELPER" ota reconcile --target tx
-```
-
-- **Arguments.** For TX and RX, omitting `--manifest` looks up `<image>.manifest.json` and fails if absent. P4 also needs a sidecar containing `sha256` and `layout_sha256`. Start an install only after preflight succeeds.
-- **`ota txusb`.** Borrows the CDC maintenance reservation over `screen-ota.sock`, sends `SVDBG:TXUSB STATUS` to wake P4's lazy USB Host, waits 3 seconds, then sends `SVDBG:TXUSB STATUS` and `SVDBG:TXUSB TEST`, finishing on a `SVDBG:TXUSB TEST ` line or `start=0` (8-second overall timeout) without flashing or restarting P4. `ok: true` reports only that the diagnostic exchange completed; judge TX readiness from `state`, `usb_now`, `enum`, `protocol`, and `cdc` in `diagnostics`, and treat `ESP_ERR_NOT_SUPPORTED` as an unsupported probe rather than an unplugged controller.
-- **Reconciliation and reset.** Single-target `ota reconcile --target <p4|tx|rx>` reads live device state against the existing journal without retransmitting or replaying END. `reset-failed` moves pending journals verbatim into `Archived/` in the same directory without sending BEGIN, END, or restart and without recording success. The product assumes one device set per Mac; after an app restart, pending installs are verified directly through P4 without manual identity confirmation.
-- **Control socket and constraints.** Commands talk to the app's private `screen-ota.sock`, enforcing peer UID, request ID, response size, and timeout checks. Workflow commands reject target and path flags and return `workflowSnapshot`; explicit `--target` commands return `deviceSnapshot`. Errors return JSON and a non-zero exit code; exiting the CLI does not cancel an accepted request. Because a maintenance reservation degrades the regular HostLink binding, connection health during installation follows maintenance disconnect events and write ownership rather than regular HostLink readiness. If macOS blocks a dev build from reading Desktop paths, copy the image and matching manifest into `~/Library/Application Support/SlashVibe/FirmwareUpdate/` first.
+Keep the staged files fixed for the batch. Transfer and confirmation hold exclusive maintenance access. During installation, status queries report the active workflow. Within the same app session, `workflow-reconcile` can continue remaining targets after confirming a pending one. After an app restart only verification of the pending target survives.
 
 ## Transfer protocols and confirmation
 
@@ -124,6 +109,31 @@ Failure UI targets developers: one screenshot must identify the target, stage, e
 - Pending commits (`outcomeUnknown`) and confirmed failures (`failed`) are rendered separately; see [firmware page states and buttons](update-distribution.md#firmware-page-states-and-buttons).
 - User-facing copy states only verified conclusions without guessing causes; the technical block stays untranslated and untruncated.
 
+## Manual commands
+
+Run the `slashvibe-device-bridge` binary from the same build as the running app while the app is active and connected to the Screen. For a ROM installation or migration, see the [Screen V6 ROM flashing guide](https://github.com/SlashVibeTeam/SlashVibe_Screen/blob/main/docs/development/rom_flash_v6.md).
+
+Settings starts staged batches; engineering commands observe, cancel waiting, reconcile, or reset a failed batch. Explicit `--target` `preflight` and `install` commands always require an absolute `--image` path because the app carries no fallback firmware ([control handler](../../../Sources/SlashVibeApplication/FirmwareUpdate/ScreenFirmwareUpdateControlHandler.swift)).
+
+```sh
+HELPER=./dist/SlashVibe.app/Contents/Resources/Helpers/slashvibe-device-bridge
+
+"$HELPER" ota workflow-status    # batch progress and completed/skipped targets
+"$HELPER" ota cancel-waiting     # valid only while waiting for TX enumeration
+"$HELPER" ota workflow-reconcile # verify pending target, then resume same-session batch
+"$HELPER" ota reset-failed       # end failed task locally: archive journal and allow retry
+
+# Single-target inspection, preflight, and post-END reconciliation
+"$HELPER" ota inspect --target tx
+"$HELPER" ota preflight --target tx --image /absolute/file.bin
+"$HELPER" ota reconcile --target tx
+```
+
+- **Arguments.** For TX and RX, omitting `--manifest` looks up `<image>.manifest.json` and fails if absent. P4 also needs a sidecar containing `sha256` and `layout_sha256`. Start an install only after preflight succeeds.
+- **`ota txusb`.** Borrows the CDC maintenance reservation over `screen-ota.sock`, sends `SVDBG:TXUSB STATUS` to wake P4's lazy USB Host, waits 3 seconds, then sends `SVDBG:TXUSB STATUS` and `SVDBG:TXUSB TEST`, finishing on a `SVDBG:TXUSB TEST ` line or `start=0` (8-second overall timeout) without flashing or restarting P4. `ok: true` reports only that the diagnostic exchange completed; judge TX readiness from `state`, `usb_now`, `enum`, `protocol`, and `cdc` in `diagnostics`, and treat `ESP_ERR_NOT_SUPPORTED` as an unsupported probe rather than an unplugged controller.
+- **Reconciliation and reset.** Single-target `ota reconcile --target <p4|tx|rx>` reads live device state against the existing journal without retransmitting or replaying END. `reset-failed` moves pending journals verbatim into `Archived/` in the same directory without sending BEGIN, END, or restart and without recording success. The product assumes one device set per Mac; after an app restart, pending installs are verified directly through P4 without manual identity confirmation.
+- **Control socket and constraints.** Commands talk to the app's private `screen-ota.sock`, enforcing peer UID, request ID, response size, and timeout checks. Workflow commands reject target and path flags and return `workflowSnapshot`; explicit `--target` commands return `deviceSnapshot`. Errors return JSON and a non-zero exit code; exiting the CLI does not cancel an accepted request. Because a maintenance reservation degrades the regular HostLink binding, connection health during installation follows maintenance disconnect events and write ownership rather than regular HostLink readiness. If macOS blocks a dev build from reading Desktop paths, copy the image and matching manifest into `~/Library/Application Support/SlashVibe/FirmwareUpdate/` first.
+
 ## Shipping mode and device inspection
 
 While the app is running, `slashvibe-device-bridge` talks to the app's private `screen-debug.sock`, reusing the app-owned CDC link:
@@ -163,6 +173,3 @@ Mac depends on these `SVDBG:TXUSB SHIP_STATUS` fields (update `TXShippingCommand
 
 - Related: [[modules/Device/update-distribution]]
 - Related: [[modules/Device/overview]]
-- Implemented by: `Sources/SlashVibeApplication/FirmwareUpdate/DeviceFirmwareWorkflowCoordinator.swift`
-- Implemented by: `Sources/SlashVibeApplication/FirmwareUpdate/DeviceFirmwareUpdateCoordinator.swift`
-- Implemented by: `Sources/SlashVibeApplication/FirmwareUpdate/ScreenFirmwareUpdateCoordinator.swift`
