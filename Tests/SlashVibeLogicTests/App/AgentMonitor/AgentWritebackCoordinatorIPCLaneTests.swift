@@ -118,6 +118,32 @@ import Testing
         #expect(submitted[0].answers == ["test_question": [expectedAnswer]])
     }
 
+    @Test func asyncMultipleChoiceSteersTheLabelsAndDictationWithoutInternalKeys() async throws {
+        let ipc = CodexIPCReplyPortSpy()
+        let runtime = AgentWritebackCoordinator(transport: HookTransportSpy(), codexIpc: ipc)
+        let key = CodexAsyncQuestionParser.questionKey(messageItemID: inputID.requestKey, index: 0)
+        let id = QuestionID(requestID: inputID, questionKey: key)
+        let options = ["Time", CodexAsyncQuestionParser.freeformOptionKey].map {
+            QuestionOption(id: QuestionOptionID(questionID: id, optionKey: $0), label: $0,
+                           allowsFreeform: $0 == CodexAsyncQuestionParser.freeformOptionKey)
+        }
+        let item = QuestionItem(id: id, text: "可多选", answerMode: .multipleChoice(options: options))
+        let request = QuestionRequest(id: inputID, requestedAt: baseTime,
+                                      anchor: .assistantMessage(key: inputID.requestKey),
+                                      responseCapability: .writeBack, prompt: .init(questions: [item]))
+        let route = CodexIPCSteerRoute(conversationID: sessionID.productSessionID, cwd: "/tmp",
+                                        questionTextsByKey: [key: item.text])
+        try #require(await runtime.registerSteerRoute(for: inputID, route: route))
+        #expect(await runtime.registerBatch([inputID], on: .init()) == false)
+        let answer = try QuestionAnswer(question: item, value: .multipleChoice(
+            optionIDs: Set(options.map(\.id)), freeformText: "Temperature"))
+        let receipt = try await runtime.submit(QuestionSubmission(request: request, answers: [answer]))
+        #expect(receipt.map(\.answer) == ["Time Temperature"])
+        let sent = await ipc.steered
+        try #require(sent.count == 1)
+        #expect(CodexAsyncQuestionParser.parseEnvelope(sent[0].messageText)?.first?.answer == "Time Temperature")
+    }
+
     @Test func submitWithoutRouteThrowsRouteUnavailable() async throws {
         let runtime = AgentWritebackCoordinator(transport: HookTransportSpy(), codexIpc: CodexIPCReplyPortSpy())
         await #expect(throws: UserInputWritebackError.routeUnavailable) {

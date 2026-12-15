@@ -11,7 +11,7 @@ First check what the agent allows, then [which display can offer it](#display-su
 | | Tool approval | Sync question | Async question | Plan confirmation | MCP form / identity check | MCP sign-in |
 |---|---|---|---|---|---|---|
 | Claude Code (CLI and desktop share one core) | Actionable | Actionable | — | Actionable | Read-only | Read-only |
-| Codex CLI | Actionable | Read-only | Read-only | Read-only | Not integrated | Not integrated |
+| Codex CLI | Actionable | Read-only | Conditional | Read-only | Not integrated | Not integrated |
 | Codex desktop | Actionable | Actionable | Actionable | Read-only | Decline only | Not integrated |
 | OpenCode (TUI, `opencode run` and desktop App, one background service) | Actionable | Read-only | — | — | Not integrated | Unverified |
 | Grok Bot (desktop App, read-only cache) | — | Read-only | — | — | — | — |
@@ -21,7 +21,7 @@ Actionable means the card can submit a response while a route exists. Decline on
 ## Cell notes
 
 - [Claude](design/agents/claude.md#plan-approval) requires a blocking hook to decide a plan. Nonblocking elicitation only offers a reminder and jump.
-- [Codex CLI](design/agents/codex.md#live-events) offers manual approvals. Automatic mode leaves the decision to Codex. [Desktop](design/agents/codex.md#write-back) requires a native request for approval or a synchronous answer. Sending an approval alone cannot close the card. Async answers can be partial. [Plan confirmation](design/agents/codex-contracts.md#plan-confirmation-and-the-option-picker) has no external submit method.
+- [Codex CLI](design/agents/codex.md#live-events) offers manual approvals. Automatic mode leaves the decision to Codex. [Desktop](design/agents/codex.md#write-back) requires a native request for approval or a synchronous answer. Sending an approval alone cannot close the card. Native async answers can be partial. The [Waiting hook](design/agents/codex-contracts.md#lifecycle-and-write-back-of-the-async-question) can return one choice question while a Screen is ready and desktop IPC is unavailable. [Plan confirmation](design/agents/codex-contracts.md#plan-confirmation-and-the-option-picker) has no external submit method.
 - [OpenCode](design/agents/opencode.md#write-back) accepts the first approval response. Denial interrupts the turn and ends every pending approval in that session.
 - [Grok Bot](design/agents/grok-bot.md) shows prompts for human input as end-of-turn text. Return to the bot to continue.
 

@@ -23,6 +23,7 @@ enum AgentMonitorComposition {
         })
         /// The socket of the Codex desktop app's IPC router, which the write-back chain answers through.
         var codexIpcSocketPath = AgentMonitorPaths.codexIpcSocketURL().path
+        var waitingScreen: @MainActor @Sendable () -> EndpointBindingGeneration? = { nil }
         /// Opens a session's jump anchor. nil is the product's executor, which starts the agent's app.
         var jumpPort: (any JumpAnchorExecutionPort)? = nil
         /// When a process started (design/perception.md "Zombie-turn check"): the coordinator asks it of a session's host process.
@@ -84,6 +85,18 @@ enum AgentMonitorComposition {
         let agentMonitorIngress = AgentMonitorBridgeIngress(
             routeRuntime: agentMonitorRouteRuntime,
             lanes: lanes,
+            waitingScreenForAsyncQuestion: { [screen = inputs.waitingScreen] in
+                guard let generation = await screen() else { return nil }
+                do {
+                    try await codexIpcReplyClient.ensureReady()
+                    return nil
+                } catch CodexIPCReplyError.socketUnavailable {
+                    return await screen() == generation ? generation : nil
+                } catch {
+                    // A protocol error does not authorize a second reply channel.
+                    return nil
+                }
+            },
             // Sender-process calibration corpus: one lineage line per frame (design/reduction.md "Sender process
             // ancestor chain"); exporting a window with `log show` gives the calibration corpus.
             ancestryLog: { provider, frameID, ancestry in

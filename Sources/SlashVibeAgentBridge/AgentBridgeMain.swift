@@ -3,9 +3,9 @@ import Foundation
 
 // slashvibe-hook-relay: v2 wire forwarder from provider hooks to SlashVibe `HookTransport`.
 //
-// Each hook trigger makes the provider start a separate relay process. The relay does not parse payload semantics, redact, or
-// cache: it only wraps the raw stdin payload + env-allowlisted context + deliveryMode into a v2 wire envelope
-// `{payload, context, deliveryMode}` and sends it as one NDJSON line to the SlashVibe Unix socket.
+// Each hook trigger starts a separate relay. The payload determines whether a Codex PostToolUse
+// has a reply channel. The raw payload and allowlisted context travel in a v2 wire envelope
+// `{payload, context, deliveryMode}` as one NDJSON line to the SlashVibe Unix socket.
 //
 // In blocking mode it waits for SlashVibe's writeback wire, translates it by source into the provider hook
 // stdout format, writes stdout, and exits 0. In fire-and-forget mode it calls shutdown(SHUT_WR) right after sending and exits 0.
@@ -187,18 +187,21 @@ private func sendLine(_ data: Data, on sock: Int32) -> Bool {
 }
 
 /// Blocking read of one response line (SlashVibe writeback wire). Polls until a line arrives or the connection closes.
-/// Timeout cap is 24h (the provider-side hook timeout kills the process first).
-private func readResponseLine(on sock: Int32, timeout: TimeInterval) -> String? {
-    let deadline = Date().addingTimeInterval(timeout)
+/// Waiting has a 30-second deadline. Other providers retain their existing hook timeout.
+private func readResponseLine(on sock: Int32, deadline: TimeInterval, limit: Int = .max) -> String? {
     var buffer = Data()
-    while Date() < deadline {
+    while true {
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { return nil }
         var pollFD = pollfd(fd: sock, events: Int16(POLLIN), revents: 0)
-        let remainingMs = Int32(max(0, deadline.timeIntervalSinceNow * 1_000))
-        if poll(&pollFD, 1, min(remainingMs, 500)) <= 0 { continue }
+        let ready = poll(&pollFD, 1, Int32(min(remaining * 1_000, 500).rounded(.up)))
+        if ready < 0 && errno != EINTR { return nil }
+        if ready <= 0 { continue }
 
         var chunk = [UInt8](repeating: 0, count: 4_096)
         let bytesRead = recv(sock, &chunk, chunk.count, 0)
-        if bytesRead <= 0 { return nil }
+        if bytesRead < 0 && (errno == EAGAIN || errno == EINTR) { continue }
+        guard bytesRead > 0, bytesRead <= limit - buffer.count else { return nil }
         buffer.append(contentsOf: chunk.prefix(bytesRead))
         if let newlineIndex = buffer.firstIndex(of: 0x0A) {
             let lineData = buffer.prefix(upTo: newlineIndex)
@@ -283,35 +286,44 @@ struct SlashVibeHookRelay {
             die("stdin is not a JSON object")
         }
 
+        // PostToolUse handles unrelated tools too. Only a supported, accepted question may wait.
+        let question = CodexPostToolQuestion(source: args.source, payload: payload)
+        let questionDeadline = question.map { _ in ProcessInfo.processInfo.systemUptime + 30 }
+        let blocking = args.blocking || question != nil
         let context = buildContext(payload: payload, capturedAt: Date())
-        let deliveryMode = args.blocking ? "blocking" : "fireAndForget"
+        let deliveryMode = blocking ? "blocking" : "fireAndForget"
         guard let envelopeData = buildEnvelope(payload: payload, context: context, deliveryMode: deliveryMode) else {
             die("failed to build v2 wire envelope")
         }
 
         // SlashVibe not running → connect refused → exit 0, no stdout → provider takes its default behavior.
-        guard let sock = connectSocket(args.socketPath) else { exit(0) }
+        guard let sock = connectSocket(args.socketPath, nonBlocking: question != nil) else { exit(0) }
         defer { close(sock) }
 
         guard sendLine(envelopeData, on: sock) else {
+            if question != nil { exit(0) }
             die("failed to send envelope to socket")
         }
 
         // fire-and-forget: half-close the write end right after sending, then exit. `HookTransport` treats connection EOF as disconnect.
-        if !args.blocking {
+        if !blocking {
             _ = shutdown(sock, Int32(SHUT_WR))
             exit(0)
         }
 
         // blocking: wait for SlashVibe's writeback wire and translate it to provider stdout.
-        guard let responseLine = readResponseLine(on: sock, timeout: 24 * 60 * 60) else {
+        let deadline = questionDeadline ?? (ProcessInfo.processInfo.systemUptime + 24 * 60 * 60)
+        guard let responseLine = readResponseLine(
+            on: sock, deadline: deadline, limit: question == nil ? .max : 64 * 1_024
+        ) else {
             // No response (connection closed/timeout) → no stdout → provider default behavior. The relay itself has no bug → exit 0.
             exit(0)
         }
         guard let translated = RelayResponseSerializer.translate(
             source: args.source,
             wire: responseLine,
-            originalPayload: payload
+            originalPayload: payload,
+            codexQuestion: question
         ) else {
             // Malformed JSON from SlashVibe → a SlashVibe bug, not a relay bug → exit 0 + stderr.
             FileHandle.standardError.write("slashvibe-hook-relay: malformed writeback wire\n".data(using: .utf8)!)

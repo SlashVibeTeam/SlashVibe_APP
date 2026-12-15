@@ -59,7 +59,7 @@ public enum CodexObservationAdapter: HookObservationAdapter {
         case "PreToolUse":
             return toolStarted(id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, frameID: frameID)
         case "PostToolUse":
-            return toolEnded(id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, frameID: frameID)
+            return toolEnded(id: id, payload: decoded, deliveryMode: deliveryMode, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, frameID: frameID)
         case "PermissionRequest":
             return userInputRequested(id: id, payload: decoded, deliveryMode: deliveryMode, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, frameID: frameID)
         case "SubagentStart":
@@ -188,6 +188,7 @@ public enum CodexObservationAdapter: HookObservationAdapter {
     private static func toolEnded(
         id: SessionID,
         payload: CodexHookPayload,
+        deliveryMode: DeliveryMode,
         occurredAt: Date,
         observedAt: Date,
         evidence: AgentObservationEvidence,
@@ -206,6 +207,12 @@ public enum CodexObservationAdapter: HookObservationAdapter {
         var observations = [
             makeObservation(id: id, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, payload: .activity(turnKey: turnKey, observation: .tool(observation)))
         ]
+
+        if deliveryMode == .blocking, let request = CodexWaitingQuestion.request(payload, messageID: activityKey) {
+            observations.append(makeObservation(
+                id: id, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence,
+                payload: .activity(turnKey: turnKey, observation: .userInput(request))))
+        }
 
         // The tool_response of the spawn_agent PostToolUse contains agent_id;
         // based on it, emit the subagent turn start (parentTurnKey = current turn_id).

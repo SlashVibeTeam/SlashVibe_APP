@@ -27,6 +27,8 @@ public actor AgentMonitorBridgeIngress {
     private weak var coordinator: AgentMonitorCoordinator?
     private let routeRuntime: AgentWritebackCoordinator
     private let lanes: [AgentProduct: HookLaneConfiguration]
+    private let waitingScreenForAsyncQuestion: @Sendable () async -> EndpointBindingGeneration?
+    private var screenQuestions: [HookTransportConnectionID: EndpointBindingGeneration] = [:]
     private let ancestryLog: (@Sendable (AgentProduct, String, ProcessAncestry) -> Void)?
     private var permissionBinder = HookToolPermissionBinder()
     private var elicitationPairers: [AgentProduct: HookElicitationPairer] = [:]
@@ -46,10 +48,12 @@ public actor AgentMonitorBridgeIngress {
     public init(
         routeRuntime: AgentWritebackCoordinator,
         lanes: [AgentProduct: HookLaneConfiguration],
+        waitingScreenForAsyncQuestion: @escaping @Sendable () async -> EndpointBindingGeneration? = { nil },
         ancestryLog: (@Sendable (AgentProduct, String, ProcessAncestry) -> Void)? = nil
     ) {
         self.routeRuntime = routeRuntime
         self.lanes = lanes
+        self.waitingScreenForAsyncQuestion = waitingScreenForAsyncQuestion
         self.ancestryLog = ancestryLog
         for (product, lane) in lanes where lane.pairingMechanisms.contains(.elicitationBatch) {
             elicitationPairers[product] = HookElicitationPairer()
@@ -126,6 +130,7 @@ public actor AgentMonitorBridgeIngress {
         while inFlightHandlers > 0 {
             await Task.yield()
         }
+        screenQuestions.removeAll()
         return await routeRuntime.deactivate()
     }
 
@@ -175,6 +180,17 @@ public actor AgentMonitorBridgeIngress {
         switch adapt(frame, adapter: lane.adapter) {
         case .success(let adapted):
             var observations = adapted
+            var waitingScreen: EndpointBindingGeneration?
+            if frame.deliveryMode == .blocking, let index = observations.firstIndex(where: Self.isAsyncQuestion) {
+                // A one-shot tool result can carry a Waiting reply only while a device is available.
+                // Otherwise keep the tool completion and let the provider continue immediately.
+                waitingScreen = await waitingScreenForAsyncQuestion()
+                if waitingScreen == nil { observations.remove(at: index) }
+                guard isCurrent(generation) else {
+                    await routeRuntime.abandonConnection(on: connectionID)
+                    return
+                }
+            }
             var yieldedEvent: HookLaneYieldEvent?
             if lane.policy.canYieldApprovals {
                 let snapshot = await coordinator?.latestSnapshot()
@@ -222,7 +238,15 @@ public actor AgentMonitorBridgeIngress {
                 }
             }
             guard isCurrent(generation) else { return }
+            if let waitingScreen { screenQuestions[connectionID] = waitingScreen }
             await coordinator?.ingest(observations)
+            if waitingScreen != nil, let id = writeBackIDs.first {
+                // A late hook may refer to a closed turn or a different pending question.
+                let current = await coordinator?.latestSnapshot()?.presences[id.sessionID]?.inputInbox.nextQuestion
+                if current?.id != id || current?.responseCapability != .writeBack {
+                    await releaseScreenQuestion(connectionID)
+                }
+            }
             // Yielded approvals register no route; the blocking frame is released with
             // empty stdout. A blocking frame without any route gets the same release.
             if frame.deliveryMode == .blocking, writeBackIDs.isEmpty {
@@ -238,6 +262,19 @@ public actor AgentMonitorBridgeIngress {
         }
     }
 
+    /// A replaced screen must not release a question just accepted on a new connection.
+    public func releaseScreenQuestions(for screen: EndpointBindingGeneration) async {
+        for (connectionID, owner) in screenQuestions where owner == screen {
+            await releaseScreenQuestion(connectionID)
+        }
+    }
+
+    private func releaseScreenQuestion(_ connectionID: HookTransportConnectionID) async {
+        guard screenQuestions[connectionID] != nil else { return }
+        await handleConnectionLost(connectionID, generation: lifecycleGeneration)
+        await routeRuntime.abandonConnection(on: connectionID)
+    }
+
     private func handleConnectionLost(
         _ connectionID: HookTransportConnectionID,
         generation: UInt64
@@ -245,6 +282,7 @@ public actor AgentMonitorBridgeIngress {
         guard isCurrent(generation) else { return }
         inFlightHandlers += 1
         defer { inFlightHandlers -= 1 }
+        screenQuestions.removeValue(forKey: connectionID)
         let removed = await routeRuntime.removeRoutes(on: connectionID)
         guard !removed.isEmpty else { return }
         // Reported whatever becomes of the lane: deactivate() waits for this handler and reports only the routes still registered when it
@@ -285,6 +323,13 @@ public actor AgentMonitorBridgeIngress {
             observedAt: frame.observedAt
         )
         return adapted
+    }
+
+    private static func isAsyncQuestion(_ observation: AgentObservation) -> Bool {
+        guard case .activity(_, .userInput(let activity)) = observation.payload,
+              case .requested(.question(let question)) = activity.update,
+              case .assistantMessage = question.anchor else { return false }
+        return true
     }
 
     /// Extract, from a frame's observations, the identities of `.writeBack` userInput requests that need route registration.

@@ -75,6 +75,44 @@ import Testing
         #expect(options[2].allowsFreeform)
     }
 
+    @Test(arguments: ["请选择（可多选）", "哪些项目？可多选，填写编号", "Features (select all that apply)"])
+    func explicitMultipleSelectionPreservesTheSuggestionKeysAndOther(_ title: String) throws {
+        let mode = try modeForPrompt(title, options: ["Time", "Battery"])
+        guard case .multipleChoice(let options) = mode else {
+            Issue.record("Expected a multiple-choice question")
+            return
+        }
+        #expect(options.map(\.optionKey) == ["Time", "Battery", CodexAsyncQuestionParser.freeformOptionKey])
+        #expect(options.map(\.allowsFreeform) == [false, false, true])
+    }
+
+    @Test(arguments: ["不可多选", "选择一个选项", "How does multi-select work?"])
+    func aQuestionWithoutAnExplicitMultipleSelectionInstructionStaysSingle(_ title: String) throws {
+        guard case .singleChoice = try modeForPrompt(title, options: ["A", "B"]) else {
+            Issue.record("Expected a single-choice question")
+            return
+        }
+    }
+
+    @Test(arguments: [["A", " A "], ["  "], [CodexAsyncQuestionParser.freeformOptionKey], []])
+    func unsafeOptionKeysNeverBecomeDuplicateButtons(_ options: [String]) throws {
+        #expect(try modeForPrompt("可多选", options: options) == .freeText)
+    }
+
+    private func modeForPrompt(_ title: String, options: [String]) throws -> QuestionAnswerModeObservation {
+        let item = try JSONSerialization.data(withJSONObject: [
+            "type": "AgentMessage", "id": "call_1", "delivery": "async", "phase": "final_answer",
+            "content": [["type": "Text", "text": title]],
+            "questions": [["title": title, "options": options] as [String: Any]]
+        ] as [String: Any])
+        let parsed = parse(eventLine(item: String(decoding: item, as: UTF8.self)))
+        guard case .activity(_, .userInput(let input))? = parsed.first?.payload,
+              case .requested(.question(let request)) = input.update else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        return try #require(request.prompt.questions.first).answerMode
+    }
+
     @Test
     func multiQuestionAsyncMessageUsesIndexedQuestionKeys() {
         let line = eventLine(item: """

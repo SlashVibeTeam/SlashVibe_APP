@@ -19,7 +19,7 @@ The Codex open-source baseline for the citations is commit [`7498521`](https://g
 | App-server protocol | The engine sends requests and notifications over the host connection | The meaning of `item/...` events | The host can answer; SlashVibe connects indirectly through the desktop IPC |
 | Desktop IPC | The desktop host sends session snapshots and patches to followers | Pending requests, and their removal | Sync questions and command / file approvals go through separate follower methods |
 
-Processes, GUI lists and file-holding relationships decide whether a session is present (see [Perception](codex.md#perception)); they are handled apart from "needs user input". `HookConfigInstaller` installs eight hook events, and only `PermissionRequest` waits for a decision.
+Processes, GUI lists and file-holding relationships decide whether a session is present (see [Perception](codex.md#perception)); they are handled apart from "needs user input". `HookConfigInstaller` installs eight hook events, with `PermissionRequest` configured to wait for approvals. The question path below can hold one tool result.
 
 The approval subscription is independent of the question subscription. `CodexIPCApprovalIngress` holds a follow for Codex sessions that still have an active turn, shares the IPC client with the question lane, and releases its subscription separately. Quota reading goes through an independent app-server channel.
 
@@ -140,7 +140,11 @@ Model calls request_user_input
 
 #### Lifecycle and write-back of the async question
 
-Confirmed jointly by upstream source, the installed desktop version and device sampling.
+**Waiting when the desktop socket is unavailable.** With a ready interactive Screen and an accepted `request_user_input_async`, SlashVibe can hold the existing [PostToolUse hook](https://learn.chatgpt.com/docs/hooks#posttooluse) for up to 30 seconds. Only one question with 1–5 distinct suggestions qualifies. Other occupies the remaining answer position. A standalone “可多选”, “多选”, their traditional Chinese variants or “select all that apply” in the title enables checkboxes and Done. Other titles keep single selection.
+
+The tool call ID and question index identify the reply. The relay returns the selected labels and any dictated answer in `stopReason` with `continue: false`. Codex receives a tool result and continues the same turn. The desktop panel may still show the question. No screen, a lost connection or no answer by the deadline leaves the original result unchanged. A live desktop route keeps precedence. Never replay an attempted answer through the other channel.
+
+**Native steering.** The lifecycle below describes the desktop route.
 
 **Lifecycle.** The engine side is fire-and-forget: after the handler emits the message item it returns, with no timeout, no pending registration and no cancel protocol. The lifetime is derived only at the host layer: **answerable window = the turn containing the question is still `inProgress`**; when the turn ends unanswered it is void. The answered judgment is derived from item history: a later `steeringUserMessage` (it must be `status=accepted`) or `userMessage` containing the marker envelope with a matching `questionItemId` counts as answered. The tool description says that options are only suggestions, and free text is always allowed, so the island card must not turn options into a closed choice.
 
@@ -214,13 +218,13 @@ Upstream `item/...` methods describe the protocol between the engine and the hos
 
 ### Exceptions and current constraints
 
-- Observing `PreToolUse` builds tool activity only; question cards come from rollout parsing. A hook capability in the source is not an answer path in SlashVibe.
-- When a rollout question matches no IPC request it stays `sourceOnly`. A connection reset revokes the route and allows a new pairing. A failed submission stays pending.
+- Observing `PreToolUse` builds tool activity only. An eligible post-tool request and its rollout share the same question identity.
+- A rollout question without a live hook or native route stays `sourceOnly`. A connection reset revokes the route and allows a new pairing. A failed submission stays pending.
 - A sync question ends with the tool output of a known `call_id`; a desktop approval ends with removal from a complete or continuously rebuilt pending list. A request disappearing proves only that it was handled or cleared; approve or deny cannot be inferred.
 - Hook approvals of GUI surfaces (including undecided) always yield, and the card is built from the native request. Ordinary command and network approvals have independent native request ids and are not merged by command text.
 - The sync question conclusion applies to built-in tools only; it is not generalized to every caller that carries `requestUserInput`.
 - **The same thread may open a new rollout file.** When the desktop continues a session it opens a new `<thread>_<run>.jsonl` and the old file stops being written. The ingress switches the tail of the tracked session to the newer file; otherwise rollout content, including async questions, is never read.
-- Async questions do not block the turn. SlashVibe does not check the turn state before a steer: the server rejects a steer for an ended turn, and a turn's terminal state closes its pending questions.
+- The native async tool does not block the turn. A waiting hook can delay the next model request. SlashVibe does not check the turn state before a steer: the server rejects a steer for an ended turn, and a turn's terminal state closes its pending questions.
 - **Since 0.158 code-mode, a command ends in the rollout with an `item_completed` tool-family item.** The model-level `custom_tool_call` / `custom_tool_call_output` describe a JS package with any number of `exec_command` calls; the only end records are the `item_completed` `CommandExecution`, `FileChange`, `McpToolCall` and `Extension` items, whose id is in the same namespace as the hook `PreToolUse.tool_use_id`. Consuming these items is what closes the tool row the hook built. A command rejected by the sandbox leaves no item, so that row has no terminal signal. Before 0.158 the items are redundant with the model-level pair.
 
 ## Verification basis

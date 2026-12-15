@@ -470,7 +470,8 @@ public actor CodexIPCReplyClient: CodexIPCReplyPort, CodexIPCApprovalPort {
 
     // MARK: - Connection setup
 
-    private func ensureReady() async throws(CodexIPCReplyError) {
+    /// Probe the shared channel before holding an async tool result. Sends no user action.
+    public func ensureReady() async throws(CodexIPCReplyError) {
         if isStopped {
             preconditionFailure("write-back request arrived after stop(): reply client has terminated")
         }

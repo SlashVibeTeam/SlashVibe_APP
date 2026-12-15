@@ -95,6 +95,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     private var lastDetailTaskID: UInt64 = 0
     private var latest: DisplaySnapshot?
     private var ownsRenderer = false
+    public var canAnswerWaiting: Bool { ownsRenderer && renderer != nil && !isStreaming }
     private var subscriptions = Set<AnyCancellable>()
 
     public init(

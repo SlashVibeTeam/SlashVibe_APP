@@ -238,7 +238,73 @@ struct AgentHookBridgeRelayTests {
         #expect(frame == nil)
     }
 
-    // MARK: - Plan approval writeback (translation of ExitPlanMode's four options)
+    @Test(arguments: [false, true])
+    func acceptedCodexQuestionWaitsWithoutBlockingFlagAndReturnsOnlySelectedLabels(asString: Bool) async throws {
+        let key = CodexAsyncQuestionParser.questionKey(messageItemID: "call/a", index: 0)
+        let wire = try JSONSerialization.data(withJSONObject: [
+            "kind": "question",
+            "answers": [[
+                "questionKey": key,
+                "value": ["type": "multipleChoice", "optionKeys": ["Gamma", "__freeform__", "Alpha"],
+                          "freeformText": "My answer, 中文"] as [String: Any]
+            ] as [String: Any]]
+        ] as [String: Any])
+        let input = try codexQuestionInput(response: asString ? #"{"accepted":true}"# as Any : ["accepted": true])
+        let result = try await runRelay(product: .codex, stdin: input, wire: wire, blockingFlag: false)
+        #expect(result.stderr.isEmpty)
+        let output = try #require(JSONSerialization.jsonObject(with: result.stdout) as? [String: Any])
+        #expect(Set(output.keys) == ["continue", "stopReason"])
+        #expect(output["continue"] as? Bool == false)
+        let reason = try #require(output["stopReason"] as? String)
+        let payload = try #require(JSONSerialization.jsonObject(with: Data(reason.utf8)) as? [String: Any])
+        #expect(payload["questionItemId"] as? String == key)
+        #expect(payload["question"] as? String == "Choose features")
+        #expect(payload["answer"] as? [String] == ["Alpha", "Gamma", "My answer, 中文"])
+    }
+
+    @Test(arguments: ["rejected", "wrong-tool", "too-many-options", "several-questions", "no-id"])
+    func otherCodexPostToolHooksDoNotWait(reason: String) async throws {
+        let input = try codexQuestionInput(
+            response: ["accepted": reason != "rejected"],
+            tool: reason == "wrong-tool" ? "exec_command" : "request_user_input_async",
+            count: reason == "several-questions" ? 2 : 1,
+            id: reason == "no-id" ? "" : "call/a",
+            options: reason == "too-many-options" ? ["1", "2", "3", "4", "5", "6"] : ["1"])
+        let result = try await runRelay(
+            product: .codex, stdin: input, wire: nil, blockingFlag: false, expectedMode: .fireAndForget)
+        #expect(result.stdout.isEmpty)
+        #expect(result.stderr.isEmpty)
+    }
+
+    @Test(arguments: ["disconnect", "wrong-id", "unknown-label", "empty-other", "approval"])
+    func codexPostToolDoesNotStopOnMissingOrMisdirectedAnswers(reason: String) async throws {
+        let key = CodexAsyncQuestionParser.questionKey(messageItemID: "call/a", index: reason == "wrong-id" ? 1 : 0)
+        let label = reason == "unknown-label" ? "Other task" : (reason == "empty-other" ? "__freeform__" : "Alpha")
+        let answer: [String: Any] = ["questionKey": key, "value": ["type": "singleChoice", "optionKey": label]]
+        let wire: Data? = switch reason {
+        case "disconnect": nil
+        case "approval": Data(#"{"kind":"approval","decision":"approve"}"#.utf8)
+        default: try JSONSerialization.data(withJSONObject: ["kind": "question", "answers": [answer]] as [String: Any])
+        }
+        let result = try await runRelay(
+            product: .codex, stdin: codexQuestionInput(), wire: wire, blockingFlag: false)
+        #expect(result.stdout.isEmpty)
+    }
+
+    private func codexQuestionInput(
+        response: Any = #"{"accepted":true}"#,
+        tool: String = "request_user_input_async",
+        count: Int = 1, id: String = "call/a",
+        options: [String] = ["Alpha", "Beta", "Gamma"]
+    ) throws -> Data {
+        let question: [String: Any] = ["title": "Choose features", "options": options]
+        return try JSONSerialization.data(withJSONObject: [
+            "session_id": "session-1", "turn_id": "turn-1", "hook_event_name": "PostToolUse",
+            "tool_name": tool, "tool_use_id": id, "tool_response": response,
+            "tool_input": ["questions": Array(repeating: question, count: count)]
+        ] as [String: Any])
+    }
+
 
     /// The transport binds its socket before it listens, and a relay that connects in between is refused without a word:
     /// the relay is started only once a connection succeeds.
@@ -252,6 +318,14 @@ struct AgentHookBridgeRelayTests {
     private func runBlockingRelay(
         product: AgentProduct, stdin: Data, wire: Data
     ) async throws -> [String: Any] {
+        let result = try await runRelay(product: product, stdin: stdin, wire: wire, blockingFlag: true)
+        #expect(result.stderr.isEmpty)
+        return try #require(JSONSerialization.jsonObject(with: result.stdout) as? [String: Any])
+    }
+
+    private func runRelay(
+        product: AgentProduct, stdin: Data, wire: Data?, blockingFlag: Bool, expectedMode: DeliveryMode = .blocking
+    ) async throws -> HelperProcessResult {
         let spec = try #require(product.hookSpec)
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("sv-relay-\(UUID().uuidString.prefix(8))")
@@ -263,27 +337,29 @@ struct AgentHookBridgeRelayTests {
         defer { Task { await transport.shutdown() } }
         try await waitUntilTheTransportTakesConnections(at: socketURL)
 
-        let relay = try startRelay(source: spec.provider, socketURL: socketURL)
+        let relay = try startRelay(source: spec.provider, socketURL: socketURL, blocking: blockingFlag)
         defer { if relay.process.isRunning { relay.process.terminate() } }
         relay.input.fileHandleForWriting.write(stdin)
         try relay.input.fileHandleForWriting.close()
 
         let frameStream = await transport.frames
-        let (connectionID, _) = try #require(await nextHookFrame(from: frameStream))
-        #expect(await transport.sendResponse(wire, on: connectionID))
+        let (connectionID, frame) = try #require(await nextHookFrame(from: frameStream))
+        try #require(frame.deliveryMode == expectedMode)
+        if let wire {
+            #expect(await transport.sendResponse(wire, on: connectionID))
+        } else if expectedMode == .blocking {
+            await transport.closeConnection(connectionID)
+        }
         try await waitForProcessExit(relay.process)
 
         let stdout = relay.output.fileHandleForReading.readDataToEndOfFile()
         let stderr = relay.error.fileHandleForReading.readDataToEndOfFile()
         #expect(relay.process.terminationStatus == EXIT_SUCCESS)
-        #expect(stderr.isEmpty)
-        return try #require(
-            JSONSerialization.jsonObject(with: stdout) as? [String: Any]
-        )
+        return HelperProcessResult(exitCode: relay.process.terminationStatus, stdout: stdout, stderr: stderr)
     }
 
-    /// Starts the relay in blocking mode with a source string. The caller writes the payload into `input` and closes it.
-    private func startRelay(source: String, socketURL: URL) throws -> (
+    /// The caller writes the payload to the pipe and closes it.
+    private func startRelay(source: String, socketURL: URL, blocking: Bool = true) throws -> (
         process: Process, input: Pipe, output: Pipe, error: Pipe
     ) {
         let process = Process()
@@ -291,8 +367,7 @@ struct AgentHookBridgeRelayTests {
         process.arguments = [
             "--source", source,
             "--socket-path", socketURL.path,
-            "--blocking",
-        ]
+        ] + (blocking ? ["--blocking"] : [])
         let input = Pipe()
         let output = Pipe()
         let error = Pipe()
