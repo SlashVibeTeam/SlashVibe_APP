@@ -1,18 +1,20 @@
-# Architecture Decision Records
+# Architecture decisions
 
-This directory records the important decisions SlashVibe has adopted, and why.
+These decisions explain why a constraint exists and what alternatives were considered. Use the [module guide](../modules/README.md) for the current behavior.
 
 ## Reading order
 
-Start with [0001](0001-macos-app-as-business-source.md) and [0003](0003-retain-four-target-layout.md), as the [knowledge-base index](../README.md) does: they decide where the business truth lives and how the targets are laid out. Then read the record that names the area you are changing. Every record here is adopted: a design still under discussion stays in an issue or a draft PR until the change lands ([Documentation rules](../governance.md)).
+Start with [0001 · The Mac owns business state](0001-macos-app-as-business-source.md). The remaining decisions apply that choice to different parts of the system. Follow one row from left to right. Numbers identify records and stay fixed when a decision retires.
 
-## Current Records
+## Current records
 
-1. [0001 Mac App as the business source of truth](0001-macos-app-as-business-source.md)
-2. [0003 Retain the four-target layout](0003-retain-four-target-layout.md)
-3. [0006 Dictation capture line and settlement semantics](0006-dictation-capture-line-and-settlement.md)
-4. [0007 Third-party process integration SDK and declarative configuration surface](0007-third-party-integration-sdk.md)
-5. [0008 Display source switching and microphone subscription](0008-source-switching-and-audio-session.md)
-6. [0009 Device runtime subprocess isolation](0009-device-runtime-process-isolation.md)
-7. [0010 The host app and the device side couple only through contracts](0010-host-device-contract-separation.md)
-8. [0013 Which microphone a dictation captures from](0013-dictation-microphone-policy.md)
+| Question | First decision | Follow-up |
+|---|---|---|
+| Where does a change belong? | [0003 · Host layers](0003-retain-four-target-layout.md) | [0010 · Host and device contracts](0010-host-device-contract-separation.md) |
+| What if a device connection fails? | [0009 · Isolate the device runtime](0009-device-runtime-process-isolation.md) | [Device recovery](../modules/Device/overview.md#device-bridge) |
+| What can plugins control? | [0007 · Plugin processes and configuration](0007-third-party-integration-sdk.md) | [0008 · Display ownership and microphone sharing](0008-source-switching-and-audio-session.md) |
+| When can listening start or stop? | [0013 · Choose a microphone](0013-dictation-microphone-policy.md) | [0006 · Separate capture from recognition](0006-dictation-capture-line-and-settlement.md) |
+
+## History
+
+Use the [archive](archive/README.md) to investigate a retired design. The [decision lifetime rules](../governance.md#decision-lifetime) explain how to retire or replace a record.

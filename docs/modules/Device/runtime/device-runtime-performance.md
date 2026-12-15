@@ -4,7 +4,16 @@ The device runtime subprocess `slashvibe-device-runtime` exists so that host loa
 
 ## Performance Acceptance
 
-The values below are the acceptance run of the isolation: same collection method and instrumentation throughout, all SLOs met.
+The helper must keep the Screen responsive while the host is busy and recover after a crash. The recorded run met the targets below. Saturating the whole machine is a separate observation, outside the guarantee.
+
+### Acceptance limits
+
+| Metric | Limit | Basis |
+|---|---:|---|
+| Write latency p99 (normal / main process busy) | ≤ 5 ms | Both scenarios reported 0 ms at the measurement resolution |
+| End-to-end input p99 (normalized; normal / main process busy) | ≤ 100 ms | Observed 40–64 ms |
+| Helper crash recovery (kill → device ready) | ≤ 1 s | Observed ~0.6 s |
+| Whole-machine saturation (observation item, not acceptance) | Write p99 ≤ 300 ms, input p99 ≤ 500 ms | Regression budget; exceeding it indicates a total resource problem, not an isolation failure |
 
 ### Collection Method
 
@@ -50,17 +59,6 @@ p99 in ms; write = `p99_total_ms`; input = normalized `p99_ms`; CLI = single rou
    isolation does not improve the host's own responsiveness, which is expected (ADR decision 2 negative list).
 3. Whole-machine saturation degradation (write ~250 ms, input ~450 ms) is a matter of the machine's total resources,
    and isolation blocks "the main process's own load" without promising protection against global shortage (as ADR 0009 states explicitly).
-
-### SLO
-
-| Metric | Limit | Basis |
-|---|---:|---|
-| Write latency p99 (normal / main process busy) | ≤ 5 ms | Both scenarios observed 0 ms, leaving 5× margin |
-| End-to-end input p99 (normalized; normal / main process busy) | ≤ 100 ms | Observed 40–64 ms |
-| Helper crash recovery (kill → device ready) | ≤ 1 s | Observed ~0.6 s |
-| Whole-machine saturation (observation item, not acceptance) | Write p99 ≤ 300 ms, input p99 ≤ 500 ms | Regression budget; exceeding it indicates a total resource problem, not an isolation failure |
-
-The acceptance run used this benchmark (same script, same instrumentation); all SLOs were met, and the saturation scenario stayed within the observation budget.
 
 ## Related
 

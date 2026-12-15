@@ -1,39 +1,16 @@
----
-doc_type: adr
-status: accepted
-project: slashvibe
-tags:
-  - voice-input
-  - microphone
-  - settings
----
-
 # 0013 Which microphone a dictation captures from
 
-A dictation can be started from the device's own keys or from the Mac, and there are two microphones to capture from: the device's and the Mac's. This decision fixes three policies for that choice, makes the choice a setting for every user under Settings › Voice, and replaces the input-source picker that only developer mode showed. The capture chain itself is unchanged ([audio-capture](../modules/VoiceInput/audio-capture.md)); the device's microphones and the plugin subscription to them are [ADR 0008](0008-source-switching-and-audio-session.md).
+Let the trigger express the user's likely intent by default. Offer an explicit preference when the person speaks into a different microphone.
 
 ## Context
 
-- Before this decision the setting was one value with four kinds of choice — automatic, the SlashVibe USB microphone, the macOS default, or one named input device — and two of them behaved the same: "automatic" and "SlashVibe USB microphone" both captured from the device whenever it was available and fell back to the Mac otherwise.
-- The picker sat in the Device chapter and was shown only in developer mode. A fresh install stored "macOS default", and nothing selected "automatic" for the user, so the option designed for ordinary users was one they could not reach.
-- Independently of the setting, a dictation started by the Screen's own key was already forced onto the device's microphone (`SwitchableAudioInputSource`): the default already followed the trigger without saying so.
-- Where the key is pressed says which microphone the user is speaking into: a key on the device is pressed by someone holding the device, a shortcut on the Mac by someone at the Mac. Voice products with their own hardware route the same way (iOS hands the microphone to an accessory as soon as it is attached), and conferencing apps offer "same as system" as the default and an explicit device as the exception.
+Two entries in the old developer picker behaved identically. A fresh install already followed the trigger in practice. Someone pressing a device key is likely speaking into the device. Silently changing microphones after a failed start could capture silence. Headset users need a way to override that assumption.
 
 ## Decision
 
-1. **Three policies, one setting.** `DictationMicrophonePolicy` is stored under `audio.input.selectedDeviceUID` and shown under Settings › Voice › Input source to every user:
+Expose automatic, device-first and Mac-only policies in Voice settings. Keep the choice of a particular Mac input separate. Preserve the behavior of stored preferences during migration. A plugin subscription remains independent of dictation.
 
-| Policy | Key on the device | Shortcut or button on the Mac | Device not connected |
-|---|---|---|---|
-| Automatic (default) | Device microphone | Mac microphone | Mac microphone |
-| Device microphone first | Device microphone | Device microphone | Mac microphone |
-| Mac microphone only | Mac microphone | Mac microphone | Mac microphone |
-
-2. **A key on the device keeps the device microphone unless the user says otherwise.** Under automatic and device-first, a dictation started by the Screen's own key is forced onto the device's microphone, and a start failure is terminal: what is said into the device is not picked up by another microphone, so a fallback would record silence. Only Mac-only overrides it.
-3. **Only the explicit choice falls back.** Under device-first, a Mac trigger whose device capture cannot start uses the Mac microphone instead and the user is told (the existing fallback notice). The device being absent is not a failure and raises no notice.
-4. **The Mac microphone's device is a separate setting.** `audio.input.macDeviceUID` names the Mac input device the Mac microphone means; none is the macOS default. It is chosen under developer mode and applies to every policy that uses the Mac microphone.
-5. **A stored value keeps behaving as it did.** The values of the old picker are read as the policy that behaved like them: "macOS default" and a missing value as automatic, "automatic" and "SlashVibe USB microphone" as device-first. A stored device identifier is moved to `audio.input.macDeviceUID` on first read ([`AppPreferenceKeys.AudioInput`](../../Sources/SlashVibeApp/Stores/AppPreferenceKeys.swift)).
-6. **Device plugins are not part of this.** A plugin keeps choosing `deviceMic` or `systemMic` when it subscribes (ADR 0008 "One exclusive display/input/speaker surface; shared microphone subscription").
+[Audio capture](../modules/VoiceInput/audio-capture.md#which-microphone) owns the routing table, failure exceptions and migration. [ADR 0008](0008-source-switching-and-audio-session.md) explains shared subscriptions.
 
 ## Consequences
 

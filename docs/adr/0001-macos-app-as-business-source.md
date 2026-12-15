@@ -1,6 +1,6 @@
 # 0001 Mac App as the Business Source of Truth
 
-The Mac app owns all business state; the SlashVibe device only captures input, streams audio, and renders host-projected snapshots.
+The Mac owns SlashVibe's interpretation of user work. The Screen projects it and returns user input. An agent remains authoritative about its own sessions and the account service about entitlements.
 
 ## Context
 
@@ -10,11 +10,7 @@ Business state cannot live on the device because the device has no access to the
 
 The Mac app is the sole source of truth for SlashVibe's business state.
 
-- `VoiceSessionCoordinator` owns voice session state.
-- `AgentMonitorCoordinator` owns agent monitoring state.
-- `DisplayCoordinator` projects Mac-side state into device display snapshots.
-
-The device handles physical input, audio I/O, rendering, and display caching. It does not infer agent state or run an independent business state machine.
+Voice and monitoring each own their session decisions. Display projects their results. The device can render, cache, capture input and control its own hardware without independently deciding whether an approval succeeded or text was delivered.
 
 ## Consequences
 
@@ -33,6 +29,3 @@ The device handles physical input, audio I/O, rendering, and display caching. It
 
 - Authority: [[modules/Device/overview#Device bridge]]
 - Related: [[modules/VoiceInput/overview]]
-- Implemented by: `Sources/SlashVibeApplication/Display/DisplayCoordinator.swift`
-- Implemented by: `Sources/SlashVibeApplication/AgentMonitoring/AgentMonitorCoordinator.swift`
-- Implemented by: `Sources/SlashVibeApplication/Voice/VoiceSessionCoordinator.swift`

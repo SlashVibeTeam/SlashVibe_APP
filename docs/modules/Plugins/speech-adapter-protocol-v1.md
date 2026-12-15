@@ -4,9 +4,9 @@ kind: reference
 
 # Speech recognition adapter protocol v1
 
-SlashVibe does not connect directly to any recognition provider. The App is responsible for: capturing audio (the Mac microphone or the device microphone), streaming the audio out while recording, writing the recognition result to the current input location or the clipboard, and saving records and retrying. **Recognition itself is handed to an "adapter" that you write**. An adapter can run a model locally, or connect to any cloud service (Deepgram, OpenAI and so on); which one to use and how to connect are entirely up to you.
+For each dictation or retry, SlashVibe runs a program called an adapter. The Mac handles audio capture, delivery and history. The adapter can recognize speech locally or stream to a provider. Built-in SlashVibe Cloud uses [a separate WebSocket protocol](../VoiceInput/speech-websocket-protocol.md).
 
-Voice input is by nature "audio streams out continuously, text streams back". This protocol defines only that one message flow, and the differences among providers' wire protocols are handled by the adapter itself. The SlashVibe Cloud built into the official App does not go through this protocol.
+To try an existing adapter, start with the [example plugins](../VoiceInput/custom-speech-guide.md). To write one, follow the exchange below, then check the deadlines and error handling.
 
 ## 1. Transport
 
@@ -18,6 +18,8 @@ v1 has only one transport: **a local program + standard input/output**.
 - **Standard error**: write whatever you like; the last 600 bytes are written into the SlashVibe log for troubleshooting.
 
 ## 2. Messages
+
+Read the two directions together. The Mac can send audio immediately after `start`. The adapter reports readiness, returns results and finishes with `done` on success. Cancellation ends the exchange without requiring a reply.
 
 ### App → adapter (standard input)
 

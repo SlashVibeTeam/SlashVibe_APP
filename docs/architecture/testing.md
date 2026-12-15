@@ -1,6 +1,6 @@
 # Layered testing
 
-A test pins behavior, not details: what the observer of its layer can see, never how it is produced ([Behavior at each layer](#behavior-at-each-layer)). Each behavior has one home: the layer that owns the kind of mistake it catches ([Placing a test](#placing-a-test)). Tests come in three layers: unit, integration and end-to-end.
+Name the failure an observer would notice. A wrong microphone choice, missing audio in a connected session and a packaged app denied microphone access all sound like “dictation failed”. Each needs a different test. Choose a layer by the mistake it can catch, then pin that behavior once.
 
 ## The three layers
 
@@ -15,7 +15,7 @@ A layer is decided by what the test replaces, and that decides what a red test t
 - An integration test enters through the public entry of a flow and exits through its public view: a snapshot, a stream, a written file, the bytes on a connection. It asserts no intermediate state and leaves no double inside the subject.
 - An end-to-end test enters through the user and exits through what the user sees: for Agent Monitor, what the device screen shows, with the simulated device standing in for the screen ([Agent Monitor end-to-end testing](../modules/AgentMonitoring/end-to-end-testing.md)).
 
-## Placing a test
+### Placing a test
 
 Ask in order; the first hit decides:
 
@@ -25,7 +25,7 @@ Ask in order; the first hit decides:
 
 To assemble is to connect two or more production types that each hold logic, in the test or in its harness; what a type calls inside itself is part of that type. Behavior produced by a system we do not own counts as a second participant: passing time, event delivery, a process, a socket. A file that only holds an input or an output does not.
 
-## Behavior at each layer
+### Behavior at each layer
 
 Behavior is what the observer of the layer can see; detail is how it is produced.
 
@@ -37,7 +37,7 @@ Behavior is what the observer of the layer can see; detail is how it is produced
 
 A call on a double is behavior only when the outside world would receive it — a paste, a frame sent to the device; the conversation between internal parts is detail.
 
-## What each layer covers
+### What each layer covers
 
 - **Unit tests carry no quota.** They grow with the code, and each one says why it exists.
 - **Integration tests cover every standard business flow**, from its public entry to its public outcome: device firmware update, sign-in and software update, the dictation round trip, an agent event onto the device screen and its answer written back, device plug and the display session, plugin install and configuration.
@@ -57,7 +57,7 @@ A test costs writing and every later change. These rules keep the suite as small
 - **Unexpected flows are not enumerated as tests.** A flow is kept from getting stuck by design: it is re-entrant and recoverable ([State and data flow](state-and-data-flow.md#flows-are-re-entrant-and-recoverable)).
 - A table-driven `@Test(arguments:)` takes representative rows and asserts invariants — terminal state, exactly one publish, no second completion — rather than a cell-by-cell matrix.
 
-## Why a test exists
+### Why a test exists
 
 Before adding a test, finish this sentence in its name: *the observer of this layer would see ___ if this behavior broke*. Nothing to write — the type system, a static check, or the way the code is built already answers it — means no test.
 
@@ -66,7 +66,7 @@ Two kinds of test carry more than a name:
 - **A pitfall.** A guard for a real-world bug carries `.bug(id: "<stable id>", "<one line>")`; `id:` comes first, because the first positional argument is validated as a URL. The id is an issue number or a repo-unique kebab-case slug; the path of a `docs/pitfalls/` entry may serve as the id.
 - **A cross-end format.** A test of a format the firmware or a plugin also implements cites the document that states it — `// Contract pinned: docs/modules/Plugins/plugin-link-v1.md "Message catalog".` — so the two sides change together.
 
-## What to pin and what to leave out
+### What to pin and what to leave out
 
 Keep:
 
@@ -79,7 +79,7 @@ Leave out:
 
 - Internal phases and intermediate states; calls between internal parts, their counts and order; logs and copy text; layout coordinates and animation frames; generated-code shape.
 
-## Fakes speak the counterpart's format
+### Fakes speak the counterpart's format
 
 A fake for something we do not control answers in the counterpart's real format. The output of a third-party CLI or an OS API comes from a real capture, a trailing newline included, never from an idealized retyping: a stub without the newline once let a version-parsing failure pass a whole test group for a week. Fixtures shared with another repository are versioned and checked on both sides.
 
@@ -95,7 +95,7 @@ A fake for something we do not control answers in the counterpart's real format.
 - The firmware rendering library is an in-process singleton: a test that drives it sits in one serialized suite (`DisplayCompositionTests`) and stands in for the simulated device window with `SimulatedScreen`, beside the scenarios in `Tests/SlashVibeTests/AgentMonitor/Integration/`. The runners hand the library to the test host by path ([Running](#running)).
 - Test files are named after the object under test; test names describe behavior.
 
-## Where tests and fixtures live
+### Where tests and fixtures live
 
 - Hostless `Tests/SlashVibeLogicTests/` by default, keeping the feature-domain path. Hosted `Tests/SlashVibeTests/` only for tests that need `SlashVibeApp`, `Bundle.main`, or an AppKit or packaged-helper contract. Device and embedded suites sit in the `Device/` folder of either.
 - Layer and host are two independent choices. A unit test file sits flat in its feature folder; an integration test file sits in `Integration/` under it, in whichever target its host needs. `./Scripts/checks/check_test_placement.sh --report` lists a flat file that uses what only integration may use. Agent Monitor's two folders and the Device folders are held to the rule (`ENFORCED` in the script), so a finding there fails the check; another folder is added once its report is clean.

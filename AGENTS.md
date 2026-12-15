@@ -46,7 +46,8 @@ When a change involves a trade-off, these decide it.
 ## Documentation
 
 - `docs/` is the knowledge base; start at [docs/README.md](docs/README.md). When a document conflicts with the implementation, fix the document in the same change.
-- Before adding or changing a document, read [Documentation rules](docs/governance.md): what may enter `docs/` (presence means adopted — designs that are not in the code stay out), the kind of document, its budget, its skeleton. `./Scripts/checks/check_docs.sh --report` lists what breaks them.
+- Before changing documentation, read [Documentation rules](docs/governance.md). Keep business invariants, exceptions and external constraints. Leave reconstructible implementation details in code. Run `./Scripts/checks/check_docs.sh`.
+- Read [active ADRs](docs/adr/README.md) when revisiting a design choice. Archived decisions are historical evidence only. Consult them for regressions, history or reassessing a trade-off.
 - A failure mode that could recur is recorded under `docs/pitfalls/` ([index](docs/pitfalls/README.md)), following the pitfall skeleton.
 
 ## Read before you change
@@ -61,7 +62,7 @@ When a change involves a trade-off, these decide it.
 | change the Mac ↔ firmware wire format | [Wire protocols](docs/modules/Device/wire-protocols.md) and the shared vectors in [Tests/Fixtures/DeviceProtocols](Tests/Fixtures/DeviceProtocols/README.md); the contract tests of both ends pass before merge |
 | touch the device link, settings, or firmware update | [Device overview](docs/modules/Device/overview.md); for firmware, [Device firmware update](docs/modules/Device/device-firmware-update.md) |
 | touch the plugin host or plugin protocols | [Plugins overview](docs/modules/Plugins/overview.md); for author-facing SDK changes, [sdk/README.md](sdk/README.md) → [sdk/AGENTS.md](sdk/AGENTS.md) |
-| touch Agent Monitor | [AgentMonitoring overview](docs/modules/AgentMonitoring/overview.md) → [the process](docs/modules/AgentMonitoring/design/process.md): twelve steps, at each what is shared and what the agent supplies → [design.md](docs/modules/AgentMonitoring/design.md), the sole authority → the agent's chapter under `docs/modules/AgentMonitoring/design/agents/` and the [agent matrix](docs/modules/AgentMonitoring/agent-matrix.md) |
+| touch Agent Monitor | Start with [overview](docs/modules/AgentMonitoring/overview.md). Follow [design map](docs/modules/AgentMonitoring/design.md) to the affected rule or agent. For user actions read [support status](docs/modules/AgentMonitoring/support-status.md). For a new agent read [process](docs/modules/AgentMonitoring/design/process.md) and [matrix](docs/modules/AgentMonitoring/agent-matrix.md). |
 | touch microphone routing or audio capture | [Audio capture](docs/modules/VoiceInput/audio-capture.md) |
 | touch how text is pasted into the target app | [Text delivery](docs/modules/VoiceInput/text-delivery.md) |
 | touch dictation records | [Dictation records](docs/modules/VoiceInput/dictation-records.md) |

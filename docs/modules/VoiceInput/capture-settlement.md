@@ -1,92 +1,56 @@
-# Capture Line and Settlement Semantics
+# When does dictation stop and what can be recovered?
 
-This page is the contract of the dictation capture line and its settlement: who starts and stops the microphone, how failures are classified, and what the time budget of each stage is. For the decision background and the rejected alternatives see [ADR 0006](../../adr/0006-dictation-capture-line-and-settlement.md).
+Network trouble must not cut a speaker off or paste half a sentence. [ADR 0006](../../adr/0006-dictation-capture-line-and-settlement.md) explains the separation. The [state matrix](voice-session-state.md) covers individual transitions and failure messages.
 
-## First Principles
+Capture follows the user. The client duration limit and server-confirmed sustained silence are the two automatic stops during normal capture. A broken capture source can still fail immediately. Preserve audio locally through recognition failure and leave [retry](dictation-records.md#manual-retry) to the user.
 
-1. **The user owns recording.** Only user input starts and stops recording; network and server state have no authority to stop the microphone. There are exactly two exceptions, in item 4.
-2. **The local recording is an asset.** Under any network condition the recording is written to disk continuously. A failure only means this attempt was not converted into text; the recording is kept and can be retried from the records page.
-3. **Recovery stays restrained.** There is no automatic retry.
-4. **The server stops losses; the client settles.** The server wraps up after a period without audio frames, terminates on sustained silence, and hard-kills an over-long session. Whether the microphone stops, when settlement happens and which outcome it produces are decided by client rules. The system stops recording on its own in exactly two cases: the client duration cap (`maxSession − finalizeSettle`, on the same path as a user stop), and `WS_NO_SPEECH`, where the server has proven sustained silence.
+## Recording until the user stops (capture line component)
+
+The capture line owns the audio from microphone start to the stop request, even if the network never connects. Prepare the route again before the single start retry. If the user releases while permission or startup is pending, stop as soon as capture opens. Retain queued audio until the handshake can drain it. Keep disk recording independent of successful transmission.
+
+Only a recording that actually opened the Screen microphone sends the device's start and stop cues. Signal stop before showing the result. Fallback microphones and starts cancelled before opening send neither. Cue delivery cannot block capture.
+
+### Tutorial practice
+
+If the user stops before the handshake completes, tutorial practice delays microphone stop. Stopping immediately used to lose almost every one- or two-second practice take. Ordinary dictation stops promptly.
 
 ## Settlement rules
 
-Settlement means one recording reaches a terminal state with a result: deliver text, recognition interrupted (kept for retry), or failure (recording kept locally, retryable from the records page). Cancel, discard-too-short, discard-empty and fill-back to the Screen are also terminal states; their rules are in [voice-session-state](voice-session-state.md). Delivery has two destinations: the focused input field (paste or copy, counted in usage and local records), and the Screen's "Other" row (the original text is returned; no polish is requested; no record and no usage are written).
+| Event | While speaking | After stop |
+|---|---|---|
+| User stops or duration cap reached | Stop capture promptly, even during handshake, except in [tutorial practice](#tutorial-practice) | Drain buffered speech, then finalize. Never finalize ahead of audio. |
+| `WS_NO_SPEECH` | Stop and settle immediately | Report no speech |
+| Server `closed` | Mark recognition interrupted. Continue recording silently until stop. | On a normal wrap-up this is the completion boundary. Decide whether to deliver. |
+| Fatal recognition error or broken stream | Remember the failure. Keep recording without interrupting the user. | Settle immediately. Do not send a final request over a dead connection. |
 
-There are exactly two settlement triggers:
+For interruption, save the partial text together with the **full** recording, including later speech. Paste nothing. Report a saved recording only after verifying the file. Cancellation, very short input, empty input and Screen answers have [distinct record outcomes](dictation-records.md#five-states).
 
-1. **The user stops.** keyUp, the overlay's ✓, and Screen KEY1 pressed again during a recording all count. The duration cap takes the same path: the client wraps up proactively at `maxSession − finalizeSettle`, and the server's `maxSession` hard kill is only the fallback.
-2. **The server proves nobody is speaking.** When `WS_NO_SPEECH` arrives, the microphone stops and settlement runs at once.
+### Which text can be delivered?
 
-The principle throughout: **deferred settlement protects speech in progress**, so settlement happens only in these two cases.
+For a normal close, apply these checks in order.
 
-**The two roles of `closed`.** During finalizing, `closed` is the completion signal and the text is delivered at once; it is the only completion boundary. During recording, `closed` only records the "recognition interrupted" mark: no settlement, no microphone stop, no prompt. When the user stops, the recording settles as recognition interrupted: nothing is pasted, and the accumulated partial text and the full recording (including whatever was said after `closed`) are stored together in the dictation record. The overlay prompt is `voice.error.recordingSaved`, or `voice.error.internal` when the recording was not saved; the records page shows "Recognition interrupted". Silently pasting half a sentence would pass as a complete result, so recognition interrupted does not paste.
-
-**Connection-type bad news does not trigger settlement.** It is only marked; recording continues without a prompt until one of the two triggers above. Settlement copy carries "Recording saved", except for an empty capture, which has nothing to keep.
-
-**When the session never connected or is already dead at settlement:** skip the wrap-up and settle directly by the mark, as failure or as recognition interrupted.
-
-**A fatal error during finalizing:** fail-settle at once without waiting for the settle watchdog. Deferred settlement protects speech in progress; once the user has stopped there is nothing to protect.
+1. Discard takes shorter than 500 ms without a prompt. Measure capture start to stop intent, falling back to elapsed session time only if the capture duration is missing.
+2. Require a letter or digit in the **original** transcript. Treat punctuation or noise symbols alone as empty, offer a microphone hint and keep available audio for playback.
+3. [Deliver](text-delivery.md) polished text, falling back to the original when polish fails. The Screen's Other row receives the original directly without a paste.
 
 ## Failure classification
 
-**Class A: facts known locally, decided at key down, prompted at once.** In the order `begin()` checks them:
+- **Class A, immediate.** Check local cloud credentials when needed, confirmed offline status and microphone access before capture. Unknown network status passes. A missing capture stream, failed start after retry or unexpected loss of the audio pump also fails immediately.
+- **Class B, deferred during speech.** Capability lookup, transport, handshake, remote authentication and recognition failures become visible at settlement. Rejected credentials remain a server failure. Silence is handled separately above.
 
-- SlashVibe Cloud selected without local credentials → `.loginRequired`, prompt `voice.error.signInOrConnectSpeech`, 2.8 s dwell. A speech recognition plugin needs no account, so this check is skipped for it.
-- No network interface (NWPathMonitor reports unsatisfied; not-ready passes) → `.networkUnavailable`, and local offline evidence is recorded.
-- Microphone permission denied → `.permissionDenied`. The permission gate precedes capture.
-- Capture start failed (still failing after one retry), the capture stream is missing, or the audio pump ends by itself after start → `.internalError`; the audio pump case is attributed to a device disconnect.
+### Timeout budget
 
-The first three are decided before the microphone starts, so the microphone does not start. The fourth cannot be foreseen at key down and gets the same handling: settle at once.
+Keep [server limits](speech-websocket-protocol.md) distinct from client deadlines. Server settlement can return text so far or fall back to the original. A client deadline aborts the attempt.
 
-**Class B: bad news known only after a network round trip. Only marked; recording continues without a prompt.**
-
-- caps fetch failed or timed out (3 s; a press within 15 minutes hits the cache).
-- Transport connect timeout (2.5 s, no retry at the deadline).
-- Waiting for `opened` timed out (caps `handshake`). The budget includes the time for the server to connect to the ASR upstream; compressing it would wrongly kill a healthy slow path.
-- Disconnected mid-transmission.
-- Fatal server error, except `WS_NO_SPEECH`. It stops the microphone and settles at once.
-- Authentication failure (credentials present but rejected by the server); the `.server` attribution is kept.
-
-## Timeout budget
-
-| Stage | Budget | Source | Behavior at deadline |
-|---|---|---|---|
-| caps HTTP (cache miss) | 3 s | Client constant | Class B marking |
-| Transport connect | 2.5 s | Client constant | Class B marking, no retry |
-| Wait for `opened` | caps `handshake` | caps (currently 5 s for cloud; the `ready` timeout of a speech recognition plugin is 10 s) | Class B marking |
-| Send finalize frame | 5 s | Client constant | Connection-failure settlement. A WS send is not bound by the URLSession timeout, so the client sets its own budget |
-| Settle watchdog | `finalizeSettle + polish` plus a 5 s margin; armed on entering finalizing; covers drain, send and wait | The two caps values plus a client margin | Failure settlement, attributed by whether the finalize frame was delivered: not delivered is connection failure, delivered is recognition timeout |
-| Dead-link probe | NWPath polled every second during finalizing; two consecutive unsatisfied results (about 2–3 s) | Client constant | Settle early as network unavailable. Only a speed-up signal: NWPath sees the local egress path and cannot see an upstream black hole; nothing is probed during recording; each budget remains the fallback |
-| Duration cap | `maxSession − finalizeSettle` | caps | Same path as a user stop, i.e. a proactive wrap-up; the server's `maxSession` hard kill is the fallback |
-
-Server defaults delivered by caps: handshake 5 s, firstAudio 10 s, audioIdle 8 s, noSpeech 10 s, finalizeSettle 8 s, polish 12 s, maxSession 300 s. These values follow the engine's configuration; the client only reads them. finalizeSettle 8 s and polish 12 s are also the fallback the settle watchdog uses while caps are not loaded yet.
-
-Why the budgets are split this way: **a server timeout is a degraded delivery** (a finalize expiry delivers the text so far, a polish expiry delivers the original text), while **a client timeout is a hard abort**. So the connect phase is decided by the client, with tight budgets; the recognition phase is decided by the server, aligned to its parameters.
-
-## Capture Line Component
-
-`DictationCaptureLine` is independent of the session state machine and is started and stopped by user input only.
-
-- **keyDown starts it:** route preparation → permission gate → capture start (one retry on failure, redoing route preparation before it) → the recording side-channel starts writing to disk.
-- **keyUp stops it at once:** it does not wait for the caps fetch or the handshake. Audio already captured stays in the buffer and is drained and sent by the audio pump once the connection is ready.
-- **Released before start completed:** stop as soon as the start completes, closing off "stop came before start and the microphone cannot be turned off".
-- **When the session dies:** keep recording and keep writing to disk.
-- **Device cue sound:** when capture is actually open on the Screen's microphone, the capture line reports start through `DictationRecordingCuePort`; after capture stops it reports stop, so the device plays the stop cue before showing the recognition result. Rounds that fell back to another microphone and rounds cancelled before start completed report nothing. Delivery is done by the host's recording-state relay, does not block capture, and failures are not passed back to the capture line; the relay notifies the device with the address-1 `0x2A` recording state (`USBRecordingState`).
-
-The interface exposed to the runner is only this: the start result (started, permission denied, start failed, superseded by a newer session), the capture stream (still drainable after stop), whether it has already stopped, the captured byte count (for empty-capture attribution), and the recording file's finalize and discard. The state machine consumes only these; capture events add no state machine events, and the start result maps onto existing transitions.
-
-Where the facts live: capture facts live in the capture line, session facts in the runner's snapshot. Server timeout values are whatever caps delivers; the connect budget, the finalize send budget and the margin are client constants.
-
-## Retained exceptions
-
-The tutorial keeps the delayed mic-stop path when a stop arrives before the handshake completes: stopping at once dropped almost every 1–2 second take of the onboarding recording.
+| Boundary | Consequence |
+|---|---|
+| Capabilities cache miss (3 s), connect (2.5 s) or readiness (cloud handshake limit, plugin 10 s) | Defer the failure while the user speaks. |
+| Capture reaches `maxSession − finalizeSettle` | Begin normal wrap-up before the server limit. |
+| Sending finalize exceeds 5 s | Treat as connection failure. The socket can otherwise wait indefinitely. |
+| Finalizing exceeds `finalizeSettle + polish + 5 s` | Include draining, sending and waiting. Report connection failure before finalize delivery and recognition timeout afterwards. Use 8 s and 12 s until capabilities arrive. [Plugin budget](custom-speech.md#failures-and-error-codes) |
+| Two consecutive one-second offline checks during finalization | Report offline early. A healthy local path cannot exclude an upstream outage, so keep the deadlines. |
 
 ## Related
 
-- Depends on: [[adr/0006-dictation-capture-line-and-settlement]]
-- Related: [[modules/VoiceInput/voice-session-state]]
-- Related: [[modules/VoiceInput/audio-capture]]
-- Related: [[modules/VoiceInput/speech-websocket-protocol]]
-- Related: [[modules/VoiceInput/dictation-records]]
-- Implemented by: `Sources/SlashVibeApplication/Voice/DictationCaptureLine.swift`, `VoiceCaptureSessionRunner.swift`, `Sources/SlashVibeDomain/Host/Voice/NetworkInterfaceStatusSource.swift`, `Sources/SlashVibeInfrastructure/Voice/NetworkPathMonitorStatusSource.swift`, `DictationRecord.interrupted`
+- [Microphone choice](audio-capture.md) and [text delivery](text-delivery.md)
+- [Cloud protocol](speech-websocket-protocol.md) and [plugin failures](custom-speech.md#failures-and-error-codes)

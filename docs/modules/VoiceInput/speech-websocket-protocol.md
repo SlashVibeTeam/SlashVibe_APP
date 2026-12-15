@@ -1,17 +1,12 @@
 # ASR and polish WebSocket protocol
 
-This is the **only** document in the Mac knowledge base that enumerates the voice WebSocket sequence, messages, and fields item by item. `voice-session-state.md` covers only the Mac-side session state machine, and `scene-routing.md` covers only the production and consumption of scene context; neither maintains its own copy of the wire summary.
+Use this reference to follow one cloud dictation from [connection to close](#full-sequence). [Session transitions](voice-session-state.md) describe what the Mac does while the user speaks. [Context rules](scene-routing.md) determine which text can accompany the audio.
 
 The online endpoint is `/v1/speech/ws`. The native client carries the Bearer token in the `Authorization` header of the WebSocket handshake; the first text frame after connecting must be `session.start`. Before a session the client first reads `/v1/speech/capabilities` and uses the capabilities broadcast by the server to resolve ASR, polish, term-extraction selection, and timeouts.
 
 WebSocket control frames are not business events in the text below: the server sends a ping every 30 seconds and the client replies with a pong per the protocol; if no pong is received within 60 seconds, the server drops the half-open connection.
 
-The code is the source of truth over this document:
-
-- Mac encoding and decoding: `CloudSpeechSessionStarter.swift`, `CloudSpeechSessionClient.swift`.
-- Mac domain mirror: `SpeechSessionClient.swift`, `SpeechEvent.swift`.
-- Server protocol and state machine: sibling repository `slashvibe_server/apps/speech-api/internal/ws/protocol.go`, `session.go`, `errors.go`.
-- Server implementation notes: `slashvibe_server/apps/speech-api/internal/ws/AGENTS.md`.
+Check a wire change against both client and server. The server contract and state machine live under `slashvibe_server/apps/speech-api/internal/ws/` in the sibling repository.
 
 ## Full sequence
 
@@ -263,8 +258,4 @@ The `transport` (connection exception) and `internal` (server frame cannot be de
 - Related: [[modules/VoiceInput/voice-session-state]]
 - Related: [[modules/VoiceInput/scene-routing]]
 - Related: [[modules/Account/account-api]]
-- Implemented by: `Sources/SlashVibeInfrastructure/Voice/CloudSpeechSessionStarter.swift`
-- Implemented by: `Sources/SlashVibeInfrastructure/Voice/CloudSpeechSessionClient.swift`
-- Implemented by: `Sources/SlashVibeDomain/Host/Voice/SpeechSessionClient.swift`
-- Implemented by: `Sources/SlashVibeDomain/Host/Voice/SpeechEvent.swift`
 - Implemented by: `slashvibe_server/apps/speech-api/internal/ws/`

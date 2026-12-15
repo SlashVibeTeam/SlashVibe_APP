@@ -1,104 +1,59 @@
-# Shared implementation mechanisms
+# How monitoring starts, pauses and judges evidence
 
-Engineering means and numeric constants that every agent reuses. An agent does not rewrite them.
-
-## File read abstraction (two layers)
-
-Reading an append-only session file is built as two layers, so that each consumer writes none of its own. An agent whose session record is such a file uses both layers; each agent's chapter says whether it does.
-
-- **Layer 1, pure file primitives** (agent-agnostic, at the root of `ReadLayer/`): `FileTailPool` for incremental reads and `RolloutFileLocator` for reverse location.
-  - Reverse location scans backwards from the end of the file to the last line that starts a turn and returns that line's starting offset (`RolloutFileLocator.lastMatchingLineStart`). The caller supplies the predicate that recognizes such a line. Abort correctness (the current turn's key) and "replay only the latest turn" share this one primitive.
-  - An incremental read compares the file size with the tracked offset and reads only what is new; it buffers incomplete lines and resets on truncation. All state is in memory.
-- **Layer 2, the agent's own reader** (under `ReadLayer/<Agent>/`): its parser and its ingress. They consume the layer-1 primitives and the manifest stream.
-- **Boundary**: layer 1 recognizes no file-name prefix, parses no JSON and knows no agent. An agent's native index is not layered: its owner reads the on-disk format directly, as the [unified read layer](read-layer.md) requires.
-
-## Disk write amplification control
-
-APFS has strict atime: reading a file updates atime, which is a metadata write. The goal is that SlashVibe writes no data of its own and reads file data only when a file has grown.
-
-- **Read only what grew**: the tail pool reads file data only when the size has passed the tracked offset.
-- **Bounded delivery**: each owner bounds what it delivers on the side that reads (the manifest limit clause in the [unified read layer](read-layer.md#unified-admission-and-lifecycle)), so the full on-disk set never enters the process.
-
-## Process probes
-
-A process probe is a tool SlashVibe starts to learn how an agent runs: `pgrep`, `lsof`, `ps`, and the lookup of a desktop app by bundle id.
-
-- **One probe owner per agent.** Each agent has one reachability detector, and it states the facts of a round: whether an agent program runs, whether the desktop app runs, and which terminal processes hold a session. Every consumer that reads these facts round after round — the admission gate, the discovery condition, the jump anchor, the liveness evidence and the token widgets of the device screen — reads the detector. A reader that must judge a record against the process set of the very moment, such as a manifest owner reacting to a file event, runs the agent's probe tool once per reconciliation instead; the agent's chapter says when this applies.
-- **One probe per round.** The detector keeps the result in `ReachabilityMemo` for 1 second. A manifest delivery of any size therefore probes once, whatever the number of entries, and two consumers of the same round never probe the same process twice. A consumer reads the detector and starts no probe of its own, so what it reads is at most 1 second old.
-- **A failed probe leaves a record.** A tool that cannot be started, or that exits with a status other than its success statuses, writes one warning that names the tool and the reason. The fact then reads as not found: no live process, no window, no service. A probe is best effort, and its absence is tolerated by the consumer's holding window.
+Collection begins only for enabled integrations. A failed check on one agent must not disrupt another or turn an unreadable source into proof that a session ended.
 
 ## Hook installation
 
-- **The event list is data.** `HookConfigInstaller` holds each agent's managed events as `[ManagedHookEvent]`, and only an event that needs an answer is `blocking`. An observe-only event made blocking stalls the agent on every step.
-- **Install and uninstall boundaries.** An installed hook stays; the relay is atomically overwritten from the app bundle each time; sanitize/uninstall matches the `# slashvibe-` marker prefix across all generations (so legacy entries do not linger or double-deliver) and deletes only our own entries. When a third-party tool registers hooks on the same events, decisions combine as any-deny-wins — disable the other tool before reproducing approval or yield behavior. Configuration is written atomically.
-- **The relay is replaced, never merged.** `RelayBinaryDeployer` copies the relay from the app bundle at every launch, atomically and always overwriting.
-- **One backup per configuration file.** `<config>.slashvibe-backup` is overwritten, not accumulated.
-- **A conflict is refused.** A plugin file of the same name that carries no marker makes the installer fail with `pluginFileConflict`; it does not replace a file it did not write.
-- **Self-check and patrol.** `startupHealthCheck` installs what is missing for the agents the user consented to. A health patrol runs every 60 seconds and repairs drift. `HookHealthScanStrikes` counts the consecutive unhealthy rounds per agent; at the second, that agent's switch is turned off, once, and the other agents are not affected. An agent whose CLI is not installed is the normal steady state: hooks are installed once its configuration directory appears.
+- Only events needing a response may block the agent. Replace the bundled relay atomically at launch. Update configuration atomically and keep one overwritten `<config>.slashvibe-backup` per file.
+- Match the `# slashvibe-` namespace across generations. Remove only our managed entries. Refuse a same-name plugin file without our marker. Another tool's denial can override an approval during testing.
+- For consented agents, repair missing entries at startup and check for drift every minute. After two consecutive unhealthy checks, turn off only the affected integration. An absent CLI is normal. Wait for its configuration directory before installing.
 
 ## Startup, pause and exit
 
-Exit writes nothing to disk; the only meaning of exit is a clean stop.
+One runtime serves the machine. A second launch activates the first. Consumers must be ready before producers advance file offsets or a title or jump target can be lost permanently.
 
-- **Lifecycle order is a cross-layer invariant.** Startup and resume first prepare the downstream consumers and the coordinator, then start the upstream producers. Pause and exit keep the reverse order, which loses no data. The other order does: the reader's offset advances while the registry has not booked the lines, and after a resume a descriptor or a jump anchor is missing for good.
-- **A pause keeps the registry.** `AgentMonitoringRuntime.suspend()` runs in this order:
-  1. It hides the presentation: the Agent Island and its unread tracker. They only read snapshots, so hiding them first affects no draining.
-  2. It stops each agent's plane in reverse order: the producer, then the manifest sources, then the ingress that consumes them.
-  3. It stops the tick engine and the hook transport.
-  4. It stops the bridge ingress, which releases its write-back routes, and downgrades the pending write-back requests to `.sourceOnly`.
-
-  Batches that a persisted ingress already yielded are still reduced; probe batches and hook frames that arrive during the pause are dropped. Resume reuses the registry and the coordinator's iterators, and the manifest and tail consumers subscribe again.
-- **Turning an agent off ends its sessions.** `applyConsent` stops that agent's plane and ends its shown sessions with a source-side end, which drains their routes.
-- **Exit order.** `AgentMonitoringRuntime.shutdown()` first suspends. It then finishes every plane, the tick engine and the hook transport, and only then the long-lived consumers: the quota coordinator, the bridge ingress, the monitor coordinator, the viewed outlet and the token tracker.
-- **The coordinator drains before it terminates.** `AgentMonitorCoordinator.shutdown()` first rejects new `attach` calls. After the upstream stream finishes it lets the iterators read the buffered batches to the end, then ends the snapshot and write-back streams.
-- **One instance per machine.** `AppSingletonGate.prepareForLaunch` acquires `app-runtime.lock`. When it cannot, the already running instance is activated and this launch creates no runtime.
+| Transition | Required behavior |
+|---|---|
+| Start or resume | Subscribe before producing. Resume the same session registry. Repeated activation is harmless. |
+| Pause | Hide presentation, stop producers before readers, then stop scheduling and hooks. Release routes and leave pending actions read-only. Finish persisted batches already delivered. Drop new probes and hook frames. |
+| Revoke one integration | Stop its usage accounting and collection, end its shown sessions and clear reply routes. Other agents continue. |
+| Quit | Pause, reject new subscriptions, finish upstream streams, drain buffered work, then close consumers and outputs. A stale pause cannot stop a newer activation. |
 
 ## Liveness evidence source protocol
 
-Liveness has two halves. Evidence production varies by agent (process, registry, GUI list). The determination rules are shared and are not reimplemented per agent: drift shows up as zombie cards, cold-start flashes or a session frozen at READY. The rules are therefore reduced to a protocol, and the evidence source itself is one implementation.
+Each agent supplies channels in priority order. Combine them once per tracked session. Host identity (PID, start time and kind) and confidence are independent.
 
-- `SessionLivenessEvidenceSource` (Domain) answers only "what is the merged verdict of this session for this probe".
-- `MergingEvidenceSource` (Infrastructure) is the evidence source of every agent. It owns the lifecycle and the stream, lists the sessions of a round, asks the agent's probe for the channel results and merges them with `ProbeMerge` at its outlet, one batch per round.
-- `ChannelProbe` (Infrastructure) is what an agent supplies. Its reachability detector answers, for the sessions of a round, with one result per channel in the order the agent declares. The sessions of a round are the agent's tracked sessions with the record file it follows for each; an agent that follows no record file, such as Grok Bot, lists every tracked session itself.
-- `SessionLivenessScanner` (Application) only stamps the probe time and delivers.
-- `LivenessReducer` is the probe entry. The binding guard, the bookkeeping and the wrap-up live in `PresenceReducer`, and the binding fact is forwarded to the content axis's zombie-turn check (`ZombieTurnReducer`).
+| Evidence in this round | Verdict |
+|---|---|
+| Any channel holds the session | Alive, using the first holder's identity and confidence |
+| All looked and found nothing | Absent, with the longest applicable grace period |
+| No holder and a channel could not look | Frozen |
+| Session omitted from the round | No update. Existing evidence continues to age. |
 
-Three rules carry the narrowing semantics:
+A file the agent has never written holds nothing. A file unreadable or not yet checked leaves that channel silent. Log failures once per reason. [The onboarding check](../../../../Scripts/checks/check_agent_onboarding.sh) keeps that distinction in one place. For effects on cards see [presence](perception.md#end-and-presence-contact).
 
-- **Bounded per session.** `SessionLivenessEvidence` is keyed by `sessionID` and carries one `MergedLiveness`, so a global broadcast of "any process starts → all sessions alive" cannot be expressed.
-- **Omitted means out of scope.** A session the source omits gets no update that round: this source neither admits nor evicts it. Its contacts still decay with its provider's probe clock.
-- **A channel that cannot see is silent.** The stream carries no error. A channel that could not look at a session reports `silent` and the session merges to `frozen`, so a blind round declares no death. A probe tool that fails to start is recorded in the log and reads as not found ([Process probes](#process-probes)). The files a channel reads are stated as an `AgentRead`, and one decision, `AgentRead.channelResult`, turns it into the channel result: a source the agent program has not written holds nothing (`absent`); a source not read yet or not readable leaves the channel `silent`, and its owner logs an unreadable source once per reason. A channel writes neither verdict itself: `Scripts/checks/check_agent_onboarding.sh` fails on a `.silent` written elsewhere under `Sources/SlashVibeInfrastructure/AgentMonitoring`.
+### Process probes
 
-**Probe merging.** `MergingEvidenceSource` merges an agent's channels at its outlet with `ProbeMerge`, a Domain pure function, so each session gets exactly one `MergedLiveness` per probe and the scanner and the reducer never see a disagreement between sources. A channel reports one of three values (`ProbeResult`):
+Share one result per agent across discovery, presence, jumps and widgets for up to one second. An event requiring current process membership can take one fresh sample per reconciliation. Unlike unreadable files, a tool that fails to launch or exits unexpectedly logs the reason and returns no match. The holding window absorbs brief misses.
 
-- `held(AgentProcessIdentity, reliability)`: I looked and it is held. The identity is pid, launch time and kind; kind and reliability are declared by the channel and do not derive from each other.
-- `absent(reliability)`: I looked and it is not held.
-- `silent`: this probe did not cover the session.
+### Parameters
 
-Merge rules:
+| Limit | Meaning |
+|---|---|
+| 3 seconds | Probe interval |
+| 6 / 9 seconds | Hold after authoritative / best-effort evidence. An idle terminal can maintain its hold. |
+| 5 minutes | Grace after live turn activity |
+| 24 hours, 7 days in Debug | Inclusive freshness and discovery window, also the limit on a continuous freeze |
+| 24 entries | Default list bound. Each agent documents exceptions. |
 
-- Any channel held → `alive`. The bound identity and the reliability follow the first held channel in the order the agent declares.
-- No channel silent and all absent → `absent`, with the most conservative reliability (the longest hold validity).
-- Some channel silent and none held → `frozen`. The lifecycle layer books it with freeze semantics (see [End and presence contact](perception.md#end-and-presence-contact)).
+## File read abstraction (two layers)
 
-The verdict needs no second vocabulary: `SessionLivenessEvidence.liveness` is the `MergedLiveness`, the scanner stamps `checkedAt`, and `SessionLivenessEvent` carries the same payload. Death is judged apart from the bound host: the agent process recorded on a turn comes from the hook frame's ancestor chain (`Turn.executor`), so a session bound by a GUI channel but executed in a terminal is handled correctly.
+The agent identifies turn boundaries. Shared file reading locates the latest start by searching backwards, then delivers complete lines in order. Use the same boundary to identify the interrupted turn. Buffer partial lines and restart on truncation.
 
-## Parameters
+### Disk write amplification control
 
-- **Probe cadence: 3 seconds** (`AgentMonitorConstants.probeInterval`). The visible session set is determined about every 3 seconds. Probe validity is (tolerated absences + 1) × probe interval (see [End and presence contact](perception.md#end-and-presence-contact)).
-- **Activity validity: 5 minutes** (`AgentMonitorConstants.activityWindow`): how long a session stays present after a live activity event, so a gap between probes causes no flicker.
-- **Keep the idle state**: an unarchived session is present while the GUI is open or a CLI window is parked, even when it only waits for input.
-- **Manifest limit**: `AgentMonitorConstants.manifestLimit` (24) is the default cap a list source puts on what it delivers. An agent whose index needs another bound states it in its own chapter (see [unified read layer](read-layer.md#unified-admission-and-lifecycle)).
-- **Scan window: the latest 24 hours** (`AgentMonitorConstants.recentSessionWindow`; DEBUG builds relax it to 7 days). The discovery window and the freshness term share this one source (see [Display formula](perception.md#display-formula)). Stopping reads on over-age sessions is in the [unified read layer](read-layer.md#unified-admission-and-lifecycle).
+Avoid rereading unchanged contents, which can trigger filesystem metadata writes. Check size first, read only growth and bound the list before delivery.
 
-## Persistence: disk is the source of truth
+### Persistence: disk is the source of truth
 
-A restart is the manifest source re-delivering and each ingress replaying the latest turn of every discovered session from the file. SlashVibe persists nothing of its own, and exit writes nothing to disk.
-
-## Related
-
-- Related: [[modules/AgentMonitoring/design]]
-- Related: [[modules/AgentMonitoring/design/process]]
-- Implemented by: `Sources/SlashVibeDomain/Host/AgentMonitoring/Liveness/`
-- Implemented by: `Sources/SlashVibeApplication/AgentMonitoring/Liveness/`
-- Implemented by: `Sources/SlashVibeInfrastructure/AgentMonitoring/ReadLayer/`
+SlashVibe keeps no second session database. On restart use the native index and replay the latest turn where available. A live-only source must await new events. [Usage totals](../../App/usage-stats-system.md) and quota caches have separate persistence rules.

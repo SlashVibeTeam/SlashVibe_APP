@@ -1,76 +1,52 @@
-# Screen Input, Audio and Host App Feedback
+# Screen input, audio and Mac actions
 
-This page defines input handling, UAC2 audio paths, Screen dictation, and semantic actions by the logical key names Mac receives. Physical silkscreen-to-GPIO mapping lives in firmware. Rules below apply to normal operation; while the onboarding tutorial is active, it intercepts practice input first.
+The Mac talks to the Screen over USB. The Screen handles navigation locally and forwards actions that affect the Mac. The [tutorial](#tutorial-and-diagnostics) takes priority during practice. Key names below are the logical names the Mac receives.
 
-## Input Path
+## From input to Mac action
 
-The Screen's KEY1–KEY4 and five-state joystick report over P4 USB CDC: `CDCTransport` in the device subprocess → runtime IPC event stream → `DisplayCoordinator`. Key edges pass through `KeymapInputGate` and `ScreenInputRouter`; joystick directions, host scroll requests, and navigation changes dispatch per event; semantic interactions (`0x1d`) validate against the latest applied task binding and report results over `0x28` when required. For transport rules see [CDC Screen downlink](SV-cdc-display-downlink.md); wire codecs live in `Sources/SlashVibeDeviceProtocols/USBHDLC/`.
+| Default input | Action |
+|---|---|
+| KEY1 | Tap to start and press again to stop, or hold to speak. Use the [400 ms decision window](../../VoiceInput/voice-session-state.md#states-and-events). The Other row changes the destination. |
+| KEY2 | Ignore during Screen recording. While idle, confirm only for focused input or an unconfirmed paste. |
+| KEY3 single click | Cancel Screen recording first. While idle, forward cancel unless the detail target is unresolved and no paste is pending. |
+| KEY3 double click | Undo once. A second press within 350 ms of the first release cancels the single click. Act on the matching release. |
+| KEY4 | Cycle built-in display and enabled [plugin sources](../../Plugins/plugin-link-v1.md). Always reserved for the host. |
+| Joystick | Navigate locally. Vertical movement can also scroll the matching Mac conversation after handoff. |
 
-The hardware topology is AW TX ↔ RX ↔ P4 ↔ Mac, with Mac connecting only to P4 over USB. Screen microphone capture and speaker output run over UAC2; see [Audio](#audio).
+App mappings intercept only customized keys and configured chords. Mapped gestures use 300 ms for double press and 400 ms for hold. Screen detail protects global speech, confirm and cancel actions. During recording only these actions execute.
 
-## From Input to Mac Action
+## Input and navigation via P4
 
-| Input | Mac action |
-| --- | --- |
-| KEY1 press / release | Handled as paired `key1Down` / `key1Up` PTT events. `ScreenVoiceInputCoordinator` holds recording ownership by capture UUID until completion; when pressed on a question card's `Other` row, `DisplayCoordinator` starts inline dictation instead. |
-| KEY2 press | Produces `pressSecondary`. Ignored during Screen-owned recording; while idle, forwarded to the host only when the target is `.focusedInput` or an unconfirmed paste is pending (`hasUnconfirmedPaste`). |
-| KEY3 single click | Accepts only the matching release after `key3Down` and emits `dismissSelected`. Cancels an active Screen-owned recording first; while idle, forwarded to the host unless the target is `.unresolvedDetail` with no unconfirmed paste. |
-| KEY3 double click | Calls `undoCurrentInput()` once to undo the current input. |
-| KEY4 press | Cycles the active display source: built-in → enabled plugin 1 → … → built-in (see [plugin-link-v1](../../Plugins/plugin-link-v1.md), "Display source switching"). Consumed directly by the host, bypassing keymap and plugins. |
-| Joystick left / right | Handled locally on the Screen; produces no Mac action. |
-| Joystick up / down | Handled locally on the Screen; on a detail page, also sends a host scroll request so Mac scrolls the handed-over host session for that task. |
+Accept [input and navigation](SV-cdc-display-downlink.md#input-and-navigation) only from the current binding. Silence while a key is held is normal. A new baseline, source switch or lost link interrupts gestures, Screen recording and scrolling. Never synthesize a user release.
 
-**KEY1 depends on hold duration; KEY3 depends on click count.** The voice key's tap-versus-hold threshold is 400 ms (`VoiceCaptureSessionRunner`): releasing within 400 ms latches tap-to-toggle so the next press stops recording; holding past 400 ms ends recording on release. Under the default keymap, KEY3 waits 350 ms after the first release to decide a single click (`Button3GestureCoordinator`); pressing again within that window cancels the pending single click and fires double click on the second release. Disconnect resets all gesture state ([Input router](../../../../Sources/SlashVibeApplication/Display/ScreenInputRouter.swift), [KEY3 gesture](../../../../Sources/SlashVibeApplication/Voice/Button3GestureCoordinator.swift), [Screen dictation](#screen-dictation)).
+Any input freezes list reordering for five seconds. Keep the order frozen throughout detail viewing. Page and detail changes mark the displayed detail viewed and stop host scrolling.
 
-For wiring between gesture callbacks and voice intents, see [AgentComposition](../../../../Sources/SlashVibeApp/Composition/AgentComposition.swift) and [VoiceSessionCoordinator](../../../../Sources/SlashVibeApplication/Voice/VoiceSessionCoordinator.swift).
+After handoff, scroll only the identified chat area in the foreground window. Accessibility must locate it and observe window changes. Never guess coordinates. A tap scrolls a short distance and holding accelerates. Stop on release, navigation, return, disconnect or selectable options. Options scroll locally. Focus loss, window closure, a new handoff or reconnection invalidates the target.
 
-## Input and Navigation via P4
+## P4 semantic action reporting interface
 
-P4 reports state rather than discrete events: `0x19` carries the full state of the four keys and five-state joystick, and `0x1a` carries the active page and detail task. P4 sends a baseline on binding setup and reports only on state changes thereafter, staying silent while held. For transport-side edge extraction, see [Input and navigation](SV-cdc-display-downlink.md#input-and-navigation).
+Validate each [action](SV-cdc-display-downlink.md#user-actions-and-results) against a unique applied task binding. Recheck the waiting question, options and reply capability. Tutorial actions must also meet the snapshot floor.
 
-- **Key mapping.** Outside the tutorial, key edges enter `KeymapInputGate` first. It takes over only keys modified for the frontmost app and configured modifier chords (using a 300 ms double-press window and 400 ms hold threshold), forwarding unmodified keys straight to `ScreenInputRouter`. On a Screen detail page (`screenOwnsCoreActions`), per-app overrides keep global core actions (say, confirm, cancel); during active recording, only say, confirm, and cancel execute.
-- **Joystick direction.** Up/down deflections and return-to-center emit direction changes used only as tutorial browsing evidence during normal operation.
-- **Host scroll.** On a detail page, vertical joystick deflection also raises a host scroll request carrying the task ID and viewed snapshot number. `HostConversationScrollCoordinator` scrolls the handed-over session for that task: a 60 ms ramp to 480 px/s, then after 1 second a 0.5-second linear ramp to 1920 px/s; short taps (< 200 ms) finish with a Hermite curve of at least 144 px over ~220 ms, and long holds decelerate over 80 ms on release. Scrolling stops when the request ends, the page or detail task changes, the session returns, selectable waiting options appear, or the link drops; tasks with selectable options scroll locally on the Screen.
-- **Chat area locating contract.** Gesture state and motion curves live in `Sources/SlashVibeApplication/Display/` (`HostConversationScrollCoordinator`, `HostConversationScrollMotion`), while host-app adapters live in `Sources/SlashVibeInfrastructure/Display/HostConversation/` behind `HostConversationScrollPort` (dispatched by `HostConversationScrollRouter` from `JumpAnchor`). After a Screen-initiated handoff succeeds, the adapter locates the scrollable chat area via Accessibility, subscribes to window changes, and posts pixel scroll-wheel events only while the target remains foreground. Focus loss, window close, returning to Screen, a new handoff, or reconnect invalidates the target; if locating or observer registration fails, no guessed coordinates are used. Supported Agent hosts and per-host capabilities belong to the Agent capability documentation.
-- **State invalidation and list freeze.** Switching display sources or receiving a new baseline ends any active recording, key gesture, and host scroll as interrupted rather than a user release. Any device input (keys, joystick, or navigation change) freezes list reordering for 5 seconds, and staying on a detail page keeps reordering frozen continuously. Page or detail changes also mark the detail as viewed on the device and stop host scroll.
+- Opening a session records the previous foreground app. Only a successful takeover gives the host scroll control. Match a return by task and original operation number. Remember an early return until the jump completes. A stale return must never undo a different handoff.
+- For blocking question groups, stage answers individually and submit together on the final question. Keep drafts on failure. Successful answers and previous-question navigation appear in the next snapshot. A stale Other round leaves the question on screen.
 
-[DisplayCoordinator](../../../../Sources/SlashVibeApplication/Display/DisplayCoordinator.swift) · [HostConversationScrollCoordinator](../../../../Sources/SlashVibeApplication/Display/HostConversationScrollCoordinator.swift)
+## Screen dictation
+
+Ordinary KEY1 always targets [focused input](../../VoiceInput/text-delivery.md). A displayed session alone cannot redirect speech. Block new capture during an unresolved or failed host handoff to protect the previous app.
+
+- On a published question's **Other** option, start inline capture. Report start before final UTF-8 bounded text or failure via `0x29`. Stage the text for later question submission. Never paste it into another app.
+- Reserve capture ownership before asynchronous work. Reject disabled or busy starts. Match later input to that capture. Disconnection or rebinding may interrupt only the Screen's recording. The overlay can explicitly end or cancel.
+- Only a posted paste leaves confirmation pending. Copy alone does not. Clear the flag on confirmation, idle cancel, reset or a new recording. The next completion replaces it.
 
 ## Audio
 
-- **Identification.** `AudioInputDeviceCatalog` handles generic CoreAudio enumeration and format lookup; `SlashVibeUACDeviceCatalog` matches V6 UAC2 endpoints by USB identity (VID `0x303A`, PID `0x40A2`, and SlashVibe product/manufacturer strings). Neither adapter alters macOS default audio devices or fallback policy.
-- **Microphone.** `UACAudioInputSource` captures the V6 UAC2 microphone `SV Mic` via CoreAudio, requiring native 32 kHz mono and a first non-zero audio frame within 2 seconds. Dictation and plugin microphone fanout each hold their own instance (resampling to `settings.sampleRate` and fixed 16 kHz, respectively). When dictation opens or stops capturing from `SV Mic`, `DeviceRuntimeIPCRecordingStateRelay` sends one address-1 `0x2A` notification per direction (monotonic round counter, no ACK) so the Screen plays cue tones; denied permission, failed start, fallback to another mic, or pre-start cancel sends nothing, and rounds are not resent after reconnect.
-- **Speaker.** Plugin PCM arrives over PluginLink and plays through `UACSpeakerOutput` on the V6 UAC2 speaker `SV Speaker` at 32 kHz mono linear16 (scaled locally by host speaker volume). Output cuts audio into 20 ms blocks, buffers up to 10 seconds (dropping and logging overflow blocks), and stops 1 second after draining so firmware restores local cue tones. Because `SV Mic` and `SV Speaker` share one CoreAudio device, physical speaker playback requires macOS microphone permission.
+Match V6 UAC2 by USB identity (VID `0x303A`, PID `0x40A2` and SlashVibe product and manufacturer). Never change Mac defaults. Both endpoints share the [microphone permission](../../App/permissions.md).
 
-For bridge routing and audio counters, see [Device bridge](../overview.md#device-bridge).
+- **SV Mic** requires native 32 kHz mono and a nonzero frame within two seconds. [Dictation](../../VoiceInput/audio-capture.md) and plugin listeners capture independently. Plugins receive 16 kHz. Send one address-1 `0x2A` cue per actual dictation start and stop with a monotonic round number. No ACK or replay after reconnect. [Cue exceptions](../../VoiceInput/capture-settlement.md#recording-until-the-user-stops-capture-line-component)
+- **SV Speaker** plays 32 kHz mono linear16. Follow the [volume owner](../device-settings.md#screen-speaker-volume). Drop and log overflow beyond ten seconds of buffered audio. Release one second after draining so firmware can restore local cues.
 
-## Screen Dictation
+## Tutorial and diagnostics
 
-- **Delivery and target routing.** Normal Screen KEY1 recordings start with `delivery: .focusedInput` and run through the shared dictation pipeline (foreground paste and user confirmation; see [Text delivery](../../VoiceInput/text-delivery.md)). `VoiceTargetResolver` tracks `taskID → VoiceTarget` (`.focusedInput`, known conversation detail, or `.unresolvedDetail`) from each applied snapshot for idle KEY2/KEY3 gating and debugging, without changing recording delivery. While a Screen-initiated host handoff is in flight or failed, `HostSessionHandoffCoordinator.shouldBlockVoiceStart` blocks new KEY1 capture so speech does not land in the prior app.
-- **Question `Other` inline dictation.** When KEY1 is pressed on a published question card's `Other` option, `DisplayCoordinator.beginScreenOtherDictation` starts capture with `delivery: .screenOther`, replies on address 1 with `0x29` `captureStarted`, and then sends `finalText` (bounded by UTF-8 byte limit) or `failed` in order, staging the text in `ScreenQuestionWorkflow` for the follow-up `0x1d` submission.
-- **Capture ownership.** `ScreenVoiceInputCoordinator` obtains a capture UUID synchronously from `VoiceCapturePort.beginCapture` before asynchronous capture starts (returning `inactive` when routing is disabled or `busy` when another session is active). Subsequent press, release, and cancel events must match that UUID; disconnect or binding change interrupts only the Screen-owned capture, while the Overlay can still end or cancel explicitly.
-- **Unconfirmed paste flag.** The coordinator sets `hasUnconfirmedPaste` only when dictation completes with `.pasted` (clipboard-only results do not set it). Confirm is ignored during recording; while idle, confirm forwards to the host and clears the flag when targeting `.focusedInput` or when `hasUnconfirmedPaste` is set, and single-click cancel is ignored only on `.unresolvedDetail` with no unconfirmed paste. Starting a new recording, resetting, idle cancel, or the next dictation completion clears or overwrites the flag ([ScreenVoiceInputCoordinator](../../../../Sources/SlashVibeApplication/Voice/ScreenVoiceInputCoordinator.swift)).
+Practice needs input return, permissions, readiness and an acknowledged practice board. List focus is unavailable, so guide by session name. Judge the route only once a reported detail identifies the task.
 
-## Event Admission and Feedback
-
-- **Physical keys.** Events require a completed handshake and bound device session and are filtered by binding generation. Inputs have no ACK or sequence number; the device subprocess derives key edges from adjacent state reports and stays silent while keys are held. Confirm recording, window focus, and write-back from their own business states.
-- **Navigation and display.** Regular joystick navigation runs locally on the Screen; task cards and voice state travel down via snapshots ([Snapshot delivery and acknowledgement](SV-cdc-display-downlink.md#snapshot-downlink-and-acknowledgement)).
-
-## P4 Semantic Action Reporting Interface
-
-The Screen sends address-1 `0x1d` user actions carrying action kind, non-zero operation number, task ID, and viewed snapshot number; `returnHostSession` reuses the operation number of the `openHostSession` it undoes. Actions send once with no ACK and are deduplicated per connection, action kind, and operation number ([User actions and results](SV-cdc-display-downlink.md#user-actions-and-results)).
-
-- **Binding validation and `0x28` replies.** Normal actions resolve the latest applied unique binding by task ID and recheck the current question, waiting ID, option ID, and write-back capability before executing (tutorial actions also check a snapshot sequence floor). Successful question submissions and previous-question navigation communicate via the rebuilt snapshot rather than `0x28`. Mac sends `0x28` only for `openHostSession` outcomes (`1` succeeded, `0` failed), explicit rejections or upstream submission failures (`0`), and stale `Other` dictation rounds on `submitWaitingOption` (`2`, keeping the question on the Screen). `returnHostSession` sends no `0x28`.
-- **Open and return.** Opening resolves the unique jump anchor from the applied binding and captures the prior foreground process, replying `1` on takeover or `0` on rejection/failure. Returning matches only `taskID + operationNumber`, recording `returnRequested` if the jump is still in flight so focus restores immediately once it completes; stale returns never close another handoff ([HostSessionHandoffCoordinator](../../../../Sources/SlashVibeApplication/Display/HostSessionHandoffCoordinator.swift)).
-- **Question workflow.** Submitting answers (action 1) and returning to the previous question (action 4) run through `ScreenQuestionWorkflow`: blocking multi-question prompts stage answers per question and submit the group at the final question, retaining the draft for retry and sending `0x28` failure if upstream submission fails.
-
-## Tutorial and Diagnostics
-
-While active, the tutorial consumes input first. Input return requires `supportsInputReturn` (true on normal V6 firmware), while practice still gates on permissions, readiness, and an acknowledged practice board. Browsing practice accepts joystick direction changes, host scroll requests, and `SVDBG:UI INPUT` diagnostics, passing on one ≥ 600 ms hold or three deflections counted on one channel (with input events taking precedence over diagnostics). Because the Screen does not report list focus, list guidance names the session to select and never a single direction; only a detail page, whose task is reported, is judged on or off the path. The practice question is multiple choice and follows the Screen's own choice handling: KEY2 toggles the option under the cursor, a move right submits the ticked set, and any non-empty set the Screen reports answers the question. The Mac mirrors the ticks only to choose its guidance and forgets them whenever the Screen starts the question over: when the question's detail page is left, the question text changes, or the App relaunches ([DeviceTutorialCoordinator](../../../../Sources/SlashVibeApplication/Onboarding/DeviceTutorialCoordinator.swift)).
-
-Address-4 `SVDBG:UI INPUT` reads the device's admitted input counters and last direction.
-
-## Related
-
-- Related: [[modules/Device/overview#Device bridge]]
-- Related: [[modules/VoiceInput/audio-capture]]
+Browsing passes with one hold of at least 600 ms or three deflections on one channel. Prefer input events over `SVDBG:UI INPUT` diagnostics. For multiple choice, KEY2 toggles and right submits. Accept any nonempty set from the Screen. Forget mirrored ticks when leaving the detail, changing the question or relaunching.

@@ -1,32 +1,24 @@
-# Global Methodology
+# Architecture
 
-This directory records repo-wide paradigm rules: how to build anything, independent of any specific capability. Read it once; come back for the details.
+The [module guide](../modules/README.md) explains what users can rely on. These chapters explain how to keep that behavior consistent when a new view, device or provider joins the system.
 
 ## Reading order
 
-1. [Layer Isolation and Architecture Guidance](layer-guidance.md): what each target may depend on, and the rules that keep the layers apart.
-2. [State and Data Flow](state-and-data-flow.md): where business truth lives and how a change reaches its observers.
-3. [Testability](testability.md): what makes code cheap to test, within a complexity budget.
-4. [Layered Testing](testing.md): the three layers of tests and what each one answers.
-5. [Naming Principles](naming.md) and [Code Comments](code-comments.md), when you name or comment something.
+For a change to an existing feature, take one observable outcome through these steps. For an import or naming question, jump to the relevant chapter.
 
-## Documents
+### Decide who owns the change
 
-| Document | Holds |
-|---|---|
-| [Layer Isolation and Architecture Guidance](layer-guidance.md) | The dependency matrix, OS framework boundaries, domain errors, port ownership, logging, concurrency and stream shape, composition root, Domain directory conventions, the boundary check script |
-| [State and Data Flow](state-and-data-flow.md) | Business truth in Application coordinators, one mutation one publish over `@Published` or a subscription method, effects before the publish, re-entrant and recoverable flows |
-| [Testability](testability.md) | Six rules and their budget, and what they mean per layer |
-| [Layered Testing](testing.md) | Unit, integration and end-to-end tests: scope, what each covers, where tests and fixtures live |
-| [Naming Principles](naming.md) | One thing one name, the word-order rule, the cross-layer contract words, what a rename does not touch |
-| [Code Comments](code-comments.md) | What a comment carries, and the process narrative it leaves out |
+1. [State and data flow](state-and-data-flow.md) follows a user action from the owner of a decision to the views that observe it. For example, closing an overlay cannot by itself decide what happens to a recording.
+2. [Layer guidance](layer-guidance.md) places the decision, external work and presentation in their respective targets. Use the dependency matrix to check a proposed import.
 
-## Relationship to modules
+### Make the behavior observable
 
-`architecture/` is global methodology: the paradigm whose wording does not change when you swap an adapter. `modules/<capability>/` is capability architecture: how a given capability works.
+3. [Layered testing](testing.md) identifies who would notice the failure and which test should catch it.
+4. [Testability](testability.md) explains when that test needs control of an external dependency.
 
-## Related
+### Keep the design readable
 
-- Related: [[adr/0001-macos-app-as-business-source]]
-- Related: [[adr/0003-retain-four-target-layout]]
-- Related: [[adr/0010-host-device-contract-separation]]
+5. [Naming](naming.md) gives each concept one name across layers.
+6. [Code comments](code-comments.md) preserve constraints the names alone cannot express.
+
+For the reasons behind these boundaries, read [Mac ownership](../adr/0001-macos-app-as-business-source.md), [host layers](../adr/0003-retain-four-target-layout.md) and [device contracts](../adr/0010-host-device-contract-separation.md).

@@ -1,19 +1,12 @@
-# Plugin Package v1 (Asset Package Format and Install/Uninstall)
+# Plugin packages and installation (v1)
 
-The asset package format and install/uninstall contract for third-party plugins: import is install, uninstall clears three places, and the engine is the one on the user's
-machine (BYOR — bring your own runtime). For hosting and boundaries see [ADR 0007](../../adr/0007-third-party-integration-sdk.md);
-for the runtime-surface wire contract see [plugin-link-v1](plugin-link-v1.md); this file covers only the disk and install/uninstall surface.
-A host-internal contract, with authority in this repository (this file). The implementation lives in
-`Sources/SlashVibeDomain/Device/Plugins/` (ports and error catalog) and
-`Sources/SlashVibeInfrastructure/DevicePlugins/DevicePluginPackageInstaller.swift` (install/uninstall adapter);
-runtime registration and deregistration belong to plugin management ([SDK architecture plan](third-party-sdk-architecture.md) "Module breakdown").
+A package describes what the user installs. The user supplies its runtime. Both plugin kinds follow the same disk contract. After installation, a [device process](plugin-process-lifecycle.md) and a [speech adapter](speech-adapter-protocol-v1.md) run differently.
+
+Start with the manifest below. For a replacement follow [placement](#placement-contract), [enablement](#enablement-state) and [removal](#runtime-installuninstall). [ADR 0007](../../adr/0007-third-party-integration-sdk.md) explains the packaging decision.
 
 ## Package Format
 
-**Package = isomorphic to the install directory**. Unzipping must yield exactly one root directory containing a valid
-`manifest.json`; no new container is invented — manually unpacking into `~/.slashvibe/plugins/` and a host import
-produce the same on-disk form, so pasting the expanded directory is installing, and the host finds it at startup scan (the whole secret of "not blocking the user" is
-isomorphism, not a compatibility layer).
+Unzipping must yield exactly one root directory containing a valid `manifest.json`. Import produces the same layout as manual installation under `~/.slashvibe/plugins/`. The host discovers a manually placed directory at startup.
 
 Import can also directly select a plugin folder (containing `manifest.json`): the host copies it into the staging area as the sole root directory, after which it goes through the same validation, same-id replacement, and placement as a zip; the source folder is untouched.
 
@@ -23,7 +16,7 @@ Import can also directly select a plugin folder (containing `manifest.json`): th
   appears on the plugin page, in the export file name, and in the install log), `author` / `description`
   (recognizability, optional), `engine`
   (optional `{ "type", "version" }`, declaring the script runtime engine, see the "Engine" section).
-- The directory name carries no identity (ADR 0007 decision 5): identity follows the manifest `id`; the new install's directory name
+- The directory name carries no identity ([ADR 0007](../../adr/0007-third-party-integration-sdk.md)): identity follows the manifest `id`; the new install's directory name
   takes the package root directory name, with a sequence number added to avoid clashes when occupied by another plugin.
 
 ### Plugin Kind (`kind`)
@@ -54,7 +47,11 @@ Import can also directly select a plugin folder (containing `manifest.json`): th
 
 Official plugins are not bundled with the app and are installed separately like third-party plugins: any plugin directory (such as the examples in `Examples/speech-plugins/` or templates in `sdk/templates/`) can be packaged with `Scripts/build/package_plugin.sh` and installed through the app's "Plugins › Import Plugin" (a zip package or directly a plugin folder can be chosen); they can be uninstalled and upgraded individually (importing the same id replaces).
 
-## Error Responsibility Line
+## From import to installation
+
+The host first decides whether a package is valid. It then places the files. Only the target machine can establish whether the installed plugin can run.
+
+### What import can reject
 
 Import validates only "whether the package itself is broken" — these are broken on any machine, and rejection gives the dropper grounds to swap the package:
 
@@ -66,7 +63,7 @@ cause the frustration of "the package cannot even be installed": engine resoluti
 a one-time toast: the plugin stays in the list, the engine diagnostics stay resident in the snapshot ("Engine" section), and after the environment is fixed
 clicking "Restart plugin" again recovers it, with no need to re-import at any point.
 
-## Placement Contract
+### Placement Contract
 
 - **Strip quarantine**: attributes of a network-downloaded zip land on disk with the files after unpacking, and without stripping, the first spawn
   is killed by Gatekeeper. Import is an explicit install action by the user, so it is stripped recursively at placement.
@@ -83,12 +80,12 @@ clicking "Restart plugin" again recovers it, with no need to re-import at any po
   ([plugin-process-lifecycle](plugin-process-lifecycle.md) "Transition table").
 - **Uninstall clears three places**: `plugins/<folder>/`, `plugin-configs/<id>.json`, and that plugin's record in the enablement state
   file (see "Enablement state"), which is the whole on-disk footprint of the plugin subsystem; private data the plugin writes
-  elsewhere is not brought under management (ADR 0007 decision 4).
+  elsewhere is not brought under management ([ADR 0007](../../adr/0007-third-party-integration-sdk.md)).
   Uninstall is an unrecoverable deletion, and the UI side goes through a confirmation overlay.
 - **Export carries no config** (export surface): the package holds only the plugin's own assets; the privacy stance that secrets belong to the host, are 0600,
   and never enter logs is applied consistently. Migrating machines = reinstall + re-enter config, a deliberate cost.
 
-## Engine (BYOR)
+### Engine (BYOR)
 
 A plugin is a self-contained executable (a compiled artifact or a script with a shebang) or declares an interpreted engine:
 
@@ -118,7 +115,7 @@ A plugin is a self-contained executable (a compiled artifact or a script with a 
 > [!NOTE]
 > **Why the host does not touch engine distribution**: a shared runtime pool (mise / Volta-style declaration + shared cache)
 > is the industry's end-state for this problem, but the host would take on the distribution responsibilities of download, verification, offline, and version directory,
-> violating ADR 0008 decision 5 (do not host or deliver runtimes). The current audience is developers writing small features, so BYOR + precise diagnostics wraps it up decently; the `engine` field already keeps the evolution path intact — when
+> violating [the runtime policy](../../adr/0007-third-party-integration-sdk.md) (do not host or deliver runtimes). The current audience is developers writing small features, so BYOR + precise diagnostics wraps it up decently; the `engine` field already keeps the evolution path intact — when
 > real users in volume cannot get engines installed, evaluate a shared pool then as a protocol increment.
 
 ## Enablement State

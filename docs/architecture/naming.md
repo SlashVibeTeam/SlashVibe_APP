@@ -1,8 +1,10 @@
 # Naming Principles
 
-> This document states only the principles for judging whether a name is good; it does not prescribe suffixes one by one. A new name is fine as long as it follows the three principles and the word-order rule below. A difference that is only a matter of style, and does not make anyone look in the wrong place or understand wrongly, counts as compliant.
+Use a name that lets a reader find the right concept and predict what it does. A spelling preference alone is a poor reason to rename working code.
 
-## Three Principles
+## Three principles
+
+Read a proposed name in three places. Search for it across the repository, compare it with the behavior, then consider what else would need to change if the concept changed.
 
 ### 1. One name refers to one thing, and one thing has one name
 

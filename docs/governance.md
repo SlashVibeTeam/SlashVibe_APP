@@ -4,18 +4,29 @@ A document answers one question and reads on its own. This page says what may en
 
 ## Principles
 
-1. **Presence means adopted.** A document under `docs/` describes how the system works today; existing here is what adoption means, and no approval state is tracked. A design that is not in the code yet stays out of `docs/` — put it in an issue or a draft PR, and bring the document in the change that lands the code. A design that is replaced or retired is updated in place or deleted outright; git history keeps the past. The one exception: a contract whose other side is not built yet, or a target design kept for the next step, may stay while its body says plainly, in the first paragraph, what is not in place.
-2. **One document, one question.** The title is the question.
-3. **Every page stands alone.** Readers arrive from search, not from the first page. Give the context a newcomer needs on the page, then link onward.
-4. **Conclusion first.** The first sentence of a document and of each section is its conclusion.
-5. **Short by default.** Write only what a reader cannot recover cheaply from the code. Past the budget, split the topic.
-6. **Indexes give a reading order.** The newcomer path is the one place that reads like a textbook.
+1. **Lead with the behavior that must survive a rewrite.** State who acts, what they observe, what data survives, and where the rule stops applying. Keep exceptions beside the rule.
+2. **Give each fact one owner.** An overview explains the outcome and links to the exact rule. An ADR preserves the choice, alternatives and trade-offs. Code carries implementation and tests exercise behavior.
+3. **Keep details that constrain a change.** External formats, compatibility, persisted data, permissions and non-obvious ordering can be essential. Drop class inventories, call traces and counts recoverable from code. A behavior-preserving refactor should rarely require a prose change.
+4. **Let readers stop early.** Start each page and section with its conclusion. Give enough context to arrive from search, then link by task. Use a table for branching behavior. Split by question, not by file in Sources.
+5. **Describe the shipped model.** A change updates its contract alongside code. Proposals belong in issues or draft PRs. When one side of a contract is missing, identify the gap in the opening paragraph and distinguish it from available behavior.
 
-The kinds follow [Diátaxis](https://diataxis.fr). The page-alone rule follows Mark Baker's *Every Page Is Page One*. Conclusion first follows Barbara Minto's *Pyramid Principle*.
+## Organizing a chapter
+
+Start with one task and the outcome the reader should be able to predict. Introduce the actors before their interactions. Follow the ordinary path once, then explain each exception at the decision it changes. For example, explain when a turn ends before describing a late interruption that corrects its outcome.
+
+Keep sibling headings at the same level of detail. A short exception can be a row in a table. Give it a section only when the reader needs a separate explanation. A directory guide chooses a path, an overview teaches the model, and a reference supplies exact values on demand. Link to the next question where it arises.
+
+## Decision lifetime
+
+Only records directly under `adr/` govern current work. A different implementation of the same decision leaves the decision active. Update stale examples and keep the rationale.
+
+When a decision loses its premise or is superseded, move it to `adr/archive/` only if the trade-off still explains a risk or a choice someone might repeat. Preserve its four-digit filename number and original reasoning. Immediately below the title write `> Archived — <reason>` and link the successor if one exists. Index it in the archive and redirect current readers to the active contract. Retired records retain their historical meaning. Only the ADR index links from current docs to the archive index. Archive pages can cite active and historical records. Other obsolete material lives in Git.
 
 ## Kinds of document
 
-The kind follows the path; no front matter declares it. A document under `docs/architecture/` or `docs/modules/` is an explanation unless it is `overview.md`, or declares `kind: reference`.
+The kinds follow [Diátaxis](https://diataxis.fr). The page-alone rule follows Mark Baker's *Every Page Is Page One*. Conclusion first follows Barbara Minto's *Pyramid Principle*.
+
+The path determines the default kind. A document under `docs/architecture/` or `docs/modules/` is an explanation unless it is `overview.md`, or declares `kind: reference`.
 
 | Kind | The reader's question | Where | Budget |
 |---|---|---|---|
@@ -23,22 +34,24 @@ The kind follows the path; no front matter declares it. A document under `docs/a
 | `overview` | What does this module own, and what is its contract? | `overview.md` under `docs/architecture/` or `docs/modules/` | 120 lines |
 | `explanation` | How does it work, and why this way? | any other document under `docs/architecture/`, `docs/modules/` | 180 lines |
 | `reference` | What exactly is the contract? | protocol and format documents, declared with `kind: reference` | none; tables first |
-| `adr` | Why this choice over the alternatives? | `docs/adr/` | 100 lines |
+| `adr` | Why this choice over the alternatives? | `docs/adr/` (active) or `docs/adr/archive/` (historical) | 100 lines |
 | `pitfall` | What went wrong, and how is it avoided? | `docs/pitfalls/` | 80 lines |
 
-A budget counts non-blank lines outside the front matter and code blocks.
+A budget counts non-blank lines outside the front matter and code blocks. A reference records precision another party depends on, such as wire formats, persisted fields, compatibility or an exact behavior matrix. Internal inventories do not qualify.
+
+An overview should let the reader predict outcomes before opening code. Include state changes, failure and recovery where they affect the user. Verify each exception against the owning contract and tests when trimming a page.
 
 How-to content — building, releasing, contributing — lives in `Scripts/README.md` and `CONTRIBUTING.md`, outside these rules.
 
-## Front matter
+### Front matter
 
-There is none to maintain. The kind is derived from the path (table above). The only field a document may declare is `kind: reference`; no other field is read, and there is no status — presence means adopted.
+There is none to maintain. The kind is derived from the path (table above). The only field a document may declare is `kind: reference`; no other field is read, and the ADR directory determines whether a decision is active.
 
-## Skeleton
+### Skeleton
 
 Each kind keeps its section headings, in this order:
 
-- `adr`: Context, Decision, Consequences.
+- `adr`: Start the title with the four-digit filename number. Use Context, Decision, Consequences.
 - `pitfall`: Symptom, Root cause, Clues, Rules.
 - `index`: a reading-order section.
 - `overview.md`: Responsibilities, Core Contract.
@@ -47,12 +60,12 @@ The pitfall headings may be in Chinese with the same meaning (`症状` / `根因
 
 Other documents choose their own sections, each led by its conclusion. A document past 120 lines with six or more sections and no subsections reads as flat; add a level instead of another section.
 
-## Links
+## Linking and checking a chapter
 
-- One fact lives in one document. Link to it; do not restate it.
+- Summarize a rule only to orient the reader. Link to its owner for the exact values and exceptions.
 - In prose, link with a relative Markdown link. In `## Related`, the last section, a wikilink is fine.
 - A link resolves: the file exists and the anchor names a heading of it.
 
-## Checks
+### Checks
 
-`./Scripts/checks/check_docs.sh --report` lists what breaks these rules. `run_tests.sh` runs it in report mode before the tests. Once the report is clean, it switches to failing.
+Run `./Scripts/checks/check_docs.sh` to check budgets, structure, internal links, ADR numbers, archive notices and the reading boundary. Findings fail the test pre-check. Use `--report` for diagnostics. Review the meaning of rules and exceptions against code and tests.

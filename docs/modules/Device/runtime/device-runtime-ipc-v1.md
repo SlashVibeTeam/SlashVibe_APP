@@ -4,9 +4,11 @@ kind: reference
 
 # Device Runtime IPC v1
 
-Local IPC contract between the host app (client) and the device runtime subprocess `slashvibe-device-runtime` (server). For the hosting model and motivation see [ADR 0009](../../../adr/0009-device-runtime-process-isolation.md); for the latency and recovery targets the subprocess must hold see [Device runtime performance](device-runtime-performance.md). Codecs live in `Sources/SlashVibeDeviceProtocols/DeviceRuntimeIPC/`.
+The host asks the helper to perform device work. The helper owns the serial link and reports results and incoming events. These messages stay on the Mac. The [USB contract](../wire-protocols.md) governs the separate link to firmware.
 
-This is a host-internal contract, and this document is the authority; the cross-device wire protocol it carries is `usb-pw-hdlc-v1` (`Sources/SlashVibeDeviceProtocols/USBHDLC/`). Update this specification and version policy first, then sync the client, server, and contract tests (`DeviceRuntimeIPCCodecTests`, `DeviceRuntimeIPCContractTests`).
+Start with the handshake and frame format. Follow the control channel for a request and the events channel for asynchronous reports. For disconnections, see the [error model](#error-model) and [recovery targets](device-runtime-performance.md).
+
+This page owns the local IPC contract. Update its version policy, both peers and their contract tests together. [ADR 0009](../../../adr/0009-device-runtime-process-isolation.md) explains the process boundary.
 
 ## Connection and Handshake
 
@@ -169,4 +171,3 @@ When the helper terminates via a signal, macOS writes a crash report to `~/Libra
 - Depends on: [[adr/0009-device-runtime-process-isolation]]
 - Related: [[modules/Device/runtime/device-runtime-performance]]
 - Related: [[pitfalls/unified-log-cli-quirks]]
-- Implemented by: `Sources/SlashVibeDeviceProtocols/DeviceRuntimeIPC/`

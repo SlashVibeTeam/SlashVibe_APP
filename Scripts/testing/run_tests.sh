@@ -230,8 +230,7 @@ if [[ -z "${SLASHVIBE_TEST_CHILD:-}" ]]; then
     # other folder is listed only (docs/architecture/testing.md "Writing a test", "Where tests and fixtures live")
     "$ROOT_DIR/Scripts/checks/check_test_placement.sh"
 
-    # Documentation rules: docs/ against docs/governance.md (budget, skeleton, links) — report only until the report is clean
-    "$ROOT_DIR/Scripts/checks/check_docs.sh" --report
+    "$ROOT_DIR/Scripts/checks/check_docs.sh"
 fi
 
 # Features does not hard-code font sizes; everything goes through the Typography semantic sizes

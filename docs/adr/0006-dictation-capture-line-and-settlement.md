@@ -1,6 +1,6 @@
 # 0006 Dictation Capture Line and Settlement Semantics
 
-Decouple physical microphone capture (`DictationCaptureLine`) from the network recognition session so user input—not network state—controls recording, and every recording is persisted locally for manual retry.
+Separate recording from online recognition so the user's ability to stop speaking and recover captured audio does not depend on network timing.
 
 ## Context
 
@@ -12,20 +12,15 @@ Binding physical microphone capture to the network session state machine caused 
 
 ## Decision
 
-Separate physical capture from network recognition around four principles (full contract in [Capture line and settlement semantics](../modules/VoiceInput/capture-settlement.md)):
+Let the capture lifecycle follow user input and bounded safety stops. Preserve audio locally during network disruption. A known preflight failure can prevent capture. A failure discovered over the network must allow speech in progress to finish.
 
-1. **The user owns recording.** Only user input starts or stops the microphone; network and server state cannot stop it, except for the two stop-loss cases below.
-2. **Local audio is a durable asset.** Audio is written to disk continuously regardless of network state so failed sessions can always be retried manually from dictation records.
-3. **Recovery is restrained.** No automatic retry or background paste. Future disconnect recovery may only resume the same session (not yet implemented).
-4. **Stop-loss is bounded.** Only two system conditions stop recording proactively: the client duration limit (`maxSession − finalizeSettle`, derived from server capabilities) and a server-confirmed continuous silence (`noSpeech`). Transient server idle (`audioIdle`) or a mid-recording disconnect only marks recognition as interrupted without stopping the microphone.
-
-Implementation shape: `DictationCaptureLine` owns the physical capture lifecycle. Locally known failures (class A) surface immediately before starting the microphone; network-discovered failures (class B) are recorded silently while capture continues and reported at settlement. Settlement runs only when the user stops (or hits the client duration limit) or when the server signals `noSpeech`.
+Defer the final result to [settlement](../modules/VoiceInput/capture-settlement.md). The user chooses when to retry a saved recording. Partial recognition cannot substitute for a complete sentence.
 
 ## Consequences
 
 - **Positive**: Releasing the trigger stops the microphone immediately regardless of handshake or network latency.
-- **Positive**: Every recording survives network failures on disk for manual retry.
-- **Negative**: Class B network failures remain silent during recording and surface only at settlement.
+- **Positive**: A network failure alone does not discard recorded speech. Recovery requires a successful local save.
+- **Negative**: Network interruptions remain silent during recording and surface only at settlement.
 - **Negative**: Failed sessions require manual retry from dictation records rather than automatic retry or session resume.
 
 ## Alternatives Considered

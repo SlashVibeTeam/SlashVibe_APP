@@ -10,11 +10,9 @@ Because device hardware and firmware generations may be replaced wholesale—and
 
 ## Decision
 
-1. **Contracts live in `SlashVibeDeviceProtocols` and `SlashVibeDomain`**: Wire codecs, USB/HDLC framing, IPC envelopes, and pure cross-process shapes live in `SlashVibeDeviceProtocols`. Product-level device schemas (firmware release policy, update planning, screen business state) live in Foundation-only `SlashVibeDomain`.
-2. **Establish `SlashVibeDeviceClient` as the host-side device-cooperation layer**: Host code that knows a specific device generation (IPC client, helper supervisor, session drivers, firmware inspectors, projection publisher, host-state relay, debug adapters) lives in `SlashVibeDeviceClient`. It depends only on `SlashVibeDomain`, `SlashVibeDeviceProtocols`, and system frameworks.
-3. **Enforce strict build boundaries**: Host targets (`SlashVibeApp`, `SlashVibeApplication`, `SlashVibeInfrastructure`, `SlashVibeDeviceClient`, and host tests) must not import `SlashVibeDeviceRuntimeCore`, and `SlashVibeInfrastructure` must not import `SlashVibeDeviceClient` (enforced by `Scripts/checks/check-layer-boundaries.sh`). `SlashVibeDeviceRuntimeCore.framework` is embedded in `Contents/Frameworks/` solely for the bundled `slashvibe-device-runtime` subprocess.
-4. **Retire `Sources/Device/`**: Device-side targets live at top level (`Sources/SlashVibeDeviceRuntimeCore/`, `Sources/SlashVibeDeviceRuntime/`, `Sources/SlashVibeDeviceBridge/`), and device tests live under `Tests/SlashVibeTests/Device/` and `Tests/SlashVibeLogicTests/Device/`.
-5. **Keep business orchestration in the host app**: Coordinators that consume device state and drive UI remain in `SlashVibeApplication` and depend only on contracts, as decided in [0009](0009-device-runtime-process-isolation.md).
+Share wire formats and process messages through the device protocol layer and business schemas through the domain layer. Keep generation-specific host cooperation in the device client. Host business logic consumes contracts and cannot import the runtime implementation. The host embeds the runtime framework only for the bundled helper.
+
+[Layer guidance](../architecture/layer-guidance.md#1-target-dependency-matrix) gives the allowed dependencies, including the limited exception for device tests.
 
 ## Consequences
 
