@@ -162,7 +162,6 @@ enum AppCopy {
     static var firmwarePreviewOnDeviceWindow: String { L10n.string("firmwarePreviewOnDeviceWindow", table: "AppUI") }
     static var firmwarePreviewMissingHint: String { L10n.string("firmwarePreviewMissingHint", table: "AppUI") }
     static var firmwarePreviewUnavailable: String { L10n.string("firmwarePreviewUnavailable", table: "AppUI") }
-    static var grokBotHint: String { L10n.string("grokBotHint", table: "AppUI") }
     static var help: String { L10n.string("help", table: "AppUI") }
     static var helpGroup: String { L10n.string("helpGroup", table: "AppUI") }
     static var hold: String { L10n.string("hold", table: "AppUI") }

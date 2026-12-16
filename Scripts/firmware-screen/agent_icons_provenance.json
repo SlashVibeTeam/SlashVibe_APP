@@ -1,0 +1,59 @@
+{
+  "repository": "https://github.com/SlashVibeTeam/SlashVibe_Screen",
+  "revision": "ccd1565ea745296154005e048d0085264f9426aa",
+  "firmware_version": "0.3.195",
+  "icon_size_px": 38,
+  "scale": "2x",
+  "license": {
+    "source": "assets/agent_icons/LICENSE.lobehub.txt",
+    "copied_to": "Sources/SlashVibeApp/Resources/ThirdPartyNotices/lobe-icons-LICENSE.txt"
+  },
+  "icons": {
+    "AgentIconClaudeCode": {
+      "source": "assets/agent_icons/claude_code.c",
+      "source_sha256": "1bf41b74e14e453a14479c7f682e4e2bc1a554f3748a16451e92f3f8063a47af",
+      "origin": "Converted from a LobeHub PNG. See simulator/assets/agent_logos/sources.json for the original and its provenance.",
+      "template": false,
+      "provider_codes": [
+        1
+      ]
+    },
+    "AgentIconCodex": {
+      "source": "assets/agent_icons/codex.c",
+      "source_sha256": "71ce86710f6053ba08a7f7a1de8ebd846802da939d5d924032271841f7ac91e6",
+      "origin": "Uses the transparent icon from the design mockup.",
+      "template": false,
+      "provider_codes": [
+        2,
+        5
+      ]
+    },
+    "AgentIconGeminiCLI": {
+      "source": "assets/agent_icons/gemini_cli.c",
+      "source_sha256": "4820a0cbe71bd3ecb3a3d62e858bed0d5ac9b253fe50132979a444f758258858",
+      "origin": "Converted from a LobeHub PNG. See simulator/assets/agent_logos/sources.json for the original and its provenance.",
+      "template": false,
+      "provider_codes": [
+        3
+      ]
+    },
+    "AgentIconGrokBot": {
+      "source": "assets/agent_icons/grok_bot.c",
+      "source_sha256": "c3bf91bad56d584ef3819a00c4d1923cec34476e68e59cf0cbefefe181b86c99",
+      "origin": "Converted from a LobeHub PNG. See simulator/assets/agent_logos/sources.json for the original and its provenance.",
+      "template": true,
+      "provider_codes": [
+        13
+      ]
+    },
+    "AgentIconOpenCode": {
+      "source": "assets/agent_icons/opencode.c",
+      "source_sha256": "fb0af5cd9039ae2769f92f82ccdb620f026970fc8318ec100ea6704d56d11d37",
+      "origin": "Converted from a LobeHub PNG. See simulator/assets/agent_logos/sources.json for the original and its provenance.",
+      "template": true,
+      "provider_codes": [
+        20
+      ]
+    }
+  }
+}

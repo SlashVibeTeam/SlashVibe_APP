@@ -24,10 +24,16 @@ extension AgentMonitorDisplayProjection {
     }
 
     static func providerCode(for presence: AgentPresence) -> ScreenTaskProviderCode {
-        switch presence.id.product {
+        providerCode(for: presence.id.product, surface: presence.surface)
+    }
+
+    /// The provider code the device receives for an agent's cards; the firmware draws the provider's name and icon from it.
+    /// Settings shows the same icon by asking this function, so a code change here moves both.
+    public static func providerCode(for product: AgentProduct, surface: SessionSurface) -> ScreenTaskProviderCode {
+        switch product {
         case .claudeCode: .claudeCode
         case .codex:
-            switch presence.surface {
+            switch surface {
             case .cli: .codexCLI
             case .gui: .codexApp
             // An unknown surface is treated as GUI (design/agents/codex.md "Yield rule"); 2 and 5 share the Codex icon on the device.

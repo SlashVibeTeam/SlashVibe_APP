@@ -79,6 +79,8 @@ Task field 1 uses the [provider codes sent by Mac](../../../../Sources/SlashVibe
 
 A Codex session whose surface is still unknown uses 5 (Codex icon). Top-bar Token metrics keep their existing provider IDs.
 
+Settings › Agent connections leads each agent's row with the icon the firmware draws for that agent's code: `AgentIcon` asks `AgentMonitorDisplayProjection.providerCode(for:surface:)` for the code and shows the firmware's own pixels, exported from the pinned SlashVibe_Screen revision by `Scripts/firmware-screen/export_agent_icons.py`. `AgentConnectionTests` holds `AgentIcon` to the codes recorded in `agent_icons_provenance.json`. Rerun the export after bumping that revision.
+
 The Grok Bot (13) and OpenCode (20) task providers require physical Screen firmware 0.3.193 or later. The bundled macOS Screen renderer (built from V6 firmware) accepts the full V6 provider ID table (0–27) directly.
 
 #### Snapshot transaction

@@ -1430,23 +1430,6 @@
         }
       }
     },
-    "grokBotHint" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Read-only: shows its bots and their latest reply. Nothing is installed in Grok Bot."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "只读：显示各个 bot 和最近一轮回复，不在 Grok Bot 里安装任何东西。"
-          }
-        }
-      }
-    },
     "help" : {
       "extractionState" : "manual",
       "localizations" : {

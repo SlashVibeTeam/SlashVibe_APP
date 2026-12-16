@@ -6,7 +6,7 @@ import SlashVibeInfrastructure
 import SwiftUI
 
 /// Settings › Agent connections: one row per agent, in `AgentProduct` order, as `AgentProduct.connection` says
-/// (design/data-plane.md "Where an agent is registered").
+/// (design/data-plane.md "Where an agent is registered"). Each row leads with the icon the device draws for that agent.
 struct AgentConnectionsCard: View {
     @EnvironmentObject private var appServices: AppServices
 
@@ -26,7 +26,7 @@ struct AgentConnectionsCard: View {
     private func rows(for product: AgentProduct) -> some View {
         switch product.connection {
         case .hooks(let provider):
-            hooksRow(for: provider)
+            hooksRow(for: provider, product: product)
             if provider == .codex { codexTrustNotice }
         case .readOnly:
             grokBotToggleRow
@@ -37,14 +37,15 @@ struct AgentConnectionsCard: View {
     /// off = uninstall. To the left of the switch the row shows one thing: the spinner while a change is in flight, else the
     /// session status of a connected agent, else the failure reason of one that is off. Appearing or disappearing does not change
     /// the row height.
-    private func hooksRow(for provider: HookIntegrationStore.Provider) -> some View {
+    private func hooksRow(for provider: HookIntegrationStore.Provider, product: AgentProduct) -> some View {
         let store = appServices.hookIntegration
         return SVSettingsRow(title: provider.displayName, showsDivider: true) {
+            AgentIcon(product: product)
+        } trailing: {
             if store.isInFlight(provider) {
                 ProgressView().controlSize(.small)
             } else if store.isEnabled(provider), store.lastFailureText(for: provider) == nil {
-                AgentSessionStatusWord(display: appServices.displayCoordinator,
-                                       product: provider.dashboardProduct)
+                AgentSessionStatusWord(display: appServices.displayCoordinator, product: product)
             } else if let failure = store.lastFailureText(for: provider), !store.isEnabled(provider) {
                 // One line truncated with hover to see the full text: two lines would stretch this row.
                 Text(failure).font(Typography.caption()).foregroundStyle(Theme.Colors.error)
@@ -58,7 +59,9 @@ struct AgentConnectionsCard: View {
     /// Grok Bot: reads only the local conversation cache, installs no hook, and the switch takes effect immediately.
     private var grokBotToggleRow: some View {
         let store = appServices.hookIntegration
-        return SVSettingsRow(title: "Grok Bot", hint: AppCopy.grokBotHint, hintBelow: true, showsDivider: false) {
+        return SVSettingsRow(title: "Grok Bot", showsDivider: false) {
+            AgentIcon(product: .grokBot)
+        } trailing: {
             if store.grokBotEnabled {
                 AgentSessionStatusWord(display: appServices.displayCoordinator, product: .grokBot)
             }
@@ -85,18 +88,6 @@ struct AgentConnectionsCard: View {
                 }
             }
             .padding(.vertical, Theme.Spacing.md)
-        }
-    }
-}
-
-private extension HookIntegrationStore.Provider {
-    /// The agent whose cards on the device dashboard mean that this provider has sessions. Codex has one encoding for the
-    /// desktop app and one for the CLI, and both cards carry the Codex product.
-    var dashboardProduct: AgentProduct {
-        switch self {
-        case .claudeCode: .claudeCode
-        case .codex: .codex
-        case .openCode: .openCode
         }
     }
 }
