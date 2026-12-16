@@ -2,10 +2,6 @@ public struct CodexIPCApprovalRoute: Sendable, Equatable, Hashable {
     public enum Method: String, Sendable, Hashable {
         case command = "item/commandExecution/requestApproval"
         case file = "item/fileChange/requestApproval"
-        /// MCP elicitation family (tool approval / form / verification share one request method);
-        /// writeback goes through `thread-follower-submit-mcp-server-elicitation-response`,
-        /// which differs from the decision method for command/file.
-        case elicitation = "mcpServer/elicitation/request"
     }
 
     public let conversationID: String

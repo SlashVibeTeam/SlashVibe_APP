@@ -3,7 +3,7 @@ import SlashVibeDomain
 
 /// Hook lane yield diagnostic event (Composition consumes it into the agent log).
 ///
-/// Codex GUI and auto-review CLI hooks return no decision and create no hook card.
+/// An immediate yield or expired manual window returns no decision to the hook.
 /// This event records the yield for diagnostics, not for presentation.
 public struct HookLaneYieldEvent: Sendable, Equatable {
     public let sessionID: SessionID

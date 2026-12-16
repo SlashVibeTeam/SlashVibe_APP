@@ -48,7 +48,9 @@ def opens_the_conversation(body: dict, prompt: str) -> bool:
     """Whether a request continues the conversation the scenario scripts: its input holds the scenario's prompt as a
     user text of its own. Everything else is the agent's own side request — it may quote the prompt inside an
     instruction of its own — and must not take a turn from the script."""
-    return prompt in user_texts(body)
+    # The desktop composer appends a line break. A title-generation request quotes the
+    # same prompt inside an instruction and must still leave the script untouched.
+    return any(text == prompt or text == prompt + "\n" for text in user_texts(body))
 
 
 def tool_results(body: dict) -> list[str]:
@@ -65,7 +67,12 @@ def tool_kinds(body: dict) -> dict[str, str]:
     """The wire kind the agent declared for each tool it offered: `function`, `custom`, a local shell, or whatever else
     the current version sends. A tool inside a namespace is listed under its own name and under `namespace.name`."""
     kinds: dict[str, str] = {}
-    for tool in body.get("tools") or []:
+    # Codex also declares tools in developer input items, including async questions in the functions namespace.
+    tools = list(body.get("tools") or [])
+    for item in body.get("input") or []:
+        if isinstance(item, dict) and item.get("type") == "additional_tools":
+            tools.extend(item.get("tools") or [])
+    for tool in tools:
         if not isinstance(tool, dict) or tool.get("name") is None:
             continue
         if tool.get("type") == "namespace":
@@ -125,14 +132,18 @@ class _Stream:
     def _tool_call(self, turn: ToolCall, item_id: str) -> None:
         """A function tool takes its arguments as JSON text; a freeform tool takes its input as it is."""
         text = turn.input if isinstance(turn.input, str) else json.dumps(turn.input)
+        item = {"id": item_id, "call_id": turn.id, "name": turn.name}
+        namespace, _, name = turn.name.rpartition(".")
+        if namespace and turn.name in self._kinds and name in self._kinds:
+            item.update(namespace=namespace, name=name)
         if self._kinds.get(turn.name, "function") == "function":
-            item = {"type": "function_call", "id": item_id, "call_id": turn.id, "name": turn.name, "arguments": ""}
+            item.update(type="function_call", arguments="")
             self.added({**item, "status": "in_progress"})
             self.delta("response.function_call_arguments.delta", item_id, text)
             self.emit("response.function_call_arguments.done", {"item_id": item_id, "output_index": 0, "arguments": text})
             self.done({**item, "arguments": text, "status": "completed"})
         else:
-            item = {"type": "custom_tool_call", "id": item_id, "call_id": turn.id, "name": turn.name, "input": ""}
+            item.update(type="custom_tool_call", input="")
             self.added({**item, "status": "in_progress"})
             self.delta("response.custom_tool_call_input.delta", item_id, text)
             self.emit("response.custom_tool_call_input.done", {"item_id": item_id, "output_index": 0, "input": text})
@@ -159,6 +170,7 @@ class MockOpenAI:
         self.requests: list[dict] = []
         self._lock = threading.Lock()
         mock = self
+        self._sessions: list[MockOpenAI] = []
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args) -> None:
@@ -172,11 +184,13 @@ class MockOpenAI:
                     self.send_error(400, "body is not JSON")
                     return
                 with mock._lock:
-                    mock.requests.append(body)
+                    target = next((peer for peer in mock._sessions if opens_the_conversation(body, peer._prompt)), mock)
+                with target._lock:
+                    target.requests.append(body)
                     kinds = tool_kinds(body)
-                    scripted = opens_the_conversation(body, mock._prompt)
-                    turn = mock._script.next_turn(sorted(kinds)) if scripted else NOT_IN_SCENARIO
-                    turn_index = len(mock.requests)
+                    scripted = opens_the_conversation(body, target._prompt)
+                    turn = target._script.next_turn(sorted(kinds)) if scripted else NOT_IN_SCENARIO
+                    turn_index = len(target.requests)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
@@ -200,6 +214,13 @@ class MockOpenAI:
         """What a failing run should know about the requests served so far."""
         with self._lock:
             return list(self._script.notes)
+
+    def add_session(self, peer: "MockOpenAI") -> None:
+        """Dispatch a shared terminal's requests to its own script and request log."""
+        with self._lock:
+            if peer._prompt == self._prompt or any(peer._prompt == item._prompt for item in self._sessions):
+                raise ValueError("shared sessions need distinct opening prompts")
+            self._sessions.append(peer)
 
     def start(self) -> "MockOpenAI":
         self._thread.start()

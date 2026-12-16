@@ -137,7 +137,7 @@ import Testing
 
     @Test func productionIngressShowsRepeatedRemindersWithoutWritingAResponse() async throws {
         let transport = HookTransportProbe()
-        let runtime = AgentWritebackCoordinator(transport: transport, codexIpc: CodexIPCReplyPortSpy())
+        let runtime = AgentWritebackCoordinator(transport: transport)
         let coordinator = AgentMonitorCoordinator(
             drainPort: runtime, completionPort: CompletionJumpPortSpy(),
             writebackPort: runtime, jumpPort: CompletionJumpPortSpy()

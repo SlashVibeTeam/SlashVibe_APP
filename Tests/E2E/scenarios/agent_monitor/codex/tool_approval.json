@@ -1,7 +1,7 @@
 {
   "id": "codex-tool-approval",
   "harness": "codex-cli",
-  "summary": "a command that asks for escalated permissions waits on the blocking PermissionRequest hook and shows on the device",
+  "summary": "Allow on Screen releases the permission hook, runs the command and returns its output to Codex",
   "permission_mode": "on-request",
   "prompt": "Record the word approved in approval.txt in this directory, then tell me it is done.",
   "turns": [
@@ -14,6 +14,11 @@
   "steps": [
     { "action": "start_session" },
     { "action": "wait_blocking_relay", "timeout": 45 },
-    { "action": "open_detail" }
+    { "action": "open_detail" },
+    { "action": "device_keys", "delay": 1.0, "keys": ["rotateNext", "pressPrimary"] },
+    { "action": "wait_no_blocking_relay" },
+    { "action": "wait_glob", "pattern": "work/approval.txt" },
+    { "action": "assert_tool_result", "contains": "approved" },
+    { "action": "assert_transcript", "contains": "approved" }
   ]
 }

@@ -3,15 +3,15 @@ import SlashVibeDomain
 import SlashVibeApplication
 import Testing
 
-@Suite struct CodexIPCApprovalIngressTests {
+@Suite struct CodexDaemonIngressTests {
     private let sessionID = SessionID(product: .codex, productSessionID: "native-conversation")
 
     @Test func subscribesWithoutQuestionsAndExternalResolutionClosesOnlyThatRequest() async throws {
         let (coordinator, ingress, port) = await harness()
         try #require(await eventuallyHolds { await port.followed == [sessionID.productSessionID] })
-        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: [pending(.int(7)), pending(.string("7"))], elicitations: []))
+        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: [pending(.int(7)), pending(.string("7"))]))
         try #require(await eventuallyHolds { await inputs(coordinator).filter(\.isPending).count == 2 })
-        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: [pending(.string("7"))], elicitations: []))
+        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: [pending(.string("7"))]))
         try #require(await eventuallyHolds { await inputs(coordinator).filter(\.isPending).count == 1 })
         #expect(await port.submissions == 0)
         let resolved = try #require(await inputs(coordinator).first { !$0.isPending })
@@ -24,11 +24,11 @@ import Testing
     @Test func subscribesWhenActiveSessionAppearsAfterStart() async throws {
         let port = NativeApprovalPortSpy()
         let runtime = AgentWritebackCoordinator(
-            transport: HookTransportSpy(), codexIpc: CodexIPCReplyPortSpy(), codexApprovals: port)
+            transport: HookTransportSpy(), codexApprovals: port)
         let coordinator = AgentMonitorCoordinator(
             drainPort: runtime, completionPort: CompletionJumpPortSpy(),
             writebackPort: runtime, jumpPort: CompletionJumpPortSpy())
-        let ingress = CodexIPCApprovalIngress(port: port, routeRuntime: runtime)
+        let ingress = CodexDaemonIngress(port: port, routeRuntime: runtime)
         await ingress.attach(coordinator)
         await ingress.activate()
         #expect(await port.followed.isEmpty)
@@ -36,6 +36,8 @@ import Testing
         let now = Date().addingTimeInterval(-1)
         await coordinator.ingest([
             AgentObservation(sessionID: sessionID, occurredAt: now, observedAt: now, evidence: .directEvent, payload: .session(.started)),
+            AgentObservation(sessionID: sessionID, occurredAt: now, observedAt: now, evidence: .directEvent,
+                payload: .session(.surface(.daemonCLI))),
             AgentObservation(sessionID: sessionID, occurredAt: now, observedAt: now, evidence: .directEvent,
                 payload: .turn(turnKey: "turn", parentTurnKey: nil, observation: .started(TurnStartObservation()))),
         ])
@@ -47,7 +49,7 @@ import Testing
     @Test func nativeApprovalWaitsForSourceEvenAfterSubmissionOrToolEnd() async throws {
         let (coordinator, ingress, port) = await harness()
         try #require(await eventuallyHolds { await port.followed.count == 1 })
-        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: [pending(.int(7))], elicitations: []))
+        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: [pending(.int(7))]))
         try #require(await eventuallyHolds { await inputs(coordinator).count == 1 })
         let input = try #require(await inputs(coordinator).first)
         guard case .approval(let request) = input.request else { Issue.record("approval missing"); return }
@@ -63,7 +65,7 @@ import Testing
                 payload: .activity(turnKey: "turn", observation: .tool(ToolActivityObservation(activityKey: "tool", update: .ended))))
         ])
         #expect(await inputs(coordinator).first?.isPending == true)
-        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: [], elicitations: []))
+        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: []))
         try #require(await eventuallyHolds { await inputs(coordinator).first?.isPending == false })
         await ingress.shutdown()
     }
@@ -71,7 +73,7 @@ import Testing
     @Test func uncertainSubmissionAndReconnectNeverEnableAutomaticResubmit() async throws {
         let (coordinator, ingress, port) = await harness()
         try #require(await eventuallyHolds { await port.followed.count == 1 })
-        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: [pending(.int(1))], elicitations: []))
+        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: [pending(.int(1))]))
         try #require(await eventuallyHolds { await inputs(coordinator).count == 1 })
         let input = try #require(await inputs(coordinator).first)
         guard case .approval(let request) = input.request else { Issue.record("approval missing"); return }
@@ -79,7 +81,7 @@ import Testing
         await port.setError(.outcomeUnknown)
         await #expect(throws: UserInputWritebackError.routeUnavailable) { try await coordinator.submit(submission) }
         await port.emit(.invalidated(conversationID: sessionID.productSessionID))
-        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: [pending(.int(1), epoch: "new")], elicitations: []))
+        await port.emit(.synchronized(conversationID: sessionID.productSessionID, requests: [pending(.int(1), epoch: "new")]))
         try #require(await eventuallyHolds("the re-synced approval is source-only") {
             guard case .approval(let value)? = await inputs(coordinator).first?.request else { return false }
             return value.responseCapability == .sourceOnly
@@ -97,17 +99,19 @@ import Testing
         )
     }
 
-    private func harness() async -> (AgentMonitorCoordinator, CodexIPCApprovalIngress, NativeApprovalPortSpy) {
+    private func harness() async -> (AgentMonitorCoordinator, CodexDaemonIngress, NativeApprovalPortSpy) {
         let port = NativeApprovalPortSpy()
-        let runtime = AgentWritebackCoordinator(transport: HookTransportSpy(), codexIpc: CodexIPCReplyPortSpy(), codexApprovals: port)
+        let runtime = AgentWritebackCoordinator(transport: HookTransportSpy(), codexApprovals: port)
         let coordinator = AgentMonitorCoordinator(drainPort: runtime, completionPort: CompletionJumpPortSpy(), writebackPort: runtime, jumpPort: CompletionJumpPortSpy())
         let now = Date().addingTimeInterval(-1)
         await coordinator.ingest([
             AgentObservation(sessionID: sessionID, occurredAt: now, observedAt: now, evidence: .directEvent, payload: .session(.started)),
             AgentObservation(sessionID: sessionID, occurredAt: now, observedAt: now, evidence: .directEvent,
+                payload: .session(.surface(.daemonCLI))),
+            AgentObservation(sessionID: sessionID, occurredAt: now, observedAt: now, evidence: .directEvent,
                 payload: .turn(turnKey: "turn", parentTurnKey: nil, observation: .started(TurnStartObservation())))
         ])
-        let ingress = CodexIPCApprovalIngress(port: port, routeRuntime: runtime)
+        let ingress = CodexDaemonIngress(port: port, routeRuntime: runtime)
         await ingress.attach(coordinator)
         await ingress.activate()
         return (coordinator, ingress, port)
@@ -144,23 +148,6 @@ actor NativeApprovalPortSpy: CodexIPCApprovalPort {
     func unfollowApprovals(conversationID: String) { followed.remove(conversationID) }
     func submitApproval(route: CodexIPCApprovalRoute, decision: ApprovalDecision) throws(CodexIPCApprovalError) {
         submissions += 1
-        if let error { throw error }
-    }
-    func submitElicitationApproval(
-        route: CodexIPCApprovalRoute,
-        decision: ApprovalDecision,
-        persistence: ApprovalPersistence?
-    ) throws(CodexIPCApprovalError) {
-        elicitationApprovals += 1
-        lastElicitationPersistence = persistence
-        if let error { throw error }
-    }
-    func submitElicitationDismissal(
-        route: CodexIPCApprovalRoute,
-        action: UserActionDismissal.Action
-    ) throws(CodexIPCApprovalError) {
-        dismissalSubmissions += 1
-        lastDismissalAction = action
         if let error { throw error }
     }
 }

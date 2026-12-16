@@ -37,6 +37,7 @@ public actor AgentMonitorBridgeIngress {
 
     /// Transport subscription tasks that have been attached; held to keep them alive.
     private var transportTasks: [Task<Void, Never>] = []
+    private var screenInputAvailable = false
     private var modeTask: Task<Void, Never>?
     private var isActive = false
     private var isStopped = false
@@ -62,6 +63,12 @@ public actor AgentMonitorBridgeIngress {
         self.yieldContinuation = yieldContinuation
     }
 
+    public func setScreenInputAvailable(_ available: Bool) async {
+        guard screenInputAvailable != available else { return }
+        screenInputAvailable = available
+        if !available { await releaseIneligibleHooks() }
+    }
+
     /// Inject the coordinator (weak reference, to avoid a strong-reference cycle with coordinator→routeRuntime).
     public func attach(_ coordinator: AgentMonitorCoordinator) {
         self.coordinator = coordinator
@@ -69,7 +76,7 @@ public actor AgentMonitorBridgeIngress {
             modeTask = Task { [weak self, weak coordinator] in
                 guard let coordinator else { return }
                 for await _ in await coordinator.makeSnapshotStream() {
-                    await self?.releaseAutoReviewedHooks()
+                    await self?.releaseIneligibleHooks()
                 }
             }
         }
@@ -175,10 +182,12 @@ public actor AgentMonitorBridgeIngress {
         switch adapt(frame, adapter: lane.adapter) {
         case .success(let adapted):
             var observations = adapted
+            let received = ContinuousClock.now
+            var snapshot: AgentMonitorSnapshot?
             var yieldedEvent: HookLaneYieldEvent?
             if lane.policy.canYieldApprovals {
-                let snapshot = await coordinator?.latestSnapshot()
-                let downgrade = Self.filteringYieldedApprovals(
+                snapshot = await coordinator?.latestSnapshot()
+                let downgrade = filteringYieldedApprovals(
                     observations, snapshot: snapshot, policy: lane.policy
                 )
                 observations = downgrade.observations
@@ -223,19 +232,43 @@ public actor AgentMonitorBridgeIngress {
             }
             guard isCurrent(generation) else { return }
             await coordinator?.ingest(observations)
+            if let id = writeBackIDs.first, id.kind == .approval,
+               let surface = snapshot?.presences[id.sessionID]?.surface,
+               case .manualFor(let duration) = lane.policy.approvalYield[surface] {
+                // Each relay has its own connection. An old timer cannot release a later request in the same turn.
+                Task { [weak self] in
+                    try await Task.sleep(until: received.advanced(by: duration), clock: .continuous)
+                    await self?.expireApproval(id.sessionID, on: connectionID, surface: surface, generation: generation)
+                }
+            }
             // Yielded approvals register no route; the blocking frame is released with
             // empty stdout. A blocking frame without any route gets the same release.
             if frame.deliveryMode == .blocking, writeBackIDs.isEmpty {
                 await routeRuntime.abandonConnection(on: connectionID)
                 if let yieldedEvent { yieldContinuation.yield(yieldedEvent) }
             }
-            await releaseAutoReviewedHooks()
+            await releaseIneligibleHooks()
         case .failure(let rejection):
             rejectionContinuation.yield(rejection)
             if frame.deliveryMode == .blocking {
                 await routeRuntime.abandonConnection(on: connectionID)
             }
         }
+    }
+
+    private func expireApproval(
+        _ session: SessionID, on connection: HookTransportConnectionID, surface: SessionSurface, generation: UInt64
+    ) async {
+        guard isCurrent(generation) else { return }
+        inFlightHandlers += 1
+        defer { inFlightHandlers -= 1 }
+        let removed = await routeRuntime.yieldHookApprovals(sessionID: session, on: connection)
+        guard !removed.isEmpty else { return }
+        yieldContinuation.yield(HookLaneYieldEvent(
+            sessionID: session, requestKeys: removed.map(\.requestKey), surface: surface
+        ))
+        // The native prompt still needs an answer. Losing write-back does not imply a decision.
+        await reportUnavailable(removed)
     }
 
     private func handleConnectionLost(
@@ -245,8 +278,10 @@ public actor AgentMonitorBridgeIngress {
         guard isCurrent(generation) else { return }
         inFlightHandlers += 1
         defer { inFlightHandlers -= 1 }
-        let removed = await routeRuntime.removeRoutes(on: connectionID)
-        guard !removed.isEmpty else { return }
+        await reportUnavailable(routeRuntime.removeRoutes(on: connectionID))
+    }
+
+    private func reportUnavailable(_ removed: [UserInputID]) async {
         // Reported whatever becomes of the lane: deactivate() waits for this handler and reports only the routes still registered when it
         // runs, so a handler that stopped here would leave the card with a request that can no longer be answered.
         let detectedAt = Date()
@@ -319,9 +354,8 @@ public actor AgentMonitorBridgeIngress {
 
     /// Filter before binding/publishing so a yielded approval cannot flash a hook card.
     /// Yield follows the lane policy: surface rules declared per provider; a missing
-    /// presence counts as `.unknown` (GUI-biased default, covering the
-    /// pre-registration race window).
-    private static func filteringYieldedApprovals(
+    /// presence counts as `.unknown` until registration.
+    private func filteringYieldedApprovals(
         _ observations: [AgentObservation],
         snapshot: AgentMonitorSnapshot?,
         policy: HookLanePolicy
@@ -336,10 +370,7 @@ public actor AgentMonitorBridgeIngress {
             guard
                 case .activity(_, .userInput(let uiObs)) = observation.payload,
                 case .requested(.approval) = uiObs.update,
-                policy.yieldsApproval(
-                    surface: presence?.surface ?? .unknown,
-                    autoDecided: presence?.approvalsAutoDecided == true
-                )
+                policy.yieldsApproval(for: presence, screenInputAvailable: screenInputAvailable)
             else {
                 rewritten.append(observation)
                 continue
@@ -353,15 +384,21 @@ public actor AgentMonitorBridgeIngress {
         return (rewritten, sessionID, requestKeys, surface)
     }
 
-    private func releaseAutoReviewedHooks() async {
+    private func releaseIneligibleHooks() async {
         guard isActive, !isStopped, let snapshot = await coordinator?.latestSnapshot() else { return }
         for presence in snapshot.presences.values {
-            guard presence.approvalsAutoDecided,
-                  let lane = lanes[presence.id.product],
-                  lane.policy.yieldsApproval(surface: presence.surface, autoDecided: true)
+            guard let lane = lanes[presence.id.product],
+                  lane.policy.yieldsApproval(for: presence, screenInputAvailable: screenInputAvailable)
             else { continue }
             let removed = await routeRuntime.yieldHookApprovals(sessionID: presence.id)
             guard !removed.isEmpty else { continue }
+            yieldContinuation.yield(HookLaneYieldEvent(
+                sessionID: presence.id, requestKeys: removed.map(\.requestKey), surface: presence.surface
+            ))
+            guard presence.approvalsAutoDecided else {
+                await reportUnavailable(removed)
+                continue
+            }
             let now = Date()
             await coordinator?.ingest(removed.map { id in
                 AgentObservation(
@@ -372,11 +409,6 @@ public actor AgentMonitorBridgeIngress {
                     ))
                 )
             })
-            yieldContinuation.yield(HookLaneYieldEvent(
-                sessionID: presence.id,
-                requestKeys: removed.map(\.requestKey),
-                surface: presence.surface
-            ))
         }
     }
 }

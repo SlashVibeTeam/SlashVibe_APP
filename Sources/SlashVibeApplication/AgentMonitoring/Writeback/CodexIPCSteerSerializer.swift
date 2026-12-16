@@ -2,7 +2,7 @@ import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
-/// Async-question answer translation for the Codex IPC lane — domain submission → steer marker envelope.
+/// Async-question answer translation for the shared terminal — domain submission → steer marker envelope.
 ///
 /// Envelope contract (`CodexAsyncQuestionParser` is the codec authority):
 /// the submission only carries the questions the user actually answered (partial submission is valid), and never carries empty answers — an empty answer
@@ -18,10 +18,11 @@ public enum CodexIPCSteerSerializer {
         for answer in submission.answers {
             guard let text = answerText(answer) else { continue }
             let questionKey = answer.questionID.questionKey
+            guard let question = route.questionTextsByKey[questionKey] else { return nil }
             answers.append(
                 CodexAsyncQuestionParser.EnvelopeAnswer(
                     questionKey: questionKey,
-                    question: route.questionText(questionKey: questionKey),
+                    question: question,
                     answer: text
                 )
             )

@@ -32,7 +32,7 @@ A business flow with several steps survives interruption without a restart.
 - Stale work is discarded by a generation or identity check taken before an `await` and validated after it ([layer guidance, section 6](layer-guidance.md#6-concurrency-and-task-lifecycle)), so a superseded attempt cannot write back old state.
 - A component behind a suspend/resume gate is usable again once the gate reopens; the stream rules are in [layer guidance, Stream shape](layer-guidance.md#stream-shape).
 
-Two references: the device firmware update workflow writes an activation journal before END, refuses any further install while the journal is pending, and reconciles the pending target from what the device reports ([Device firmware update](../modules/Device/device-firmware-update.md)). Agent Monitor writeback records no intent: `CodexIPCApprovalIngress` bumps a generation on every activate and deactivate, drops work whose epoch no longer matches, and rebuilds pending approvals from the coordinator's latest snapshot and the IPC stream.
+Two references: the device firmware update workflow writes an activation journal before END, refuses any further install while the journal is pending, and reconciles the pending target from what the device reports ([Device firmware update](../modules/Device/device-firmware-update.md)). Agent Monitor writeback records no intent: `CodexDaemonIngress` bumps a generation on every activate and deactivate, drops work whose epoch no longer matches, and rebuilds pending approvals from the coordinator's latest snapshot and the daemon event stream.
 
 ## Related
 
@@ -42,5 +42,5 @@ Two references: the device firmware update workflow writes an activation journal
 - Related: [[modules/App/overview]]
 - Implemented by: `Sources/SlashVibeApplication/AgentMonitoring/AgentMonitorCoordinator.swift`
 - Implemented by: `Sources/SlashVibeApplication/Stats/AgentQuotaCoordinator.swift`
-- Implemented by: `Sources/SlashVibeApplication/AgentMonitoring/Writeback/CodexIPCApprovalIngress.swift`
+- Implemented by: `Sources/SlashVibeApplication/AgentMonitoring/Writeback/CodexDaemonIngress.swift`
 - Implemented by: `Sources/SlashVibeApplication/FirmwareUpdate/DeviceFirmwareWorkflowCoordinator.swift`

@@ -5,7 +5,7 @@ import SlashVibeDomain
 import SlashVibeInfrastructure
 import SlashVibeDeviceProtocols
 
-/// Codex's registration (design/agents/codex.md): the rollout read layer, its evidence, the IPC lane, quota side channel and token
+/// Codex's registration (design/agents/codex.md): the rollout read layer, its evidence, shared terminal replies, quota side channel and token
 /// usage, as one plane of the monitoring runtime.
 @MainActor
 enum CodexComposition {
@@ -20,7 +20,8 @@ enum CodexComposition {
         // Codex's probe (design/mechanisms.md "Process probes"): one `lsof` run and one desktop app lookup per round.
         let appRunning = AgentAppRunningDetector(bundleIdentifier: AgentAppRunningDetector.codexBundleIdentifier)
         let cliWindowDetector = CodexCLIWindowDetector()
-        let reachability = CodexReachabilityDetector(detector: cliWindowDetector, appRunning: appRunning)
+        let reachability = CodexReachabilityDetector(
+            detector: cliWindowDetector, appRunning: appRunning, daemon: context.codexDaemonReplyClient)
         let ingress = CodexRolloutIngress(
             threadsIndex: threadsIndexSource,
             tailPool: tailPool,
@@ -61,50 +62,7 @@ enum CodexComposition {
             await ingress.evictStaleSessions(now: Date())
         })
 
-        // Codex IPC lane: rollout-side sourceOnly question → IPC snapshot handle → writeBack.
-        let routeIngress = CodexIPCRouteIngress(
-            port: context.codexIpcReplyClient, routeRuntime: context.routeRuntime
-        )
-        let approvalIngress = CodexIPCApprovalIngress(
-            port: context.codexIpcReplyClient, routeRuntime: context.routeRuntime
-        )
-        // Codex IPC lane diagnostics stream (route registration / parse failure / connection reset):
-        // per the silence policy convention it does not enter user-visible UI, only logs.
-        Task { @MainActor [routeIngress] in
-            let events = await routeIngress.events
-            for await event in events {
-                switch event {
-                case .routeRegistered(let conversationID, let requestKey):
-                    SlashVibeLog.log(
-                        "codexIpc.routeRegistered conv=\(String(conversationID.prefix(8))) request=\(String(requestKey.prefix(20)))",
-                        category: .agent,
-                        level: .debug
-                    )
-                case .resolveFailed(let requestKey, let reason):
-                    SlashVibeLog.log(
-                        "codexIpc.resolveFailed request=\(String(requestKey.prefix(20))) reason=\(reason)",
-                        category: .agent,
-                        level: .warning
-                    )
-                case .connectionReset(let removedRouteCount):
-                    SlashVibeLog.log(
-                        "codexIpc.connectionReset removedRoutes=\(removedRouteCount)",
-                        category: .agent,
-                        level: .warning
-                    )
-                case .connectionResetIgnored:
-                    SlashVibeLog.log(
-                        "codexIpc.connectionResetIgnored reason=lane suspended",
-                        category: .agent,
-                        level: .info
-                    )
-                }
-            }
-        }
-
-        // Agent quota: the Codex official app-server provides the account-window source of truth. The desktop IPCRouter
-        // does not promise to forward that RPC, so it cannot serve as the first-screen balance source. Device display consumes only through the projection
-        // adapter and does not depend on process or protocol details.
+        let daemonIngress = CodexDaemonIngress(port: context.codexApprovals, routeRuntime: context.routeRuntime)
         let quotaSource = CodexAppServerQuotaSource(client: CodexAppServerQuotaClient())
 
         // Token usage derivation consumer (design/read-layer.md "Unified read layer"): the agent supplies its manifest
@@ -137,27 +95,21 @@ enum CodexComposition {
             viewedSources: [globalStateOwner],
             evidenceOwner: evidence,
             scanner: scanner,
-            attachConsumers: { [coordinator = context.coordinator, ingress, routeIngress, approvalIngress] in
+            attachConsumers: { [coordinator = context.coordinator, ingress, daemonIngress] in
                 await coordinator.attach(ingress)
-                await routeIngress.attach(coordinator)
-                await approvalIngress.attach(coordinator)
+                await daemonIngress.attach(coordinator)
             },
-            activateExtras: { [routeIngress, approvalIngress, quotaSource] in
-                await routeIngress.activate()
-                await approvalIngress.activate()
+            activateExtras: { [daemonIngress, quotaSource] in
+                await daemonIngress.activate()
                 quotaSource.activate()
             },
-            deactivateExtras: { [routeIngress, approvalIngress, replyClient = context.codexIpcReplyClient, quotaSource] in
-                await routeIngress.deactivate()
-                await approvalIngress.deactivate()
+            deactivateExtras: { [daemonIngress, quotaSource] in
+                await daemonIngress.deactivate()
                 await quotaSource.deactivate()
-                await replyClient.deactivate()
             },
-            shutdownExtras: { [quotaSource, replyClient = context.codexIpcReplyClient, routeIngress, approvalIngress] in
+            shutdownExtras: { [quotaSource, daemonIngress] in
                 await quotaSource.shutdown()
-                await replyClient.shutdown()
-                await routeIngress.shutdown()
-                await approvalIngress.shutdown()
+                await daemonIngress.shutdown()
             }
         )
         return AgentRegistration(

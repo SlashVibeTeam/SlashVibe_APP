@@ -1,0 +1,24 @@
+{
+  "id": "codex-desktop-approval",
+  "harness": "codex-desktop",
+  "summary": "Allow on Screen runs the command in the desktop session",
+  "prompt": "Ask permission to print a marker.",
+  "turns": [
+    { "type": "tool_call", "id": "call_ready", "name": "clock.sleep", "input": { "duration_ms": 3000 } },
+    { "type": "tool_call", "id": "call_desktop_allow", "name": "functions.exec",
+      "input": "text(await tools.exec_command({cmd: 'printf SV_GRANTED', sandbox_permissions: 'require_escalated', justification: 'May I print SV_GRANTED?'}))" },
+    { "type": "text", "text": "Desktop approval completed." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_blocking_relay", "timeout": 25 },
+    { "action": "wait_log", "contains": "hookLane.ancestry provider=codex", "category": "agent" },
+    { "action": "wait_log", "contains": "device applied display snapshot", "category": "display" },
+    { "action": "open_detail" },
+    { "action": "device_keys", "delay": 1, "keys": ["rotateNext", "pressPrimary"] },
+    { "action": "wait_log", "contains": "writeback.submitted kind=approval", "category": "agent", "timeout": 8 },
+    { "action": "wait_no_blocking_relay", "timeout": 10 },
+    { "action": "assert_tool_result", "contains": "SV_GRANTED" },
+    { "action": "assert_transcript", "contains": "SV_GRANTED" }
+  ]
+}

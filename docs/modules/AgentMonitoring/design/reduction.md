@@ -93,12 +93,12 @@ Interpret the agent's approval policy independently of its reviewer. An unrecogn
 
 ### Hook lane yielding
 
-Yield means that the agent decides. Release the blocking connection without sending a decision or briefly showing a card. Use the discovered surface because replayed hook environments can be stale.
+Yield means releasing the blocking connection without a decision. Immediate yield creates no hook card. A timed handoff revokes the pending response route. Use the discovered surface because replayed hook environments can be stale.
 
 | Surface policy | Manual or unknown | Auto-decided |
 |---|---|---|
 | Always yield | Yield | Yield |
-| Auto-decided only | Keep request | Yield |
+| Manual window | Keep only for a human reviewer with a known manual policy while Screen can take input, until the deadline | Yield |
 | Never or unspecified | Keep request | Keep request |
 
 Apply this only to approvals. On switching to auto, release eligible pending hooks unless submission has already begun. Switching back or losing the native channel cannot recreate them. An unreadable frame or missing answer route also returns no decision.

@@ -7,9 +7,8 @@ import pathlib
 import plistlib
 import shutil
 import subprocess
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
-from harness.agent_process import AgentProcess
 from scenarios.loader import ScenarioCase, SessionSpec
 
 PROGRAM_PATHS = (pathlib.Path("/Applications"), pathlib.Path.home() / "Applications")
@@ -49,6 +48,14 @@ def app_bundle(name: str) -> Program:
     return Program(f"{name}.app", find, version)
 
 
+class AgentSession(Protocol):
+    """The agent surface observed by the runner, either a terminal or a desktop window."""
+
+    def screen(self) -> str: ...
+    def screen_tail(self, size: int = 1500) -> str: ...
+    def stop(self) -> None: ...
+
+
 @dataclasses.dataclass(frozen=True)
 class AgentHarness:
     """One harness: one agent program, what its end-to-end run puts together, and what it needs to run.
@@ -64,7 +71,7 @@ class AgentHarness:
     why_no_scenario: str = ""
     installed: tuple[tuple[str, str], ...] = ()
     transcripts: str = ""
-    start: Callable[[pathlib.Path, SessionSpec], tuple[Any, AgentProcess]] | None = None
+    start: Callable[[pathlib.Path, SessionSpec], tuple[Any, AgentSession]] | None = None
     prepare: Callable[[pathlib.Path], None] | None = None
     tool_result_markers: tuple[str, ...] = ('"tool_result"',)
     held_reason: Callable[[], str | None] | None = None

@@ -1,0 +1,24 @@
+{
+  "id": "codex-async-single",
+  "harness": "codex-cli-shared",
+  "summary": "A Screen selection reaches the running terminal turn and the model",
+  "prompt": "Ask me for a project.",
+  "turns": [
+    {
+      "type": "tool_call",
+      "id": "call_sv_a",
+      "name": "functions.request_user_input_async",
+      "input": {"questions": [{"title": "Which project?", "options": ["Alpha", "Beta"]}]}
+    },
+    {"type": "tool_call", "id": "work_call_sv_a", "name": "clock.sleep", "input": {"duration_ms": 24000}},
+    {"type": "text", "text": "Test completed."}
+  ],
+  "steps": [
+    {"action": "start_session"},
+    {"action": "wait_log", "contains": "request=call_sv_a", "category": "agent", "timeout": 17},
+    {"action": "wait_log", "contains": "device applied display snapshot", "category": "display", "timeout": 6},
+    {"action": "open_detail"},
+    {"action": "device_keys", "delay": 1, "keys": ["rotateNext", "rotateNext", "pressPrimary"]},
+    {"action": "assert_reply", "call": "call_sv_a", "answer": "Beta", "question": "Which project?"}
+  ]
+}

@@ -36,6 +36,7 @@ A scenario is one JSON file under `scenarios/<domain>/<agent>/`, read by `scenar
 | `sub_scripts` | Optional: one `prompt` and `turns` pair for each subagent conversation the agent runs on its own (OpenCode prefixes the prompt it sends a subagent, which the mock matches). |
 | `sessions` | Several sessions in place of `prompt` and `turns`, each with a `name`. |
 | `files` | Optional: files to write into the sandbox working directory before the agents start, as `relative/path: content`. |
+| `simulated_screen` | Defaults to true. Set to false to check native behavior with no simulated device. |
 | `steps` | What the run does, in order. It stops at the first step that fails. |
 
 A turn is `{"type": "tool_call", "name": …, "input": …}` or `{"type": "text", "text": …}`. The tool name and input are the agent's own, as the agent defines them: an object for a function tool, a text for a freeform one.
@@ -52,18 +53,47 @@ A step is `{"action": …}` with:
 | `open_detail` | Sends the device key that opens the focused session until the device is on its detail page. |
 | `device_keys` | Sends device keys, one `ScreenInputEventKind` name each: `keys`, with `delay` first and `settle` between them. |
 | `terminal_keys` | Types `text` into the agent's terminal; `session` names one of several, `delay` waits first. |
-| `wait_screen` | Waits until the agent's terminal output, with escape sequences stripped, holds `contains`. The output is text, not the laid-out screen: a string a TUI draws in separate cursor-addressed pieces, such as a key hint, appears as its pieces rather than as the visible line. |
+| `desktop_click` | Clicks the one visible, enabled button or radio option matching `label` in the test window. Duplicate or missing labels time out. |
+| `wait_screen` | Waits for `contains` in the desktop window's visible text or the terminal output with escape sequences stripped. A terminal can draw a line in several pieces. |
 | `wait_log` | Waits for an app log line that holds `contains`; `category` narrows it to one log category. |
 | `wait_glob` | Waits until a path under the sandbox matches `pattern`. |
 | `assert_no_log` | Fails when an app log line holds `contains`; `after_cursor` limits it to the lines that arrived after the previous step. |
 | `assert_tool_result` | Waits for the agent to send back a tool result that holds `contains`, a string or several. |
-| `assert_request` | Waits until some message of the session's model requests holds `contains`: a tool result, a user message such as a background subagent's report, or the assistant's own turn. |
+| `assert_request` | Waits for all strings in `contains` in a single Chat Completions message or Responses user text. |
 | `assert_transcript` | Waits for the agent's transcript to hold `contains` on a tool result line. |
+| `assert_reply` | Check the Codex async `call`, `question` and `answer` in the model request and in the same CLI thread and turn. |
+| `wait_completed` | Wait for the CLI rollout to record turn completion. |
+| `assert_once` | Check that the active CLI turn has only one answer after input on both surfaces. |
+| `assert_expired` | Check that late keys neither deliver an answer nor start a second turn. |
 | `sleep` | Waits `seconds`. |
 
 A failing run keeps the sandbox and prints where: the app's log, each agent's screen as it stood, and `mock-<session>.requests.jsonl`, every request the agent sent its model.
 
 The app's preferences go to one domain of a fixed name, so only one end-to-end run can be active: a second `run_e2e.sh` refuses to start while another is running. A second checkout names a domain of its own with `SLASHVIBE_E2E_PREFERENCES_DOMAIN=<domain>`; the run prints which domain it uses, and two runs with different domains do not interfere. A sandbox left under `/tmp/sv-e2e-*` names a run that was killed; when it ran the OpenCode harness, the background service it started still runs, and `HOME=<sandbox> opencode service stop` stops it.
+
+## The Codex desktop harness
+
+```sh
+./Scripts/testing/run_e2e.sh --harnesses codex-desktop
+```
+
+Run in a logged-in macOS GUI session. Each scenario opens the installed ChatGPT.app with its own temporary home and Electron profile. The window may take focus. The test process keeps rendering when macOS covers the window so that the first-run page can load. The driver skips the preference picker, checks for the local mock provider before sending the prompt and closes its own process on teardown. It uses a pipe inherited by the test process. No Accessibility grant or model account is needed. Leave the test window alone during a run.
+
+Tested with ChatGPT.app 26.1212.42035 and English controls. A changed label or onboarding page can stop the run. Use `--keep` to retain the profile, `desktop.log`, SlashVibe logs and model requests after success. The test window still closes.
+
+The simulated device approves and denies commands through the hook. The offline case disables the simulator and requires the native prompt without waiting for the deadline. Unplug physical hardware before running it. The native handoff case waits out the full 60-second window before denying in ChatGPT. Question answers use ChatGPT controls. See [desktop coverage](../../docs/modules/AgentMonitoring/end-to-end-testing.md#desktop-agents) before interpreting a pass as evidence of Screen write-back.
+
+### Optional macOS Accessibility check
+
+Install the probe once with `./Scripts/testing/install_screen_probe.sh`. Enable `~/Applications/SlashVibe Screen Probe.app` in System Settings → Privacy & Security → Accessibility. Run the following in a Mac terminal.
+
+```sh
+SLASHVIBE_E2E_DESKTOP_AX=1 ./Scripts/testing/run_e2e.sh --harnesses codex-desktop
+```
+
+The driver requests the full Electron accessibility tree at launch and sets up the test session over its private pipe. A normally launched window may expose only the window frame until accessibility is activated. The probe uses macOS AXPress for the fixture choices and decisions. It checks the test process, profile, mock provider, prompt and unique control. A failed press stops the case. This test has the process ID from launch and does not prove that a normal desktop session can be identified. The helper is separate from the shipped app.
+
+The installer reuses an unchanged build. The default ad-hoc signature may require a fresh grant after a rebuild. Set `SIGNING_IDENTITY` to choose a local signing identity. To remove the tool, revoke its Accessibility access and delete the app from your Applications folder.
 
 ## The Codex CLI harness
 
@@ -74,8 +104,9 @@ The `codex-cli` harness runs the `codex` CLI in a pseudo-terminal against `harne
 - **Keys only after the TUI is up.** Its first frame shows the composer while the app server behind it is still starting, and keys that arrive then are taken in later, together, as one pasted draft. `switch_mode` waits for the first frame and for the screen to stop drawing, sends the mode's slash command, waits for the TUI to have drawn it, and confirms the mode in the status line.
 - **One key after the other.** The TUI takes keys that arrive in one piece as pasted text, and a newline in pasted text submits nothing: text first, a pause (`KEY_GAP`), then Enter.
 - **Short request ids.** The app writes a request id to its log truncated to 20 characters, so a `wait_log` on one matches its first 20 characters only.
-- **The approval waits on a command that stalls.** A session's surface becomes `cli` a few seconds after discovery, and an `unknown` surface lets an approval through. The approval scenario's first turn runs `exec_command` with `sleep 8`, so the session is a CLI window by the time the next turn asks for approval.
+- **Test [both approval paths](../../docs/pitfalls/codex-cli-daemon-ownership.md).** A direct session passes the mock URL with `-c`. Give discovery time before the permission hook. Run `./Scripts/testing/run_e2e.sh --harnesses codex-cli-shared` for default launches. Sessions sharing a sandbox use distinct opening prompts and a single local provider URL. The URL goes in the configuration so Codex can use the shared daemon. The sandbox disables startup update checks so an update dialog cannot intercept commands in the second terminal. Wait for both the terminal prompt and native subscription before pressing a device key.
+- **Async questions** use a model name from the CLI’s bundled catalog that advertises the async tool. The local mock supplies the responses. A scripted sleep represents work continuing after the question. Each reply must reach the model and the original turn in the CLI rollout. The suite covers either surface answering first, two simultaneous sessions, consecutive questions and late input after completion.
 - **A TUI start leaves daemons behind.** A detached app-server daemon and its update loop outlive the TUI and ignore SIGTERM; `stop_detached_processes` ends them in the sandbox's teardown with SIGKILL.
-- **The Codex desktop app must be closed.** With it open the GUI channel holds every session by the threads table, and the run would prove nothing about a CLI window; the harness reports that and does not run.
+- **Close ChatGPT for the direct `codex-cli` suite.** The GUI can admit a session despite broken terminal detection. The shared suite can run with ChatGPT open because it also requires a native approval in the TUI and a live daemon subscription.
 
 What the CLI itself makes of its terminal — the tool names, the question UI's keys — is the version on the machine's, not the scenario's: a run that never reaches the model reports the agent's screen.

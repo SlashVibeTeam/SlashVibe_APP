@@ -36,6 +36,21 @@ class MockOpenAITest(unittest.TestCase):
     # A scenario scripts one conversation. A side request of the agent's would take the first turn for itself, and the
     # scenario's tool call would never reach the agent.
 
+    def test_shared_terminals_receive_only_the_script_and_receipts_for_their_opening_prompt(self):
+        first = MockOpenAI(turns=[TextReply(text="first reply")], prompt=PROMPT).start()
+        second = MockOpenAI(turns=[TextReply(text="second reply")], prompt="Second session").start()
+        try:
+            first.add_session(second)
+            request = conversation_request([])
+            request["input"][-1]["content"][0]["text"] = "Second session"
+            self.assertIn("second reply", self.answer(first, request))
+            self.assertEqual([], first.requests)
+            self.assertEqual([request], second.requests)
+            self.assertIn("first reply", self.answer(first, conversation_request([])))
+        finally:
+            second.stop()
+            first.stop()
+
     def test_a_side_request_is_answered_without_taking_a_turn(self):
         turns = [ToolCall(name="request_user_input", input={"questions": []}), TextReply(text="done")]
         mock = MockOpenAI(turns=turns, prompt=PROMPT).start()
@@ -53,6 +68,31 @@ class MockOpenAITest(unittest.TestCase):
             mock.stop()
         self.assertEqual(("function_call", "call_e2e_1", "request_user_input", '{"questions": []}'),
                          (item["type"], item["call_id"], item["name"], item["arguments"]))
+
+    def test_an_async_question_declared_in_the_input_is_not_reported_missing(self):
+        question = ToolCall(name="request_user_input_async", input={"questions": [{"title": "Choose a project"}]})
+        declaration = {"type": "function", "name": question.name}
+        namespace = {"type": "namespace", "name": "functions", "tools": [declaration]}
+        request = conversation_request([], {"type": "additional_tools", "role": "developer", "tools": [namespace]})
+        mock = MockOpenAI(turns=[question], prompt=PROMPT).start()
+        try:
+            self.answer(mock, request)
+            self.assertEqual([], mock.notes)
+        finally:
+            mock.stop()
+
+    def test_the_desktop_composer_line_break_preserves_the_scenario_and_tool_namespace(self):
+        call = ToolCall(name="clock.sleep", input={"duration_ms": 3000})
+        namespace = {"type": "namespace", "name": "clock", "tools": [{"type": "function", "name": "sleep"}]}
+        request = conversation_request([], {"type": "additional_tools", "role": "developer", "tools": [namespace]})
+        request["input"][1]["content"][0]["text"] = PROMPT + "\n"
+        mock = MockOpenAI(turns=[call], prompt=PROMPT).start()
+        try:
+            response = self.output_item(self.answer(mock, request))
+            self.assertEqual(("clock", "sleep"), (response["namespace"], response["name"]))
+            self.assertEqual([], mock.notes)
+        finally:
+            mock.stop()
 
     def test_a_freeform_tool_is_answered_with_its_text_as_the_input(self):
         turns = [ToolCall(id="call_e2e_2", name="shell", input="console.log('hi')")]

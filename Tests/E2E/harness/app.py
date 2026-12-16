@@ -55,15 +55,15 @@ def child_environment(sandbox: pathlib.Path, extra: dict[str, str]) -> dict[str,
     return environment
 
 
-def seed_preferences(sandbox: pathlib.Path, agent: str) -> None:
+def seed_preferences(sandbox: pathlib.Path, agent: str, *, simulated_screen: bool = True) -> None:
     """Seed an isolated preference domain: onboarding complete, agent consented, simulated device on, no account."""
     discard_preferences()
     seed = sandbox / "preferences.plist"
     seed.write_bytes(plistlib.dumps({
         "onboarding.completed": True,
         "onboarding.accessibilityPrompted": True,
-        "developer.mode": True,
-        "deviceWindow.enabled": True,
+        "developer.mode": simulated_screen,
+        "deviceWindow.enabled": simulated_screen,
         "agentIntegration.enabledProviders": [agent],
     }))
     subprocess.run(["defaults", "import", PREFERENCES_DOMAIN, str(seed)], check=True)

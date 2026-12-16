@@ -30,6 +30,7 @@ public actor CodexReachabilityDetector: ChannelProbe {
         public var agentProgramRunning: Bool { guiHost != nil || !windows.isEmpty }
     }
 
+    private let daemon: CodexDaemonReplyClient?
     private let detector: CodexCLIWindowDetector
     private let appRunning: any AgentAppRunStateSource
     private let sessionRootURL: URL
@@ -40,10 +41,12 @@ public actor CodexReachabilityDetector: ChannelProbe {
     public init(
         detector: CodexCLIWindowDetector = CodexCLIWindowDetector(),
         appRunning: any AgentAppRunStateSource,
+        daemon: CodexDaemonReplyClient? = nil,
         sessionRootURL: URL = AgentMonitorPaths.codexSessionsDirectoryURL(),
         processStartTime: @escaping @Sendable (pid_t) -> Date? = { ProcessStartTime.forPID($0) },
         clock: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.daemon = daemon
         self.detector = detector
         self.appRunning = appRunning
         self.sessionRootURL = sessionRootURL
@@ -58,7 +61,10 @@ public actor CodexReachabilityDetector: ChannelProbe {
             return memoized
         }
         let guiHost = await appRunning.runningHostProcess()
-        let snapshot = Snapshot(windows: detector.detect(sessionRootURL: sessionRootURL), guiHost: guiHost)
+        let held = detector.heldProcesses(in: sessionRootURL)
+        let terminals = await daemon?.activeTerminals(heldBy: Set(held.keys)) ?? [:]
+        let snapshot = Snapshot(
+            windows: detector.windows(held, activeTerminals: terminals), guiHost: guiHost)
         memo.memoize(snapshot, now: now)
         return snapshot
     }
@@ -69,8 +75,7 @@ public actor CodexReachabilityDetector: ChannelProbe {
     /// session reachable (the idle baseline) and the CLI holding does not compete with it. With the GUI closed, a session whose
     /// record file a CLI window holds is held by that process; every other session is absent.
     ///
-    /// The TTY filter is applied by `lsof` detection: a resident app-server that holds a rollout file without a TTY is a resource
-    /// cache and means no window.
+    /// A process without a TTY counts only for the active terminal threads the daemon reported in this round.
     public func probe(_ targets: [LivenessProbeTarget]) async -> [SessionProbeResult] {
         let facts = await snapshot()
 

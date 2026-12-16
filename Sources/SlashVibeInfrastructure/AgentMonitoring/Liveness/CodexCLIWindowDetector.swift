@@ -6,14 +6,14 @@ import SlashVibeDomain
 ///
 /// The process signal for activity judgment must distinguish TTY (design/agents/codex.md "Perception"):
 /// - A `codex` process attached to a TTY (`TT != ??` in `ps`) = CLI window → active / idle signal.
-/// - A TTY-less resident `app-server` (child process of Codex.app) = resource cache, not counted as active.
+/// - An app-server without a TTY can cache idle files. Only a verified active TUI counts as a shared terminal.
 ///
 /// The same `lsof -c codex -F pfn` output also provides the tty device (`n/dev/ttys<N>`) and the rollout
 /// path — one probe yields both the liveness signal and the primary terminal signal needed to rebuild the jump anchor
 /// (see design/perception.md "JumpAnchor").
 ///
 /// Implementation: one `lsof -c codex -F pfn` fetches all codex-related fds (measured ~0.02s, negligible cost),
-/// and after parsing the "process ↔ open rollout path" mapping, only TTY-attached processes are kept.
+/// and the daemon probe supplies the active TUI paths for the same round.
 /// The executor is injectable (default runs `/usr/sbin/lsof` + `/bin/ps` via `Process`), which eases testing.
 public struct CodexCLIWindowDetector: Sendable {
 
@@ -23,11 +23,13 @@ public struct CodexCLIWindowDetector: Sendable {
         public let rolloutURL: URL
         /// The terminal tty device mounted by the process (`/dev/ttys<N>`); nil when lsof did not observe it.
         public let tty: String?
+        public let daemonThreadID: String?
 
-        public init(pid: pid_t, rolloutURL: URL, tty: String? = nil) {
+        public init(pid: pid_t, rolloutURL: URL, tty: String? = nil, daemonThreadID: String? = nil) {
             self.pid = pid
             self.rolloutURL = rolloutURL
             self.tty = tty
+            self.daemonThreadID = daemonThreadID
         }
     }
 
@@ -52,15 +54,24 @@ public struct CodexCLIWindowDetector: Sendable {
     /// On failure (lsof unavailable, etc.) returns an empty array — the process signal is best-effort, and the growth signal can still judge activity.
     /// `sessionRootURL` controls the rollout path ownership judgment; ingress passes its own root when rebuilding anchors.
     public func detect(sessionRootURL: URL = AgentMonitorPaths.codexSessionsDirectoryURL()) -> [CLIWindow] {
-        guard let output = runShell(lsofExecutable, ["-c", "codex", "-F", "pfn"]) else {
-            return []
-        }
-        let heldByPid = Self.parseHeldRollouts(from: output, sessionRootURL: sessionRootURL)
-        guard !heldByPid.isEmpty else { return [] }
+        windows(heldProcesses(in: sessionRootURL), activeTerminals: [:])
+    }
 
-        return heldByPid
-            .filter { isCliWindow(pid: $0.key) }
-            .flatMap { pid, facts in facts.rollouts.map { CLIWindow(pid: pid, rolloutURL: $0, tty: facts.tty) } }
+    func heldProcesses(in root: URL) -> [pid_t: ParsedProcess] {
+        guard let output = runShell(lsofExecutable, ["-c", "codex", "-F", "pfn"]) else { return [:] }
+        return Self.parseHeldRollouts(from: output, sessionRootURL: root).filter { !$0.value.rollouts.isEmpty }
+    }
+
+    func windows(_ held: [pid_t: ParsedProcess], activeTerminals: [String: String]) -> [CLIWindow] {
+        held.flatMap { pid, facts -> [CLIWindow] in
+            let terminal = isCliWindow(pid: pid)
+            return facts.rollouts.compactMap { url in
+                if terminal { return CLIWindow(pid: pid, rolloutURL: url, tty: facts.tty) }
+                // A daemon may cache idle rollouts. Only its active codex-tui thread is a live terminal.
+                guard let id = activeTerminals[url.standardizedFileURL.path] else { return nil }
+                return CLIWindow(pid: pid, rolloutURL: url, daemonThreadID: id)
+            }
+        }
     }
 
     /// Parse `lsof -F pfn` output into "PID ↔ open rollout path + tty device".

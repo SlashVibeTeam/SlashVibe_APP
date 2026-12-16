@@ -28,7 +28,7 @@ extension AgentMonitorDisplayProjection {
         case .claudeCode: .claudeCode
         case .codex:
             switch presence.surface {
-            case .cli: .codexCLI
+            case .cli, .daemonCLI: .codexCLI
             case .gui: .codexApp
             // An unknown surface is treated as GUI (design/agents/codex.md "Yield rule"); 2 and 5 share the Codex icon on the device.
             case .unknown: .codexApp

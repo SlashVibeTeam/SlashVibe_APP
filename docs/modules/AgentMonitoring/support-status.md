@@ -11,17 +11,19 @@ First check what the agent allows, then [which display can offer it](#display-su
 | | Tool approval | Sync question | Async question | Plan confirmation | MCP form / identity check | MCP sign-in |
 |---|---|---|---|---|---|---|
 | Claude Code (CLI and desktop share one core) | Actionable | Actionable | — | Actionable | Read-only | Read-only |
-| Codex CLI | Actionable | Read-only | Read-only | Read-only | Not integrated | Not integrated |
-| Codex desktop | Actionable | Actionable | Actionable | Read-only | Decline only | Not integrated |
+| Codex CLI, shared terminal | Native command and file approvals | Read-only | Actionable during the original turn | Read-only | Not integrated | Not integrated |
+| Codex CLI, direct terminal | Manual hook approvals for up to 60 seconds | Read-only | Read-only | Read-only | Not integrated | Not integrated |
+| Codex desktop (ChatGPT.app 26.1212.42035) | Manual hook approvals for up to 60 seconds | Read-only | Read-only | Read-only | Unavailable | Not integrated |
 | OpenCode (TUI, `opencode run` and desktop App, one background service) | Actionable | Read-only | — | — | Not integrated | Unverified |
 | Grok Bot (desktop App, read-only cache) | — | Read-only | — | — | — | — |
 
-Actionable means the card can submit a response while a route exists. Decline only leaves the main action in the agent. Read-only directs the user back to the source. Not integrated means no handling path. Unverified means upstream support is also unknown. A dash marks a previously absent feature that has not been rechecked.
+Actionable means the card can submit a response while a route exists. Read-only directs the user back to the source. Not integrated means no handling path. Unavailable means the source does not expose the request to SlashVibe. Unverified means upstream support is also unknown. A dash marks a previously absent feature that has not been rechecked.
 
 ## Cell notes
 
 - [Claude](design/agents/claude.md#plan-approval) requires a blocking hook to decide a plan. Nonblocking elicitation only offers a reminder and jump.
-- [Codex CLI](design/agents/codex.md#live-events) offers manual approvals. Automatic mode leaves the decision to Codex. [Desktop](design/agents/codex.md#write-back) requires a native request for approval or a synchronous answer. Sending an approval alone cannot close the card. Async answers can be partial. [Plan confirmation](design/agents/codex-contracts.md#plan-confirmation-and-the-option-picker) has no external submit method.
+- In a [shared Codex terminal](design/agents/codex-contracts.md#daemon-write-back) on CLI 0.177.4, Screen and the terminal can both answer a native approval. If the model asks an asynchronous question, reply on either surface while the same turn runs. Avoid answering simultaneously on both.
+- [Direct Codex terminals and ChatGPT](design/agents/codex.md#live-events) require a trusted hook, a known manual policy with a human reviewer, and a connected Screen with input support. The hook delays the native approval prompt for at most 60 seconds. Disconnecting releases it immediately. Automatic or uncertain decisions stay with Codex. For questions use Open on Mac. [Plan confirmation](design/agents/codex-contracts.md#plan-confirmation-and-the-option-picker) has no external submit method.
 - [OpenCode](design/agents/opencode.md#write-back) accepts the first approval response. Denial interrupts the turn and ends every pending approval in that session.
 - [Grok Bot](design/agents/grok-bot.md) shows prompts for human input as end-of-turn text. Return to the bot to continue.
 
@@ -29,10 +31,8 @@ Actionable means the card can submit a response while a route exists. Decline on
 
 | Surface | What the user can do | Limits |
 |---|---|---|
-| Screen | Answer synchronous choice questions only when the entire group is supported. Open other requests or sessions on Mac. View quota on the board. | Up to 20 cards with main turns. OpenCode and Grok Bot need [compatible firmware](../Device/links/SV-cdc-display-downlink.md#task-providers). |
+| Screen | Answer supported choices, revisit skipped questions on Screen, allow once or deny a supported tool request, and view quota. | [Waiting V2](../Device/links/controller-input-interface.md#p4-semantic-action-reporting-interface) requires a writable route. Synchronous groups must fit in full. Plans open on Mac. Up to 20 cards with main turns. OpenCode and Grok Bot need [compatible firmware](../Device/links/SV-cdc-display-downlink.md#task-providers). |
 | Simulated device | Stand in for a missing Screen or mirror a connected one read-only. | Same limits. Bundled V6 rendering cannot verify physical firmware. |
 | Agent Island | Use the actions above, jump back and inspect tools, subtasks, plan, approval level and unread state. | All four agents, no list cap. Quota only for Claude and Codex. |
-
-Paired Waiting firmware also supports [tool approvals and revisiting skipped questions on Screen](../Device/links/controller-input-interface.md#p4-semantic-action-reporting-interface).
 
 Simulation and Island are developer options, off by default. A local CLI has no viewed signal. Staying in an already open GUI may produce no new signal. See [when an unread dot clears](design/read-layer.md#star-structure).

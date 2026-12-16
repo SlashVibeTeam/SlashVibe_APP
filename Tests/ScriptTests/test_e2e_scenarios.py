@@ -31,6 +31,11 @@ class ScenarioFieldTest(unittest.TestCase):
                            "permission_mode": "manual", "collabration_mode": "plan"})
         self.assertIn("collabration_mode, which nothing reads", message)
 
+    def test_the_offline_case_cannot_accidentally_enable_the_simulator_with_a_string(self):
+        message = refusal({"id": "x", "harness": "h", "summary": "s", "prompt": "p",
+                           "turns": [{"type": "text", "text": "t"}], "steps": [], "simulated_screen": "false"})
+        self.assertIn("simulated_screen must be a boolean", message)
+
     def test_a_scenario_with_sessions_names_the_session_fields_on_each_session(self):
         message = refusal({"id": "x", "harness": "h", "summary": "s", "mode": "plan",
                            "sessions": [{"name": "a", "prompt": "p", "turns": [{"type": "text", "text": "t"}]}],

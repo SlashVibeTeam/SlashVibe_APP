@@ -65,7 +65,6 @@ final class HookLaneScenario {
         inputs.products = claude == nil ? [] : [.claudeCode]
         inputs.claude = claude ?? ClaudeComposition.Inputs()
         inputs.hookSockets = [.claudeCode: claudeSocket]
-        inputs.codexIpcSocketPath = root.appendingPathComponent("codex-ipc.sock").path
         inputs.jumpPort = jumpPort
         inputs.processLaunchTime = { _ in .unknown }
         inputs.hookProviders = []

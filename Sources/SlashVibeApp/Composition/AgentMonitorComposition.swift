@@ -21,8 +21,7 @@ enum AgentMonitorComposition {
         var hookSockets: [AgentProduct: URL] = Dictionary(uniqueKeysWithValues: AgentProduct.allCases.compactMap { product in
             AgentMonitorPaths.hookSocketURL(for: product).map { (product, $0) }
         })
-        /// The socket of the Codex desktop app's IPC router, which the write-back chain answers through.
-        var codexIpcSocketPath = AgentMonitorPaths.codexIpcSocketURL().path
+        var codexDaemonSocketPath = AgentMonitorPaths.codexDaemonSocketURL().path
         /// Opens a session's jump anchor. nil is the product's executor, which starts the agent's app.
         var jumpPort: (any JumpAnchorExecutionPort)? = nil
         /// When a process started (design/perception.md "Zombie-turn check"): the coordinator asks it of a session's host process.
@@ -66,16 +65,17 @@ enum AgentMonitorComposition {
         usageStatsStore: any UsageStatsStore
     ) -> Result {
         // Assembly order of the hook ingress chain and the outbound writeback chain (avoids circular dependencies):
-        // HookTransport → AgentWritebackCoordinator(transport + IPC client) → AgentMonitorBridgeIngress(routeRuntime)
+        // HookTransport → AgentWritebackCoordinator(transport + daemon client) → AgentMonitorBridgeIngress(routeRuntime)
         //   → CompletionNotificationAdapter / JumpAnchorExecutor → Coordinator(routeRuntime ports) → ingress.attach(coordinator) + ingress.attach(transport)
-        //   → IPC lane ingress(routeRuntime, IPC client) attach(coordinator)
+        //   → daemon ingress(routeRuntime, daemon client) attach(coordinator)
         //   → transport.activate(). attach/activate are actor methods; `AgentMonitoringRuntime` awaits them after onboarding completes.
         let agentMonitorTransport = HookTransport(sockets: inputs.hookSockets)
-        let codexIpcReplyClient = CodexIPCReplyClient(socketPath: inputs.codexIpcSocketPath)
+        let codexDaemonReplyClient = CodexDaemonReplyClient(socketPath: inputs.codexDaemonSocketPath)
+        let codexApprovals = CodexDaemonApprovals(daemon: codexDaemonReplyClient)
         let agentMonitorRouteRuntime = AgentWritebackCoordinator(
             transport: agentMonitorTransport,
-            codexIpc: codexIpcReplyClient,
-            codexApprovals: codexIpcReplyClient
+            daemon: codexDaemonReplyClient,
+            codexApprovals: codexApprovals
         )
         // One lane per agent that has hooks; the bridge rejects a frame of an agent without one.
         let lanes = Dictionary(uniqueKeysWithValues: AgentProduct.allCases.compactMap { product in
@@ -161,7 +161,8 @@ enum AgentMonitorComposition {
             claude: inputs.claude,
             openCodeViewerRegistry: openCodeViewerRegistry,
             routeRuntime: agentMonitorRouteRuntime,
-            codexIpcReplyClient: codexIpcReplyClient
+            codexApprovals: codexApprovals,
+            codexDaemonReplyClient: codexDaemonReplyClient
         )
         let registrations = inputs.products.map { AgentRegistration.make(product: $0, in: context) }
 

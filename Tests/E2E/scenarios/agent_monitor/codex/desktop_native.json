@@ -1,0 +1,31 @@
+{
+  "id": "codex-desktop-native",
+  "harness": "codex-desktop",
+  "summary": "ChatGPT accepts a synchronous choice and a native denial after the unanswered Screen approval expires",
+  "mode": "plan",
+  "prompt": "Ask me for a project and request permission to print a test marker.",
+  "turns": [
+    { "type": "tool_call", "id": "call_sv_choice", "name": "request_user_input",
+      "input": { "questions": [{ "id": "project", "header": "Project", "question": "Which test project?",
+        "options": [{ "label": "Alpha", "description": "First project" }, { "label": "Beta", "description": "Second project" }] }] } },
+    { "type": "tool_call", "id": "call_sv_approval", "name": "functions.exec",
+      "input": "// @exec: {\"yield_time_ms\":120000}\ntext(await tools.exec_command({cmd: 'printf SV_DESKTOP_MARKER', sandbox_permissions: 'require_escalated', justification: 'May I print SV_DESKTOP_MARKER?'}))" },
+    { "type": "text", "text": "Desktop denial completed." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_screen", "contains": "Which test project?" },
+    { "action": "wait_log", "contains": "request=call_sv_choice", "category": "agent", "timeout": 20 },
+    { "action": "open_detail" },
+    { "action": "desktop_click", "label": "Beta" },
+    { "action": "assert_tool_result", "contains": "Beta" },
+    { "action": "assert_transcript", "contains": "Beta" },
+    { "action": "wait_blocking_relay", "timeout": 25 },
+    { "action": "wait_log", "contains": "surface=gui requests=", "category": "agent", "timeout": 70 },
+    { "action": "wait_screen", "contains": "May I print SV_DESKTOP_MARKER?" },
+    { "action": "wait_no_blocking_relay" },
+    { "action": "desktop_click", "label": "Deny" },
+    { "action": "assert_tool_result", "contains": "rejected by user" },
+    { "action": "assert_transcript", "contains": "rejected by user" }
+  ]
+}

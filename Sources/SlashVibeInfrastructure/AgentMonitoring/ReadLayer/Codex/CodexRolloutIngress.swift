@@ -245,10 +245,16 @@ public actor CodexRolloutIngress: PersistedSessionOwner {
         let operability: AgentPresenceClaim.Operability
         let surface: SessionSurface
         if let window = reachability.windows.first(where: { $0.rolloutURL.standardizedFileURL.path == standardizedPath }) {
-            let anchor = CodexCLIWindowDetector.reconstructJumpAnchor(
-                host: cliWindowDetector.resolveHost(for: window.pid), tty: window.tty)
-            operability = anchor.map(AgentPresenceClaim.Operability.anchorable) ?? .heldWithoutAnchor
-            surface = .cli
+            if let heldID = window.daemonThreadID {
+                guard heldID == threadID else { return }
+                operability = .heldWithoutAnchor
+                surface = .daemonCLI
+            } else {
+                let anchor = CodexCLIWindowDetector.reconstructJumpAnchor(
+                    host: cliWindowDetector.resolveHost(for: window.pid), tty: window.tty)
+                operability = anchor.map(AgentPresenceClaim.Operability.anchorable) ?? .heldWithoutAnchor
+                surface = .cli
+            }
         } else if reachability.guiRunning {
             operability = .anchorable(.application(.codexThread(id: threadID)))
             surface = .gui
@@ -401,6 +407,12 @@ public actor CodexRolloutIngress: PersistedSessionOwner {
                 line: line, session: updated.meta,
                 observedAt: now, currentTurnKey: updated.currentTurnKey,
                 questionCallIDs: updated.questionCallIDs)
+            for observation in output.observations {
+                if case .activity(_, .userInput(let input)) = observation.payload,
+                   case .requested(.question) = input.update {
+                    SlashVibeLog.log("codex.question request=\(input.requestKey.prefix(20))", category: .agent, level: .info)
+                }
+            }
             batch.append(contentsOf: output.observations)
             if let turnKey = output.turnKeyUpdate {
                 updated.currentTurnKey = turnKey

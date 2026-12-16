@@ -1,0 +1,23 @@
+{
+  "id": "codex-native-edit",
+  "harness": "codex-cli-shared",
+  "summary": "Screen allows a pending file change using the edit shown in the terminal",
+  "permission_mode": "on-request",
+  "prompt": "Create sample.txt using the patch tool.",
+  "turns": [
+    { "type": "tool_call", "id": "call_e2e_edit", "name": "exec_command",
+      "input": { "cmd": "apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: sample.txt\n+approved\n*** End Patch\nPATCH" } },
+    { "type": "text", "text": "Created sample.txt." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_screen", "contains": "Would you like to make the following edits?" },
+    { "action": "wait_log", "contains": "codex.daemon.approvalReady", "category": "agent", "timeout": 20 },
+    { "action": "wait_no_blocking_relay" },
+    { "action": "open_detail" },
+    { "action": "device_keys", "delay": 1.0, "keys": ["rotateNext", "pressPrimary"] },
+    { "action": "wait_glob", "pattern": "work/sample.txt" },
+    { "action": "assert_tool_result", "contains": "sample.txt" },
+    { "action": "assert_transcript", "contains": "sample.txt" }
+  ]
+}

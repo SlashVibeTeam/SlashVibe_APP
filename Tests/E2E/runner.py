@@ -45,8 +45,10 @@ from harness.app import (  # noqa: E402
     seed_preferences,
     wait_until,
 )
-from harness.agent_harness import AgentHarness  # noqa: E402
+from harness.agent_harness import AgentHarness, AgentSession  # noqa: E402
 from harness.agent_process import AgentProcess, AgentStartError  # noqa: E402
+from harness import codex_replies  # noqa: E402
+from harness.mock_openai import user_texts  # noqa: E402
 from scenarios.loader import ScenarioCase, SessionSpec, load_scenarios_by_harness  # noqa: E402
 
 SCENARIOS_ROOT = E2E_ROOT / "scenarios"
@@ -111,7 +113,7 @@ class Run:
         self.failures: list[str] = []
         self.sandbox: pathlib.Path | None = None
         self.app_log: AppLog | None = None
-        self.sessions: dict[str, tuple[Any, AgentProcess]] = {}
+        self.sessions: dict[str, tuple[Any, AgentSession]] = {}
         self.session_specs: dict[str, SessionSpec] = {spec.name: spec for spec in case.sessions}
         self._log_cursor = 0
 
@@ -232,8 +234,22 @@ class Run:
             _, agent = self.sessions[name]
             self._log_cursor = log.cursor()
             time.sleep(float(step.get("delay", 0.0)))
+            if not isinstance(agent, AgentProcess):
+                self.failed("terminal input needs a terminal session", [name])
+                return
             agent.send(str(step["text"]))
             self.passed(f"sent terminal input to session '{name}'")
+
+        elif action == "desktop_click":
+            name = str(step.get("session") or self.case.sessions[0].name)
+            _, agent = self.sessions[name]
+            label = str(step["label"])
+            click = getattr(agent, "click", None)
+            self._log_cursor = log.cursor()
+            if click is not None and wait_until(lambda: click(label), float(step.get("timeout", 5))):
+                self.passed(f"clicked '{label}' in the isolated desktop window")
+            else:
+                self.failed(f"one enabled desktop control labelled '{label}'", agent.screen_tail().splitlines())
 
         elif action == "wait_log":
             needle = str(step["contains"])
@@ -264,6 +280,30 @@ class Run:
                     f"tool results: {mock.tool_results()}",
                 ])
 
+        elif action == "assert_reply":
+            name = step.get("session", "main")
+            mock, _ = self.sessions[name]
+            label = f"{name}: model and original thread/turn received {step['call']} -> {step['answer']}"
+            if wait_until(lambda: codex_replies.delivered(sandbox, harness.transcripts, mock, step), 10):
+                self.passed(label)
+            else:
+                self.failed(label, codex_replies.model_replies(mock))
+
+        elif action == "wait_completed":
+            label = "the CLI completed the turn"
+            if wait_until(lambda: codex_replies.completed(sandbox, harness.transcripts), 22):
+                self.passed(label)
+            else:
+                self.failed(label, ["no task_complete in the rollout"])
+
+        elif action in ("assert_once", "assert_expired"):
+            mock, _ = self.sessions["main"]
+            label, evidence = codex_replies.check_count(sandbox, harness.transcripts, mock, action)
+            if evidence:
+                self.failed(label, evidence)
+            else:
+                self.passed(label)
+
         elif action == "assert_request":
             name = str(step.get("session") or self.case.sessions[0].name)
             mock, _ = self.sessions[name]
@@ -274,7 +314,8 @@ class Run:
             def request_holds() -> bool:
                 messages = [json.dumps(message, ensure_ascii=False)
                             for body in mock.requests for message in (body.get("messages") or [])]
-                return all(any(needle in message for message in messages) for needle in needles)
+                messages.extend(text for body in mock.requests for text in user_texts(body))
+                return any(all(needle in message for needle in needles) for message in messages)
 
             ok = wait_until(request_holds, timeout)
             if ok:
@@ -335,18 +376,22 @@ class Run:
                         [f"{path.relative_to(sandbox)} does not hold {needle!r}" for path, needle in marks
                          if not holds(path, needle)] + log.tail(15))
 
-        took_over = log.wait_for("Device window simulator active", timeout=60)
-        if took_over:
-            self.passed("the simulated device takes over the device endpoint")
-        else:
-            self.failed("the simulated device takes over the device endpoint",
-                        log.tail(40)
-                        + ["A SlashVibe device that is ready takes the endpoint over from the simulated one: unplug it."])
+        if self.case.simulated_screen:
+            took_over = log.wait_for("Device window simulator active", timeout=60)
+            if took_over:
+                self.passed("the simulated device takes over the device endpoint")
+            else:
+                self.failed("the simulated device takes over the device endpoint",
+                            log.tail(40)
+                            + ["A SlashVibe device that is ready takes the endpoint over from the simulated one: unplug it."])
 
         for step in self.case.steps:
             if self.failures:
                 break
-            self._run_step(app, step)
+            try:
+                self._run_step(app, step)
+            except AgentStartError as error:
+                self.failed(str(step["action"]), [str(error)])
             self._report_mock_notes()
 
         if not self.failures and app.poll() is not None:
@@ -367,7 +412,7 @@ class Run:
         # What the agent's home needs before the app starts: the app writes into that home too.
         if harness.prepare is not None:
             harness.prepare(sandbox)
-        seed_preferences(sandbox, harness.agent)
+        seed_preferences(sandbox, harness.agent, simulated_screen=self.case.simulated_screen)
         app = None
         app_output = open(sandbox / "app-output.log", "w")
         try:

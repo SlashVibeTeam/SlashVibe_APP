@@ -1,0 +1,23 @@
+{
+  "id": "codex-native-approval",
+  "harness": "codex-cli-shared",
+  "summary": "The terminal shows its native approval and Allow on Screen runs the command",
+  "prompt": "Record the word approved in approval.txt in this directory, then tell me it is done.",
+  "turns": [
+    { "type": "tool_call", "id": "call_e2e_approve", "name": "exec_command",
+      "input": { "cmd": "echo approved > approval.txt && cat approval.txt", "sandbox_permissions": "require_escalated",
+                 "justification": "May I write approval.txt in this directory?" } },
+    { "type": "text", "text": "approval.txt now holds the word approved." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_screen", "contains": "Would you like to run the following command?" },
+    { "action": "wait_log", "contains": "codex.daemon.approvalReady", "category": "agent", "timeout": 20 },
+    { "action": "wait_no_blocking_relay" },
+    { "action": "open_detail" },
+    { "action": "device_keys", "delay": 1.0, "keys": ["rotateNext", "pressPrimary"] },
+    { "action": "wait_glob", "pattern": "work/approval.txt" },
+    { "action": "assert_tool_result", "contains": "approved" },
+    { "action": "assert_transcript", "contains": "approved" }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "id": "codex-desktop-offline",
+  "harness": "codex-desktop",
+  "summary": "Without Screen, the native denial is available immediately",
+  "prompt": "Ask permission to print a marker.",
+  "turns": [
+    {"type": "tool_call", "id": "call_ready", "name": "clock.sleep", "input": {"duration_ms": 3000}},
+    {
+      "type": "tool_call",
+      "id": "call_desktop_deny",
+      "name": "functions.exec",
+      "input": "text(await tools.exec_command({cmd: 'printf SV_GRANTED', sandbox_permissions: 'require_escalated', justification: 'May I print SV_GRANTED?'}))"
+    },
+    {"type": "text", "text": "Desktop denial completed."}
+  ],
+  "steps": [
+    {"action": "start_session"},
+    {"action": "wait_log", "contains": "hookLane.ancestry provider=codex", "category": "agent", "timeout": 25},
+    {"action": "wait_log", "contains": "surface=gui requests=", "category": "agent", "timeout": 10, "after_cursor": false},
+    {"action": "wait_no_blocking_relay", "timeout": 5},
+    {"action": "desktop_click", "label": "Deny"},
+    {"action": "assert_tool_result", "contains": "rejected by user"},
+    {"action": "assert_transcript", "contains": "rejected by user"},
+    {"action": "assert_no_log", "contains": "Device window simulator active"}
+  ],
+  "simulated_screen": false
+}

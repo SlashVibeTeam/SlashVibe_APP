@@ -1,0 +1,49 @@
+{
+  "id": "codex-async-multi",
+  "harness": "codex-cli-shared",
+  "summary": "Two shared terminals receive only their own answers from Screen",
+  "sessions": [
+    {
+      "name": "first",
+      "prompt": "Ask the project in session A.",
+      "turns": [
+        {
+          "type": "tool_call",
+          "id": "call_sv_a",
+          "name": "functions.request_user_input_async",
+          "input": {"questions": [{"title": "Which project?", "options": ["Alpha", "Beta"]}]}
+        },
+        {"type": "tool_call", "id": "work_call_sv_a", "name": "clock.sleep", "input": {"duration_ms": 45000}},
+        {"type": "text", "text": "Test completed."}
+      ]
+    },
+    {
+      "name": "second",
+      "prompt": "Ask the region in session B.",
+      "turns": [
+        {
+          "type": "tool_call",
+          "id": "call_sv_b",
+          "name": "functions.request_user_input_async",
+          "input": {"questions": [{"title": "Which region?", "options": ["East", "West"]}]}
+        },
+        {"type": "tool_call", "id": "work_call_sv_b", "name": "clock.sleep", "input": {"duration_ms": 45000}},
+        {"type": "text", "text": "Test completed."}
+      ]
+    }
+  ],
+  "steps": [
+    {"action": "start_session", "session": "first"},
+    {"action": "wait_log", "contains": "request=call_sv_a", "category": "agent", "timeout": 17},
+    {"action": "wait_log", "contains": "device applied display snapshot", "category": "display", "timeout": 6},
+    {"action": "open_detail"},
+    {"action": "start_session", "session": "second"},
+    {"action": "wait_log", "contains": "request=call_sv_b", "category": "agent", "timeout": 17},
+    {"action": "wait_log", "contains": "device applied display snapshot", "category": "display", "timeout": 6},
+    {"action": "device_keys", "delay": 1, "keys": ["rotateNext", "rotateNext", "pressPrimary"]},
+    {"action": "assert_reply", "call": "call_sv_a", "answer": "Beta", "session": "first", "question": "Which project?"},
+    {"action": "device_keys", "delay": 1, "keys": ["switchBoardPrevious", "rotatePrevious", "switchBoardNext"], "settle": 0.7},
+    {"action": "device_keys", "delay": 1, "keys": ["rotateNext", "pressPrimary"]},
+    {"action": "assert_reply", "call": "call_sv_b", "answer": "East", "session": "second", "question": "Which region?"}
+  ]
+}

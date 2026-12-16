@@ -161,12 +161,12 @@ public enum AgentMonitorPaths {
             .appendingPathComponent(".codex/hooks.json", isDirectory: false)
     }
 
-    /// `~/.codex/ipc/ipc.sock` — listening socket of the ChatGPT.app main-process IPCRouter.
-    /// SlashVibe connects as a dedicated write-capable follower client; the owner is Codex desktop,
-    /// and SlashVibe never creates or takes over this path.
-    public static func codexIpcSocketURL(fileManager: FileManager = .default) -> URL {
+    /// `~/.codex/app-server-control/app-server-control.sock` — control socket of the Codex local app-server daemon,
+    /// which speaks WebSocket. The daemon exists only while it is running; SlashVibe connects as another of its clients
+    /// and never creates or takes over this path.
+    public static func codexDaemonSocketURL(fileManager: FileManager = .default) -> URL {
         fileManager.homeDirectoryForCurrentUser
-            .appendingPathComponent(".codex/ipc/ipc.sock", isDirectory: false)
+            .appendingPathComponent(".codex/app-server-control/app-server-control.sock", isDirectory: false)
     }
 
     /// `~/.codex/sessions` — Codex writes `rollout-*.jsonl` here, nested under

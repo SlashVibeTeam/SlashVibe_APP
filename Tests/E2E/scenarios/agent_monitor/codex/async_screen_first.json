@@ -1,0 +1,31 @@
+{
+  "id": "codex-async-screen-first",
+  "harness": "codex-cli-shared",
+  "summary": "A Screen reply closes the question before later terminal input",
+  "prompt": "Ask the question, wait for more work.",
+  "turns": [
+    {
+      "type": "tool_call",
+      "id": "call_sv_a",
+      "name": "functions.request_user_input_async",
+      "input": {"questions": [{"title": "Which project?", "options": ["Alpha", "Beta"]}]}
+    },
+    {"type": "tool_call", "id": "work_call_sv_a", "name": "clock.sleep", "input": {"duration_ms": 24000}},
+    {"type": "tool_call", "id": "work_again", "name": "clock.sleep", "input": {"duration_ms": 11000}},
+    {"type": "text", "text": "Test completed."}
+  ],
+  "steps": [
+    {"action": "start_session"},
+    {"action": "wait_log", "contains": "request=call_sv_a", "category": "agent", "timeout": 17},
+    {"action": "wait_log", "contains": "device applied display snapshot", "category": "display", "timeout": 6},
+    {"action": "open_detail"},
+    {"action": "device_keys", "delay": 1, "keys": ["rotateNext", "rotateNext", "pressPrimary"]},
+    {"action": "assert_reply", "call": "call_sv_a", "answer": "Beta", "question": "Which project?"},
+    {"action": "sleep", "seconds": 1},
+    {"action": "terminal_keys", "text": "\u001b[1;2D", "delay": 0.55},
+    {"action": "terminal_keys", "text": "\u001b[B", "delay": 0.55},
+    {"action": "terminal_keys", "text": "\r", "delay": 0.55},
+    {"action": "sleep", "seconds": 1},
+    {"action": "assert_once"}
+  ]
+}

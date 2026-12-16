@@ -62,7 +62,8 @@ struct AgentRegistrationContext {
     let openCodeViewerRegistry: OpenCodeViewerRegistry
     /// The outbound write-back chain: the bridge ingress and every agent's native write-back lane route through it.
     let routeRuntime: AgentWritebackCoordinator
-    let codexIpcReplyClient: CodexIPCReplyClient
+    let codexApprovals: CodexDaemonApprovals
+    let codexDaemonReplyClient: CodexDaemonReplyClient
 }
 
 extension AgentProduct {
@@ -122,9 +123,7 @@ extension AgentProduct {
             // For Codex yield semantics see design/reduction.md "Hook lane yielding".
             return HookLaneConfiguration(
                 adapter: CodexObservationAdapter.self,
-                policy: HookLanePolicy(approvalYield: [
-                    .gui: .always, .unknown: .always, .cli: .autoDecidedOnly
-                ]),
+                policy: .codex(),
                 pairingMechanisms: [.toolPermission]
             )
         case .openCode:

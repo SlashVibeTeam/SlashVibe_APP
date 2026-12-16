@@ -16,7 +16,7 @@ For the same field, the newer fact wins. At equal times prefer the live event. H
 Only the route for the pending request can deliver a decision. The source determines what counts as completion.
 
 - A lost route removes the reply capability in the same update. See [request settlement](reduction.md#how-writeback-works) and [available actions](../support-status.md).
-- [Codex desktop](agents/codex-contracts.md) can retain an approval after delivery until its own list confirms removal. [Claude](agents/claude.md#write-back) needs the original question input with the answers.
+- [A shared Codex terminal](agents/codex-contracts.md) can retain an approval after delivery until its own list confirms removal. [Claude](agents/claude.md#write-back) needs the original question input with the answers.
 - [Jump targets](perception.md#returning-to-the-session-jumpanchor) identify the original terminal or desktop context.
 - Completion notifications flow one way. Remove a notification when another main turn replaces it or a terminal session leaves the visible set.
 

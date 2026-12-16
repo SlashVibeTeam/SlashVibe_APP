@@ -1,0 +1,23 @@
+{
+  "id": "codex-desktop-question",
+  "harness": "codex-desktop",
+  "summary": "A native asynchronous answer reaches the running desktop turn while SlashVibe displays the session",
+  "mode": "plan",
+  "prompt": "Ask which project I prefer and use my reply.",
+  "turns": [
+    { "type": "tool_call", "id": "call_sv_single", "name": "functions.request_user_input_async",
+      "input": { "questions": [{ "title": "Which test project?", "options": ["Alpha", "Beta"] }] } },
+    { "type": "tool_call", "id": "call_sv_work", "name": "clock.sleep", "input": { "duration_ms": 15000 } },
+    { "type": "text", "text": "Desktop question completed." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_screen", "contains": "Which test project?" },
+    { "action": "wait_screen", "contains": "Beta" },
+    { "action": "wait_log", "contains": "request=call_sv_single", "category": "agent", "timeout": 10 },
+    { "action": "open_detail" },
+    { "action": "desktop_click", "label": "Beta" },
+    { "action": "assert_request", "contains": ["<send_user_message_question_reply>", "call_sv_single", "\"answer\":\"Beta\""] },
+    { "action": "wait_screen", "contains": "Desktop question completed." }
+  ]
+}

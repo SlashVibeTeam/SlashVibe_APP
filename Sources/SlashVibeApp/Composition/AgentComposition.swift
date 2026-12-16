@@ -118,6 +118,7 @@ enum AgentComposition {
         )
         tutorialDisplay = display.displayCoordinator
         screenDisplay = display.displayCoordinator
+        monitorRuntime.runtime.observeScreen(display.displayCoordinator)
         #if DEBUG
         // Debug builds: the device's debug keys from standard input, when the environment asks for them (the end-to-end run).
         DebugDeviceInputComposition.startIfEnabled(endpoint: display.deviceEndpoint)

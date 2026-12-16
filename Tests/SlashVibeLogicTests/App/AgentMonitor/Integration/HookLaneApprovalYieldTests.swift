@@ -5,11 +5,7 @@ import SlashVibeApplication
 import SlashVibeInfrastructure
 import Testing
 
-/// hook lane yield end to end: a blocking PermissionRequest arrives →
-/// ingress decides by session attribution (`surface != .cli`; unknown is treated as GUI, the safer side) or
-/// `approvalsAutoDecided` → degrades to sourceOnly + registers no route + closes the connection
-/// (relay's empty stdout = no decision, codex falls back to its own flow) + yield event (surface is logged).
-/// CLI manual / claude / fireAndForget all keep today's behavior (zero-regression guard).
+/// Blocking approval hooks may answer only while their session policy and relay permit it.
 @Suite struct HookLaneApprovalYieldTests {
 
     private let sessionID = SessionID(product: .codex, productSessionID: "conv-1")
@@ -69,24 +65,19 @@ import Testing
 
     // MARK: - Zero-regression guards
 
-    /// Sessions that will not be auto-adjudicated keep their writeBack card: the human-approval tier, tier unreadable (rollout not reached /
-    /// unmappable), and CLI sessions even when the hook frame carries a GUI bundle (frame-level sniffing is retired,
-    /// terminal ownership decides). The first two rows must register a route — the submitted write-back must reach the transport.
+    /// Terminal ownership wins even if a hook frame carries a GUI bundle.
     enum KeepsWriteBackCard: Sendable, CaseIterable {
         case humanReview
-        case unknownPolicy
         case cliWithDesktopBundleContext
 
         var policy: SessionObservation? {
             switch self {
-            case .humanReview:
+            case .humanReview, .cliWithDesktopBundleContext:
                 return .approvalPolicy(
                     .askAlways,
                     raw: RawApprovalPolicy(approvalPolicy: "untrusted", sandboxPolicy: "read-only"),
                     reviewer: .user
                 )
-            case .unknownPolicy, .cliWithDesktopBundleContext:
-                return nil
             }
         }
 
@@ -169,7 +160,7 @@ import Testing
     /// waiting until the provider's hook timeout.
     @Test func routeConflictReleasesTheDuplicateBlockingConnection() async throws {
         let harness = await makeHarness()
-        await seedCodexSession(in: harness.coordinator, policy: nil)
+        await seedCodexSession(in: harness.coordinator, policy: .approvalPolicy(.askAlways, raw: nil, reviewer: .user))
 
         let first = HookTransportConnectionID()
         harness.probe.emit(codexPermissionFrame(), on: first)
@@ -227,20 +218,72 @@ import Testing
         #expect(userInput(in: await harness.coordinator.latestSnapshot(), sessionID: sessionID) == nil)
     }
 
-    /// GUI ownership yielding is independent of the reviewer (the human is in the GUI, the approval card comes from the native IPC side lane);
-    /// in the pre-registration race window (presence has no owner) it yields to GUI on the safe side; the frame environment (terminal fields /
-    /// bundle id) takes no part in the decision — in this window, approval for a CLI session falls back to codex's own terminal prompt
-    /// (an accepted cost).
-    enum NonCLIYieldRow: Sendable, CaseIterable {
-        case guiHumanReviewer
+    @Test(.bug(id: "docs/pitfalls/codex-screen-offline.md", "an absent Screen must not delay native approval"),
+          arguments: [SessionSurface.gui, .cli])
+    func offlineScreenLeavesManualApprovalWithCodex(surface: SessionSurface) async throws {
+        let harness = await makeHarness()
+        await harness.ingress.setScreenInputAvailable(false)
+        await seedCodexSession(in: harness.coordinator,
+            policy: .approvalPolicy(.askAlways, raw: nil, reviewer: .user), surface: surface)
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(codexPermissionFrame(), on: connection)
+        try #require(await eventuallyHolds { await harness.probe.closed == [connection] })
+        #expect(await harness.probe.responses.isEmpty)
+        #expect(pendingApproval(in: await harness.coordinator.latestSnapshot()) == nil)
+    }
+
+    @Test(arguments: [SessionSurface.gui, .cli], [true, false])
+    func disconnectOrTimeoutReturnsApprovalToCodexAndRejectsStaleClicks(
+        surface: SessionSurface, disconnect: Bool
+    ) async throws {
+        let harness = await makeHarness(window: disconnect ? .seconds(60) : .milliseconds(500))
+        await seedCodexSession(in: harness.coordinator,
+            policy: .approvalPolicy(.autoWithExceptions, raw: nil, reviewer: .user), surface: surface)
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(codexPermissionFrame(), on: connection)
+        let initial = try await pollSnapshot(of: harness.coordinator) {
+            pendingApproval(in: $0)?.responseCapability == .writeBack
+        }
+        let stale = try #require(pendingApproval(in: initial))
+        if disconnect { await harness.ingress.setScreenInputAvailable(false) }
+        try #require(await eventuallyHolds { await harness.probe.closed == [connection] })
+        _ = try await pollSnapshot(of: harness.coordinator) {
+            pendingApproval(in: $0)?.responseCapability == .sourceOnly
+        }
+        await #expect(throws: UserInputWritebackError.routeUnavailable) {
+            try await harness.coordinator.submit(ApprovalSubmission(request: stale, decision: .approve))
+        }
+        #expect(await harness.probe.responses.isEmpty)
+    }
+
+    @Test func expiringOneRelayKeepsTheOtherApprovalInTheSameTurnAnswerable() async throws {
+        let probe = HookTransportProbe()
+        let runtime = AgentWritebackCoordinator(transport: probe)
+        let turn = TurnID(sessionID: sessionID, turnKey: "turn")
+        let first = UserInputID(turnID: turn, kind: .approval, requestKey: "first")
+        let second = UserInputID(turnID: turn, kind: .approval, requestKey: "second")
+        let expiring = HookTransportConnectionID()
+        #expect(await runtime.registerBatch([first], on: expiring))
+        #expect(await runtime.registerBatch([second], on: HookTransportConnectionID()))
+        #expect(await runtime.yieldHookApprovals(sessionID: sessionID, on: expiring) == [first])
+        let request = ApprovalRequest(id: second, requestedAt: baseTime, toolActivityKey: "second",
+            responseCapability: .writeBack, prompt: ApprovalPrompt(operation: .shell(command: "echo hi")))
+        try await runtime.submit(ApprovalSubmission(request: request, decision: .approve))
+        #expect(await probe.responses.count == 1)
+        #expect(await probe.closed == [expiring])
+    }
+
+    enum IneligibleSession: Sendable, CaseIterable {
+        case cliUnknownPolicy
+        case guiUnknownPolicy
         case guiAutoReviewReviewer
         case guiUnknownReviewer
         case unknownSurface
 
         var policy: SessionObservation {
             switch self {
-            case .guiHumanReviewer:
-                return .approvalPolicy(.autoWithExceptions, raw: nil, reviewer: .user)
+            case .guiUnknownPolicy, .cliUnknownPolicy:
+                return .approvalPolicy(.unknown, raw: nil, reviewer: .user)
             case .guiAutoReviewReviewer:
                 return .approvalPolicy(.autoWithExceptions, raw: nil, reviewer: .autoReview)
             case .guiUnknownReviewer:
@@ -251,13 +294,14 @@ import Testing
         }
 
         var surface: SessionSurface {
+            if case .cliUnknownPolicy = self { return .cli }
             if case .unknownSurface = self { return .unknown }
             return .gui
         }
     }
 
-    @Test(arguments: NonCLIYieldRow.allCases)
-    func nonCliSurfaceSessionYieldsWithoutCard(row: NonCLIYieldRow) async throws {
+    @Test(arguments: IneligibleSession.allCases)
+    func ineligibleSessionYieldsWithoutCard(row: IneligibleSession) async throws {
         let harness = await makeHarness()
         await seedCodexSession(
             in: harness.coordinator,
@@ -275,7 +319,7 @@ import Testing
 
     @Test func switchingToAutoReleasesPendingHookAndBackToManualOnlyAffectsNewRequests() async throws {
         let harness = await makeHarness()
-        await seedCodexSession(in: harness.coordinator, policy: nil)
+        await seedCodexSession(in: harness.coordinator, policy: .approvalPolicy(.askAlways, raw: nil, reviewer: .user))
         let first = HookTransportConnectionID()
         harness.probe.emit(codexPermissionFrame(), on: first)
         _ = try await pollSnapshot(of: harness.coordinator) { pendingApproval(in: $0) != nil }
@@ -304,7 +348,7 @@ import Testing
     @Test func submissionAlreadyInFlightWinsOverModeChangeAndDuplicateClick() async throws {
         let probe = HookTransportProbe()
         await probe.holdResponses()
-        let runtime = AgentWritebackCoordinator(transport: probe, codexIpc: CodexIPCReplyPortSpy())
+        let runtime = AgentWritebackCoordinator(transport: probe)
         let id = UserInputID(turnID: TurnID(sessionID: sessionID, turnKey: "turn-1"), kind: .approval, requestKey: "tool")
         let request = ApprovalRequest(id: id, requestedAt: baseTime, toolActivityKey: "tool", responseCapability: .writeBack, prompt: ApprovalPrompt(operation: .shell(command: "echo hi")))
         let submission = try ApprovalSubmission(request: request, decision: .approve)
@@ -328,14 +372,14 @@ import Testing
     private struct Harness {
         let coordinator: AgentMonitorCoordinator
         let probe: HookTransportProbe
+        let ingress: AgentMonitorBridgeIngress
         let yieldEvents: HookLaneYieldEventBox
     }
 
-    private func makeHarness() async -> Harness {
+    private func makeHarness(window: Duration = .seconds(60)) async -> Harness {
         let probe = HookTransportProbe()
         let runtime = AgentWritebackCoordinator(
-            transport: probe,
-            codexIpc: CodexIPCReplyPortSpy()
+            transport: probe
         )
         let coordinator = AgentMonitorCoordinator(
             drainPort: runtime,
@@ -348,9 +392,7 @@ import Testing
             lanes: [
                 .codex: HookLaneConfiguration(
                     adapter: CodexObservationAdapter.self,
-                    policy: HookLanePolicy(approvalYield: [
-                        .gui: .always, .unknown: .always, .cli: .autoDecidedOnly
-                    ]),
+                    policy: .codex(window: window),
                     pairingMechanisms: [.toolPermission]
                 ),
                 .claudeCode: HookLaneConfiguration(
@@ -359,6 +401,7 @@ import Testing
                 ),
             ]
         )
+        await ingress.setScreenInputAvailable(true)
         await ingress.attach(coordinator)
         await ingress.attach(probe)
 
@@ -371,7 +414,7 @@ import Testing
         }
         _ = collector
 
-        return Harness(coordinator: coordinator, probe: probe, yieldEvents: yieldEvents)
+        return Harness(coordinator: coordinator, probe: probe, ingress: ingress, yieldEvents: yieldEvents)
     }
 
     /// Session seed isomorphic to rollout lane products: started + turn + policy snapshot + attribution + alive.

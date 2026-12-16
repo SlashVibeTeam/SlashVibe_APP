@@ -2,8 +2,8 @@ import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
-/// Native pending requests own desktop approval cards, independently of questions and hooks.
-public actor CodexIPCApprovalIngress {
+/// Shared terminals expose pending native approvals and accept replies to questions in their running turn.
+public actor CodexDaemonIngress {
     private let port: any CodexIPCApprovalPort
     private let routeRuntime: AgentWritebackCoordinator
     private weak var coordinator: AgentMonitorCoordinator?
@@ -13,11 +13,10 @@ public actor CodexIPCApprovalIngress {
     private var generation = 0
     private var operations = 0
     private var followed: Set<String> = []
+    private var questions: Set<UserInputID> = []
     private var native: [String: [CodexIPCPendingApproval]] = [:]
-    private var nativeElicitations: [String: [CodexIPCPendingElicitation]] = [:]
     private var known: [String: Set<UserInputID>] = [:]
     private var published: [UserInputID: ApprovalRequestObservation] = [:]
-    private var publishedUserActions: [UserInputID: UserActionRequestObservation] = [:]
     private enum Event {
         case presence(AgentMonitorSnapshot)
         case native(CodexIPCApprovalEvent)
@@ -63,10 +62,10 @@ public actor CodexIPCApprovalIngress {
         while operations > 0 { await Task.yield() }
         let old = followed
         followed.removeAll()
+        known.removeAll()
+        await revokeQuestions(questions)
         native.removeAll()
-        nativeElicitations.removeAll()
         published.removeAll()
-        publishedUserActions.removeAll()
         for id in old {
             let removed = await routeRuntime.removeApprovalRoutes(conversationID: id)
             await coordinator?.invalidateRoutes(removed)
@@ -104,28 +103,30 @@ public actor CodexIPCApprovalIngress {
         operations += 1
         defer { operations -= 1 }
         let epoch = generation
-        let desired = Set(snapshot.presences.values.compactMap { presence -> String? in
-            guard presence.id.product == .codex,
-                  presence.turns.values.contains(where: { !$0.state.isTerminal }) else { return nil }
-            return presence.id.productSessionID
-        })
+        let terminals = snapshot.presences.values.filter {
+            $0.id.product == .codex && $0.surface == .daemonCLI && $0.turns.values.contains { !$0.state.isTerminal }
+        }
+        let desired = Set(terminals.map { $0.id.productSessionID })
         let removed = followed.subtracting(desired)
         let added = desired.subtracting(followed)
         followed = desired
         for id in removed {
             native.removeValue(forKey: id)
-            nativeElicitations.removeValue(forKey: id)
             if let inputs = known.removeValue(forKey: id) {
                 for input in inputs {
                     published.removeValue(forKey: input)
-                    publishedUserActions.removeValue(forKey: input)
                 }
                 await routeRuntime.drain(requestIDs: inputs)
+                await coordinator?.invalidateRoutes(Array(inputs))
             }
             await port.unfollowApprovals(conversationID: id)
         }
         guard active, epoch == generation else { return }
-        for id in added { await port.followApprovals(conversationID: id) }
+        for id in added {
+            guard active, epoch == generation else { return }
+            await port.followApprovals(conversationID: id)
+        }
+        await reconcileQuestions(terminals, epoch: epoch)
         for id in desired {
             guard active, epoch == generation else { return }
             await reconcile(id, snapshot: snapshot, epoch: epoch)
@@ -141,24 +142,21 @@ public actor CodexIPCApprovalIngress {
         case .invalidated(let id):
             guard followed.contains(id) else { return }
             native.removeValue(forKey: id)
-            nativeElicitations.removeValue(forKey: id)
             for input in known[id] ?? [] {
                 published.removeValue(forKey: input)
-                publishedUserActions.removeValue(forKey: input)
             }
             let removed = await routeRuntime.removeApprovalRoutes(conversationID: id)
             await coordinator?.invalidateRoutes(removed)
-        case .synchronized(let id, let requests, let elicitations):
+        case .synchronized(let id, let requests):
             guard followed.contains(id) else { return }
             native[id] = requests
-            nativeElicitations[id] = elicitations
             guard let snapshot = await coordinator?.latestSnapshot(), active, epoch == generation else { return }
             await reconcile(id, snapshot: snapshot, epoch: epoch)
         }
     }
 
     private func reconcile(_ id: String, snapshot: AgentMonitorSnapshot, epoch: Int) async {
-        guard let requests = native[id], let elicitations = nativeElicitations[id], followed.contains(id) else { return }
+        guard let requests = native[id], followed.contains(id) else { return }
         let sessionID = SessionID(product: .codex, productSessionID: id)
         guard let presence = snapshot.presences[sessionID] else { return }
         var current: Set<UserInputID> = []
@@ -186,49 +184,8 @@ public actor CodexIPCApprovalIngress {
             if capability == .sourceOnly { unavailable.append(inputID) }
             batch.append(Self.observation(inputID, kind: .approval, at: now, update: .requested(.approval(observation))))
         }
-        for request in elicitations {
-            let turnID = TurnID(sessionID: sessionID, turnKey: request.turnKey)
-            let kind: UserInputKind
-            switch request.content {
-            case .mcpToolApproval: kind = .approval
-            case .userAction: kind = .userAction
-            }
-            let inputID = UserInputID(turnID: turnID, kind: kind, requestKey: request.route.requestKey)
-            current.insert(inputID)
-            guard let turn = presence.turns[turnID], !turn.state.isTerminal else { continue }
-            if case .userInput(let existing)? = turn.activityLog.activities.first(where: { $0.id == inputID.activityID }), !existing.isPending { continue }
-            guard active, epoch == generation else { return }
-            // The capability is decided by the content family (approval = writeBack, userAction = dismissOnly),
-            // and route registration failure downgrades to sourceOnly — the same structure as the native command approval.
-            let registered = await routeRuntime.registerApprovalRoute(for: inputID, route: request.route)
-            guard active, epoch == generation else { return }
-            switch request.content {
-            case .mcpToolApproval(let prompt, let availablePersistence):
-                let capability: UserInputResponseCapability = registered ? .writeBack : .sourceOnly
-                let observation = ApprovalRequestObservation(
-                    toolActivityKey: inputID.requestKey, responseCapability: capability,
-                    prompt: prompt, requestKey: inputID.requestKey,
-                    resolutionAuthority: .source, availablePersistence: availablePersistence
-                )
-                guard published[inputID] != observation else { continue }
-                published[inputID] = observation
-                if capability == .sourceOnly { unavailable.append(inputID) }
-                batch.append(Self.observation(inputID, kind: .approval, at: now, update: .requested(.approval(observation))))
-            case .userAction(let prompt):
-                let capability: UserInputResponseCapability = registered ? .dismissOnly : .sourceOnly
-                let observation = UserActionRequestObservation(
-                    elicitationKey: inputID.requestKey, server: request.serverName,
-                    responseCapability: capability, prompt: prompt
-                )
-                guard publishedUserActions[inputID] != observation else { continue }
-                publishedUserActions[inputID] = observation
-                if capability == .sourceOnly { unavailable.append(inputID) }
-                batch.append(Self.observation(inputID, kind: .userAction, at: now, update: .requested(.userAction(observation))))
-            }
-        }
         for removed in (known[id] ?? []).subtracting(current) {
             published.removeValue(forKey: removed)
-            publishedUserActions.removeValue(forKey: removed)
             batch.append(Self.observation(removed, kind: removed.kind, at: now, update: .resolved(.resolvedAtSource)))
         }
         known[id] = current
@@ -246,6 +203,112 @@ public actor CodexIPCApprovalIngress {
             payload: .activity(turnKey: id.turnID.turnKey, observation: .userInput(
                 UserInputActivityObservation(requestKey: id.requestKey, kind: kind, update: update)
             ))
+        )
+    }
+
+    // The rollout can arrive before ownership is known. Revisit pending questions on discovery
+    // and revoke write-back when the active turn or terminal owner changes.
+    private func reconcileQuestions(_ terminals: [AgentPresence], epoch: Int) async {
+        var pending: Set<UserInputID> = []
+        var batch: [AgentObservation] = []
+        for presence in terminals {
+            guard let turn = presence.currentMainTurn, !turn.state.isTerminal else { continue }
+            for activity in turn.activityLog.activities {
+                guard case .userInput(let input) = activity, input.isPending,
+                      case .question(let request) = input.request,
+                      case .assistantMessage = request.anchor else { continue }
+                pending.insert(input.id)
+                guard !questions.contains(input.id), active, generation == epoch else { continue }
+                let labels = Dictionary(uniqueKeysWithValues: request.prompt.questions.map {
+                    ($0.id.questionKey, $0.text)
+                })
+                let route = CodexIPCSteerRoute(questionTextsByKey: labels)
+                guard await routeRuntime.registerSteerRoute(for: input.id, route: route) else { continue }
+                questions.insert(input.id)
+                batch.append(Self.upgradedObservation(from: request, observedAt: Date()))
+            }
+        }
+        await revokeQuestions(questions.subtracting(pending))
+        if active, generation == epoch, !batch.isEmpty { await coordinator?.ingest(batch) }
+    }
+
+    private func revokeQuestions(_ ids: Set<UserInputID>) async {
+        guard !ids.isEmpty else { return }
+        questions.subtract(ids)
+        await routeRuntime.drain(requestIDs: ids)
+        await coordinator?.invalidateRoutes(Array(ids))
+    }
+
+    /// Replay the question request in Presence as a `.writeBack` observation.
+    /// evidence keeps `.persistedRecord`: same source and same priority as the rollout side,
+    /// and the capability upgrade only relies on the capability merge of `merging` (only upgrades, never downgrades).
+    private static func upgradedObservation(
+        from request: QuestionRequest,
+        observedAt: Date
+    ) -> AgentObservation {
+        AgentObservation(
+            sessionID: request.id.sessionID,
+            occurredAt: request.requestedAt,
+            observedAt: observedAt,
+            evidence: .persistedRecord,
+            payload: .activity(
+                turnKey: request.id.turnID.turnKey,
+                observation: .userInput(
+                    UserInputActivityObservation(
+                        requestKey: request.id.requestKey,
+                        kind: .question,
+                        update: .requested(
+                            .question(
+                                QuestionRequestObservation(
+                                    anchor: request.anchor,
+                                    responseCapability: .writeBack,
+                                    prompt: promptObservation(from: request.prompt)
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+    }
+
+    private static func promptObservation(
+        from prompt: QuestionPrompt
+    ) -> QuestionPromptObservation {
+        QuestionPromptObservation(
+            context: prompt.context,
+            questions: prompt.questions.map { item in
+                QuestionItemObservation(
+                    questionKey: item.id.questionKey,
+                    header: item.header,
+                    text: item.text,
+                    answerMode: modeObservation(from: item.answerMode)
+                )
+            }
+        )
+    }
+
+    private static func modeObservation(
+        from mode: QuestionAnswerMode
+    ) -> QuestionAnswerModeObservation {
+        switch mode {
+        case .freeText:
+            return .freeText
+        case .singleChoice(let options):
+            return .singleChoice(options: options.map(optionObservation))
+        case .multipleChoice(let options):
+            return .multipleChoice(options: options.map(optionObservation))
+        }
+    }
+
+    private static func optionObservation(
+        _ option: QuestionOption
+    ) -> QuestionOptionObservation {
+        QuestionOptionObservation(
+            optionKey: option.id.optionKey,
+            label: option.label,
+            description: option.description,
+            allowsFreeform: option.allowsFreeform
         )
     }
 }

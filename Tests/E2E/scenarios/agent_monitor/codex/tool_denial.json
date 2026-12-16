@@ -1,0 +1,23 @@
+{
+  "id": "codex-tool-denial",
+  "harness": "codex-cli",
+  "summary": "Deny on Screen returns the hook rejection to Codex without a terminal decision",
+  "permission_mode": "on-request",
+  "prompt": "Ask permission to run the sample command outside the sandbox and report the outcome.",
+  "turns": [
+    { "type": "tool_call", "id": "call_e2e_stall", "name": "exec_command", "input": { "cmd": "sleep 8" } },
+    { "type": "tool_call", "id": "call_e2e_deny", "name": "exec_command",
+      "input": { "cmd": "echo sample", "sandbox_permissions": "require_escalated",
+                 "justification": "May I run the sample command outside the sandbox?" } },
+    { "type": "text", "text": "The request was declined." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_blocking_relay", "timeout": 45 },
+    { "action": "open_detail" },
+    { "action": "device_keys", "delay": 1.0, "keys": ["rotateNext", "rotateNext", "pressPrimary"] },
+    { "action": "wait_no_blocking_relay" },
+    { "action": "assert_tool_result", "contains": "Denied by SlashVibe" },
+    { "action": "assert_transcript", "contains": "Denied by SlashVibe" }
+  ]
+}

@@ -52,10 +52,10 @@
   ],
   "steps": [
     { "action": "start_session", "session": "first" },
-    { "action": "wait_log", "contains": "resolveFailed request=call_e2e_multi_a", "category": "agent", "timeout": 20 },
+    { "action": "wait_log", "contains": "codex.question request=call_e2e_multi_a", "category": "agent", "timeout": 20 },
     { "action": "open_detail" },
     { "action": "start_session", "session": "second" },
-    { "action": "wait_log", "contains": "resolveFailed request=call_e2e_multi_b", "category": "agent", "timeout": 20 },
+    { "action": "wait_log", "contains": "codex.question request=call_e2e_multi_b", "category": "agent", "timeout": 20 },
     { "action": "terminal_keys", "session": "first", "text": "\u001b[B" },
     { "action": "terminal_keys", "session": "first", "text": "\r", "delay": 0.5 },
     { "action": "assert_tool_result", "session": "first", "contains": "Two" }

@@ -273,9 +273,7 @@ final class AgentIslandModel: ObservableObject {
                 try await coordinator.submit(submission)
                 actionError = nil
             } catch {
-                // Codex question (IPC lane) failures are silent to the user by convention: the question stays
-                // pending (capability was already degraded to sourceOnly when routeUnavailable),
-                // only logged for troubleshooting (silence is the established failure policy; see the header note of `CodexIPCRouteIngress`).
+                // The debug island logs a failed Codex reply. Losing the route leaves the question read-only.
                 if isCodex {
                     SlashVibeLog.log(
                         "island.questionSubmit failed silently product=codex request=\(String(request.id.requestKey.prefix(20))) error=\(error)",

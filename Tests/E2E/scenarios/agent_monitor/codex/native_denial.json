@@ -1,0 +1,22 @@
+{
+  "id": "codex-native-denial",
+  "harness": "codex-cli-shared",
+  "summary": "Deny on Screen rejects the approval already shown in the terminal",
+  "prompt": "Ask permission to run the sample command outside the sandbox and report the outcome.",
+  "turns": [
+    { "type": "tool_call", "id": "call_e2e_deny", "name": "exec_command",
+      "input": { "cmd": "echo sample", "sandbox_permissions": "require_escalated",
+                 "justification": "May I run the sample command outside the sandbox?" } },
+    { "type": "text", "text": "The request was declined." }
+  ],
+  "steps": [
+    { "action": "start_session" },
+    { "action": "wait_screen", "contains": "Would you like to run the following command?" },
+    { "action": "wait_log", "contains": "codex.daemon.approvalReady", "category": "agent", "timeout": 20 },
+    { "action": "wait_no_blocking_relay" },
+    { "action": "open_detail" },
+    { "action": "device_keys", "delay": 1.0, "keys": ["rotateNext", "rotateNext", "pressPrimary"] },
+    { "action": "assert_tool_result", "contains": "rejected by user" },
+    { "action": "assert_transcript", "contains": "rejected by user" }
+  ]
+}

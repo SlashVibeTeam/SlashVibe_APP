@@ -37,6 +37,8 @@ Find the symptom below, then use the entry's clues to check whether the failure 
 
 | Symptom | Check |
 |---|---|
+| ChatGPT delays an approval with no Screen attached | [Offline approval handoff](codex-screen-offline.md) |
+| Screen can approve a Codex command in tests but the terminal still asks in everyday use | [Codex CLI and daemon ownership](codex-cli-daemon-ownership.md) |
 | A child-process test passes alone but stalls the suite at zero CPU | [Waiting for process exit](swift-concurrency-wait-until-exit-hang.md) |
 | A timeout never returns when an event fails to arrive | [Unstructured tasks inside a task group](task-group-timeout-hangs-on-unstructured-task.md) |
 | A concurrent run changes the result or points to the wrong process | [Process identity across runs](process-matched-by-shape.md) |

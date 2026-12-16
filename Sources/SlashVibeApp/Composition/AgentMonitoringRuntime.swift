@@ -59,6 +59,17 @@ final class AgentMonitoringRuntime {
     private let completionAdapter: CompletionNotificationAdapter
     private let islandOverlay: any AgentIslandLifecycle
 
+    private var screenSubscription: AnyCancellable?
+
+    func observeScreen(_ display: DisplayCoordinator) {
+        screenSubscription = display.$presentationSnapshot
+            .map { $0.connectionState.phase == .ready && $0.connectionState.deviceInfo?.supportsInputReturn == true }
+            .removeDuplicates()
+            .sink { [monitorIngress] available in
+                Task { @MainActor in await monitorIngress.setScreenInputAvailable(available) }
+            }
+    }
+
     private var isStarted = false
     private var isTerminated = false
     private var lifecycleGeneration: UInt64 = 0

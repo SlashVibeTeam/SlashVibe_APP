@@ -31,7 +31,7 @@ TEST_DECL = re.compile(r"@Test\b")
 DOMAINS: list[tuple[str, int, tuple[str, ...]]] = [
     (
         "AgentMonitor",
-        650,
+        660,
         (
             "Tests/SlashVibeLogicTests/App/AgentMonitor/",
             "Tests/SlashVibeTests/AgentMonitor/",

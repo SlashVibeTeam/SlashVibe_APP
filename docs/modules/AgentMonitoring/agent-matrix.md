@@ -20,6 +20,6 @@ Use this matrix to choose evidence for a [new integration](design/process.md). T
 | Agent | Live source | Reply route | Usage and quota |
 |---|---|---|---|
 | Claude | Managed settings hooks | Blocking hook | Transcript usage, status line and Desktop quota |
-| Codex | Managed hooks with explicit trust | CLI hook, desktop IPC or steering | Rollout usage, app server quota |
+| Codex | Managed hooks with explicit trust | [Timed hook](design/agents/codex.md#live-events) for direct CLI and Desktop, native approvals and async replies for shared terminals | Rollout usage, app server quota |
 | OpenCode | Service and TUI plugins | Service reply | Neither |
 | Grok Bot | Desktop cache only | Read-only | Neither |

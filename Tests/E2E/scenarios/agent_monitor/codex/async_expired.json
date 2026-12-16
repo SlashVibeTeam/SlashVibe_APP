@@ -1,0 +1,28 @@
+{
+  "id": "codex-async-expired",
+  "harness": "codex-cli-shared",
+  "summary": "Pressing the device keys after completion cannot start another turn",
+  "prompt": "Ask an expiring question.",
+  "turns": [
+    {
+      "type": "tool_call",
+      "id": "call_sv_a",
+      "name": "functions.request_user_input_async",
+      "input": {"questions": [{"title": "Which project?", "options": ["Alpha", "Beta"]}]}
+    },
+    {"type": "tool_call", "id": "work_call_sv_a", "name": "clock.sleep", "input": {"duration_ms": 10000}},
+    {"type": "text", "text": "Test completed."}
+  ],
+  "steps": [
+    {"action": "start_session"},
+    {"action": "wait_log", "contains": "request=call_sv_a", "category": "agent", "timeout": 17},
+    {"action": "wait_log", "contains": "device applied display snapshot", "category": "display", "timeout": 6},
+    {"action": "open_detail"},
+    {"action": "wait_completed"},
+    {"action": "sleep", "seconds": 1},
+    {"action": "device_keys", "delay": 1, "keys": ["rotateNext", "rotateNext", "pressPrimary"]},
+    {"action": "sleep", "seconds": 2},
+    {"action": "assert_no_log", "contains": "writeback.submitted kind=question"},
+    {"action": "assert_expired"}
+  ]
+}

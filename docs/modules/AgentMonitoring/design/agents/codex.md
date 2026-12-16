@@ -1,6 +1,6 @@
 # Codex
 
-The CLI can answer manual approvals through a blocking hook. Desktop decisions require a live connection to the native request. A rollout can show what Codex asked without giving SlashVibe authority to answer. See [supported actions](../../support-status.md#capability-by-agent) and [external contracts](codex-contracts.md).
+A shared terminal and Screen can answer the same native approval. A direct CLI session uses the blocking hook for manual approval. Desktop approvals can use a pending permission hook. A rollout can show what Codex asked without giving SlashVibe authority to answer. See [supported actions](../../support-status.md#capability-by-agent) and [external contracts](codex-contracts.md).
 
 ## Where the evidence comes from
 
@@ -14,14 +14,14 @@ Only `PermissionRequest` blocks. Omit `SessionEnd` because Desktop also fires it
 
 ### Perception
 
-Running Desktop holds unarchived threads authoritatively. Without Desktop, require a CLI process holding the rollout with a TTY. A background app-server can hold files without a terminal. This evidence is best effort. Even with Desktop open, terminal ownership determines a CLI surface and can supply its jump target.
+Running Desktop holds unarchived threads authoritatively. Terminal ownership takes precedence for the approval surface. A direct CLI process holds a rollout with a TTY. A [shared terminal](codex-contracts.md#daemon-write-back) requires an active TUI thread on the daemon holding that rollout. A cached file alone proves nothing. A shared terminal has no tab jump target.
 
 ### Discovery
 
 Use the highest-versioned threads database. WAL compatibility may require opening it for writing. Issue only reads.
 
 - Inspect the newest 24 entries **before** excluding archived threads, subagents and guardian reviews. No paging. End tracked archives. Require `name` in the schema, with `title` as fallback for an empty value. Read the working directory from `cwd`.
-- Admit recent threads using `recency_at_ms` or, when zero, `recency_at` in seconds. Skip missing activity. Without Desktop, follow only threads held by a terminal. Apply the [shared window](../read-layer.md#unified-admission-and-lifecycle).
+- Admit recent threads using `recency_at_ms` or, when zero, `recency_at` in seconds. Skip missing activity. Without Desktop, follow only threads with direct or shared terminal evidence. Apply the [shared window](../read-layer.md#unified-admission-and-lifecycle).
 - Age by the later of listing activity and real turn boundaries. Reopening or changing settings cannot refresh a thread. A very long turn may age out until the next turn starts.
 - A compressed `.jsonl.zst` may leave a nonexistent plain path in the listing. Skip record and usage reads until the file returns. Follow a renamed rollout under the same thread. A gap during compaction may briefly hide a card.
 - Resume and compact continue the thread. Fork, new and clear leave the original thread listed. They never prove that the old thread ended.
@@ -47,7 +47,9 @@ Ignore frames without `transcript_path`, including ambient suggestions. A comman
 
 #### Yield rule
 
-[Yield](../reduction.md#hook-lane-yielding) to Desktop for GUI or unknown surfaces and to automatic decisions on CLI. A switch to automatic releases unsubmitted CLI approvals. A switch back affects future requests. A malformed or unwritable blocking request returns no decision. Desktop failure never restores a blocking hook.
+[Yield](../reduction.md#hook-lane-yielding) immediately for shared terminals, unidentified sessions, automatic decisions or uncertain policies. Direct terminals and Desktop use the same rule. Only a known manual policy with the user as reviewer and a ready Screen with input support may hold a blocking permission request. The native prompt waits for the hook.
+
+Release the connection without a decision if the Screen disconnects, the policy becomes ineligible or the 60-second window expires. A submission already in progress takes precedence. Reconnecting cannot reclaim a released hook. A malformed or unwritable blocking request returns no decision.
 
 ## How events become turns
 
@@ -69,11 +71,12 @@ Infer the target at discovery from the rollout holder, TTY and parent terminal. 
 
 ### Write-back
 
-Follow the existing Desktop socket. Never create or take it over. [Response correlation](codex-contracts.md#cross-channel-correlation-and-response) determines the route.
+ChatGPT.app does not expose a verified external answer handle for its questions. Use Open on Mac for desktop and direct terminal questions and for all synchronous questions. SlashVibe does not use Accessibility to press controls in a user's session.
 
-- For a sync question, require an exact question-key match with the native request. A mismatch stays read-only. For an async question, submit through steering. Track each answer independently until all are answered or the turn ends.
-- For approvals and forms, accept a full snapshot or contiguous patches from the same owner. Only absence from a complete list proves resolution. A missing patch, parse failure or disconnect cannot close a card.
-- On loss of synchronization revoke the route and resubscribe. Restore only unsubmitted requests on the new connection. Reject stale replies. Never replay a decision. Allow one outstanding submission per request. Dispatch alone cannot prove resolution. A known transport failure may permit manual retry. A lost route leaves the request pending and read-only.
+Use only the [existing shared terminal daemon](codex-contracts.md#daemon-write-back). Never start a daemon or take over a thread.
+
+- Subscribe to native approvals only while Codex reports a pending approval. Respond on the connection that received the request. A terminal decision retires the Screen request. On disconnect revoke the route. Never replay a submitted decision.
+- A pending asynchronous question in the current main turn can accept input. [Check the turn and unanswered questions](codex-contracts.md#asynchronous-delivery-constraints) before submitting. Losing terminal ownership or completing the turn removes write-back.
 
 ## What runs while enabled
 
@@ -90,5 +93,5 @@ Count nonempty user messages including async replies. Exclude injected mirrors a
 | Desktop and CLI processes, `state_<N>.sqlite`, `sessions/**/rollout-*.jsonl` | Presence, listing, turns and usage |
 | `.codex-global-state.json` → `electron-thread-read-state-v1.unreadByIdentity` | Viewed changes |
 | Hook and trust files, SlashVibe's `state/codex-cli.sock` | Installation health and live events |
-| `ipc/ipc.sock` | Desktop requests and replies |
+| `app-server-control/app-server-control.sock` | Shared terminal ownership, native approvals and active-turn replies |
 | App-server `account/rateLimits/read` | [Quota](../system.md#quota-and-usage-observation-side-channel) |

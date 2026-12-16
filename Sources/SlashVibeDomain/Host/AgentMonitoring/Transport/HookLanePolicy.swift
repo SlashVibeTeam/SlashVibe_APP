@@ -8,8 +8,8 @@ public struct HookLanePolicy: Sendable, Equatable {
     public enum ApprovalYieldRule: Sendable, Equatable {
         /// Approvals of this surface always yield.
         case always
-        /// Yield only when the session is in the auto-decided tier (`approvalsAutoDecided`).
-        case autoDecidedOnly
+        /// Only a known human reviewer may hold the hook. Give the agent back control at the deadline.
+        case manualFor(Duration)
         /// Do not yield: the hook card works as before.
         case never
     }
@@ -21,10 +21,18 @@ public struct HookLanePolicy: Sendable, Equatable {
         self.approvalYield = approvalYield
     }
 
-    public func yieldsApproval(surface: SessionSurface, autoDecided: Bool) -> Bool {
-        switch approvalYield[surface] ?? .never {
+    public static func codex(window: Duration = .seconds(60)) -> Self {
+        Self(approvalYield: [
+            .gui: .manualFor(window), .cli: .manualFor(window), .daemonCLI: .always, .unknown: .always
+        ])
+    }
+
+    public func yieldsApproval(for presence: AgentPresence?, screenInputAvailable: Bool) -> Bool {
+        switch approvalYield[presence?.surface ?? .unknown] ?? .never {
         case .always: return true
-        case .autoDecidedOnly: return autoDecided
+        case .manualFor:
+            guard screenInputAvailable, let presence, presence.approvalsReviewer == .user else { return true }
+            return presence.approvalMode != .askAlways && presence.approvalMode != .autoWithExceptions
         case .never: return false
         }
     }

@@ -313,7 +313,7 @@ public actor HookTransport: HookFrameSource {
         // The sender process ancestry chain is walked once when the connection is established (the relay and its parent chain are necessarily alive at this moment),
         // shared by frames of the same connection; if the peer PID is unavailable → frames carry no chain.
         let emitterAncestry: ProcessAncestry?
-        if let peerPID = Self.peerPID(on: fd) {
+        if let peerPID = LocalSocketPeer.pid(on: fd) {
             emitterAncestry = ancestryWalker.walk(from: peerPID)
         } else {
             emitterAncestry = nil
@@ -328,20 +328,6 @@ public actor HookTransport: HookFrameSource {
         }
         readTasks[connectionID] = task
     }
-
-    /// Peer PID (kernel-attested, via the `SOL_LOCAL` / `LOCAL_PEERPID` option; the Darwin headers
-    /// do not export it to Swift, so the value follows sys/un.h). On failure (non-AF_LOCAL domain, etc.) → nil.
-    private static func peerPID(on fd: Int32) -> Int32? {
-        var pid: pid_t = 0
-        var length = socklen_t(MemoryLayout<pid_t>.size)
-        guard getsockopt(fd, Self.localSocketOptionLevel, Self.localPeerPIDOption, &pid, &length) == 0,
-              pid > 0
-        else { return nil }
-        return pid
-    }
-
-    private static let localSocketOptionLevel: Int32 = 0 // SOL_LOCAL
-    private static let localPeerPIDOption: Int32 = 0x002 // LOCAL_PEERPID
 
     // MARK: - Connection read loop (off-actor)
 
