@@ -370,8 +370,7 @@ public final class DisplayCoordinator: ObservableObject {
 
     public var tutorial: DeviceTutorialCoordinator?
     private var tutorialBoard: TaskBoardSnapshot?
-    private var tutorialMinimumSequence: UInt64 = 0
-    private var appliedTutorialSequence: UInt64?
+    private var tutorialBoardAck = TutorialBoardAcknowledgement()
 
     /// Forward tutorial input diagnostics, dropping it when the generation does not match (the transport callback comes from an old binding).
     /// The caller only handles the thread hop; the source of truth for the generation check is maintained here.
@@ -382,7 +381,7 @@ public final class DisplayCoordinator: ObservableObject {
         guard connectionState.bindingGeneration == generation else { return }
         if let tutorial, input.submitted != lastLoggedTutorialInputCount {
             lastLoggedTutorialInputCount = input.submitted
-            logHandler("tutorial input diagnostics step=\(tutorial.snapshot.step) ready=\(tutorial.snapshot.ready) inputReady=\(input.ready) submitted=\(input.submitted) last=\(input.lastSubmitted) resets=\(input.resets) boardAcknowledged=\(tutorialBoardAcknowledged) applied=\(storedLastAppliedSequence ?? 0) minimum=\(tutorialMinimumSequence)", .info)
+            logHandler("tutorial input diagnostics step=\(tutorial.snapshot.step) ready=\(tutorial.snapshot.ready) inputReady=\(input.ready) submitted=\(input.submitted) last=\(input.lastSubmitted) resets=\(input.resets) boardAcknowledged=\(tutorialBoardAcknowledged) applied=\(storedLastAppliedSequence ?? 0) minimum=\(tutorialBoardAck.minimumSequence)", .info)
         }
         tutorial?.inputDiagnostics(input)
     }
@@ -407,9 +406,7 @@ public final class DisplayCoordinator: ObservableObject {
     }
 
     public var tutorialBoardAcknowledged: Bool {
-        guard screenEndpointPolicy.isReady, tutorialBoard != nil,
-              let appliedTutorialSequence, appliedTutorialSequence >= tutorialMinimumSequence else { return false }
-        return true
+        screenEndpointPolicy.isReady && tutorialBoard != nil && tutorialBoardAck.isAcknowledged
     }
     /// An available input route, not a claim that a separate wireless controller is online.
     public var tutorialInputAvailable: Bool {
@@ -422,8 +419,7 @@ public final class DisplayCoordinator: ObservableObject {
         tutorialBoard = board
         logHandler("tutorial board active=\(board != nil)", .info)
         if changed {
-            tutorialMinimumSequence = sequence + 1
-            appliedTutorialSequence = nil
+            tutorialBoardAck.boardChanged(afterSequence: sequence)
             tutorial?.invalidateDeviceNavigation()
         }
         scheduleSnapshotRebuild(reason: "tutorial", forceSend: true)
@@ -723,10 +719,11 @@ public final class DisplayCoordinator: ObservableObject {
         voiceTargetResolver.record(voiceTargets)
 
         publishedInteractionBindings.record(snapshot.taskBoard, sequence: snapshotNumber)
-        if tutorialBoard != nil, snapshot.taskBoard == tutorialBoard, snapshot.sequence >= tutorialMinimumSequence {
-            // applied has confirmed the current binding's state; content dedup produces no new frame or new sequence ACK.
-            appliedTutorialSequence = snapshot.sequence
-            if tutorialBoardAcknowledged { tutorial?.acknowledgePracticeBoard() }
+        if tutorialBoardAck.applied(
+            sequence: snapshot.sequence, snapshotNumber: snapshotNumber,
+            showsBoard: tutorialBoard != nil && snapshot.taskBoard == tutorialBoard),
+           tutorialBoardAcknowledged {
+            tutorial?.acknowledgePracticeBoard()
         }
         if publishedInteractionBindings.interactionsByTaskID.keys.contains(where: {
             publishedInteractionBindings.hasSelectableWaitingOptions(forTaskID: $0)
@@ -759,7 +756,7 @@ public final class DisplayCoordinator: ObservableObject {
         )
         screenEndpointPolicy = endpointPolicy
         if previousGeneration != endpointPolicy.expectedBindingGeneration || !endpointPolicy.isReady {
-            appliedTutorialSequence = nil
+            tutorialBoardAck.connectionChanged()
             tutorial?.invalidateDeviceNavigation()
             tutorial?.setReady(false)
         }
@@ -878,9 +875,8 @@ public final class DisplayCoordinator: ObservableObject {
         case .hostScroll(let directive):
             if let tutorial {
                 if let target = directive.target {
-                    logHandler("tutorial host scroll step=\(tutorial.snapshot.step) ready=\(tutorial.snapshot.ready) boardAcknowledged=\(tutorialBoardAcknowledged) task=\(target.taskID) snapshot=\(target.snapshotNumber)", .info)
-                    guard tutorialBoardAcknowledged,
-                          target.snapshotNumber >= tutorialMinimumSequence,
+                    logHandler("tutorial host scroll step=\(tutorial.snapshot.step) ready=\(tutorial.snapshot.ready) boardAcknowledged=\(tutorialBoardAcknowledged) task=\(target.taskID) snapshot=\(target.snapshotNumber) minimum=\(String(describing: tutorialBoardAck.minimumSnapshotNumber))", .info)
+                    guard tutorialBoardAcknowledged, tutorialBoardAck.showsCurrentBoard(snapshotNumber: target.snapshotNumber),
                           publishedInteractionBindings.binding(forTaskID: target.taskID)?.kind == .hostHandoff else { return }
                 }
                 tutorial.hostScroll(directive)
@@ -948,8 +944,10 @@ public final class DisplayCoordinator: ObservableObject {
         }
         guard let renderedInteraction = rendered else { return }
         if let tutorial {
-            guard tutorialBoardAcknowledged,
-                  action.snapshotSequence >= tutorialMinimumSequence else { return }
+            guard tutorialBoardAcknowledged, tutorialBoardAck.showsCurrentBoard(snapshotNumber: action.snapshotSequence) else {
+                logHandler("tutorial dropped Screen action kind=\(String(describing: action.kind)) snapshot=\(action.snapshotSequence) minimum=\(String(describing: tutorialBoardAck.minimumSnapshotNumber)) acknowledged=\(tutorialBoardAcknowledged)", .info)
+                return
+            }
             guard Self.tutorialInteractionMatches(action, rendered: renderedInteraction) else { return }
             switch action.kind {
             case .submitWaitingOption:

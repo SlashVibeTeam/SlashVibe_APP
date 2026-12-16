@@ -1192,6 +1192,46 @@ struct DeviceEndpointStoreTests {
         await coordinator.stop()
     }
 
+    @Test(.bug(id: "tutorial-input-dropped-when-snapshot-number-lags-sequence"))
+    func practiceBoardInputIsAnsweredOnADeviceSnapshotNumberBehindTheSequence() async throws {
+        let transport = EndpointTransportDouble()
+        let publisher = EndpointProjectionPublisherDouble()
+        let coordinator = makeDisplayCoordinator(
+            transport: transport, store: DeviceEndpointStore(), publisher: publisher)
+        coordinator.tutorial = DeviceTutorialCoordinator()
+        coordinator.start()
+        try await eventually { transport.startCallCount == 1 }
+        let generation = EndpointBindingGeneration(rawValue: 1)
+        transport.emit(ScreenConnectionState(
+            phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: generation))
+        try await eventually { publisher.lastSnapshot != nil }
+        let cardID = "tutorial-practice"
+        let interaction = AgentMonitorDisplayProjection.hostInteraction(
+            cardID: cardID, requestID: "practice", question: "Open this practice task on Mac.")
+        coordinator.setTutorialBoard(TaskBoardSnapshot(
+            cards: [TaskCardSnapshot(
+                id: cardID, providerCode: .codexCLI, title: "Practice", boardState: .input,
+                progressText: "", replyText: "", interaction: interaction)],
+            selectedCardID: cardID))
+        try await eventually { publisher.lastSnapshot?.taskBoard?.cards.first?.id == cardID }
+
+        // The device numbers its snapshots by transaction. Publications that changed nothing moved the sequence only,
+        // so the board is the device's first snapshot while its sequence is higher.
+        let sequence = try #require(publisher.lastSnapshot?.sequence)
+        let deviceSnapshotNumber: UInt64 = 1
+        #expect(deviceSnapshotNumber < sequence)
+        publisher.commitLatest(snapshotNumber: deviceSnapshotNumber)
+        try await eventually { coordinator.tutorialBoardAcknowledged }
+
+        transport.emit(.semanticInteraction(ScreenSemanticInteractionAction(
+            kind: .openHostSession, taskID: TaskCardInteractionIdentifiers.taskID(for: cardID),
+            snapshotSequence: deviceSnapshotNumber, waitingID: interaction.waitingID, operationNumber: 1)),
+            generation: generation)
+        // The practice board answers the device for an action made on the board it is showing.
+        try await eventually { transport.userActionResults.count == 1 }
+        await coordinator.stop()
+    }
+
     @Test
     func screenOtherRoundConfirmsTheStartAndWritesBackTheFinalText() async throws {
         let transport = EndpointTransportDouble()
@@ -1749,9 +1789,12 @@ private final class EndpointProjectionPublisherDouble: DisplayProjectionPort, @u
         }
     }
 
-    func commitLatest() {
+    /// `snapshotNumber` is the number the device echoes back. It equals the sequence unless the link coalesced
+    /// publications or rebuilt one that changed nothing.
+    func commitLatest(snapshotNumber: UInt64? = nil) {
         guard let envelope = envelopes.last else { return }
-        commitContinuation.yield(.applied(snapshotNumber: envelope.snapshot.sequence, snapshot: envelope.snapshot))
+        commitContinuation.yield(.applied(
+            snapshotNumber: snapshotNumber ?? envelope.snapshot.sequence, snapshot: envelope.snapshot))
     }
 }
 
