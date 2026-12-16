@@ -1,6 +1,7 @@
 import Foundation
 import SlashVibeDeviceProtocols
 import Testing
+import SlashVibeDomain
 import SlashVibeInfrastructure
 @testable import SlashVibeApp
 
@@ -15,7 +16,7 @@ struct BrowserSignInStorePreviewTests {
         while fixture.probe.snapshot.authenticatedCallbacks == 0 && Date() < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(fixture.probe.snapshot.requests == ["/v1/user/me"])
+        #expect(fixture.probe.snapshot.requests == ["/app/v1/user/me"])
         #expect(fixture.probe.snapshot.authenticatedCallbacks == 1)
         #expect(fixture.defaults.string(forKey: InfrastructureStorageKeys.AuthProfile.displayName) == "Fixture profile")
         #expect(fixture.service.isLoggedIn)
@@ -34,15 +35,13 @@ struct BrowserSignInStorePreviewTests {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CredentialPreviewURLProtocol.self]
         let session = URLSession(configuration: configuration)
-        let access = LocalCredentialStore(account: "fixture-access", defaults: defaults)
-        let refresh = LocalCredentialStore(account: "fixture-refresh", defaults: defaults)
-        access.save("fixture-token-without-expiration")
+        let credentials = LocalCredentialStore(defaults: defaults, origin: nil)
+        try credentials.save(AuthTokenPair(accessToken: "fixture-token-without-expiration", refreshToken: "fixture-refresh"))
         defaults.set("Cached preview name", forKey: InfrastructureStorageKeys.AuthProfile.displayName)
-        let authURL = try #require(URL(string: "https://\(host)/v1/auth"))
-        let userURL = try #require(URL(string: "https://\(host)/v1/user"))
+        let authURL = try #require(URL(string: "https://\(host)/app/v1/auth"))
+        let userURL = try #require(URL(string: "https://\(host)/app/v1/user"))
         let authSession = SlashVibeAuthSession(
-            accessTokenProvider: access,
-            refreshTokenProvider: refresh,
+            credentials: credentials,
             makeAuthClient: {
                 SlashVibeAuthClient(authBaseURL: authURL, userBaseURL: userURL, session: session,
                                     recipientPolicy: TokenRecipientPolicy(allowedDomains: ["invalid"], allowsLoopback: false))
@@ -52,7 +51,7 @@ struct BrowserSignInStorePreviewTests {
             configuration: .official(authOrigin: "https://\(host)"),
             exchanger: SlashVibeAuthClient(authBaseURL: authURL, userBaseURL: userURL, session: session,
                                            recipientPolicy: TokenRecipientPolicy(allowedDomains: ["invalid"], allowsLoopback: false)),
-            adoptTokens: { tokens in await authSession.adopt(tokens) },
+            adoptTokens: { tokens in try await authSession.adopt(tokens) },
             openURL: { _ in false })
         let service = BrowserSignInStore(authSession: authSession, signInFlow: signInFlow,
             refreshOnInitialization: refreshOnInitialization,
@@ -118,7 +117,7 @@ private final class CredentialPreviewURLProtocol: URLProtocol {
             return
         }
         probe.recordRequest(url.path)
-        guard url.path == "/v1/user/me",
+        guard url.path == "/app/v1/user/me",
               let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                              headerFields: ["Content-Type": "application/json"]) else {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))

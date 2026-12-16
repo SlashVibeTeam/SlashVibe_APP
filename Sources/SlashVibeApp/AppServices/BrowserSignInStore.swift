@@ -40,8 +40,8 @@ final class BrowserSignInStore: ObservableObject {
         self.copyToPasteboard = copyToPasteboard
         self.onAuthenticated = onAuthenticated
         Task { [weak self] in
-            await authSession.setOnSessionInvalidated {
-                Task { @MainActor in self?.sessionDidExpire() }
+            await authSession.setOnSessionInvalidated { code in
+                Task { @MainActor in self?.sessionDidExpire(code) }
             }
             guard refreshOnInitialization else { return }
             await self?.syncAccountProfile()
@@ -80,7 +80,7 @@ final class BrowserSignInStore: ObservableObject {
             await previous?.value
             var failure: BrowserSignInError?
             do {
-                try await signInFlow.signIn { [weak self] page in
+                try await signInFlow.signIn(language: AppLocale.resolvedIdentifier) { [weak self] page in
                     await self?.authorizationPageDidOpen(page, attempt: attempt)
                 }
             } catch let error as BrowserSignInError {
@@ -152,25 +152,27 @@ final class BrowserSignInStore: ObservableObject {
             signInTask?.cancel()
         }
         signInLink = nil
-        // Browser redirect back or timeout: the result must be brought to the user. Cancelling in the app by the user themselves is not interrupted.
         // The menu request is written before the snapshot: the UI can pick it up when it receives this update.
         let surfacesResult = isCurrent && error != .cancelled
         if surfacesResult { wantsAccountMenu = true }
         var next = signIn
         next.status = error.flatMap(BrowserSignInFailure.init).map(BrowserSignInStatus.failed) ?? .idle
-        if isLoggedIn { next.sessionExpired = false }
+        if isLoggedIn { next.invalidationCode = nil }
         signIn = next
-        if surfacesResult { openMainWindow() }
+        // The browser shows the result. Only a timeout leaves it without a callback page.
+        if isCurrent, error == .timedOut { openMainWindow() }
+        if error == nil { await syncAccountProfile() }
         await refreshAuthenticatedResourcesIfLoggedIn()
     }
 
-    private func sessionDidExpire() {
-        signIn.sessionExpired = true
+    private func sessionDidExpire(_ code: String) {
+        guard !isLoggedIn else { return }
+        signIn.invalidationCode = code
     }
 
     func logout() async throws {
+        defer { objectWillChange.send() }
         try await authSession.logout()
-        objectWillChange.send()
     }
 
     /// Backend nickname; nil when signed out or the profile cache is missing. The display text (including fallback) is decided by the caller.

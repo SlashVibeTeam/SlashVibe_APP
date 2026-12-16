@@ -43,7 +43,7 @@ enum AppPreferenceKeys {
 
     #if DEBUG
     /// State selection for the fake membership and quota client (`PreviewAccountClient`), Debug builds only: with
-    /// `useFake` on, the app does not call `/v1/account/*` and draws the UI from fake data.
+    /// `useFake` on, the app does not call `/app/v1/account/*` and draws the UI from fake data.
     enum AccountPreview {
         static let useFake = "account.preview.useFake"
         static let plan = "account.preview.plan"

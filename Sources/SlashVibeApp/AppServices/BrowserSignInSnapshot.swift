@@ -6,6 +6,8 @@ enum BrowserSignInFailure: Equatable {
     case timedOut
     /// The callback does not match, the authorization code is invalid, or some other cause that cannot be pinned down: the only option is to sign in once more.
     case incomplete
+    case accountDisabled
+    case accountNotAllowed
     case network
     case serviceUnavailable
     case callbackPortInUse(UInt16)
@@ -18,6 +20,10 @@ enum BrowserSignInFailure: Equatable {
             self = .timedOut
         case .callbackPortInUse(let port):
             self = .callbackPortInUse(port)
+        case .authorizationDenied(reason: "account_disabled"), .exchangeFailed(.rejected(code: "AUTH_ACCOUNT_DISABLED")):
+            self = .accountDisabled
+        case .authorizationDenied(reason: "account_not_allowed"), .exchangeFailed(.rejected(code: "AUTH_ACCOUNT_NOT_ALLOWED")):
+            self = .accountNotAllowed
         case .exchangeFailed(.transport):
             self = .network
         case .exchangeFailed(.rejected), .exchangeFailed(.invalidResponse), .exchangeFailed(.recipientNotAllowed):
@@ -48,5 +54,6 @@ enum BrowserSignInStatus: Equatable {
 struct BrowserSignInSnapshot: Equatable {
     var status = BrowserSignInStatus.idle
     /// The session was invalidated by the backend and has not been signed in again successfully.
-    var sessionExpired = false
+    var invalidationCode: String?
+    var sessionExpired: Bool { invalidationCode != nil }
 }

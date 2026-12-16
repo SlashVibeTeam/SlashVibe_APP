@@ -3,7 +3,7 @@ import SlashVibeApplication
 import SlashVibeDomain
 import SlashVibeInfrastructure
 
-/// Composition point for account, quota and payment: the real client calls the backend's `/v1/account/*`.
+/// Composition point for account, quota and payment: the real client calls the backend's `/app/v1/account/*`.
 /// Debug builds can switch to the fake client with the preference `account.preview.useFake`; Release builds do not
 /// contain the fake client.
 @MainActor

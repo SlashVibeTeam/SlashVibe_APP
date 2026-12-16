@@ -13,7 +13,7 @@ public struct AccountStripeForm: Sendable, Equatable {
     }
 }
 
-/// Embedded checkout session (`POST /v1/account/checkout`, account-api.md "Checkout and activation").
+/// Embedded checkout session (`POST /app/v1/account/checkout`, account-api.md "Checkout and activation").
 public struct AccountCheckoutSession: Sendable, Equatable {
     public let sessionId: String
     public let form: AccountStripeForm
@@ -24,7 +24,7 @@ public struct AccountCheckoutSession: Sendable, Equatable {
     }
 }
 
-/// Checkout result (`GET /v1/account/checkout/{sessionId}`); Stripe's session status passes through as is.
+/// Checkout result (`GET /app/v1/account/checkout/{sessionId}`); Stripe's session status passes through as is.
 public struct AccountCheckoutStatus: Sendable, Equatable {
     public let status: String
 
@@ -43,7 +43,7 @@ public enum AccountUpgradeResult: Sendable, Equatable {
     case failed
 }
 
-/// Card change (`POST /v1/account/payment-method/setup`, account-api.md
+/// Card change (`POST /app/v1/account/payment-method/setup`, account-api.md
 /// "Change card and failed renewals").
 public struct AccountCardSetup: Sendable, Equatable {
     public let setupIntentId: String
@@ -94,7 +94,7 @@ public struct AccountInvoiceRetry: Sendable, Equatable {
     }
 }
 
-/// One invoice (`GET /v1/account/invoices`, account-api.md "Receipts and billing address").
+/// One invoice (`GET /app/v1/account/invoices`, account-api.md "Receipts and billing address").
 public struct AccountInvoice: Sendable, Equatable, Identifiable {
     public let id: String
     public let status: String

@@ -2,7 +2,7 @@ import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
-/// Opens `/v1/speech/ws` (Bearer + 401 automatic refresh retry), sends `session.start`,
+/// Opens `/app/v1/speech/ws` (Bearer + 401 automatic refresh retry), sends `session.start`,
 /// and returns a usable session client after `opened`. Transport connection is bounded by `connectTimeout` (2.5s,
 /// no retry at the deadline); the wait before opened is bounded by the `handshakeTimeout` passed in with each `start`
 /// (same source as caps, delivered by the server).

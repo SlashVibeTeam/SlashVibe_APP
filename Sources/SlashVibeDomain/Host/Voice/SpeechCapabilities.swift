@@ -1,6 +1,6 @@
 import Foundation
 
-/// Capability discovery (the client model of GET /v1/speech/capabilities, mirroring the server spec).
+/// Capability discovery (the client model of GET /app/v1/speech/capabilities, mirroring the server spec).
 public struct SpeechCapabilities: Sendable, Equatable {
     public var asrProviders: [ASRProviderCapability]
     public var polishProviders: [PolishProviderCapability]

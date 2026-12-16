@@ -53,6 +53,7 @@ Official repo automation. Keep this directory small and documented. Pass `--help
 
 | Script | Purpose |
 |--------|---------|
+| `testing/run_on_mac.sh` | From Linux, run `./Scripts/testing/run_on_mac.sh user@mac --cognito --filter Auth` with SSH key access and rsync. Incrementally mirrors tracked and nonignored files into the disposable `~/Projects/SlashVibe/slashvibe_mac-verify` directory. Files removed locally are deleted there. Omit `--cognito` for ordinary tests without a tunnel. |
 | `testing/run_tests.sh` | Runs all pre-checks then scoped suites (`software` / `device` / `all`), or `--filter STR` for dev loops (`--layer unit|integration`, `--list`, `--shards N`, `--isolated`, `--build-only`, `--without-building`). Hands the firmware rendering library to the hosted tests when it is built; `--layer integration` stops before running without it. |
 | `testing/run_single_test.sh` | Runs a single test identifier serially (auto-routes `SlashVibeLogicTests/` to the hostless scheme; `--build-only --logic` prebuilds it). Hands the firmware rendering library to the hosted test when it is built. |
 | `testing/suite_selection.py` | Internal helper for `run_tests.sh`: enumerates `@Suite` declarations by type name — `xcodebuild` matches a suite by its type name — and rejects a suite name inside another one, which would make xcodebuild run both; plans scopes, layers, filters and shards; a shard's share is taken over whole files, the largest first. A file under an `Integration/` folder is the integration layer; every other test file is the unit layer. |

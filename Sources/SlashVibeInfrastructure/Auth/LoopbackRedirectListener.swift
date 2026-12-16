@@ -17,22 +17,15 @@ public struct LoopbackRedirectCallback: Equatable, Sendable {
     }
 
     public func value(_ name: String) -> String? {
-        queryItems.first { $0.name == name }?.value
+        let matches = queryItems.filter { $0.name == name }
+        return matches.count == 1 ? matches[0].value : nil
     }
 }
 
-/// The result the callback page tells the user.
-public enum LoopbackRedirectPage: Equatable, Sendable {
-    case signedIn
-    /// The user gave up on this attempt.
-    case cancelled
-    case failed
-}
-
-/// One-shot local callback listener (RFC 8252 §7.3 loopback redirect): binds only a fixed port on `127.0.0.1`,
+/// One-shot local callback listener (RFC 8252 §7.3 loopback redirect): binds a port on `127.0.0.1`,
 /// stops listening immediately after the first GET that hits the callback path; a timeout or cancellation also stops it immediately. Other paths get 404 and it keeps waiting.
 /// The listener does not know whether state matches or whether the token was obtained: the connection of that callback is held without an answer,
-/// and the page is written back only after the caller gives the result with ``respond(_:)``.
+/// and the browser is redirected only after the caller has processed the result.
 public final class LoopbackRedirectListener: @unchecked Sendable {
     public let port: UInt16
     public let path: String
@@ -48,8 +41,7 @@ public final class LoopbackRedirectListener: @unchecked Sendable {
     /// The result is handed over only after the socket is really closed: when the caller gets the result the port is already released and can be bound again immediately.
     private var isSocketClosed = false
     private var isAwaited = false
-    /// The connection of that callback, waiting for ``respond(_:)`` to answer; `chinese` is its browser's preferred language.
-    private var pendingClient: (fd: Int32, chinese: Bool)?
+    private var pendingClient: Int32?
 
     private init(fd: Int32, port: UInt16, path: String) {
         self.port = port
@@ -74,7 +66,7 @@ public final class LoopbackRedirectListener: @unchecked Sendable {
 
     deinit {
         source?.cancel()
-        if let pendingClient { Darwin.close(pendingClient.fd) }
+        if let pendingClient { Darwin.close(pendingClient) }
     }
 
     /// Binds the port and starts listening. Throws ``LoopbackRedirectError/portInUse(_:)`` when the port is occupied.
@@ -106,7 +98,18 @@ public final class LoopbackRedirectListener: @unchecked Sendable {
             Darwin.close(fd)
             throw LoopbackRedirectError.listenerFailed(reason)
         }
-        return LoopbackRedirectListener(fd: fd, port: port, path: path)
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let result = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &size)
+            }
+        }
+        guard result == 0 else {
+            let reason = Self.errnoDescription()
+            Darwin.close(fd)
+            throw LoopbackRedirectError.listenerFailed(reason)
+        }
+        return LoopbackRedirectListener(fd: fd, port: UInt16(bigEndian: address.sin_port), path: path)
     }
 
     /// Waits for the first callback. Can only wait once; a timeout or task cancellation closes the listener.
@@ -145,17 +148,16 @@ public final class LoopbackRedirectListener: @unchecked Sendable {
         if cancelled, DispatchQueue.getSpecific(key: Self.queueKey) == nil {
             socketClosed.wait()
         }
-        if let pending = takePendingClient() { Darwin.close(pending.fd) }
+        if let pending = takePendingClient() { Darwin.close(pending) }
     }
 
-    /// Answers the connection of that callback: writes the result page back in its browser language. Answers only once, and does nothing when there is no connection waiting for an answer.
-    public func respond(_ page: LoopbackRedirectPage) {
+    func redirect(to url: URL) {
         guard let pending = takePendingClient() else { return }
-        Self.write(pending.fd, status: "200 OK", body: Self.page(page, chinese: pending.chinese))
-        Darwin.close(pending.fd)
+        Self.write(pending, status: "303 See Other", location: url)
+        Darwin.close(pending)
     }
 
-    private func takePendingClient() -> (fd: Int32, chinese: Bool)? {
+    private func takePendingClient() -> Int32? {
         lock.lock()
         defer { lock.unlock() }
         let pending = pendingClient
@@ -216,21 +218,22 @@ public final class LoopbackRedirectListener: @unchecked Sendable {
             return
         }
         let parts = request.line.split(separator: " ")
-        guard parts.count >= 2, parts[0] == "GET",
+        guard parts.count == 3, parts[0] == "GET", parts[1].hasPrefix("/"),
+              request.hosts == ["127.0.0.1:\(port)"],
               let components = URLComponents(string: "http://127.0.0.1\(parts[1])"),
-              components.path == path else {
-            Self.write(client, status: "404 Not Found", body: "")
+              components.percentEncodedPath == path, components.fragment == nil else {
+            Self.write(client, status: "404 Not Found")
             Darwin.close(client)
             return
         }
         lock.lock()
-        pendingClient = (client, Self.prefersChinese(acceptLanguage: request.acceptLanguage))
+        pendingClient = client
         lock.unlock()
         finish(.success(LoopbackRedirectCallback(queryItems: components.queryItems ?? [])))
     }
 
-    /// Reads until the end of the request headers (blank line); when the headers are not fully read, the request line already read is still handed over.
-    private static func readRequestHead(_ fd: Int32) -> (line: String, acceptLanguage: String?)? {
+    /// Reads until the end of the request headers (blank line).
+    private static func readRequestHead(_ fd: Int32) -> (line: String, hosts: [String])? {
         var buffer = [UInt8]()
         var chunk = [UInt8](repeating: 0, count: 1024)
         while buffer.count < 16 * 1024 {
@@ -240,30 +243,19 @@ public final class LoopbackRedirectListener: @unchecked Sendable {
             if let text = String(bytes: buffer, encoding: .utf8), text.contains("\r\n\r\n") { break }
         }
         guard let text = String(bytes: buffer, encoding: .utf8) else { return nil }
-        let lines = text.components(separatedBy: "\r\n")
+        guard let end = text.range(of: "\r\n\r\n") else { return nil }
+        let lines = String(text[..<end.lowerBound]).components(separatedBy: "\r\n")
         guard let line = lines.first, !line.isEmpty else { return nil }
-        let prefix = "accept-language:"
-        let acceptLanguage = lines.dropFirst().first { $0.lowercased().hasPrefix(prefix) }
-            .map { String($0.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces) }
-        return (line, acceptLanguage)
+        let hosts = lines.dropFirst().filter { $0.lowercased().hasPrefix("host:") }
+            .map { String($0.dropFirst(5)).trimmingCharacters(in: .whitespaces) }
+        return (line, hosts)
     }
 
-    /// When the browser's preferred language (the item with the highest weight in `Accept-Language`, the earlier one when tied) is Chinese, the Chinese page is used; otherwise the English page.
-    static func prefersChinese(acceptLanguage: String?) -> Bool {
-        var best: (tag: String, weight: Double)?
-        for range in (acceptLanguage ?? "").split(separator: ",") {
-            let parts = range.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
-            guard let tag = parts.first, !tag.isEmpty else { continue }
-            let weight = parts.dropFirst().first { $0.hasPrefix("q=") }.flatMap { Double($0.dropFirst(2)) } ?? 1
-            if weight > (best?.weight ?? -1) { best = (tag.lowercased(), weight) }
-        }
-        return best?.tag.hasPrefix("zh") ?? false
-    }
-
-    private static func write(_ fd: Int32, status: String, body: String) {
-        let payload = Data(body.utf8)
-        let head = "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(payload.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-        let data = Data(head.utf8) + payload
+    private static func write(_ fd: Int32, status: String, location: URL? = nil) {
+        var head = "HTTP/1.1 \(status)\r\n"
+        if let location { head += "Location: \(location.absoluteString)\r\n" }
+        head += "Referrer-Policy: no-referrer\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let data = Data(head.utf8)
         data.withUnsafeBytes { raw in
             var offset = 0
             while offset < raw.count {
@@ -276,56 +268,5 @@ public final class LoopbackRedirectListener: @unchecked Sendable {
 
     private static func errnoDescription() -> String {
         String(cString: strerror(errno))
-    }
-
-    /// The callback page: one title, one explanation, the brand slash, plus an "Open SlashVibe" button.
-    /// After the page loads it opens `slashvibe://open` automatically: the browser yields the foreground to the app launched by the system, which is more reliable than the app grabbing the foreground itself;
-    /// the browser asks once whether to allow it; if the user refuses or the browser blocks it, the button is the manual entry.
-    /// Light and dark follow the system. Only system fonts are used, and no outward request is made.
-    /// The slash's left edge at the viewport midline is fixed at 62vw, and the text is at most 56.7vw wide: however narrow and tall the window, the slash never overlaps the text.
-    static func page(_ page: LoopbackRedirectPage, chinese: Bool) -> String {
-        let language = chinese ? "zh-Hans" : "en"
-        let title: String
-        let detail: String
-        switch (page, chinese) {
-        case (.signedIn, true): (title, detail) = ("\u{767B}\u{5F55}\u{6210}\u{529F}", "\u{53EF}\u{4EE5}\u{5173}\u{95ED}\u{8FD9}\u{4E2A}\u{9875}\u{9762}\u{4E86}\u{3002}")  // Chinese callback page text: "Sign-in succeeded" / "You can close this page now."
-        case (.signedIn, false): (title, detail) = ("You’re signed in", "You can close this tab.")
-        case (.cancelled, true): (title, detail) = ("\u{5DF2}\u{53D6}\u{6D88}\u{767B}\u{5F55}", "\u{53EF}\u{4EE5}\u{5173}\u{95ED}\u{8FD9}\u{4E2A}\u{9875}\u{9762}\u{4E86}\u{3002}")  // Chinese callback page text: "Sign-in cancelled" / "You can close this page now."
-        case (.cancelled, false): (title, detail) = ("Sign-in cancelled", "You can close this tab.")
-        case (.failed, true): (title, detail) = ("\u{767B}\u{5F55}\u{6CA1}\u{6709}\u{5B8C}\u{6210}", "\u{8BF7}\u{5728} SlashVibe \u{91CC}\u{91CD}\u{65B0}\u{767B}\u{5F55}\u{3002}")  // Chinese callback page text: "Sign-in not completed" / "Please sign in again in SlashVibe."
-        case (.failed, false): (title, detail) = ("Sign-in didn’t finish", "Try again in SlashVibe.")
-        }
-        let open = chinese ? "\u{6253}\u{5F00} SlashVibe" : "Open SlashVibe"  // Chinese button label: "Open SlashVibe"
-        let slash = "<path d=\"M1.88198 10H0L3.70861 0H5.59058L1.88198 10Z\"/>"
-        return """
-        <!doctype html><html lang="\(language)"><head><meta charset="utf-8">\
-        <meta name="viewport" content="width=device-width,initial-scale=1">\
-        <meta name="color-scheme" content="light dark"><title>SlashVibe</title><style>\
-        :root{--bg:#F8F8F6;--tx:#151515;--mut:#6B6B6B}\
-        @media (prefers-color-scheme:dark){:root{--bg:#111111;--tx:#FCFCFB;--mut:#8E8E8E}}\
-        html,body{height:100%;margin:0}\
-        body{position:relative;overflow:hidden;background:var(--bg);color:var(--tx);\
-        font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",system-ui,sans-serif}\
-        .slash{position:absolute;left:calc(62vw - 24.2vh);top:-15vh;height:131vh;fill:#72FF47}\
-        .brand{position:absolute;left:6.7vw;top:64px;display:flex;align-items:center;gap:12px;\
-        font-weight:500;font-size:20px;line-height:28px;letter-spacing:.02em}\
-        .mark{width:32px;height:32px;border-radius:8px;background:#000;\
-        box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);display:flex;align-items:center;justify-content:center}\
-        .mark svg{width:9.5px;height:17px;fill:#72FF47}\
-        .msg{position:absolute;left:6.7vw;top:50%;transform:translateY(-50%);max-width:min(600px,50vw);\
-        display:flex;flex-direction:column;gap:18px}\
-        h1{margin:0;font-weight:500;font-size:clamp(32px,3.9vw,56px);line-height:1.2;letter-spacing:-.01em;\
-        text-wrap:balance}\
-        p{margin:0;font-size:18px;line-height:28px;color:var(--mut)}\
-        a{align-self:flex-start;margin-top:10px;padding:8px 16px;border-radius:8px;border:1px solid var(--mut);\
-        color:var(--tx);font-size:14px;line-height:20px;font-weight:500;text-decoration:none}\
-        </style></head><body>\
-        <svg class="slash" viewBox="0 0 5.59058 10" aria-hidden="true">\(slash)</svg>\
-        <div class="brand"><span class="mark"><svg viewBox="0 0 5.59058 10" aria-hidden="true">\(slash)</svg></span>SlashVibe</div>\
-        <div class="msg"><h1>\(title)</h1><p>\(detail)</p>\
-        <a href="\(BrowserSignInConfiguration.appLink)">\(open)</a></div>\
-        <script>location.href="\(BrowserSignInConfiguration.appLink)"</script>\
-        </body></html>
-        """
     }
 }

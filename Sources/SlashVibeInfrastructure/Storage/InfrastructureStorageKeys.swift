@@ -8,14 +8,8 @@ public enum InfrastructureStorageKeys {
         public static let promptRequested = "permissions.accessibility.promptRequested"
     }
 
-    public enum Credentials {
-        /// `credentials.<service>.<account>`; the service and account are supplied by the composition root.
-        public static func key(service: String, account: String) -> String {
-            "credentials.\(service).\(account)"
-        }
-    }
-
     public enum AuthProfile {
+        static let origin = "slashvibe.auth.origin"
         public static let username = "slashvibe.auth.username"
         public static let displayName = "slashvibe.auth.displayName"
     }

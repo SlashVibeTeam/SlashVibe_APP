@@ -49,6 +49,11 @@ private final class AuthSessionMockURLProtocol: URLProtocol {
     override func startLoading() {
         let path = request.url?.path ?? ""
 
+        if path == "/app/v1/auth/revoke" {
+            #expect(request.httpMethod == "POST")
+            respond(statusCode: 200, body: #"{"revoked":true}"#)
+            return
+        }
         switch Self.responseMode {
         case .profileOnly:
             handleProfileOnly(path: path)
@@ -58,7 +63,7 @@ private final class AuthSessionMockURLProtocol: URLProtocol {
     }
 
     private func handleProfileOnly(path: String) {
-        guard path == "/v1/user/me" else {
+        guard path == "/app/v1/user/me" else {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
         }
@@ -71,7 +76,7 @@ private final class AuthSessionMockURLProtocol: URLProtocol {
     }
 
     private func handleRefresh(path: String) {
-        guard path == "/v1/auth/refresh" else {
+        guard path == "/app/v1/auth/refresh" else {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
         }
@@ -83,7 +88,7 @@ private final class AuthSessionMockURLProtocol: URLProtocol {
             respond(
                 statusCode: 200,
                 body: """
-                {"access_token":"access-refreshed","token_type":"Bearer","expires_in":3600}
+                {"access_token":"access-refreshed","refresh_token":"refresh-next","token_type":"Bearer","expires_in":3600}
                 """
             )
         case .refreshInvalid:
@@ -157,14 +162,11 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let accessProvider = LocalCredentialStore(account: "access-\(UUID().uuidString)", defaults: ephemeral.defaults)
-        let refreshProvider = LocalCredentialStore(account: "refresh-\(UUID().uuidString)", defaults: ephemeral.defaults)
-        accessProvider.save("access-stale")
-        refreshProvider.save("refresh-token")
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        try credentials.save(AuthTokenPair(accessToken: "access-stale", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
-            accessTokenProvider: accessProvider,
-            refreshTokenProvider: refreshProvider,
+            credentials: credentials,
             makeAuthClient: { makeMockAuthClient(counter: counter) }
         )
 
@@ -178,7 +180,10 @@ struct SlashVibeAuthSessionTests {
         }
 
         #expect(counter.snapshot() == 1)
-        #expect(try accessProvider.load() == "access-refreshed")
+        #expect(try credentials.load()?.accessToken == "access-refreshed")
+        #expect(try credentials.load()?.refreshToken == "refresh-next")
+        try await session.logout()
+        #expect(try credentials.load() == nil)
     }
 
     @Test
@@ -189,16 +194,13 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let accessProvider = LocalCredentialStore(account: "access-\(UUID().uuidString)", defaults: ephemeral.defaults)
-        let refreshProvider = LocalCredentialStore(account: "refresh-\(UUID().uuidString)", defaults: ephemeral.defaults)
-        accessProvider.save("access-stale")
-        refreshProvider.save("refresh-token")
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        try credentials.save(AuthTokenPair(accessToken: "access-stale", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
-            accessTokenProvider: accessProvider,
-            refreshTokenProvider: refreshProvider,
+            credentials: credentials,
             makeAuthClient: { makeMockAuthClient(counter: counter) },
-            onSessionInvalidated: { invalidations.increment() }
+            onSessionInvalidated: { _ in invalidations.increment() }
         )
 
         do {
@@ -212,8 +214,7 @@ struct SlashVibeAuthSessionTests {
             #expect(code == "AUTH_REFRESH_INVALID")
         }
 
-        #expect(!accessProvider.isAvailable)
-        #expect(!refreshProvider.isAvailable)
+        #expect(try credentials.load() == nil)
         #expect(invalidations.snapshot() == 1)
     }
 
@@ -231,16 +232,13 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let accessProvider = LocalCredentialStore(account: "access-\(UUID().uuidString)", defaults: ephemeral.defaults)
-        let refreshProvider = LocalCredentialStore(account: "refresh-\(UUID().uuidString)", defaults: ephemeral.defaults)
-        accessProvider.save("access-stale")
-        refreshProvider.save("refresh-token")
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        try credentials.save(AuthTokenPair(accessToken: "access-stale", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
-            accessTokenProvider: accessProvider,
-            refreshTokenProvider: refreshProvider,
+            credentials: credentials,
             makeAuthClient: { makeMockAuthClient(counter: counter) },
-            onSessionInvalidated: { invalidations.increment() }
+            onSessionInvalidated: { _ in invalidations.increment() }
         )
 
         switch mode {
@@ -263,8 +261,8 @@ struct SlashVibeAuthSessionTests {
             }
         }
 
-        #expect(try accessProvider.load() == "access-stale")
-        #expect(try refreshProvider.load() == "refresh-token")
+        #expect(try credentials.load()?.accessToken == "access-stale")
+        #expect(try credentials.load()?.refreshToken == "refresh-token")
         #expect(invalidations.snapshot() == 0)
     }
 
@@ -275,14 +273,11 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let accessProvider = LocalCredentialStore(account: "access-\(UUID().uuidString)", defaults: ephemeral.defaults)
-        let refreshProvider = LocalCredentialStore(account: "refresh-\(UUID().uuidString)", defaults: ephemeral.defaults)
-        accessProvider.save("access-token")
-        refreshProvider.save("refresh-token")
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        try credentials.save(AuthTokenPair(accessToken: "access-token", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
-            accessTokenProvider: accessProvider,
-            refreshTokenProvider: refreshProvider,
+            credentials: credentials,
             makeAuthClient: { makeMockAuthClient(counter: counter) }
         )
 
@@ -299,18 +294,15 @@ struct SlashVibeAuthSessionTests {
         ephemeral.defaults.set("admin@test.dev", forKey: InfrastructureStorageKeys.AuthProfile.username)
         ephemeral.defaults.set("Alex", forKey: InfrastructureStorageKeys.AuthProfile.displayName)
 
-        let accessProvider = LocalCredentialStore(account: "access-\(UUID().uuidString)", defaults: ephemeral.defaults)
-        let refreshProvider = LocalCredentialStore(account: "refresh-\(UUID().uuidString)", defaults: ephemeral.defaults)
-        accessProvider.save("access-token")
-        refreshProvider.save("refresh-token")
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        try credentials.save(AuthTokenPair(accessToken: "access-token", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
-            accessTokenProvider: accessProvider,
-            refreshTokenProvider: refreshProvider,
+            credentials: credentials,
             makeAuthClient: { makeMockAuthClient(counter: RefreshCallCounter()) }
         )
 
-        await session.clearLocalSession()
+        try await session.clearLocalSession()
 
         #expect(ephemeral.defaults.string(forKey: InfrastructureStorageKeys.AuthProfile.username) == nil)
         #expect(ephemeral.defaults.string(forKey: InfrastructureStorageKeys.AuthProfile.displayName) == nil)

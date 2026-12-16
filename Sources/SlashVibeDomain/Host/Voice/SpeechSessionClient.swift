@@ -1,6 +1,6 @@
 import Foundation
 
-/// Cloud ASR session client (single implementation: connects to /v1/speech/ws).
+/// Cloud ASR session client (single implementation: connects to /app/v1/speech/ws).
 public protocol SpeechSessionClient: Sendable {
     var events: AsyncStream<SpeechEvent> { get }
     /// Send raw PCM (s16le; the sample rate was declared in session.start).

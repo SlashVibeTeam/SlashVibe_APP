@@ -29,7 +29,7 @@ Reading a URL requires AX context and Accessibility trust. Prefer the window or 
 
 #### Where the scene rules come from
 
-Start with bundled `scene-rules.json`. A missing or invalid bundle breaks the build contract. After sign-in refresh from `GET /v1/speech/scene-rules`. Serve the last valid rules during background refresh after 24 hours. An ETag match renews that lifetime. Reject network, status and decode failures and version zero. Ignore unknown keys. Rules supply product names, scene patterns, browser readers and optional AX limits.
+Start with bundled `scene-rules.json`. A missing or invalid bundle breaks the build contract. After sign-in refresh from `GET /app/v1/speech/scene-rules`. Serve the last valid rules during background refresh after 24 hours. An ETag match renews that lifetime. Reject network, status and decode failures and version zero. Ignore unknown keys. Rules supply product names, scene patterns, browser readers and optional AX limits.
 
 ### Window freezing and OCR
 

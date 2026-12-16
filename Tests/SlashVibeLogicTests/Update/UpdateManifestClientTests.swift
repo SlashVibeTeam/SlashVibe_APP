@@ -48,7 +48,7 @@ private func requestBodyData(of request: URLRequest) -> Data {
 
 @Suite(.serialized)
 struct UpdateManifestClientTests {
-    private static let endpoint = URL(string: "https://api.example.com/v1/update/check")!
+    private static let endpoint = URL(string: "https://api.example.com/app/v1/update/check")!
 
     private func makeClient(tokenProvider: MockAuthTokenSource = MockAuthTokenSource()) -> UpdateManifestClient {
         let configuration = URLSessionConfiguration.ephemeral

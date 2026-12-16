@@ -2,7 +2,7 @@ import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
-/// The real client for `/v1/account/*` on the backend. Bearer auth and the 401 refresh-and-retry are handled by
+/// The real client for `/app/v1/account/*` on the backend. Bearer auth and the 401 refresh-and-retry are handled by
 /// `AuthenticatedURLSession`; this type only sends requests, decodes them and maps failures to ``AccountClientError``.
 /// Field conventions: docs/modules/Account/account-api.md "Conventions and optional fields". `clientSecret` is handed
 /// to the checkout page in memory only and never logged.

@@ -5,20 +5,20 @@ Serves the contract in docs/modules/Auth/browser-sign-in.md and
 docs/modules/Auth/backend-auth.md against an app built with
 `build_app.sh --env local` (Config/Environments/local.xcconfig):
 
-  auth origin  http://localhost:8890
-    GET  /v1/auth/authorize   validate client_id / redirect_uri / PKCE, show a mock sign-in page;
+  auth origin  http://127.0.0.1:3000
+    GET  /app/v1/auth/authorize   validate client_id / redirect_uri / PKCE, show a mock sign-in page;
                               Sign in -> 302 back with code + state, Decline -> error=access_denied
-    POST /v1/auth/token       authorization_code grant, verifies SHA256(code_verifier)
-    POST /v1/auth/refresh     refresh_token -> new access token
-  user origin  http://localhost:8888
-    GET  /v1/user/me          Bearer access token -> fake account
+    POST /app/v1/auth/token       authorization_code grant, verifies SHA256(code_verifier)
+    POST /app/v1/auth/refresh     refresh_token -> new access token
+  user origin  http://127.0.0.1:3000
+    GET  /app/v1/user/me          Bearer access token -> fake account
 
 Tokens are unsigned fake JWTs minted per run; they are test values only.
 
 Modes (--mode) exercise the app's failure surfaces:
   normal        happy path
   state-tamper  authorize redirects with a state the app did not send
-  token-error   /v1/auth/token answers an error (--token-error-code / --token-error-status)
+  token-error   /app/v1/auth/token answers an error (--token-error-code / --token-error-status)
   no-redirect   authorize shows a page and never redirects (app times out)
 
 `--auto-approve` skips the mock sign-in page and redirects at once, like a
@@ -33,6 +33,7 @@ with urllib, and exits non-zero on the first failure.
 from __future__ import annotations
 
 import argparse
+import re
 import base64
 import hashlib
 import html
@@ -200,17 +201,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path, _, query = self.path.partition("?")
-        if self.origin == "auth" and path == "/v1/auth/authorize":
+        if path == "/app/v1/auth/authorize":
             return self.authorize(urllib.parse.parse_qs(query))
-        if self.origin == "user" and path == "/v1/user/me":
+        if path in {"/app/v1/auth/result/" + state for state in ("success", "cancelled", "failed")}:
+            return self.send_html(200, "Mock result", [path.rsplit("/", 1)[1]],
+                                  [("Open SlashVibe", "slashvibe://open", True)])
+        if path == "/app/v1/user/me":
             return self.me()
         self.send_error_json(404, "NOT_FOUND", f"No route for GET {path}")
 
     def do_POST(self) -> None:
         path = self.path.partition("?")[0]
-        if self.origin == "auth" and path == "/v1/auth/token":
+        if path == "/app/v1/auth/token":
             return self.token()
-        if self.origin == "auth" and path == "/v1/auth/refresh":
+        if path == "/app/v1/auth/revoke":
+            body = self.read_json()
+            with self.store.lock:
+                self.store.refresh_tokens.discard((body or {}).get("refresh_token"))
+            return self.send_json(200, {"revoked": True})
+        if path == "/app/v1/auth/refresh":
             return self.refresh()
         self.send_error_json(404, "NOT_FOUND", f"No route for POST {path}")
 
@@ -226,8 +235,9 @@ class Handler(BaseHTTPRequestHandler):
                     else "Nothing is sent back to SlashVibe; the app will show “Sign-in timed out”.")
         if dupes or params.get("client_id") != CLIENT_ID:
             return self.send_html(400, rejected, [f"invalid_client: client_id must be {CLIENT_ID}", not_back])
-        if params.get("redirect_uri") != REDIRECT_URI:
-            return self.send_html(400, rejected, [f"invalid_redirect_uri: redirect_uri must be exactly {REDIRECT_URI}", not_back])
+        match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/auth/callback", params.get("redirect_uri", ""))
+        if not match or int(match[1]) > 65535:
+            return self.send_html(400, rejected, ["invalid_redirect_uri: expected loopback callback", not_back])
         redirect_uri = params["redirect_uri"]
         state = params.get("state")
         if not state:
@@ -248,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
         decision = params.get("decision")
         if decision is None and not self.store.args.auto_approve:
             log("authorize: showing the mock sign-in page")
-            here = "/v1/auth/authorize?" + urllib.parse.urlencode(params)
+            here = "/app/v1/auth/authorize?" + urllib.parse.urlencode(params)
             next_step = {
                 "normal": "\u70b9\u201c\u767b\u5f55\u201d\u540e\u6d4f\u89c8\u5668\u8df3\u56de SlashVibe\uff0cApp \u4f1a\u767b\u5f55\u6210\u529f\u3002" if zh
                           else "Sign in returns to SlashVibe and the app signs in.",
@@ -304,11 +314,11 @@ class Handler(BaseHTTPRequestHandler):
         token = body.get("refresh_token") if body else None
         if not isinstance(token, str) or not token:
             return self.send_error_json(400, "AUTH_REQUEST_INVALID", "refresh_token is required")
-        if token not in self.store.refresh_tokens:
-            return self.send_error_json(401, "AUTH_REFRESH_INVALID", "Unknown refresh token")
-        pair = self.store.mint_pair()
-        pair["refresh_token"] = token  # this mock keeps the refresh token stable
-        self.send_json(200, pair)
+        with self.store.lock:
+            if token not in self.store.refresh_tokens:
+                return self.send_error_json(401, "AUTH_REFRESH_INVALID", "Unknown refresh token")
+            self.store.refresh_tokens.remove(token)
+        self.send_json(200, self.store.mint_pair())
 
     def me(self) -> None:
         auth = self.headers.get("Authorization", "")
@@ -372,7 +382,7 @@ def self_test(args: argparse.Namespace) -> int:
             "decision": "approve",
         }
         params.update(overrides)
-        return call("GET", f"{auth_url}/v1/auth/authorize?" + urllib.parse.urlencode(params))
+        return call("GET", f"{auth_url}/app/v1/auth/authorize?" + urllib.parse.urlencode(params))
 
     def callback_params(headers) -> dict:
         location = headers["Location"]
@@ -383,7 +393,7 @@ def self_test(args: argparse.Namespace) -> int:
         body = {"grant_type": "authorization_code", "code": code, "code_verifier": verifier,
                 "redirect_uri": REDIRECT_URI, "client_id": CLIENT_ID}
         body.update(overrides)
-        return call("POST", f"{auth_url}/v1/auth/token", body)
+        return call("POST", f"{auth_url}/app/v1/auth/token", body)
 
     checks = 0
 
@@ -413,14 +423,18 @@ def self_test(args: argparse.Namespace) -> int:
         status, _, body = token(code, verifier)
         check("token rejects a reused code", status == 400 and body["code"] == INVALID_GRANT, body)
 
-        status, _, body = call("GET", f"{user_url}/v1/user/me", headers={"Authorization": "Bearer " + pair["access_token"]})
+        status, _, body = call("GET", f"{user_url}/app/v1/user/me", headers={"Authorization": "Bearer " + pair["access_token"]})
         check("me returns the account", status == 200 and body["user"] == ACCOUNT, body)
-        status, _, body = call("GET", f"{user_url}/v1/user/me", headers={"Authorization": "Bearer nope"})
+        status, _, body = call("GET", f"{user_url}/app/v1/user/me", headers={"Authorization": "Bearer nope"})
         check("me rejects an unknown token", status == 401 and body["code"] == "AUTH_TOKEN_INVALID", body)
 
-        status, _, body = call("POST", f"{auth_url}/v1/auth/refresh", {"refresh_token": pair["refresh_token"]})
+        status, _, body = call("POST", f"{auth_url}/app/v1/auth/refresh", {"refresh_token": pair["refresh_token"]})
+        check("refresh rotates both tokens", status == 200 and body["refresh_token"] != pair["refresh_token"], status)
+        rotated = {"refresh_token": body["refresh_token"]}
         check("refresh returns a new access token", status == 200 and body["access_token"] != pair["access_token"], body)
-        status, _, body = call("POST", f"{auth_url}/v1/auth/refresh", {"refresh_token": "nope"})
+        status, _, body = call("POST", f"{auth_url}/app/v1/auth/revoke", rotated)
+        check("revoke succeeds", status == 200 and body["revoked"], status)
+        status, _, body = call("POST", f"{auth_url}/app/v1/auth/refresh", rotated)
         check("refresh rejects an unknown token", status == 401 and body["code"] == "AUTH_REFRESH_INVALID", body)
 
         status, headers, _ = authorize(verifier, "s3", client_id="other")
@@ -436,7 +450,7 @@ def self_test(args: argparse.Namespace) -> int:
         params = {k: v for k, v in {"response_type": "code", "client_id": CLIENT_ID, "redirect_uri": REDIRECT_URI,
                                     "code_challenge": s256(verifier), "code_challenge_method": "S256",
                                     "state": "s7"}.items()}
-        status, headers, _ = call("GET", f"{auth_url}/v1/auth/authorize?" + urllib.parse.urlencode(params))
+        status, headers, _ = call("GET", f"{auth_url}/app/v1/auth/authorize?" + urllib.parse.urlencode(params))
         check("authorize without a decision shows the mock sign-in page", status == 200 and "Location" not in headers)
 
         args.mode = "state-tamper"
@@ -466,8 +480,7 @@ def main() -> int:
                         help=f"business code for --mode token-error ({INVALID_GRANT} maps to the app's invalidGrant)")
     parser.add_argument("--token-error-status", type=int, default=503)
     parser.add_argument("--access-ttl", type=int, default=ACCESS_TTL_SECONDS, help="access token lifetime in seconds")
-    parser.add_argument("--auth-port", type=int, default=8890, help="auth origin port (local.xcconfig SLASHVIBE_AUTH_ORIGIN)")
-    parser.add_argument("--user-port", type=int, default=8888, help="user origin port (local.xcconfig SLASHVIBE_USER_ORIGIN)")
+    parser.add_argument("--auth-port", type=int, default=3000, help="auth origin port (local.xcconfig SLASHVIBE_AUTH_ORIGIN)")
     parser.add_argument("--auto-approve", action="store_true",
                         help="skip the mock sign-in page and redirect at once (a browser that is already signed in)")
     parser.add_argument("--self-test", action="store_true", help="run the contract checks on ephemeral ports and exit")
@@ -477,14 +490,8 @@ def main() -> int:
         return self_test(args)
 
     store = Store(args)
-    # The app's origins say `localhost`, which may resolve to ::1 or 127.0.0.1: listen on both.
-    servers = [serve(store, "auth", "127.0.0.1", args.auth_port), serve(store, "user", "127.0.0.1", args.user_port)]
-    for origin, port in (("auth", args.auth_port), ("user", args.user_port)):
-        try:
-            servers.append(serve_v6(store, origin, port))
-        except OSError as error:
-            log(f"IPv6 loopback [::1]:{port} unavailable for {origin}: {error}")
-    log(f"mode={args.mode} auth=http://localhost:{args.auth_port} user=http://localhost:{args.user_port}")
+    servers = [serve(store, "auth", "127.0.0.1", args.auth_port)]
+    log(f"mode={args.mode} http://127.0.0.1:{args.auth_port}")
     try:
         threading.Event().wait()
     except KeyboardInterrupt:
@@ -493,18 +500,6 @@ def main() -> int:
         for server in servers:
             server.shutdown()
     return 0
-
-
-def serve_v6(store: Store, origin: str, port: int) -> ThreadingHTTPServer:
-    import socket
-
-    class V6Server(ThreadingHTTPServer):
-        address_family = socket.AF_INET6
-
-    handler = type(f"{origin.title()}V6Handler", (Handler,), {"store": store, "origin": origin})
-    server = V6Server(("::1", port), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server
 
 
 if __name__ == "__main__":

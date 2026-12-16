@@ -15,8 +15,6 @@ enum SpeechComposition {
         let windowSwitchOverlayStore: WindowSwitchOverlayStore
         let windowSwitcher: SystemWindowSwitcher
         let focusedTextTranscriptPublisher: FocusedTextTranscriptPublisher
-        let slashVibeMembershipCredentialProvider: LocalCredentialStore
-        let slashVibeRefreshTokenCredentialProvider: LocalCredentialStore
         let authSession: SlashVibeAuthSession
         let dictationRetryEngine: DictationTranscriptionRetryEngine
         let coordinator: VoiceSessionCoordinator
@@ -33,20 +31,13 @@ enum SpeechComposition {
         recordDictionaryUse: @escaping @Sendable (String) async -> Void,
         learnFromCorrection: @escaping @Sendable (DictationCorrection) async -> Void
     ) -> Result {
-        let slashVibeMembershipCredentialProvider = LocalCredentialStore(
-            account: "slashvibe-access-token",
-            defaults: AppPreferenceStore.current
-        )
-        let slashVibeRefreshTokenCredentialProvider = LocalCredentialStore(
-            account: "slashvibe-refresh-token",
-            defaults: AppPreferenceStore.current
-        )
-
         let speechSettingsStore = SpeechSettingsStore(defaults: AppPreferenceStore.current)
 
         let authSession = SlashVibeAuthSession(
-            accessTokenProvider: slashVibeMembershipCredentialProvider,
-            refreshTokenProvider: slashVibeRefreshTokenCredentialProvider,
+            credentials: LocalCredentialStore(
+                defaults: AppPreferenceStore.current,
+                origin: AppPreferenceStore.isIsolated
+                    ? nil : BackendEndpointConfiguration.defaultAuthOrigin),
             makeAuthClient: { SlashVibeAuthClient() }
         )
 
@@ -177,8 +168,6 @@ enum SpeechComposition {
             windowSwitchOverlayStore: windowSwitchOverlayStore,
             windowSwitcher: windowSwitcher,
             focusedTextTranscriptPublisher: focusedTextTranscriptPublisher,
-            slashVibeMembershipCredentialProvider: slashVibeMembershipCredentialProvider,
-            slashVibeRefreshTokenCredentialProvider: slashVibeRefreshTokenCredentialProvider,
             authSession: authSession,
             dictationRetryEngine: dictationRetryEngine,
             coordinator: coordinator

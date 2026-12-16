@@ -2,7 +2,7 @@ import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
-/// Manifest client (`POST /v1/update/check`, Bearer auth + 401 refresh retry carried by
+/// Manifest client (`POST /app/v1/update/check`, Bearer auth + 401 refresh retry carried by
 /// `AuthenticatedURLSession`). A not-logged-in error is thrown as is to the caller to skip silently,
 /// and is not folded into `UpdateManifestError` — an auth failure and a "check failed" are two distinct user semantics.
 public struct UpdateManifestClient: UpdateManifestSource, Sendable {

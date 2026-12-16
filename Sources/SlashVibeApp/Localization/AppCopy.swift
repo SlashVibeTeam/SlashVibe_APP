@@ -465,6 +465,10 @@ enum AppCopy {
     static var signInTitle: String { L10n.string("signInTitle", table: "AppUI") }
     static var signInHint: String { L10n.string("signInHint", table: "AppUI") }
     static var signInAgain: String { L10n.string("signInAgain", table: "AppUI") }
+    static var signInAccountDisabled: String { L10n.string("signInAccountDisabled", table: "AppUI") }
+    static var signInAccountNotAllowed: String { L10n.string("signInAccountNotAllowed", table: "AppUI") }
+    static var signInOtherAccount: String { L10n.string("signInOtherAccount", table: "AppUI") }
+    static var signInElsewhere: String { L10n.string("signInElsewhere", table: "AppUI") }
     static var signInSessionExpired: String { L10n.string("signInSessionExpired", table: "AppUI") }
     static var signInWaitingTitle: String { L10n.string("signInWaitingTitle", table: "AppUI") }
     static var signInWaitingDetail: String { L10n.string("signInWaitingDetail", table: "AppUI") }

@@ -72,9 +72,9 @@ public enum BackendEndpointConfiguration {
     }
 
     public enum Speech {
-        public static let capabilitiesPath = "/v1/speech/capabilities"
-        public static let sceneRulesPath = "/v1/speech/scene-rules"
-        public static let websocketPath = "/v1/speech/ws"
+        public static let capabilitiesPath = "/app/v1/speech/capabilities"
+        public static let sceneRulesPath = "/app/v1/speech/scene-rules"
+        public static let websocketPath = "/app/v1/speech/ws"
 
         public static func capabilitiesURL(from origin: String) -> URL {
             url(from: origin, path: capabilitiesPath)
@@ -90,9 +90,9 @@ public enum BackendEndpointConfiguration {
     }
 
     public enum Auth {
-        public static let refreshPath = "/v1/auth/refresh"
+        public static let refreshPath = "/app/v1/auth/refresh"
         /// Browser authorization page (provided directly by the backend or redirecting to the website login page); for the convention see docs/modules/Auth/browser-sign-in.md.
-        public static let authorizePath = "/v1/auth/authorize"
+        public static let authorizePath = "/app/v1/auth/authorize"
 
         public static func authorizeURL(from origin: String) -> URL {
             url(from: origin, path: authorizePath)
@@ -104,15 +104,15 @@ public enum BackendEndpointConfiguration {
     }
 
     public enum User {
-        public static let mePath = "/v1/user/me"
+        public static let mePath = "/app/v1/user/me"
 
         public static func meURL(from origin: String) -> URL {
             url(from: origin, path: mePath)
         }
 
-        /// The update manifest hangs under a separate `/v1/update` prefix (still on the user-api origin in deployment, with the gateway routing by prefix),
+        /// The update manifest hangs under a separate `/app/v1/update` prefix (still on the user-api origin in deployment, with the gateway routing by prefix),
         /// for the server contract see slashvibe_server `apps/user-api/user.api` UpdateCheck.
-        public static let updateCheckPath = "/v1/update/check"
+        public static let updateCheckPath = "/app/v1/update/check"
 
         public static func updateCheckURL(from origin: String) -> URL {
             url(from: origin, path: updateCheckPath)
@@ -121,17 +121,17 @@ public enum BackendEndpointConfiguration {
 
     /// Account, quota and payment, on the backend origin (docs/modules/Account/account-api.md "Endpoints").
     public enum Account {
-        public static let summaryPath = "/v1/account/summary"
-        public static let catalogPath = "/v1/account/catalog"
-        public static let checkoutPath = "/v1/account/checkout"
-        public static let cancelPath = "/v1/account/subscription/cancel"
-        public static let resumePath = "/v1/account/subscription/resume"
-        public static let upgradePath = "/v1/account/subscription/upgrade"
-        public static let cardSetupPath = "/v1/account/payment-method/setup"
-        public static let cardConfirmPath = "/v1/account/payment-method/confirm"
-        public static let invoicesPath = "/v1/account/invoices"
-        public static let invoiceRetryPath = "/v1/account/invoices/retry"
-        public static let billingAddressPath = "/v1/account/billing-address"
+        public static let summaryPath = "/app/v1/account/summary"
+        public static let catalogPath = "/app/v1/account/catalog"
+        public static let checkoutPath = "/app/v1/account/checkout"
+        public static let cancelPath = "/app/v1/account/subscription/cancel"
+        public static let resumePath = "/app/v1/account/subscription/resume"
+        public static let upgradePath = "/app/v1/account/subscription/upgrade"
+        public static let cardSetupPath = "/app/v1/account/payment-method/setup"
+        public static let cardConfirmPath = "/app/v1/account/payment-method/confirm"
+        public static let invoicesPath = "/app/v1/account/invoices"
+        public static let invoiceRetryPath = "/app/v1/account/invoices/retry"
+        public static let billingAddressPath = "/app/v1/account/billing-address"
 
         public static func url(from origin: String, path: String) -> URL {
             BackendEndpointConfiguration.url(from: origin, path: path)

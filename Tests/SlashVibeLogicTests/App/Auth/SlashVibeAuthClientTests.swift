@@ -47,14 +47,14 @@ struct SlashVibeAuthClientTests {
     func parsesRefreshEndpointResponse() async throws {
         MockURLProtocol.handler = { request in
             #expect(request.httpMethod == "POST")
-            #expect(request.url?.path == "/v1/auth/refresh")
+            #expect(request.url?.path == "/app/v1/auth/refresh")
             let response = HTTPURLResponse(
                 url: request.url!,
                 statusCode: 200,
                 httpVersion: nil,
                 headerFields: nil
             )!
-            return (response, Data(#"{"access_token":"access-new","token_type":"Bearer","expires_in":3600}"#.utf8))
+            return (response, Data(#"{"access_token":"access-new","refresh_token":"refresh-next","token_type":"Bearer","expires_in":3600}"#.utf8))
         }
 
         let client = SlashVibeAuthClient(
@@ -65,7 +65,8 @@ struct SlashVibeAuthClientTests {
         )
 
         let token = try await client.refresh(refreshToken: "refresh-xyz")
-        #expect(token == "access-new")
+        #expect(token.accessToken == "access-new")
+        #expect(token.refreshToken == "refresh-next")
     }
 
     @Test

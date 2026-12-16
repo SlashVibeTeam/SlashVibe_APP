@@ -1,6 +1,6 @@
 import Foundation
 
-/// The plan catalog for the plans page (`GET /v1/account/catalog`). Plan names, highlights, SKUs and current prices
+/// The plan catalog for the plans page (`GET /app/v1/account/catalog`). Plan names, highlights, SKUs and current prices
 /// are all configured on the backend; the copy is English only.
 /// Fields: docs/modules/Account/account-api.md "Catalog".
 public struct AccountCatalog: Sendable, Equatable, Codable {

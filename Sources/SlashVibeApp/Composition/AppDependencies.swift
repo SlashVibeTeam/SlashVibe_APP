@@ -320,13 +320,13 @@ struct AppDependencies {
         let browserSignIn = BrowserSignInFlow(
             configuration: .official(),
             exchanger: SlashVibeAuthClient(),
-            adoptTokens: { [authSession = speech.authSession] tokens in await authSession.adopt(tokens) },
+            adoptTokens: { [authSession = speech.authSession] tokens in try await authSession.adopt(tokens) },
             openURL: { url in await MainActor.run { NSWorkspace.shared.open(url) } }
         )
         let credentialService = BrowserSignInStore(
             authSession: speech.authSession,
             signInFlow: browserSignIn,
-            openMainWindow: { HomeWindowOpener.requestOpenAfterBrowser() },
+            openMainWindow: { HomeWindowOpener.requestOpen() },
             refreshOnInitialization: !OnboardingVisualPreview.isEnabled,
             onAuthenticated: { [sceneRulesStore = speech.sceneRulesStore, capabilitiesClient = speech.capabilitiesClient] in
                 await sceneRulesStore.forceRefresh()

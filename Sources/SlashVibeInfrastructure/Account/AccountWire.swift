@@ -2,7 +2,7 @@ import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
-/// Response bodies of `/v1/account/*` (docs/modules/Account/account-api.md "Conventions and optional fields":
+/// Response bodies of `/app/v1/account/*` (docs/modules/Account/account-api.md "Conventions and optional fields":
 /// lowerCamelCase, Unix seconds, null for absent values).
 /// summary and catalog decode straight into domain types; other responses keep only the fields the app uses.
 enum AccountWire {

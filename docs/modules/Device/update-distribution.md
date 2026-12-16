@@ -13,7 +13,7 @@ Settings reconciles any previous workflow first. Fetch the manifest before probi
 
 ## Manifest and version judgment
 
-[Authenticated](../Auth/backend-auth.md) `POST /v1/update/check` takes build channel and app version. Software eligibility depends on version and `minMacOS`. Packages come from `download.slashvibe.ai`.
+[Authenticated](../Auth/backend-auth.md) `POST /app/v1/update/check` takes build channel and app version. Software eligibility depends on version and `minMacOS`. Packages come from `download.slashvibe.ai`.
 
 | Question | Rule |
 |---|---|

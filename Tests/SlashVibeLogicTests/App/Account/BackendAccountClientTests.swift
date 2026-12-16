@@ -102,7 +102,7 @@ struct BackendAccountClientTests {
         #expect(summary.entitlements.feature(.proDictationFree) == .known(false), "false is not enabled, not unknown")
         #expect(summary.entitlements.limit(.macLimit) == .known(3))
         let request = try #require(AccountMockURLProtocol.requests.first)
-        #expect(request.url?.path == "/v1/account/summary")
+        #expect(request.url?.path == "/app/v1/account/summary")
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer account-test")
     }
 
@@ -171,7 +171,7 @@ struct BackendAccountClientTests {
         #expect(session.form == AccountStripeForm(clientSecret: "cs_test_1_secret", publishableKey: "pk_test_1"))
         let request = try #require(AccountMockURLProtocol.requests.first)
         #expect(request.httpMethod == "POST")
-        #expect(request.url?.path == "/v1/account/checkout")
+        #expect(request.url?.path == "/app/v1/account/checkout")
         let body = try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? [String: String]
         #expect(body == ["sku": "lite_monthly"])
     }
@@ -299,7 +299,7 @@ struct BackendAccountClientTests {
         defer { AccountMockURLProtocol.handler = nil }
         let status = try await makeClient().checkoutStatus(sessionId: "cs_test_1")
         #expect(status.isComplete)
-        #expect(AccountMockURLProtocol.requests.first?.url?.path == "/v1/account/checkout/cs_test_1")
+        #expect(AccountMockURLProtocol.requests.first?.url?.path == "/app/v1/account/checkout/cs_test_1")
     }
 
     @Test("cancel and resume send an empty object and read only the status, not the response body")
@@ -309,12 +309,12 @@ struct BackendAccountClientTests {
         respond(200, subscription)
         try await makeClient().cancelSubscription()
         var request = try #require(AccountMockURLProtocol.requests.first)
-        #expect(request.url?.path == "/v1/account/subscription/cancel")
+        #expect(request.url?.path == "/app/v1/account/subscription/cancel")
         #expect(try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? [String: String] == [:])
         respond(200, subscription)
         try await makeClient().resumeSubscription()
         request = try #require(AccountMockURLProtocol.requests.first)
-        #expect(request.url?.path == "/v1/account/subscription/resume")
+        #expect(request.url?.path == "/app/v1/account/subscription/resume")
     }
 
     @Test("an upgrade failed status comes back as is; an unknown status is a corrupt response")
@@ -354,7 +354,7 @@ struct BackendAccountClientTests {
         #expect(page.hasMore)
         #expect(page.nextCursor == "in_21")
         let url = try #require(AccountMockURLProtocol.requests.first?.url)
-        #expect(url.path == "/v1/account/invoices")
+        #expect(url.path == "/app/v1/account/invoices")
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         #expect(query.contains(URLQueryItem(name: "limit", value: "20")))
         #expect(query.contains(URLQueryItem(name: "startingAfter", value: "in_20")))
@@ -413,7 +413,7 @@ struct BackendAccountClientTests {
         #expect(retry.publishableKey == "pk_test_1")
         let request = try #require(AccountMockURLProtocol.requests.first)
         #expect(request.httpMethod == "POST")
-        #expect(request.url?.path == "/v1/account/invoices/retry")
+        #expect(request.url?.path == "/app/v1/account/invoices/retry")
         respond(200, #"{"retriedInvoices":[{"invoiceId":"in_1","status":"processing","amountDue":1000,"currency":"usd"}],"publishableKey":null}"#)
         do {
             _ = try await makeClient().retryOpenInvoices()
@@ -431,7 +431,7 @@ struct BackendAccountClientTests {
                                                     postalCode: "10118", country: "US")
         #expect(try await makeClient().updateBillingAddress(address) == address)
         let request = try #require(AccountMockURLProtocol.requests.first)
-        #expect(request.url?.path == "/v1/account/billing-address")
+        #expect(request.url?.path == "/app/v1/account/billing-address")
         let body = try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? [String: String]
         #expect(body == ["line1": "350 5th Ave", "city": "New York", "state": "NY", "postalCode": "10118",
                          "country": "US"])

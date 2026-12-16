@@ -1,7 +1,7 @@
 import Foundation
 import SlashVibeDomain
 
-/// Capability discovery client (`GET /v1/speech/capabilities`), 15min TTL lazily loaded cache.
+/// Capability discovery client (`GET /app/v1/speech/capabilities`), 15min TTL lazily loaded cache.
 public actor SpeechCapabilitiesClient: SpeechCapabilitiesSource {
     private let endpoint: URL
     private let authenticatedSession: AuthenticatedURLSession

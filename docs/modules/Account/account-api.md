@@ -72,15 +72,15 @@ A receipt row is "date · description · amount · download". The description is
 
 | Endpoint | Used for |
 |---|---|
-| `GET /v1/account/summary` | Sidebar credits ring, status panel, Settings › Account / Billing, "current" and upgrade options in the plans dialog |
-| `GET /v1/account/catalog` | Prices and selling points in the plans dialog and Billing (configured in the admin console, English only) |
-| `POST /v1/account/checkout` `{sku}` | First purchase; returns `uiMode`, `sessionId`, `clientSecret`, `publishableKey` |
-| `GET /v1/account/checkout/{sessionId}` | Checks `status` after the form completes |
-| `POST /v1/account/subscription/{cancel,resume,upgrade}` | Cancel at period end, resume, upgrade (a form comes back with `requires_action`) |
-| `POST /v1/account/payment-method/{setup,confirm}` | Change card; `confirm` returns the past-due invoices the backend retried |
-| `GET /v1/account/invoices?limit=20&startingAfter=<id>` | Billing's receipts; with `hasMore`, "Load more" pages from the id of the last loaded invoice |
-| `POST /v1/account/invoices/retry` | "Retry" after a failed renewal: charge the current card again |
-| `POST /v1/account/billing-address` | Edit the billing address |
+| `GET /app/v1/account/summary` | Sidebar credits ring, status panel, Settings › Account / Billing, "current" and upgrade options in the plans dialog |
+| `GET /app/v1/account/catalog` | Prices and selling points in the plans dialog and Billing (configured in the admin console, English only) |
+| `POST /app/v1/account/checkout` `{sku}` | First purchase; returns `uiMode`, `sessionId`, `clientSecret`, `publishableKey` |
+| `GET /app/v1/account/checkout/{sessionId}` | Checks `status` after the form completes |
+| `POST /app/v1/account/subscription/{cancel,resume,upgrade}` | Cancel at period end, resume, upgrade (a form comes back with `requires_action`) |
+| `POST /app/v1/account/payment-method/{setup,confirm}` | Change card; `confirm` returns the past-due invoices the backend retried |
+| `GET /app/v1/account/invoices?limit=20&startingAfter=<id>` | Billing's receipts; with `hasMore`, "Load more" pages from the id of the last loaded invoice |
+| `POST /app/v1/account/invoices/retry` | "Retry" after a failed renewal: charge the current card again |
+| `POST /app/v1/account/billing-address` | Edit the billing address |
 
 The summary carries no Stripe publishable key; only responses that open a form do.
 
@@ -108,9 +108,9 @@ Payment happens inside the app. The client supports the following additions. Bac
 | Item | Endpoint or field | Content | When missing, the App |
 |---|---|---|---|
 | Checkout Elements | Checkout session as Checkout Elements | `ui_mode: "elements"` on the same Stripe API version as the `js.stripe.com` build the App loads, automatic tax, required billing address, card only, the existing customer. Response adds `uiMode: "elements"`; a required `return_url` is `https://app.slashvibe.ai/account-form/return` and is never followed for cards | `uiMode` other than `elements`: `paymentFormUnavailable`; the old embedded checkout is not loaded |
-| Invoice retry | `POST /v1/account/invoices/retry` | Retries the past-due invoices on the default card ([Backend rules](#backend-rules)); `{retriedInvoices, publishableKey}`, the key present at least when one needs verification; 409 `NO_OPEN_INVOICE` when there is none | Other errors say the retry is unavailable, never success |
+| Invoice retry | `POST /app/v1/account/invoices/retry` | Retries the past-due invoices on the default card ([Backend rules](#backend-rules)); `{retriedInvoices, publishableKey}`, the key present at least when one needs verification; 409 `NO_OPEN_INVOICE` when there is none | Other errors say the retry is unavailable, never success |
 | Billing address in the summary | summary `billingAddress`, `billingAddressStatus` | `{line1, line2, city, state, postalCode, country}` or `null`; status `ok` / `none` / `unknown` | Treated as `unknown`; "Edit" stays available |
-| Billing address update | `POST /v1/account/billing-address` | Body as `billingAddress`, answers `{billingAddress}`; 400 `INVALID_REQUEST` for an invalid address | Server error shown, address unchanged |
+| Billing address update | `POST /app/v1/account/billing-address` | Body as `billingAddress`, answers `{billingAddress}`; 400 `INVALID_REQUEST` for an invalid address | Server error shown, address unchanged |
 | Plan end date | summary `plan.expiresAt` | End of a gift period or support extension; `null` for paid and Free | "End date unavailable"; no default |
 | Invoice plan | invoice `planKey` | The plan the invoice charged, or `null` | Description without the plan name |
 | Tier credits and row keys | catalog plan `credits`, highlight `key` | Monthly credits per tier (Free included); a stable row key shared across tiers, equal to the entitlement key when the row is one | No credits bars; no "Current: …" comparison |
@@ -125,7 +125,7 @@ What the App relies on beyond the contract, checked against the backend's code a
 | An upgrade invoices at once (`proration_behavior=always_invoice`) and restarts the billing cycle that day (`billing_cycle_anchor=now`): the next renewal is one period after the upgrade, and the charge is the new plan's full price minus the unused part of the current plan | Confirmed | The upgrade page states the proration rule and shows no renewal date |
 | `confirm` and retry charge only open invoices of the current, serving subscription that Stripe has already tried to collect, upgrade invoices excluded; `uncollectible` invoices and those of a cancelled subscription are never charged again | Confirmed | Past due is read from `renewalFailure`, not from the receipts |
 | The total past due, or the list of invoices a retry would charge (in the summary or the card setup response) | Not provided; requested from the backend | The card page shows no amount |
-| A preview of the prorated upgrade charge (`GET /v1/account/subscription/upgrade-preview?sku=`, reserved) | Not provided | The upgrade page states the proration rule instead of an amount |
+| A preview of the prorated upgrade charge (`GET /app/v1/account/subscription/upgrade-preview?sku=`, reserved) | Not provided | The upgrade page states the proration rule instead of an amount |
 | The SKU of an upgrade waiting for verification (summary `subscription.pendingUpgradeSku`) | Not provided; requested from the backend | The plans dialog asks the user to choose the same plan and billing period again |
 
 ## Stripe form

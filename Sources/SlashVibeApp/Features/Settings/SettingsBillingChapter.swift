@@ -3,7 +3,7 @@ import SlashVibeApplication
 import SlashVibeDomain
 import SwiftUI
 
-/// Billing: current plan and renewal, payment method, invoices. Data comes from `/v1/account/summary`, `/catalog` and
+/// Billing: current plan and renewal, payment method, invoices. Data comes from `/app/v1/account/summary`, `/catalog` and
 /// `/invoices`; payments and card changes use the in-app Stripe form (docs/modules/Account/account-api.md "Endpoints").
 struct SettingsBillingChapter: View {
     @EnvironmentObject private var account: AccountCoordinator

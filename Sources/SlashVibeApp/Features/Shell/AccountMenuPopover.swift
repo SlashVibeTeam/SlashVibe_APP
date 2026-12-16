@@ -49,7 +49,7 @@ struct AccountMenuPopover: View {
                 .accessibilityLabel(AppCopy.accountMenu)
                 .accessibilityAddTraits(.isSelected)
                 if showsSessionExpired {
-                    accountLine(AppCopy.signInSessionExpired, color: Theme.Colors.warning)
+                    accountLine(signIn.sessionNotice, color: Theme.Colors.warning)
                 } else if let email {
                     accountLine(email, color: Theme.Colors.textMuted)
                 }

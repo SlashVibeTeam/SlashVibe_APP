@@ -1,7 +1,7 @@
 import Foundation
 import SlashVibeDomain
 
-/// Remote scene rules store (`GET /v1/speech/scene-rules`), in-memory TTL + ETag/304 + bundled JSON fallback.
+/// Remote scene rules store (`GET /app/v1/speech/scene-rules`), in-memory TTL + ETag/304 + bundled JSON fallback.
 ///
 /// Two data sources (the same JSON format, so the source is obvious at a glance):
 ///   1. Remote rules (latest, can be updated independently of client releases)

@@ -8,8 +8,8 @@ enum TestFixtures {
     static let capabilitiesURL = BackendEndpointConfiguration.Speech.capabilitiesURL(from: httpOrigin)
     static let sceneRulesURL = BackendEndpointConfiguration.Speech.sceneRulesURL(from: httpOrigin)
     static let asrWebSocketURL = BackendEndpointConfiguration.Speech.websocketURL(fromHTTPOrigin: httpOrigin)
-    static let authBaseURL = "https://auth.example.test/v1/auth"
-    static let userBaseURL = "https://user.example.test/v1/user"
+    static let authBaseURL = "https://auth.example.test/app/v1/auth"
+    static let userBaseURL = "https://user.example.test/app/v1/user"
     /// Token allowlist of the test backend host: the example.test address above and the loopback address of `httpOrigin`.
     static let recipientPolicy = TokenRecipientPolicy(allowedDomains: ["example.test"], allowsLoopback: true)
 

@@ -65,7 +65,7 @@ final class AppServices: ObservableObject {
     /// Settings › Buttons records a shortcut through it: keys reach the recorder before other apps' shortcuts, and the right Command
     /// dictation key is paused meanwhile, so recording "Right ⌘" does not start dictation.
     let keymapRecordingShield: KeymapRecordingShield
-    /// Account, quota and payment (`/v1/account/*`). The sidebar, overlays and settings chapters each observe it,
+    /// Account, quota and payment (`/app/v1/account/*`). The sidebar, overlays and settings chapters each observe it,
     /// not forwarded by AppServices.
     let account: AccountCoordinator
     /// Error floating window (global errors and event notices other than the recording capsule). The main window and the menu bar each observe it, not forwarded by AppServices.

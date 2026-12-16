@@ -5,7 +5,7 @@ import SwiftUI
 /// Change plan: the top tier (Pro) is the hero, each of its rows showing the current plan's value for comparison;
 /// the other paid tiers (Lite) go in the side column; the monthly / yearly switch sits top right; no downgrade is
 /// offered.
-/// Plan names, highlights, prices and per-tier credits come from `/v1/account/catalog`
+/// Plan names, highlights, prices and per-tier credits come from `/app/v1/account/catalog`
 /// (docs/modules/Account/account-api.md "Catalog"); the summary decides whether a plan can be bought or upgraded to.
 struct PlansDialog: View {
     @ObservedObject var account: AccountCoordinator

@@ -1,6 +1,6 @@
 import Foundation
 
-/// The current account's plan, credits for this period, and subscription overview (`GET /v1/account/summary`).
+/// The current account's plan, credits for this period, and subscription overview (`GET /app/v1/account/summary`).
 /// Entitlements and credits are computed only by the backend; the app displays them and never derives them. Fields
 /// follow docs/modules/Account/account-api.md "Conventions and optional fields": a missing value is null, so display
 /// fields may be nil and the UI shows "unknown"; `plan.key` and `credits` decide the tier and the credits, so a missing

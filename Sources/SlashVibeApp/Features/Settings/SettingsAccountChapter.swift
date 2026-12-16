@@ -3,7 +3,7 @@ import SlashVibeDomain
 import SwiftUI
 
 // Chapter of the settings page, design spec Page v2. Account name and email come from the sign-in profile; quota
-// comes from `/v1/account/summary`.
+// comes from `/app/v1/account/summary`.
 
 /// Account: profile + quota for this period (used, total, reset date; no ledger) + sign in / sign out.
 struct SettingsAccountChapter: View {

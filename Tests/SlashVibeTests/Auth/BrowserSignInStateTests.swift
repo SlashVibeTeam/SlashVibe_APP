@@ -15,6 +15,7 @@ struct BrowserSignInStateTests {
         fixture.service.beginBrowserSignIn()
         #expect(fixture.service.signIn.status == .waitingForBrowser)
         try await fixture.until { await fixture.flow.signInCalls == 1 }
+        #expect(await fixture.flow.language == AppLocale.resolvedIdentifier)
 
         // Clicking again while already waiting does not start a second sign-in.
         fixture.service.beginBrowserSignIn()
@@ -80,7 +81,7 @@ struct BrowserSignInStateTests {
         #expect(fixture.service.signIn.status == .waitingForBrowser)
     }
 
-    @Test func successSignsInAndBringsTheMenuForward() async throws {
+    @Test func successUpdatesTheMenuWithoutTakingFocusFromTheBrowser() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
         fixture.service.beginBrowserSignIn()
@@ -88,7 +89,7 @@ struct BrowserSignInStateTests {
         try await fixture.untilSignedIn()
 
         #expect(fixture.service.signIn == BrowserSignInSnapshot())
-        #expect(fixture.openedMainWindow == 1)
+        #expect(fixture.openedMainWindow == 0)
         #expect(fixture.service.takeAccountMenuRequest())
         #expect(!fixture.service.takeAccountMenuRequest())
     }
@@ -100,6 +101,8 @@ struct BrowserSignInStateTests {
         (.exchangeFailed(.invalidGrant), .incomplete),
         (.callbackListenerFailed(reason: "x"), .incomplete),
         (.authorizationDenied(reason: "server_error"), .incomplete),
+        (.authorizationDenied(reason: "account_disabled"), .accountDisabled),
+        (.authorizationDenied(reason: "account_not_allowed"), .accountNotAllowed),
         (.exchangeFailed(.transport), .network),
         (.exchangeFailed(.rejected(code: "AUTH_SERVICE_UNAVAILABLE")), .serviceUnavailable),
         (.exchangeFailed(.invalidResponse), .serviceUnavailable),
@@ -114,7 +117,7 @@ struct BrowserSignInStateTests {
         try await fixture.until { fixture.service.signIn.status == .failed(failure) }
 
         #expect(!fixture.service.isLoggedIn)
-        #expect(fixture.openedMainWindow == 1)
+        #expect(fixture.openedMainWindow == (error == .timedOut ? 1 : 0))
         #expect(fixture.service.takeAccountMenuRequest())
     }
 
@@ -123,9 +126,9 @@ struct BrowserSignInStateTests {
         defer { fixture.cleanup() }
         fixture.service.beginBrowserSignIn()
         await fixture.flow.complete(.failure(.authorizationDenied(reason: "access_denied")))
-        try await fixture.until { fixture.openedMainWindow == 1 }
+        try await fixture.until { fixture.service.signIn.status == .idle }
 
-        #expect(fixture.service.signIn.status == .idle)
+        #expect(fixture.openedMainWindow == 0)
         #expect(fixture.service.takeAccountMenuRequest())
     }
 
@@ -148,10 +151,11 @@ struct BrowserSignInStateTests {
     }
 
     @Test func expiredSessionIsMarkedUntilSignInSucceedsAgain() async throws {
-        let fixture = try Fixture(refreshIsRejected: true)
+        let fixture = try Fixture()
         defer { fixture.cleanup() }
         try await fixture.expireSession()
         #expect(!fixture.service.isLoggedIn)
+        #expect(fixture.service.signIn.sessionNotice == AppCopy.signInSessionExpired)
 
         fixture.service.beginBrowserSignIn()
         #expect(fixture.service.signIn.sessionExpired)
@@ -187,25 +191,27 @@ struct BrowserSignInStateTests {
         private let saveTokens: @Sendable () -> Void
         private let recorder = Recorder()
 
-        init(refreshIsRejected: Bool = false) throws {
+        init() throws {
             let suite = "BrowserSignInStateTests.\(UUID().uuidString)"
             let defaults = try #require(UserDefaults(suiteName: suite))
-            let access = LocalCredentialStore(account: "access", defaults: defaults)
-            let refresh = LocalCredentialStore(account: "refresh", defaults: defaults)
+            let credentials = LocalCredentialStore(defaults: defaults, origin: nil)
             saveTokens = {
-                access.save("access-token")
-                refresh.save("refresh-token")
+                do {
+                    try credentials.save(AuthTokenPair(accessToken: "access-token", refreshToken: "refresh-token"))
+                } catch {
+                    Issue.record(error)
+                }
             }
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [RejectedRefreshURLProtocol.self]
-            let session = refreshIsRejected ? URLSession(configuration: configuration) : .shared
+            let session = URLSession(configuration: configuration)
             let client = SlashVibeAuthClient(
                 authBaseURL: URL(string: TestFixtures.authBaseURL)!,
                 userBaseURL: URL(string: TestFixtures.userBaseURL)!,
                 session: session,
                 recipientPolicy: TestFixtures.recipientPolicy)
             authSession = SlashVibeAuthSession(
-                accessTokenProvider: access, refreshTokenProvider: refresh, makeAuthClient: { client })
+                credentials: credentials, makeAuthClient: { client })
             flow = FakeBrowserSignIn(onSuccess: saveTokens)
             service = BrowserSignInStore(
                 authSession: authSession, signInFlow: flow,
@@ -213,7 +219,7 @@ struct BrowserSignInStateTests {
                 copyToPasteboard: { [recorder] in recorder.copied.append($0) },
                 refreshOnInitialization: false)
             cleanup = {
-                if refreshIsRejected { session.invalidateAndCancel() }
+                session.invalidateAndCancel()
                 defaults.removePersistentDomain(forName: suite)
             }
         }
@@ -256,9 +262,10 @@ struct BrowserSignInStateTests {
 
 /// A sign-in port controlled by the test: `signIn` waits until the test gives a result or the task is cancelled.
 actor FakeBrowserSignIn: BrowserSignInPort {
-    static let link = URL(string: "https://auth.example.test/v1/auth/authorize?state=fixture")!
+    static let link = URL(string: "https://auth.example.test/app/v1/auth/authorize?state=fixture")!
 
     private(set) var signInCalls = 0
+    private(set) var language: String?
     private(set) var reopenCalls = 0
     private(set) var cancelledCalls = 0
     private var browserOpens = true
@@ -272,7 +279,8 @@ actor FakeBrowserSignIn: BrowserSignInPort {
     func setBrowserOpens(_ opens: Bool) { browserOpens = opens }
     func complete(_ result: Result<Void, BrowserSignInError>) { self.result = result }
 
-    func signIn(onAuthorizationPage: @escaping @Sendable (BrowserAuthorizationPage) async -> Void) async throws {
+    func signIn(language: String, onAuthorizationPage: @escaping @Sendable (BrowserAuthorizationPage) async -> Void) async throws {
+        self.language = language
         signInCalls += 1
         await onAuthorizationPage(BrowserAuthorizationPage(url: Self.link, didOpen: browserOpens))
         while true {

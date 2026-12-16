@@ -11,9 +11,9 @@ struct BackendEndpointConfigurationTests {
 
         var expectedURLs: [String] {
             switch self {
-            case .speechCapabilities: return ["https://api.example.test/v1/speech/capabilities"]
-            case .speechWebSocket: return ["wss://api.example.test/v1/speech/ws"]
-            case .authRefresh: return ["https://api.example.test/v1/auth/refresh"]
+            case .speechCapabilities: return ["https://api.example.test/app/v1/speech/capabilities"]
+            case .speechWebSocket: return ["wss://api.example.test/app/v1/speech/ws"]
+            case .authRefresh: return ["https://api.example.test/app/v1/auth/refresh"]
             }
         }
 

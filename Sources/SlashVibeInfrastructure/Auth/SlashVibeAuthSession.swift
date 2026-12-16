@@ -34,41 +34,35 @@ enum JWTPayloadReader {
 /// `currentToken()` refreshes automatically when the token is about to expire (<60s); `refresh()` forces a refresh (the caller retries once after a 401).
 /// A refresh failure (`AUTH_REFRESH_INVALID` and other session-invalid codes) → clear the local session and call back `onSessionInvalidated`.
 public actor SlashVibeAuthSession: AuthTokenSource {
-    private let accessTokenProvider: LocalCredentialStore
-    private let refreshTokenProvider: LocalCredentialStore
+    private let credentials: LocalCredentialStore
+    private var generation = 0
+    private var pendingRevocation: String?
     nonisolated(unsafe) private let defaults: UserDefaults
     private let makeAuthClient: @Sendable () -> SlashVibeAuthClient
     private var ongoingRefresh: Task<String, Error>?
-    private var onSessionInvalidated: (@Sendable () -> Void)?
+    private var onSessionInvalidated: (@Sendable (String) -> Void)?
 
     public init(
-        accessTokenProvider: LocalCredentialStore,
-        refreshTokenProvider: LocalCredentialStore,
+        credentials: LocalCredentialStore,
         makeAuthClient: @escaping @Sendable () -> SlashVibeAuthClient,
-        onSessionInvalidated: (@Sendable () -> Void)? = nil
+        onSessionInvalidated: (@Sendable (String) -> Void)? = nil
     ) {
-        self.accessTokenProvider = accessTokenProvider
-        self.refreshTokenProvider = refreshTokenProvider
-        // The profile cache (username/displayName) lives in the same domain as the credentials: reuse the
-        // defaults instance held by the access provider, injected only once by Composition; UserDefaults is not Sendable, so it is no longer passed
-        // across isolation domains as an actor init parameter.
-        self.defaults = accessTokenProvider.defaults
+        self.credentials = credentials
+        self.defaults = credentials.defaults
         self.makeAuthClient = makeAuthClient
         self.onSessionInvalidated = onSessionInvalidated
     }
 
-    public func setOnSessionInvalidated(_ handler: (@Sendable () -> Void)?) {
+    public func setOnSessionInvalidated(_ handler: (@Sendable (String) -> Void)?) {
         onSessionInvalidated = handler
     }
 
     public nonisolated var isLoggedIn: Bool {
-        accessTokenProvider.isAvailable
+        (try? credentials.load()) != nil
     }
 
-    /// Class-A precheck "not signed in" judgment: decided by whether the refresh credential is held -- if access is missing but refresh is present
-    /// it is recoverable by refreshing and does not count as not signed in; only when both are missing is it (``AuthTokenSource``).
     public nonisolated func hasLocalCredentials() async -> Bool {
-        refreshTokenProvider.isAvailable
+        isLoggedIn
     }
 
     public nonisolated var displayUsername: String? {
@@ -91,26 +85,33 @@ public actor SlashVibeAuthSession: AuthTokenSource {
     }
 
     /// Writes the token obtained from browser sign-in into the existing credential store; after the profile cache is cleared it is fetched again for the new account.
-    public func adopt(_ tokens: AuthTokenPair) async {
-        accessTokenProvider.save(tokens.accessToken)
-        refreshTokenProvider.save(tokens.refreshToken)
-        defaults.removeObject(forKey: InfrastructureStorageKeys.AuthProfile.username)
-        defaults.removeObject(forKey: InfrastructureStorageKeys.AuthProfile.displayName)
-        SlashVibeLog.log("auth browser sign-in adopted tokens", category: .auth)
-        await syncProfile()
+    public func adopt(_ tokens: AuthTokenPair) async throws {
+        try Task.checkCancellation()
+        try credentials.save(tokens)
+        resetSessionState()
     }
 
-    /// Refreshes the cached email / displayName (`GET /v1/user/me`).
+    private func resetSessionState() {
+        generation += 1
+        ongoingRefresh?.cancel()
+        ongoingRefresh = nil
+        defaults.removeObject(forKey: InfrastructureStorageKeys.AuthProfile.username)
+        defaults.removeObject(forKey: InfrastructureStorageKeys.AuthProfile.displayName)
+    }
+
+    /// Refreshes the cached email / displayName (`GET /app/v1/user/me`).
     /// A no-op when not signed in or on failure, keeping the existing cache.
     public func syncProfile() async {
+        let started = generation
         guard isLoggedIn else { return }
         do {
             let accessToken = try await currentToken()
             let profile = try await makeAuthClient().fetchCurrentUser(accessToken: accessToken)
+            guard generation == started else { return }
             apply(profile: profile)
         } catch {
             SlashVibeLog.log(
-                "auth profile sync failed: \(error.localizedDescription)",
+                "auth profile sync failed",
                 category: .auth,
                 level: .debug
             )
@@ -118,79 +119,39 @@ public actor SlashVibeAuthSession: AuthTokenSource {
     }
 
     public func logout() async throws {
-        clearLocalSession()
+        let started = generation
+        if let ongoingRefresh { _ = await ongoingRefresh.result }
+        guard generation == started else { return }
+        if let pair = try credentials.load() {
+            try clearLocalSession()
+            pendingRevocation = pair.refreshToken
+        }
+        guard let token = pendingRevocation else { return }
+        do {
+            try await makeAuthClient().revoke(refreshToken: token)
+            if pendingRevocation == token { pendingRevocation = nil }
+        } catch {
+            SlashVibeLog.log("Session revocation failed", category: .auth, level: .warning)
+            throw error
+        }
     }
 
-    public func clearLocalSession() {
-        accessTokenProvider.delete()
-        refreshTokenProvider.delete()
-        defaults.removeObject(forKey: InfrastructureStorageKeys.AuthProfile.username)
-        defaults.removeObject(forKey: InfrastructureStorageKeys.AuthProfile.displayName)
+    public func clearLocalSession() throws {
+        try credentials.save(nil)
+        resetSessionState()
     }
 
     public func currentToken() async throws -> String {
-        do {
-            try await refreshIfNeeded()
-            return try accessTokenProvider.load()
-        } catch let error as AuthTokenError {
-            throw error
-        } catch is LocalCredentialStoreError {
-            throw AuthTokenError.notAuthenticated
-        } catch let error as SlashVibeAuthError {
-            throw Self.domainAuthError(for: error)
+        guard let pair = try credentials.load() else { throw AuthTokenError.notAuthenticated }
+        if let expiry = JWTPayloadReader.expirationDate(for: pair.accessToken),
+           expiry <= Date().addingTimeInterval(60) {
+            return try await refreshAccessToken(forced: false)
         }
+        return pair.accessToken
     }
 
     public func refresh() async throws -> String {
-        do {
-            return try await refreshAccessToken(forced: true)
-        } catch let error as AuthTokenError {
-            throw error
-        } catch is LocalCredentialStoreError {
-            throw AuthTokenError.notAuthenticated
-        } catch let error as SlashVibeAuthError {
-            throw Self.domainAuthError(for: error)
-        }
-    }
-
-    private func refreshIfNeeded() async throws {
-        guard accessTokenProvider.isAvailable else {
-            throw AuthTokenError.notAuthenticated
-        }
-
-        let token: String
-        do {
-            token = try accessTokenProvider.load()
-        } catch is LocalCredentialStoreError {
-            throw AuthTokenError.notAuthenticated
-        }
-
-        guard let expiration = JWTPayloadReader.expirationDate(for: token) else {
-            return
-        }
-
-        let refreshThreshold = Date().addingTimeInterval(60)
-        guard expiration <= refreshThreshold else {
-            return
-        }
-
-        _ = try await refreshAccessToken(forced: false)
-    }
-
-    private static func domainAuthError(for error: SlashVibeAuthError) -> AuthTokenError {
-        if error.isSessionInvalidating {
-            let code: String
-            switch error {
-            case .missingRefreshToken:
-                code = "MISSING_REFRESH_TOKEN"
-            case .server(let serverCode, _):
-                code = serverCode
-            default:
-                code = "AUTH_REFRESH_INVALID"
-            }
-            return .sessionInvalidated(code: code)
-        }
-        return .refreshFailed
+        try await refreshAccessToken(forced: true)
     }
 
     private func refreshAccessToken(forced: Bool) async throws -> String {
@@ -198,64 +159,38 @@ public actor SlashVibeAuthSession: AuthTokenSource {
             return try await ongoingRefresh.value
         }
 
-        let refreshTokenProvider = refreshTokenProvider
-        let makeAuthClient = makeAuthClient
-
+        let started = generation
         let task = Task<String, Error> {
-            guard let refreshToken = try? refreshTokenProvider.load() else {
-                throw SlashVibeAuthError.missingRefreshToken
+            guard let original = try credentials.load() else { throw AuthTokenError.notAuthenticated }
+            do {
+                let pair = try await makeAuthClient().refresh(refreshToken: original.refreshToken)
+                guard started == generation, let current = try credentials.load() else {
+                    throw AuthTokenError.notAuthenticated
+                }
+                guard current == original else { return current.accessToken }
+                try credentials.save(pair)
+                return pair.accessToken
+            } catch let error as SlashVibeAuthError {
+                guard started == generation else { throw AuthTokenError.notAuthenticated }
+                if let current = try credentials.load(), current != original {
+                    return current.accessToken
+                }
+                if error.isSessionInvalidating, case .server(let code, _) = error {
+                    try clearLocalSession()
+                    onSessionInvalidated?(code)
+                    throw AuthTokenError.sessionInvalidated(code: code)
+                }
+                throw AuthTokenError.refreshFailed
             }
-            let newAccessToken = try await makeAuthClient().refresh(refreshToken: refreshToken)
-            accessTokenProvider.save(newAccessToken)
-            return newAccessToken
         }
-
         ongoingRefresh = task
-        defer { ongoingRefresh = nil }
-
+        defer { if started == generation { ongoingRefresh = nil } }
         do {
-            let token = try await task.value
-            if forced {
-                SlashVibeLog.log("auth token refreshed after 401", category: .auth, level: .warning)
-            } else {
-                SlashVibeLog.log("auth token proactively refreshed", category: .auth, level: .debug)
-            }
-            return token
+            return try await task.value
         } catch {
-            if forced {
-                SlashVibeLog.log(
-                    "auth token refresh failed: \(error.localizedDescription)",
-                    category: .auth,
-                    level: .warning
-                )
-            } else {
-                SlashVibeLog.log(
-                    "auth token proactive refresh failed: \(error.localizedDescription)",
-                    category: .auth,
-                    level: .debug
-                )
-            }
-            try await invalidateSessionIfNeeded(for: error)
+            SlashVibeLog.log("Session refresh failed (forced: \(forced))", category: .auth, level: .warning)
             throw error
         }
-    }
-
-    private func invalidateSessionIfNeeded(for error: Error) async throws {
-        let shouldInvalidate: Bool
-        if let authError = error as? SlashVibeAuthError {
-            shouldInvalidate = authError.isSessionInvalidating
-        } else {
-            shouldInvalidate = false
-        }
-        guard shouldInvalidate else { return }
-
-        clearLocalSession()
-        SlashVibeLog.log(
-            "auth session invalidated: \(error.localizedDescription)",
-            category: .auth,
-            level: .error
-        )
-        onSessionInvalidated?()
     }
 
     private func apply(profile: SlashVibeUserProfile) {

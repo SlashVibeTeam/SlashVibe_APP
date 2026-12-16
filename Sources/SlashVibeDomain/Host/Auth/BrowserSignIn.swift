@@ -1,7 +1,7 @@
 import Foundation
 
 /// A pair of session tokens issued by the backend, which the client stores as opaque strings.
-public struct AuthTokenPair: Equatable, Sendable {
+public struct AuthTokenPair: Codable, Equatable, Sendable {
     public let accessToken: String
     public let refreshToken: String
 
@@ -96,7 +96,7 @@ public struct BrowserAuthorizationPage: Equatable, Sendable {
 public protocol BrowserSignInPort: Sendable {
     /// Runs one sign-in to completion; on success the tokens have been written to the credential store; on failure throws ``BrowserSignInError``.
     /// After the authorization page address is generated and an open is attempted, `onAuthorizationPage` is called back once, and only then does it start waiting for the callback.
-    func signIn(onAuthorizationPage: @escaping @Sendable (BrowserAuthorizationPage) async -> Void) async throws
+    func signIn(language: String, onAuthorizationPage: @escaping @Sendable (BrowserAuthorizationPage) async -> Void) async throws
     /// Open again the authorization page of the sign-in currently in progress (the same state and PKCE).
     /// Returns false when no sign-in is in progress or the system could not open the browser.
     func reopenAuthorizationPage() async -> Bool

@@ -12,20 +12,17 @@ Cloud speech, scene rules, profile, update manifests and [billing](../Account/ac
 
 ### How the app recognizes a session
 
-All backend clients share one session and transport. A present access token drives the signed-in indicator. A refresh token can recover a missing access token, so the two checks answer different questions. Both tokens use the [app preference domain](../App/persistent-state.md#userdefaults-and-keychain), including the isolated Debug domain during end-to-end tests. Changing the storage keys requires a migration assessment.
+All clients share a session and transport. The [login Keychain](../App/persistent-state.md#userdefaults-and-keychain) stores the pair in one item per auth origin. Isolated Debug suites use memory. Sign-out clears the local pair and profile and sends the latest refresh token to the revocation endpoint. A network failure leaves the app signed out locally and reports the failed revocation.
 
 ## Refresh strategy
 
-Concurrent callers share one refresh. Refresh proactively when a readable JWT expiry is at most 60 seconds away. With no readable expiry, wait for a rejection.
+Concurrent callers share one refresh. Replace both tokens together. On a refresh race, re-read the stored pair and use a newer result if available. Refresh proactively when a readable JWT expiry is at most 60 seconds away. With no readable expiry, wait for a rejection.
 
 Only a 401 on HTTP (including streaming) or a WebSocket handshake triggers refresh and **one** retry with new authorization. An established socket continues without reauthentication. Propagate a second failure, 403, server errors and network failures to the caller.
 
 ### When sign-in expires
 
-Clear both tokens, username and display name and show “Sign-in expired” only when refresh is needed and either condition holds.
-
-- The refresh token is missing.
-- Refresh returns `AUTH_UNAUTHORIZED`, `AUTH_TOKEN_INVALID`, `AUTH_TOKEN_EXPIRED` or `AUTH_REFRESH_INVALID` in the backend's `{code, message}` response.
+Clear the session and cached profile on a refresh rejection with `AUTH_UNAUTHORIZED`, `AUTH_TOKEN_INVALID`, `AUTH_TOKEN_EXPIRED`, `AUTH_SIGNED_IN_ELSEWHERE`, `AUTH_ACCOUNT_DISABLED`, `AUTH_ACCOUNT_NOT_ALLOWED` or `AUTH_REFRESH_INVALID`. The account menu distinguishes another Mac signing in, a disabled or ineligible account and an expired session.
 
 A bare 401, a failed business request or an outage preserves the local session.
 
@@ -35,12 +32,13 @@ Select one origin per [build environment](../../../Scripts/README.md). Xcode def
 
 | Service | path | Purpose |
 |------|------|------|
-| speech-api | `/v1/speech/capabilities` | ASR / polish capability discovery |
-| speech-api | `/v1/speech/scene-rules` | Scene rules (bundled `scene-rules.json` is the fallback) |
-| speech-api | `/v1/speech/ws` | ASR WebSocket (Bearer validated at handshake) |
-| auth | `/v1/auth/authorize` | [Browser authorization](browser-sign-in.md) |
-| auth | `/v1/auth/token` | Exchange authorization code for access and refresh tokens |
-| auth | `/v1/auth/refresh` | Refresh access token |
-| user-api | `/v1/user/me` | Current user profile (best-effort) |
-| user-api | `/v1/update/check` | Update manifest (official build only, and only while signed in) |
-| user-api | `/v1/account/*` | Plan, credits, catalog, checkout, subscription, card, invoices and billing address ([Account API](../Account/account-api.md#endpoints)) |
+| speech-api | `/app/v1/speech/capabilities` | ASR / polish capability discovery |
+| speech-api | `/app/v1/speech/scene-rules` | Scene rules (bundled `scene-rules.json` is the fallback) |
+| speech-api | `/app/v1/speech/ws` | ASR WebSocket (Bearer validated at handshake) |
+| auth | `/app/v1/auth/authorize` | [Browser authorization](browser-sign-in.md) |
+| auth | `/app/v1/auth/token` | Exchange authorization code for access and refresh tokens |
+| auth | `/app/v1/auth/refresh` | Rotate both tokens |
+| auth | `/app/v1/auth/revoke` | Revoke the current session |
+| user-api | `/app/v1/user/me` | Current user profile (best-effort) |
+| user-api | `/app/v1/update/check` | Update manifest (official build only, and only while signed in) |
+| user-api | `/app/v1/account/*` | Plan, credits, catalog, checkout, subscription, card, invoices and billing address ([Account API](../Account/account-api.md#endpoints)) |

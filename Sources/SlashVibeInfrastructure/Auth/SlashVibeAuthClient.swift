@@ -19,7 +19,6 @@ public enum SlashVibeAuthError: LocalizedError, Equatable {
     case invalidResponse
     case server(code: String, message: String)
     case missingTokens
-    case missingRefreshToken
 
     public var errorDescription: String? {
         switch self {
@@ -29,16 +28,12 @@ public enum SlashVibeAuthError: LocalizedError, Equatable {
             return "[\(code)] \(message)"
         case .missingTokens:
             return "SlashVibe auth service did not return the expected tokens."
-        case .missingRefreshToken:
-            return "No SlashVibe refresh token is stored."
         }
     }
 
     /// Session invalid → clear the token and guide to sign in again (refresh failed / token rejected / expired).
     public var isSessionInvalidating: Bool {
         switch self {
-        case .missingRefreshToken:
-            return true
         case .server(let code, _):
             return SlashVibeAuthError.sessionInvalidatingCodes.contains(code)
         case .invalidResponse, .missingTokens:
@@ -51,11 +46,14 @@ public enum SlashVibeAuthError: LocalizedError, Equatable {
         "AUTH_TOKEN_INVALID",
         "AUTH_TOKEN_EXPIRED",
         "AUTH_REFRESH_INVALID",
+        "AUTH_SIGNED_IN_ELSEWHERE",
+        "AUTH_ACCOUNT_DISABLED",
+        "AUTH_ACCOUNT_NOT_ALLOWED",
     ]
 }
 
 public struct SlashVibeAuthClient: Sendable {
-    private let authBaseURL: URL   // dev-auth-api (in production replaced by the Cognito SDK; the client does not connect directly)
+    private let authBaseURL: URL
     private let userBaseURL: URL   // user-api
     private let session: URLSession
     private let recipientPolicy: TokenRecipientPolicy
@@ -72,20 +70,25 @@ public struct SlashVibeAuthClient: Sendable {
         self.recipientPolicy = recipientPolicy
     }
 
-    public func refresh(refreshToken: String) async throws -> String {
-        let url = authBaseURL.appendingPathComponent("refresh")
-        var request = URLRequest(url: url)
+    public func refresh(refreshToken: String) async throws -> AuthTokenPair {
+        let data = try await post("refresh", refreshToken: refreshToken)
+        return try Self.tokenPair(from: data)
+    }
+
+    public func revoke(refreshToken: String) async throws {
+        let data = try await post("revoke", refreshToken: refreshToken)
+        guard try JSONDecoder().decode(RevokeResponse.self, from: data).revoked else {
+            throw SlashVibeAuthError.invalidResponse
+        }
+    }
+
+    private func post(_ path: String, refreshToken: String) async throws -> Data {
+        var request = URLRequest(url: authBaseURL.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(RefreshRequestBody(refreshToken: refreshToken))
-
-        let data = try await send(request)
-        let response = try JSONDecoder().decode(RefreshResponseBody.self, from: data)
-        guard !response.accessToken.isEmpty else {
-            throw SlashVibeAuthError.missingTokens
-        }
-        return response.accessToken
+        return try await send(request)
     }
 
     public func fetchCurrentUser(accessToken: String) async throws -> SlashVibeUserProfile {
@@ -109,7 +112,7 @@ public struct SlashVibeAuthClient: Sendable {
         guard recipientPolicy.permits(request.url) else {
             throw TokenRecipientNotAllowedError(url: request.url)
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: NoAuthRedirects())
         guard let httpResponse = response as? HTTPURLResponse else {
             throw SlashVibeAuthError.invalidResponse
         }
@@ -128,7 +131,7 @@ public struct SlashVibeAuthClient: Sendable {
 }
 
 extension SlashVibeAuthClient: AuthorizationCodeExchangePort {
-    /// `POST /v1/auth/token`; for the convention see docs/modules/Auth/browser-sign-in.md"Token exchange".
+    /// `POST /app/v1/auth/token`; for the convention see docs/modules/Auth/browser-sign-in.md"Token exchange".
     public func exchange(_ grant: AuthorizationCodeGrant) async throws -> AuthTokenPair {
         let url = authBaseURL.appendingPathComponent("token")
         var request = URLRequest(url: url)
@@ -151,9 +154,17 @@ extension SlashVibeAuthClient: AuthorizationCodeExchangePort {
         } catch {
             throw AuthorizationCodeExchangeError.invalidResponse
         }
-        guard let body = try? JSONDecoder().decode(TokenResponseBody.self, from: data),
-              !body.accessToken.isEmpty, !body.refreshToken.isEmpty else {
+        guard let pair = try? Self.tokenPair(from: data) else {
             throw AuthorizationCodeExchangeError.invalidResponse
+        }
+        return pair
+    }
+
+    private static func tokenPair(from data: Data) throws -> AuthTokenPair {
+        guard let body = try? JSONDecoder().decode(TokenResponseBody.self, from: data),
+              body.tokenType.lowercased() == "bearer", body.expiresIn > 0,
+              !body.accessToken.isEmpty, !body.refreshToken.isEmpty else {
+            throw SlashVibeAuthError.missingTokens
         }
         return AuthTokenPair(accessToken: body.accessToken, refreshToken: body.refreshToken)
     }
@@ -205,12 +216,8 @@ private struct TokenResponseBody: Decodable {
     }
 }
 
-private struct RefreshResponseBody: Decodable {
-    let accessToken: String
-
-    enum CodingKeys: String, CodingKey {
-        case accessToken = "access_token"
-    }
+private struct RevokeResponse: Decodable {
+    let revoked: Bool
 }
 
 private struct MeResponseBody: Decodable {
@@ -226,4 +233,14 @@ private struct UserBody: Decodable {
 private struct ErrorResponseBody: Decodable {
     let code: String
     let message: String
+}
+
+final class NoAuthRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
 }

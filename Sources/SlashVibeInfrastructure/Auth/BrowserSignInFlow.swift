@@ -17,13 +17,29 @@ public struct BrowserSignInConfiguration: Equatable, Sendable {
         self.timeout = timeout
     }
 
-    /// The callback address `http://127.0.0.1:38617/auth/callback` must be registered with the backend; see docs/modules/Auth/browser-sign-in.md.
-    public static let callbackPort: UInt16 = 38617
+    /// Port zero asks the kernel for an available loopback port; see docs/modules/Auth/browser-sign-in.md.
+    public static let callbackPort: UInt16 = 0
     public static let callbackPath = "/auth/callback"
     public static let clientID = "slashvibe-desktop"
-    /// The link the "Open SlashVibe" button on the callback page points to; the scheme must match `CFBundleURLSchemes` in Info.plist.
+    /// The link the backend result page opens; the scheme must match `CFBundleURLSchemes` in Info.plist.
     public static let appLinkScheme = "slashvibe"
     public static let appLink = "\(appLinkScheme)://open"
+
+    enum Outcome: String {
+        case success, cancelled, failed
+    }
+
+    /// Only the configured backend receives the outcome. Never forward the callback query.
+    func resultURL(_ outcome: Outcome) -> URL {
+        let base = authorizeURL.deletingLastPathComponent().appendingPathComponent("result")
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            preconditionFailure("Invalid sign-in origin")
+        }
+        components.query = nil
+        components.fragment = nil
+        guard let url = components.url else { preconditionFailure("Invalid sign-in result URL") }
+        return url.appendingPathComponent(outcome.rawValue)
+    }
 
     /// The authorization page hangs on the auth origin injected at build time (currently the test environment).
     public static func official(authOrigin: String = BackendEndpointConfiguration.defaultAuthOrigin) -> BrowserSignInConfiguration {
@@ -37,12 +53,12 @@ public struct BrowserSignInConfiguration: Equatable, Sendable {
 }
 
 /// One browser sign-in: generate PKCE and state → start the loopback listener → open the authorization page → wait for the callback →
-/// verify state → exchange the token → answer the browser → write to the credential store. Only one at a time; each state is accepted only once.
-/// The browser page is answered only after the result is known, and it shows the real result of this attempt.
+/// verify state → exchange the token → write to the credential store → answer the browser. Only one at a time; each state is accepted only once.
+/// Only a saved session can redirect the browser to the success page.
 public actor BrowserSignInFlow: BrowserSignInPort {
     private let configuration: BrowserSignInConfiguration
     private let exchanger: any AuthorizationCodeExchangePort
-    private let adoptTokens: @Sendable (AuthTokenPair) async -> Void
+    private let adoptTokens: @Sendable (AuthTokenPair) async throws -> Void
     private let openURL: @Sendable (URL) async -> Bool
     private let bindListener: @Sendable (UInt16, String) throws -> LoopbackRedirectListener
     /// The authorization page address of the sign-in in progress; cleared when sign-in ends.
@@ -52,7 +68,7 @@ public actor BrowserSignInFlow: BrowserSignInPort {
     public init(
         configuration: BrowserSignInConfiguration,
         exchanger: any AuthorizationCodeExchangePort,
-        adoptTokens: @escaping @Sendable (AuthTokenPair) async -> Void,
+        adoptTokens: @escaping @Sendable (AuthTokenPair) async throws -> Void,
         openURL: @escaping @Sendable (URL) async -> Bool,
         bindListener: @escaping @Sendable (UInt16, String) throws -> LoopbackRedirectListener = { port, path in
             try LoopbackRedirectListener.bind(port: port, path: path)
@@ -67,6 +83,7 @@ public actor BrowserSignInFlow: BrowserSignInPort {
 
     /// Throws ``BrowserSignInError`` on failure. The browser failing to open does not count as failure: the listener keeps waiting for the callback, a timeout or task cancellation.
     public func signIn(
+        language: String,
         onAuthorizationPage: @escaping @Sendable (BrowserAuthorizationPage) async -> Void = { _ in }
     ) async throws {
         guard !isRunning else { throw BrowserSignInError.alreadyInProgress }
@@ -90,7 +107,8 @@ public actor BrowserSignInFlow: BrowserSignInPort {
         defer { listener.close() }
 
         let authorizeURL = Self.authorizeURL(
-            configuration: configuration, redirectURI: listener.redirectURI, challenge: pkce.challenge, state: state)
+            configuration: configuration, redirectURI: listener.redirectURI, challenge: pkce.challenge, state: state,
+            language: language)
         authorizationURL = authorizeURL
         let didOpen = await openURL(authorizeURL)
         await onAuthorizationPage(BrowserAuthorizationPage(url: authorizeURL, didOpen: didOpen))
@@ -111,11 +129,20 @@ public actor BrowserSignInFlow: BrowserSignInPort {
                 code: code, codeVerifier: pkce.verifier,
                 redirectURI: listener.redirectURI, clientID: configuration.clientID))
         } catch let error as BrowserSignInError {
-            listener.respond(error.isUserDeclined || Task.isCancelled ? .cancelled : .failed)
+            listener.redirect(to: configuration.resultURL(error.isUserDeclined || Task.isCancelled ? .cancelled : .failed))
             throw error
         }
-        listener.respond(.signedIn)
-        await adoptTokens(tokens)
+        guard !Task.isCancelled else {
+            listener.redirect(to: configuration.resultURL(.cancelled))
+            throw BrowserSignInError.cancelled
+        }
+        do {
+            try await adoptTokens(tokens)
+            listener.redirect(to: configuration.resultURL(.success))
+        } catch {
+            listener.redirect(to: configuration.resultURL(.failed))
+            throw BrowserSignInError.exchangeFailed(.invalidResponse)
+        }
     }
 
     private func exchange(_ grant: AuthorizationCodeGrant) async throws -> AuthTokenPair {
@@ -134,7 +161,7 @@ public actor BrowserSignInFlow: BrowserSignInPort {
     }
 
     static func authorizeURL(
-        configuration: BrowserSignInConfiguration, redirectURI: URL, challenge: String, state: String
+        configuration: BrowserSignInConfiguration, redirectURI: URL, challenge: String, state: String, language: String
     ) -> URL {
         guard var components = URLComponents(url: configuration.authorizeURL, resolvingAgainstBaseURL: false) else {
             preconditionFailure("Invalid authorize URL: \(configuration.authorizeURL)")
@@ -146,6 +173,7 @@ public actor BrowserSignInFlow: BrowserSignInPort {
             URLQueryItem(name: "code_challenge", value: challenge),
             URLQueryItem(name: "code_challenge_method", value: PKCEPair.method),
             URLQueryItem(name: "state", value: state),
+            URLQueryItem(name: "ui_locales", value: language),
         ]
         guard let url = components.url else {
             preconditionFailure("Invalid authorize URL components: \(components)")
@@ -158,7 +186,14 @@ public actor BrowserSignInFlow: BrowserSignInPort {
         guard let state = callback.value("state"), state == expectedState else {
             throw BrowserSignInError.stateMismatch
         }
-        if let error = callback.value("error") {
+        if callback.queryItems.contains(where: { $0.name == "error" }) {
+            guard let error = callback.value("error"), !error.isEmpty else {
+                throw BrowserSignInError.missingAuthorizationCode
+            }
+            if error == "access_denied", let reason = callback.value("error_description"),
+               ["account_disabled", "account_not_allowed"].contains(reason) {
+                throw BrowserSignInError.authorizationDenied(reason: reason)
+            }
             throw BrowserSignInError.authorizationDenied(reason: error)
         }
         guard let code = callback.value("code"), !code.isEmpty else {

@@ -5,7 +5,7 @@
 # Removes every piece of app-persisted state inventoried in
 # docs/modules/App/persistent-state.md:
 #   1. UserDefaults domain `com.slashvibe.desktop`
-#      (onboarding gates, auth tokens, TCC prompt flag, all settings keys),
+#      (onboarding gates, cached profile, TCC prompt flag, all settings keys),
 #      plus the legacy `com.slashvibe.desktop.local` domain from the
 #      self-signing era (deleted, never migrated).
 #   2. Application Support dirs: `SlashVibe/` (sqlite, dictation WAVs,
@@ -22,7 +22,7 @@
 #      HookConfigInstaller.uninstallConfig. `~/.codex/config.toml` is left
 #      untouched (`hooks = true` and stale trust entries are inert without
 #      hook entries; the app's per-provider toggle is the authoritative uninstall).
-#   5. Keychain: speech API keys left by older versions (the custom speech
+#   5. Keychain: session items and speech API keys left by older versions (the custom speech
 #      adapter and removed speech protocols; generic passwords, service
 #      `com.slashvibe.desktop`, account `speech.custom.<protocol>.apiKey`).
 #      Speech recognition plugins keep their keys in plugin-configs instead.
@@ -231,6 +231,17 @@ done
 # --- 3b. keychain ------------------------------------------------------------
 # Recognition API keys left by older versions: adapter-path settings (local-command) and the removed platform protocol. The recognition plugin's keys
 # live in the plugin-managed config; the app no longer reads these entries and does not proactively delete them, so they are cleared only here. macOS may show a dialog asking to confirm deletion.
+
+if (( DRY_RUN )); then
+    info "would delete SlashVibe session items from the login keychain"
+else
+    while security find-generic-password -s com.slashvibe.desktop.session >/dev/null 2>&1; do
+        security delete-generic-password -s com.slashvibe.desktop.session >/dev/null || {
+            warn "could not delete SlashVibe session item"
+            break
+        }
+    done
+fi
 
 for speech_protocol in local-command openai-compatible elevenlabs-scribe deepgram; do
     account="speech.custom.$speech_protocol.apiKey"

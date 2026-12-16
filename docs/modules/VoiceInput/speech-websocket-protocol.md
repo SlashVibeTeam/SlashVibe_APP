@@ -2,7 +2,7 @@
 
 Use this reference to follow one cloud dictation from [connection to close](#full-sequence). [Session transitions](voice-session-state.md) describe what the Mac does while the user speaks. [Context rules](scene-routing.md) determine which text can accompany the audio.
 
-The online endpoint is `/v1/speech/ws`. The native client carries the Bearer token in the `Authorization` header of the WebSocket handshake; the first text frame after connecting must be `session.start`. Before a session the client first reads `/v1/speech/capabilities` and uses the capabilities broadcast by the server to resolve ASR, polish, term-extraction selection, and timeouts.
+The online endpoint is `/app/v1/speech/ws`. The native client carries the Bearer token in the `Authorization` header of the WebSocket handshake; the first text frame after connecting must be `session.start`. Before a session the client first reads `/app/v1/speech/capabilities` and uses the capabilities broadcast by the server to resolve ASR, polish, term-extraction selection, and timeouts.
 
 WebSocket control frames are not business events in the text below: the server sends a ping every 30 seconds and the client replies with a pong per the protocol; if no pong is received within 60 seconds, the server drops the half-open connection.
 
@@ -236,7 +236,7 @@ Both are DEBUG observation surfaces controlled by the server environment switch 
 | `WS_UNKNOWN_TYPE` | true | An unknown text frame type was received in the streaming phase. |
 | `QUOTA_EXHAUSTED` | true | The account has no credits left when `session.start` arrives; sent before `opened`, then the connection closes. The Mac says the credits are used up and re-reads the account summary ([Account API, "Speech quota gate"](../Account/account-api.md#speech-quota-gate)). |
 
-All durations follow `/v1/speech/capabilities.timeouts`: `handshakeMs`, `firstAudioMs`, `audioIdleMs`, `noSpeechMs`, `maxSessionMs`, `finalizeSettleMs`, `polishMs`. Two of these timeouts do not produce an `error` event:
+All durations follow `/app/v1/speech/capabilities.timeouts`: `handshakeMs`, `firstAudioMs`, `audioIdleMs`, `noSpeechMs`, `maxSessionMs`, `finalizeSettleMs`, `polishMs`. Two of these timeouts do not produce an `error` event:
 
 - `finalizeSettleMs` expires: the server continues with the accumulated original text, sending `utteranceEnded`, then goes through polish and `closed`.
 - `polishMs` expires: the server sends `polishDone(status=failed, polished=original text)`, then sends `closed`.

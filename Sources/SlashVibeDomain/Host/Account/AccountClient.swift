@@ -1,6 +1,6 @@
 import Foundation
 
-/// Port for account, credits and billing (the backend's `/v1/account/*`, docs/modules/Account/account-api.md
+/// Port for account, credits and billing (the backend's `/app/v1/account/*`, docs/modules/Account/account-api.md
 /// "Endpoints"). Implemented by an Infrastructure adapter, which translates transport and server errors into
 /// ``AccountClientError``; Bearer auth and the 401 retry happen inside the adapter.
 public protocol AccountClient: Sendable {

@@ -6,7 +6,7 @@ kind: reference
 
 Deleting the app can leave settings, recordings, plugins and third-party hooks behind. For a clean onboarding run start with [the reset procedure](#reset-for-a-first-launch-test). For a migration, identify the affected defaults, files and external tools below.
 
-SlashVibe does not use App Sandbox, LaunchAgents or privileged helpers. Release builds register a standard Login Item once, guarded by `app.launchAtLogin.defaultApplied`. The Keychain holds only legacy speech keys.
+SlashVibe does not use App Sandbox, LaunchAgents or privileged helpers. Release builds register a standard Login Item once, guarded by `app.launchAtLogin.defaultApplied`. The Keychain holds login sessions and legacy speech keys.
 
 Preference keys are declared in [AppPreferenceKeys.swift](../../../Sources/SlashVibeApp/Stores/AppPreferenceKeys.swift); Infrastructure storage keys in [InfrastructureStorageKeys.swift](../../../Sources/SlashVibeInfrastructure/Storage/InfrastructureStorageKeys.swift). For TCC permission semantics see [System permissions inventory](permissions.md).
 
@@ -20,8 +20,7 @@ Preference keys are declared in [AppPreferenceKeys.swift](../../../Sources/Slash
 | `onboarding.accessibilityPrompted` / `onboarding.tutorial` / `onboarding.outcome` | One-time accessibility-permission prompt flag during onboarding / device tutorial checkpoint snapshot (JSON) / first-launch determination and outcome (`completed` / `skipped`) |
 | `onboarding.accountSkipped` | The account page was passed signed out; kept across the Screen Recording relaunch, cleared on completion and rerun |
 | `permissions.accessibility.promptRequested` | One-time accessibility-permission prompt flag; if not cleared, the prompt is not shown again |
-| `credentials.com.slashvibe.desktop.slashvibe-access-token` / `-refresh-token` | Login state (JWT) |
-| `slashvibe.auth.username` / `slashvibe.auth.displayName` | Logged-in user profile |
+| `slashvibe.auth.username` / `slashvibe.auth.displayName` | Cached profile, cleared when the active backend changes (`slashvibe.auth.origin`) |
 | `agentIntegration.enabledProviders` | Set of agents that agreed to install hooks (string array) |
 | `agentIntegration.grokBotEnabled` | Grok Bot read-only source switch; a corrupted or wrong-type value is treated as true |
 | `device.firmware.versionRecord.v1` | [Completed installs](../Device/update-distribution.md) for background update planning. Live probes never write this record. Discard corrupt JSON. |
@@ -31,9 +30,10 @@ Keychain (login keychain, generic password items):
 
 | service / account | Purpose |
 |----|------|
+| `com.slashvibe.desktop.session` / auth origin | Access and refresh tokens together. Sign out to revoke the session. |
 | `com.slashvibe.desktop` / `speech.custom.<protocol>.apiKey` | API keys written by speech-recognition adapters and removed platform protocols (`local-command`, `openai-compatible`, `elevenlabs-scribe`, `deepgram`). The app does not read them and does not delete them proactively (the recognition plugin's key lives in the plugin-managed config); `reset_first_launch.sh` clears them |
 
-Deleting the standard defaults domain clears preferences and current login tokens. Legacy Keychain items require separate cleanup. A Debug build opens another domain instead when `SLASHVIBE_DEBUG_PREFERENCES_DOMAIN` names one: the end-to-end run uses `com.slashvibe.desktop.e2e` for that and deletes it when it is done.
+Deleting defaults leaves Keychain sessions in place. Isolated Debug suites keep tokens in memory. A Debug build opens another domain instead when `SLASHVIBE_DEBUG_PREFERENCES_DOMAIN` names one: the end-to-end run uses `com.slashvibe.desktop.e2e` for that and deletes it when it is done.
 
 ### Known dead keys
 
@@ -92,8 +92,8 @@ The self-record is `hook-manifest.json`.
 
 ## Reset for a first-launch test
 
-- The only entry point is `Scripts/dev/reset_first_launch.sh` (usage in [Scripts/README](../../../Scripts/README.md)): it requires the app to quit first (a running app writes defaults back on exit and holds the Runtime lock), then clears defaults, on-disk state and legacy Keychain entries. `--snapshot` exports defaults first for upgrade-path replay, `--tcc` also resets the four TCC permissions scoped to the bundle id, and `--dry-run` prints the actions only.
-- Cleared: the defaults domain (including the legacy `.local`), `~/Library/Application Support/SlashVibe` and `StartUpSpeechBar`, `~/.slashvibe/plugin-configs` and `plugin-state.json`, WebKit / Caches / Saved Application State / HTTPStorages, the hook configs in the section above, and the old `speech.custom.*` Keychain entries.
+- The only entry point is `Scripts/dev/reset_first_launch.sh` (usage in [Scripts/README](../../../Scripts/README.md)): it requires the app to quit first (a running app writes defaults back on exit and holds the Runtime lock), then clears defaults, on-disk state and session and legacy Keychain entries. `--snapshot` exports defaults first for upgrade-path replay, `--tcc` also resets the four TCC permissions scoped to the bundle id, and `--dry-run` prints the actions only.
+- Cleared: the defaults domain (including the legacy `.local`), `~/Library/Application Support/SlashVibe` and `StartUpSpeechBar`, `~/.slashvibe/plugin-configs` and `plugin-state.json`, WebKit / Caches / Saved Application State / HTTPStorages, the hook configs in the section above, session items and the old `speech.custom.*` Keychain entries.
 - Preserved: the user-dropped `~/.slashvibe/plugins/` directory and the plugin private data `~/.slashvibe/plugin-data/` (contents are managed by the plugin). `~/.slashvibe/.import-staging/` is not cleared; the next import clears it entirely.
 - Two invariants: delete defaults with `defaults delete` so it goes through cfprefsd — do not `rm` the plist (the cfprefsd cache may write the old values back); clean hook configs by marker namespace, leave only the inert `hooks = true` and trust entries in `~/.codex/config.toml`, and treat the in-app per-agent switch as the authoritative uninstall entry.
 - TCC resets are scoped to the bundle id: `tccutil reset <service>` without a bundle id revokes authorization for all apps. A bare-binary run leaves a TCC entry shown under the executable name (for example "SlashVibeApp"), which a bundle-id reset cannot match and which is harmless. A local ad-hoc build changes the CDHash and triggers re-authorization; a team-signed build's DR does not change across rebuilds (see [System permissions inventory](permissions.md)).

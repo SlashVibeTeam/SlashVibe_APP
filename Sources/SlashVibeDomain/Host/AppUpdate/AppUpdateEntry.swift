@@ -1,6 +1,6 @@
 import Foundation
 
-/// Software update entry (the app field of the `POST /v1/update/check` response).
+/// Software update entry (the app field of the `POST /app/v1/update/check` response).
 /// url/sha256/sizeBytes are flattened to align with the server wire; `package` is the derived triple from the downloader's point of view.
 /// Whether it applies to the current App/system is decided by Application (strict update + system version threshold); Domain only carries data.
 public struct AppUpdateEntry: Sendable, Equatable, Codable {
