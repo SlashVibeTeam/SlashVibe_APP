@@ -1521,13 +1521,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Edit the SlashVibe key mapping file at %@ (create it if missing). SlashVibe reloads it on save.\nFormat: {\"version\": 1, \"bindings\": [ ... ]}; list only what differs from the defaults (KEY3 press cancel, KEY3 double undo, KEY2 press confirm, KEY1 press say.toggle, KEY1 hold say.hold).\nEach binding: \"key\": \"KEY1\" | \"KEY2\" | \"KEY3\", or a combination \"KEY3+KEY1\" (hold the first key; it must be KEY3 or KEY2); \"press\": \"tap\" | \"double\" | \"hold\" (for a combination it is how the second key is pressed); optional \"when\": {\"app\": \"<bundle id>\"}; \"action\": one of say.toggle, say.hold (hold only), confirm, cancel, undo, window.next, window.previous, slashvibe.open, none, or a list of steps: {\"shortcut\": \"cmd+enter\"}, {\"text\": \"...\"}, {\"openApp\": \"<bundle id>\"}, {\"openURL\": \"https://...\"}, {\"wait\": 0.5}, {\"applescript\": \"...\"}, {\"javascript\": \"...\"}, {\"shell\": \"...\"} (scripts run for up to 10 s; steps run in order).\nThe joystick and KEY4 can’t be mapped. Later rules for the same key win."
+            "value" : "Edit the SlashVibe key mapping file at %@ (create it if missing). SlashVibe reloads it on save.\nFormat: {\"version\": 1, \"bindings\": [ ... ]}; list only what differs from the defaults (KEY3 press cancel, KEY3 double undo, KEY2 press confirm, KEY1 press say.toggle, KEY1 hold say.hold).\nEach binding: \"key\": \"KEY1\" | \"KEY2\" | \"KEY3\", or a combination \"KEY3+KEY1\" (hold the first key; it must be KEY3 or KEY2); \"press\": \"tap\" | \"double\" | \"hold\" (for a combination it is how the second key is pressed); optional \"when\": {\"app\": \"<bundle id>\"}; \"action\": one of say.toggle, say.hold (hold only), confirm, cancel, undo, window.next, window.previous, slashvibe.open, none, or a list of steps: {\"shortcut\": \"cmd+enter\"} (or a lone modifier key with its side: \"left_cmd\", \"right_alt\", \"left_shift\", \"right_ctrl\"), {\"text\": \"...\"}, {\"openApp\": \"<bundle id>\"}, {\"openURL\": \"https://...\"}, {\"wait\": 0.5}, {\"applescript\": \"...\"}, {\"javascript\": \"...\"}, {\"shell\": \"...\"} (scripts run for up to 10 s; steps run in order).\nThe joystick and KEY4 can’t be mapped. Later rules for the same key win."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "修改 SlashVibe 的按键映射文件 %@（不存在就新建），保存后 SlashVibe 自动生效。\n格式：{\"version\": 1, \"bindings\": [ ... ]}，只写和默认不同的部分（默认：KEY3 tap cancel、KEY3 double undo、KEY2 tap confirm、KEY1 tap say.toggle、KEY1 hold say.hold）。\n每条规则：\"key\" 写 \"KEY1\" / \"KEY2\" / \"KEY3\"，或组合 \"KEY3+KEY1\"（按住前一个键，只能是 KEY3 或 KEY2）；\"press\" 写 \"tap\" / \"double\" / \"hold\"（组合里指第二个键怎么按）；可选 \"when\": {\"app\": \"<bundle id>\"} 表示只在这个应用里生效；\"action\" 写 say.toggle、say.hold（只能长按）、confirm、cancel、undo、window.next、window.previous、slashvibe.open、none 之一，或步骤列表：{\"shortcut\": \"cmd+enter\"}、{\"text\": \"...\"}、{\"openApp\": \"<bundle id>\"}、{\"openURL\": \"https://...\"}、{\"wait\": 0.5}、{\"applescript\": \"...\"}、{\"javascript\": \"...\"}、{\"shell\": \"...\"}（脚本最长运行 10 秒；步骤按顺序执行）。\n摇杆和 KEY4 不能映射。同一位置写了多条时以后面的为准。"
+            "value" : "修改 SlashVibe 的按键映射文件 %@（不存在就新建），保存后 SlashVibe 自动生效。\n格式：{\"version\": 1, \"bindings\": [ ... ]}，只写和默认不同的部分（默认：KEY3 tap cancel、KEY3 double undo、KEY2 tap confirm、KEY1 tap say.toggle、KEY1 hold say.hold）。\n每条规则：\"key\" 写 \"KEY1\" / \"KEY2\" / \"KEY3\"，或组合 \"KEY3+KEY1\"（按住前一个键，只能是 KEY3 或 KEY2）；\"press\" 写 \"tap\" / \"double\" / \"hold\"（组合里指第二个键怎么按）；可选 \"when\": {\"app\": \"<bundle id>\"} 表示只在这个应用里生效；\"action\" 写 say.toggle、say.hold（只能长按）、confirm、cancel、undo、window.next、window.previous、slashvibe.open、none 之一，或步骤列表：{\"shortcut\": \"cmd+enter\"}（也可以单独一个修饰键，写明左右：\"left_cmd\"、\"right_alt\"、\"left_shift\"、\"right_ctrl\"）、{\"text\": \"...\"}、{\"openApp\": \"<bundle id>\"}、{\"openURL\": \"https://...\"}、{\"wait\": 0.5}、{\"applescript\": \"...\"}、{\"javascript\": \"...\"}、{\"shell\": \"...\"}（脚本最长运行 10 秒；步骤按顺序执行）。\n摇杆和 KEY4 不能映射。同一位置写了多条时以后面的为准。"
           }
         }
       }
@@ -2383,6 +2383,23 @@
         }
       }
     },
+    "kmLeftModifier" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左 %@"
+          }
+        }
+      }
+    },
     "kmMapKey" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2553,19 +2570,121 @@
         }
       }
     },
-    "kmRecordHint" : {
+    "kmRecordNeedsAccessibility" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pressed the wrong one? Just press again. Click outside to cancel."
+            "value" : "Without Accessibility access, other apps’ shortcuts may grab keys first, and the device key can’t send shortcuts."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "按错了直接再按一次，点外面取消。"
+            "value" : "没有辅助功能权限：其他 App 的快捷键可能先抢走按键，设备按键也发不出快捷键。"
+          }
+        }
+      }
+    },
+    "kmRecordSecureInput" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Secure input is on (usually a password field or Terminal’s Secure Keyboard Entry), so other apps’ shortcuts may grab keys first. Turn it off and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有 App 开启了安全输入（常见于密码框或终端的“安全键盘输入”），其他 App 的快捷键可能先抢走按键。关掉后再录。"
+          }
+        }
+      }
+    },
+    "kmRecordShielded" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "While you record, keys come here before most other apps’ shortcuts. Click outside or press Esc to cancel."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "录制时按键会先交给这里，一般不会被其他 App 的快捷键抢走。点外面或按 Esc 取消。"
+          }
+        }
+      }
+    },
+    "kmRecordSlashVibeShortcut" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is SlashVibe’s voice input shortcut, so the device key will start or stop voice input."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这是 SlashVibe 的语音输入快捷键，按设备键会开始或停止语音输入。"
+          }
+        }
+      }
+    },
+    "kmRecordSystemKey" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS handles this key itself, so it can’t be recorded or sent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个键由系统处理，无法录制，也无法由设备按键发出。"
+          }
+        }
+      }
+    },
+    "kmRecordSystemShortcut" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is a macOS shortcut: the device key will run it (for example a screenshot), not send it to the app in front. You can turn it off in System Settings › Keyboard › Keyboard Shortcuts."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这是系统快捷键：按设备键会执行系统功能（比如截图），不会发给前台 App。可在 系统设置 › 键盘 › 键盘快捷键 里关掉。"
+          }
+        }
+      }
+    },
+    "kmRecordTakenElsewhere" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another app uses this as a global shortcut, so the device key will trigger that app first."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另一个 App 已把它设为全局快捷键，按设备键会先触发那个 App。"
           }
         }
       }
@@ -2583,6 +2702,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按下要触发的快捷键"
+          }
+        }
+      }
+    },
+    "kmRecordUnavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t hold keys back from other apps; their shortcuts may grab keys first."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能先拦下按键，其他 App 的快捷键可能先抢走。"
+          }
+        }
+      }
+    },
+    "kmRecordVoiceOver" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver is on, so keys aren’t held back and VoiceOver keeps its own; other apps’ shortcuts may grab keys first."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VoiceOver 已开启：为了不挡住 VoiceOver 自己的按键，录制时不先拦按键，其他 App 的快捷键可能先抢走。"
           }
         }
       }
@@ -2610,13 +2763,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Just press it, e.g. ⌘↩"
+            "value" : "Just press it, e.g. ⌘↩ or Left ⌘"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "直接按下，如 ⌘↩"
+            "value" : "直接按下，如 ⌘↩ 或 左 ⌘"
           }
         }
       }
@@ -2685,6 +2838,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在 Finder 中显示"
+          }
+        }
+      }
+    },
+    "kmRightModifier" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右 %@"
           }
         }
       }

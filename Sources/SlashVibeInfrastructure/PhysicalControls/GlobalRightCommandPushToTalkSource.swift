@@ -14,11 +14,12 @@ public final class GlobalRightCommandPushToTalkSource: PhysicalControlEventSourc
     private let installRetry = CGEventTapInstallRetry()
     private var isRightCommandDown = false
     private var isLeftCommandDown = false
-    private var isRecordingToggledOn = false
+    private(set) var isRecordingToggledOn = false
+    /// While a shortcut is being recorded, a right Command press is the key being recorded, not a dictation toggle.
+    private var isPaused = false
 
     private static let rightCommandKeyCode: CGKeyCode = 54
     private static let leftCommandKeyCode: CGKeyCode = 55
-    private static let syntheticMarker: Int64 = 0x53504253
 
     public init() {
         var capturedContinuation: AsyncStream<PhysicalControlEvent>.Continuation?
@@ -31,6 +32,11 @@ public final class GlobalRightCommandPushToTalkSource: PhysicalControlEventSourc
     /// Install the event tap. init stays side-effect free, and this is called only when startup gate activation occurs; when Accessibility permission has not been obtained it retries every 2s.
     public func activate() {
         installEventTapIfPossible()
+    }
+
+    /// Right Command presses are still tracked while paused, so the key's up and down state stays right when it resumes.
+    public func setPaused(_ paused: Bool) {
+        stateQueue.sync { isPaused = paused }
     }
 
     /// Remove the event tap and stop retrying (sign-out / gate deactivation).
@@ -122,7 +128,7 @@ public final class GlobalRightCommandPushToTalkSource: PhysicalControlEventSourc
         return source.handleEventTap(type: type, event: event)
     }
 
-    private func handleEventTap(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    func handleEventTap(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
@@ -134,7 +140,7 @@ public final class GlobalRightCommandPushToTalkSource: PhysicalControlEventSourc
             return Unmanaged.passUnretained(event)
         }
 
-        if event.getIntegerValueField(.eventSourceUserData) == Self.syntheticMarker {
+        if event.getIntegerValueField(.eventSourceUserData) == SyntheticInputMarker.value {
             return Unmanaged.passUnretained(event)
         }
 
@@ -170,6 +176,10 @@ public final class GlobalRightCommandPushToTalkSource: PhysicalControlEventSourc
                 guard !isRightCommandDown else { return }
 
                 isRightCommandDown = true
+                guard !isPaused else {
+                    SlashVibeLog.log("right command press ignored: recording a shortcut", category: .hardware)
+                    return
+                }
                 isRecordingToggledOn.toggle()
                 let eventKind: PhysicalControlEventKind = isRecordingToggledOn
                     ? .pushToTalkPressed

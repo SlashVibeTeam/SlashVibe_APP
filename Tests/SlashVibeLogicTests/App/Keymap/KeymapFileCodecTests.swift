@@ -255,5 +255,40 @@ struct KeymapResolutionTests {
         #expect(KeymapShortcut(keyCode: 40, modifiers: [.command, .shift]) == KeymapShortcut("cmd+shift+k"))
         #expect(KeymapShortcut(keyCode: 53, modifiers: [])?.display == "⎋")
         #expect(KeymapShortcut(keyCode: 0xFF, modifiers: []) == nil)
+        #expect(KeymapShortcut(keyCode: 55, modifiers: [.shift]) == nil)
+    }
+
+    /// A lone modifier key is written with its side; it reads back as that key from the file and from a recorded key code.
+    @Test(arguments: [
+        ("left_cmd", "left_cmd", UInt16(55), KeymapShortcut.Modifier.command, KeymapShortcut.Side.left),
+        ("lcmd", "left_cmd", 55, .command, .left),
+        ("Right_Command", "right_cmd", 54, .command, .right),
+        ("right_alt", "right_alt", 61, .option, .right),
+        ("left_option", "left_alt", 58, .option, .left),
+        ("rshift", "right_shift", 60, .shift, .right),
+        ("left_ctrl", "left_ctrl", 59, .control, .left),
+    ])
+    func loneModifierKeyRoundTripsThroughTheFile(
+        written: String, canonical: String, keyCode: UInt16, modifier: KeymapShortcut.Modifier, side: KeymapShortcut.Side
+    ) throws {
+        let json = #"{"version":1,"bindings":[{"key":"KEY1","press":"double","action":{"shortcut":"\#(written)"}}]}"#
+        let document = KeymapFileCodec.decode(Data(json.utf8))
+        #expect(document.issues.isEmpty)
+        let action = KeymapAction.steps([.shortcut(try #require(KeymapShortcut(canonical)))])
+        #expect(document.keymap.action(for: .single(.key1, .double), app: nil) == action)
+        let encoded = KeymapFileCodec.encode(document)
+        #expect(String(decoding: encoded, as: UTF8.self).contains("\"\(canonical)\""))
+        #expect(KeymapFileCodec.decode(encoded).keymap == document.keymap)
+        let recorded = try #require(KeymapShortcut(keyCode: keyCode, modifiers: []))
+        #expect(recorded.text == canonical)
+        #expect(recorded.modifierKey == KeymapShortcut.ModifierKey(modifier: modifier, side: side))
+    }
+
+    /// A modifier without a side, a modifier key with another modifier, and keys that only change flags are not shortcuts.
+    @Test(arguments: ["cmd", "command", "shift+left_cmd", "cmd+right_cmd", "fn", "capslock"])
+    func modifierWithoutSideOrWithOthersIsAnInvalidShortcut(text: String) {
+        let json = #"{"version":1,"bindings":[{"key":"KEY1","press":"double","action":{"shortcut":"\#(text)"}}]}"#
+        let document = KeymapFileCodec.decode(Data(json.utf8))
+        #expect(document.issues.map(\.reason) == [.invalidShortcut(text)])
     }
 }

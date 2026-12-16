@@ -217,6 +217,7 @@ enum AppCopy {
     static func kmIssueUnknownPress(_ a0: String) -> String { L10n.string("kmIssueUnknownPress", table: "AppUI", arguments: [a0]) }
     static func kmIssueUnknownStep(_ a0: String) -> String { L10n.string("kmIssueUnknownStep", table: "AppUI", arguments: [a0]) }
     static var kmIssueWait: String { L10n.string("kmIssueWait", table: "AppUI") }
+    static func kmLeftModifier(_ a0: String) -> String { L10n.string("kmLeftModifier", table: "AppUI", arguments: [a0]) }
     static var kmMapKey: String { L10n.string("kmMapKey", table: "AppUI") }
     static var kmModifier: String { L10n.string("kmModifier", table: "AppUI") }
     static var kmMore: String { L10n.string("kmMore", table: "AppUI") }
@@ -227,14 +228,23 @@ enum AppCopy {
     static func kmNoKey(_ a0: String) -> String { L10n.string("kmNoKey", table: "AppUI", arguments: [a0]) }
     static var kmNone: String { L10n.string("kmNone", table: "AppUI") }
     static var kmPrevWindow: String { L10n.string("kmPrevWindow", table: "AppUI") }
-    static var kmRecordHint: String { L10n.string("kmRecordHint", table: "AppUI") }
+    static var kmRecordNeedsAccessibility: String { L10n.string("kmRecordNeedsAccessibility", table: "AppUI") }
+    static var kmRecordSecureInput: String { L10n.string("kmRecordSecureInput", table: "AppUI") }
+    static var kmRecordShielded: String { L10n.string("kmRecordShielded", table: "AppUI") }
+    static var kmRecordSlashVibeShortcut: String { L10n.string("kmRecordSlashVibeShortcut", table: "AppUI") }
+    static var kmRecordSystemKey: String { L10n.string("kmRecordSystemKey", table: "AppUI") }
+    static var kmRecordSystemShortcut: String { L10n.string("kmRecordSystemShortcut", table: "AppUI") }
+    static var kmRecordTakenElsewhere: String { L10n.string("kmRecordTakenElsewhere", table: "AppUI") }
     static var kmRecordTitle: String { L10n.string("kmRecordTitle", table: "AppUI") }
+    static var kmRecordUnavailable: String { L10n.string("kmRecordUnavailable", table: "AppUI") }
+    static var kmRecordVoiceOver: String { L10n.string("kmRecordVoiceOver", table: "AppUI") }
     static var kmRecordUnsupported: String { L10n.string("kmRecordUnsupported", table: "AppUI") }
     static var kmRecordWaiting: String { L10n.string("kmRecordWaiting", table: "AppUI") }
     static func kmRemoveApp(_ a0: String) -> String { L10n.string("kmRemoveApp", table: "AppUI", arguments: [a0]) }
     static var kmRemoveMapping: String { L10n.string("kmRemoveMapping", table: "AppUI") }
     static func kmRestoreCell(_ a0: String) -> String { L10n.string("kmRestoreCell", table: "AppUI", arguments: [a0]) }
     static var kmReveal: String { L10n.string("kmReveal", table: "AppUI") }
+    static func kmRightModifier(_ a0: String) -> String { L10n.string("kmRightModifier", table: "AppUI", arguments: [a0]) }
     static func kmRuleLine(_ a0: Int, _ a1: String) -> String { L10n.string("kmRuleLine", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale)), a1]) }
     static var kmSameAsAllApps: String { L10n.string("kmSameAsAllApps", table: "AppUI") }
     static var kmSave: String { L10n.string("kmSave", table: "AppUI") }

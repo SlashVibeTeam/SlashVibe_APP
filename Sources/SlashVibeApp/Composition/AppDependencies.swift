@@ -436,6 +436,9 @@ struct AppDependencies {
             devicePluginStore: devicePluginStore,
             keymap: agent.keymapCoordinator,
             loginItem: loginItem,
+            keymapRecordingShield: KeymapRecordingShield { [rightCommandSource = physicalControls.rightCommandSource] in
+                rightCommandSource.setPaused($0)
+            },
             account: AccountComposition.makeCoordinator(authenticatedSession: speech.authenticatedSession)
         )
 

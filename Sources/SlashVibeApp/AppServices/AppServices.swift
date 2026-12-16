@@ -62,6 +62,9 @@ final class AppServices: ObservableObject {
     let keymap: KeymapCoordinator
     /// Launch at login (system login item). Settings › General reads and writes it.
     let loginItem: LoginItemController
+    /// Settings › Buttons records a shortcut through it: keys reach the recorder before other apps' shortcuts, and the right Command
+    /// dictation key is paused meanwhile, so recording "Right ⌘" does not start dictation.
+    let keymapRecordingShield: KeymapRecordingShield
     /// Account, quota and payment (`/v1/account/*`). The sidebar, overlays and settings chapters each observe it,
     /// not forwarded by AppServices.
     let account: AccountCoordinator
@@ -109,6 +112,7 @@ final class AppServices: ObservableObject {
         devicePluginStore: DevicePluginStore,
         keymap: KeymapCoordinator,
         loginItem: LoginItemController,
+        keymapRecordingShield: KeymapRecordingShield,
         account: AccountCoordinator
     ) {
         self.recording = recording
@@ -145,6 +149,7 @@ final class AppServices: ObservableObject {
         self.devicePluginStore = devicePluginStore
         self.keymap = keymap
         self.loginItem = loginItem
+        self.keymapRecordingShield = keymapRecordingShield
         self.account = account
         self.pluginNoticeFeed = PluginNoticeFeed(center: notices, coordinator: devicePlugins)
         self.accountActivity = AccountActivityBinding(account: account, credentials: credentials, recording: recording)

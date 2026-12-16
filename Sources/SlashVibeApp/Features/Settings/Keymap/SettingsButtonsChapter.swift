@@ -18,18 +18,25 @@ struct SettingsButtonsChapter: View {
     var reviewImport: (KeymapImportReview) -> Void = { _ in }
     /// Edit the script at a position: the Settings page opens `KeymapScriptEditorDialog` in an in-app dialog.
     var editScript: (KeymapScriptEdit) -> Void = { _ in }
+    /// One recording session per open recorder: holds keys back from other apps and pauses the dictation key (`AppServices.keymapRecordingShield`).
+    let recordingShield: KeymapRecordingShield
     /// A hint line after the instructions copied for the Agent.
     @State private var copiedNote = false
     /// nil = all apps.
     @State private var scopeApp: String?
-    @State private var shortcutTarget: KeymapTrigger?
     /// One-shot message for import, export, or show-folder failure: plain language in head, raw error in technical details.
     private struct ImportMessage { let head: String; let detail: String? }
     @State private var importMessage: ImportMessage?
     /// Where the original action went when a default position was just overridden.
     @State private var movedNote: String?
     /// The dropdown currently open (the overlay style of the prototype NextKeysMenu, not the system menu).
+    /// Dropdowns and the shortcut recorder are drawn on the window's menu layer (`SVMenuHost`), so a click anywhere outside them,
+    /// the settings navigation included, closes them; `openMenu` follows the layer through the request's `onDismiss`.
     @State private var openMenu: KeymapMenuID?
+    @Environment(\.svMenuHost) private var menuHost
+    @State private var triggerFrames = KeymapTriggerFrames()
+    /// The layer request this chapter put up last, taken down if the chapter leaves the screen while it is still showing.
+    @State private var presentedRequest: UUID?
     /// After a keyboard-opened dropdown closes, focus returns to the cell that opened it.
     @State private var openedByKeyboard = false
     @FocusState private var focusedTrigger: KeymapMenuID?
@@ -78,70 +85,78 @@ struct SettingsButtonsChapter: View {
         })
         .onPreferenceChange(KeymapColumnWidthKey.self) { column = $0 }
         .animation(.easeOut(duration: 0.16), value: snapshot)
-        .overlayPreferenceValue(KeymapMenuAnchorKey.self) { anchors in
-            GeometryReader { proxy in
-                if let id = openMenu, let anchor = anchors[id] {
-                    let rect = proxy[anchor]
-                    let width: CGFloat = switch id {
-                    case .scope: max(rect.width, nightScaled(240))
-                    case .more: nightScaled(220)
-                    case .cell: nightScaled(280)
-                    }
-                    // The "⋯" menu is right-aligned to its button and the others left-aligned; all expand downward.
-                    let x = id == .more ? rect.maxX - width : rect.minX
-                    ZStack(alignment: .topLeading) {
-                        Color.black.opacity(0.001).contentShape(Rectangle()).onTapGesture { closeMenu() }
-                            .accessibilityHidden(true)
-                        KeymapMenuPanel(sections: menuSections(id), width: width, label: menuLabel(id),
-                                        startsHighlighted: openedByKeyboard,
-                                        select: { item in
-                                            closeMenu()
-                                            item.action()
-                                        },
-                                        close: closeMenu)
-                            .id(id)
-                            .offset(x: x, y: rect.maxY + nightScaled(4))
-                    }
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
-                } else if let trigger = shortcutTarget, let anchor = anchors[.cell(trigger)] {
-                    // Recording a shortcut: the same overlay as the dropdown (drawn by Next, not the system popover), expanding below this cell.
-                    let rect = proxy[anchor]
-                    ZStack(alignment: .topLeading) {
-                        Color.black.opacity(0.001).contentShape(Rectangle()).onTapGesture { shortcutTarget = nil }
-                            .accessibilityHidden(true)
-                        ShortcutRecorder(initial: currentShortcut(trigger)) { shortcut in
-                            assign(.steps([.shortcut(shortcut)]), to: trigger)
-                            shortcutTarget = nil
-                        }
-                        .padding(nightScaled(6))
-                        .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-                        .background(SVModalEscapeAnchor(onEscape: { shortcutTarget = nil }))
-                        .fixedSize()
-                        .offset(x: rect.minX, y: rect.maxY + nightScaled(4))
-                    }
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
-                }
-            }
+        .onPreferenceChange(KeymapMenuFrameKey.self) { triggerFrames.byID = $0 }
+        // keymap.json can change under an open popup (a hand edit, the user's Agent): its items and its cell may be gone.
+        .onChange(of: snapshot) { _ in closeLayer() }
+        .onDisappear {
+            if let presentedRequest { menuHost?.dismiss(id: presentedRequest) }
         }
-        .onDisappear { openMenu = nil }
     }
 
     // MARK: - Dropdown toggle
 
     private func toggleMenu(_ id: KeymapMenuID, viaKeyboard: Bool) {
         if openMenu == id {
-            closeMenu()
-        } else {
-            openedByKeyboard = viaKeyboard
-            openMenu = id
+            closeLayer()
+            return
         }
+        let host = layerHost
+        guard let frame = triggerFrame(id) else { return }
+        let width: CGFloat = switch id {
+        case .scope: max(frame.width, nightScaled(240))
+        case .more: nightScaled(220)
+        case .cell: nightScaled(280)
+        }
+        // Present first: replacing another open dropdown runs its onDismiss, which clears the previous openMenu.
+        let label = menuLabel(id)
+        let sections = menuSections(id, frame: frame)
+        presentedRequest = host.present(anchor: frame, width: width, edge: id == .more ? .trailing : .leading, label: label,
+                                        onDismiss: { menuClosed(id) }) { dismiss in
+            KeymapMenuPanel(sections: sections, width: width, label: label, startsHighlighted: viaKeyboard,
+                            select: { item in
+                                dismiss()
+                                item.action()
+                            },
+                            close: dismiss)
+        }
+        openedByKeyboard = viaKeyboard
+        openMenu = id
     }
 
-    private func closeMenu() {
-        guard let id = openMenu else { return }
+    /// The layer took the dropdown down (outside click, Esc, a selection, or another request replacing it).
+    private func menuClosed(_ id: KeymapMenuID) {
+        guard openMenu == id else { return }
         openMenu = nil
         if openedByKeyboard { focusedTrigger = id }
         openedByKeyboard = false
+    }
+
+    private func closeLayer() {
+        if let presentedRequest { layerHost.dismiss(id: presentedRequest) }
+    }
+
+    /// Records the shortcut for one cell in a popup below it (`frame`, measured when its dropdown opened);
+    /// a click outside or Esc cancels without saving.
+    private func recordShortcut(_ trigger: KeymapTrigger, below frame: CGRect) {
+        presentedRequest = ShortcutRecorder.present(on: layerHost, below: frame, initial: currentShortcut(trigger),
+                                                    shield: recordingShield, openSettings: openAccessibilitySettings) { shortcut in
+            assign(.steps([.shortcut(shortcut)]), to: trigger)
+        }
+    }
+
+    /// Settings is always drawn inside `AppCanvas`, which owns the window's menu layer.
+    private var layerHost: SVMenuHost {
+        guard let menuHost else { preconditionFailure("SettingsButtonsChapter is drawn outside AppCanvas: no menu layer") }
+        return menuHost
+    }
+
+    /// nil when the trigger has left the table (the file changed under it) before its frame was read: the dropdown does not open.
+    private func triggerFrame(_ id: KeymapMenuID) -> CGRect? {
+        guard let frame = triggerFrames.byID[id] else {
+            SlashVibeLog.log("keymap dropdown \(id) not opened: its trigger is no longer laid out", category: .display, level: .warning)
+            return nil
+        }
+        return frame
     }
 
     // MARK: - Scope and "⋯" menu
@@ -171,7 +186,7 @@ struct SettingsButtonsChapter: View {
             }
             .buttonStyle(.plain).focusable(false)
             .keymapMenuTrigger(.scope, focus: $focusedTrigger, cornerRadius: Theme.Radius.control) { toggleMenu(.scope, viaKeyboard: true) }
-            .anchorPreference(key: KeymapMenuAnchorKey.self, value: .bounds) { [.scope: $0] }
+            .keymapMenuFrame(.scope)
             .accessibilityLabel(AppCopy.kmScopeLabel)
             Spacer(minLength: 0)
             Button { toggleMenu(.more, viaKeyboard: false) } label: {
@@ -184,7 +199,7 @@ struct SettingsButtonsChapter: View {
             }
             .buttonStyle(.plain).focusable(false)
             .keymapMenuTrigger(.more, focus: $focusedTrigger, cornerRadius: Theme.Radius.control) { toggleMenu(.more, viaKeyboard: true) }
-            .anchorPreference(key: KeymapMenuAnchorKey.self, value: .bounds) { [.more: $0] }
+            .keymapMenuFrame(.more)
             .accessibilityLabel(AppCopy.kmMore)
         }
     }
@@ -378,7 +393,7 @@ struct SettingsButtonsChapter: View {
             toggleMenu(id, viaKeyboard: true)
         }
         .frame(maxWidth: .infinity)
-        .anchorPreference(key: KeymapMenuAnchorKey.self, value: .bounds) { [id: $0] }
+        .keymapMenuFrame(id)
     }
 
     /// Recognizes only bindings that are "a single script"; multi-step actions can only be edited in the file.
@@ -397,11 +412,11 @@ struct SettingsButtonsChapter: View {
 
     // MARK: - Dropdown content
 
-    private func menuSections(_ id: KeymapMenuID) -> [KeymapMenuSection] {
+    private func menuSections(_ id: KeymapMenuID, frame: CGRect) -> [KeymapMenuSection] {
         switch id {
         case .scope: scopeSections()
         case .more: moreSections()
-        case .cell(let trigger): cellSections(trigger)
+        case .cell(let trigger): cellSections(trigger, frame: frame)
         }
     }
 
@@ -449,7 +464,7 @@ struct SettingsButtonsChapter: View {
 
     /// Cell dropdown: shortcut at the top (settable in every scope); actions list only device-specific ones (voice, confirm, cancel, undo);
     /// then script and "None". Switch window and open SlashVibe can still be written in the file and the UI does not list them.
-    private func cellSections(_ trigger: KeymapTrigger) -> [KeymapMenuSection] {
+    private func cellSections(_ trigger: KeymapTrigger, frame: CGRect) -> [KeymapMenuSection] {
         let device: [KeymapBuiltin] = [.sayToggle, .sayHold, .confirm, .cancel, .undo]
         let current = map.action(for: trigger, app: scopeApp)
         let inherits = scopeApp != nil && map.binding(for: trigger, app: scopeApp) == nil
@@ -477,8 +492,8 @@ struct SettingsButtonsChapter: View {
             ]))
         }
         sections.append(KeymapMenuSection(title: nil, items: [
-            KeymapMenuItem(title: AppCopy.kmMapKey, systemIcon: "keyboard", detail: shortcut?.display ?? "",
-                           isSelected: !inherits && shortcut != nil) { shortcutTarget = trigger },
+            KeymapMenuItem(title: AppCopy.kmMapKey, systemIcon: "keyboard", detail: shortcut?.label ?? "",
+                           isSelected: !inherits && shortcut != nil) { recordShortcut(trigger, below: frame) },
         ]))
         // This cell holds the only key of some core action: before choosing something else, explain where it will be moved.
         let moveNotice: String? = map.displacedCore(by: .none, at: trigger, app: scopeApp).map { displaced in
@@ -693,7 +708,7 @@ struct SettingsButtonsChapter: View {
             }
         case .steps(let steps):
             if steps.count == 1, case .shortcut(let shortcut) = steps[0] {
-                shortcut.display
+                shortcut.label
             } else if steps.count == 1, case .script(let script) = steps[0] {
                 AppCopy.kmScriptValue(Self.scriptLanguageTitle(script.language))
             } else {
