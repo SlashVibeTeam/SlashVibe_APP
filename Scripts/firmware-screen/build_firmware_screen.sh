@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CACHE="$ROOT/.build/firmware-deps"
 TOOLS="$ROOT/.build/firmware-tools/bin"
-SCREEN_REVISION=ccd1565ea745296154005e048d0085264f9426aa
+SCREEN_REVISION=713f3dcfa3fa25191b39d9f291c7b8be265949f3
 SCREEN_SOURCE="${SLASHVIBE_SCREEN_SOURCE_ROOT:-$CACHE/screen-$SCREEN_REVISION}"
 mkdir -p "$CACHE"
 if [[ -z "${SLASHVIBE_SCREEN_SOURCE_ROOT:-}" && ! -f "$SCREEN_SOURCE/simulator/CMakeLists.txt" ]]; then
