@@ -37,6 +37,17 @@ The SymSpell frequency dictionary is derived by its author from Google Books Ngr
 
 The App shows the icons of some third-party products (Google Chrome, Gmail and other Google Workspace apps, Gemini, ChatGPT, Slack) to identify where text was dictated or which app a session belongs to. These icons are trademarks of their respective owners, are not covered by this repository's license, and are used only to refer to those products.
 
+## Agent icons
+
+Settings › Agent connections shows each agent with the icon the device screen draws for it. `Scripts/firmware-screen/export_agent_icons.py` exports these icons from `assets/agent_icons` of [SlashVibe_Screen](https://github.com/SlashVibeTeam/SlashVibe_Screen) at the revision pinned in `Scripts/firmware-screen/build_firmware_screen.sh`; `Scripts/firmware-screen/agent_icons_provenance.json` records each source file and its checksum.
+
+| Icons | Origin | License | License text |
+|---|---|---|---|
+| Claude Code, Gemini CLI, Grok Bot, OpenCode | [LobeHub lobe-icons](https://github.com/lobehub/lobe-icons), commit 5034719 | MIT | `Sources/SlashVibeApp/Resources/ThirdPartyNotices/lobe-icons-LICENSE.txt` |
+| Codex | The Codex logo, the same mark as lobe-icons `codex-color`; SlashVibe_Screen lists it among its LobeHub agent logos. | MIT, as SlashVibe_Screen lists it | `Sources/SlashVibeApp/Resources/ThirdPartyNotices/lobe-icons-LICENSE.txt` |
+
+The agent names and logos are trademarks of their respective owners and are shown only to identify the agents.
+
 ## Scripts loaded at runtime
 
 | Component | Loaded by | Loaded from | Terms |
