@@ -243,7 +243,7 @@ struct SettingsContinuousView: View {
 
     private var softwareContent: some View {
         // How to use the device keys is explained only in the "Buttons" chapter; only the connection switches go here.
-        AgentConnectionsCard()
+        AgentConnectionsCard(store: appServices.hookIntegration)
     }
 
     private var sessionOrderingSection: some View {

@@ -9,6 +9,9 @@ import SwiftUI
 /// (design/data-plane.md "Where an agent is registered").
 struct AgentConnectionsCard: View {
     @EnvironmentObject private var appServices: AppServices
+    /// Observed here, not read through `appServices`: AppServices does not forward this store's changes, so a row that only
+    /// reads it through the environment object keeps drawing the old switch until something else redraws it.
+    @ObservedObject var store: HookIntegrationStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.md) {
@@ -38,8 +41,7 @@ struct AgentConnectionsCard: View {
     /// session status of a connected agent, else the failure reason of one that is off. Appearing or disappearing does not change
     /// the row height.
     private func hooksRow(for provider: HookIntegrationStore.Provider) -> some View {
-        let store = appServices.hookIntegration
-        return SVSettingsRow(title: provider.displayName, showsDivider: true) {
+        SVSettingsRow(title: provider.displayName, showsDivider: true) {
             if store.isInFlight(provider) {
                 ProgressView().controlSize(.small)
             } else if store.isEnabled(provider), store.lastFailureText(for: provider) == nil {
@@ -57,8 +59,7 @@ struct AgentConnectionsCard: View {
 
     /// Grok Bot: reads only the local conversation cache, installs no hook, and the switch takes effect immediately.
     private var grokBotToggleRow: some View {
-        let store = appServices.hookIntegration
-        return SVSettingsRow(title: "Grok Bot", hint: AppCopy.grokBotHint, hintBelow: true, showsDivider: false) {
+        SVSettingsRow(title: "Grok Bot", hint: AppCopy.grokBotHint, hintBelow: true, showsDivider: false) {
             if store.grokBotEnabled {
                 AgentSessionStatusWord(display: appServices.displayCoordinator, product: .grokBot)
             }
@@ -70,7 +71,6 @@ struct AgentConnectionsCard: View {
     /// Codex trust pending: amber row + retry (copy shared with the onboarding page).
     @ViewBuilder
     private var codexTrustNotice: some View {
-        let store = appServices.hookIntegration
         if store.codexTrustPendingReason != nil {
             HStack(spacing: Theme.Spacing.sm) {
                 Image(systemName: "exclamationmark.triangle.fill")
