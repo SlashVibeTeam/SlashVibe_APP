@@ -70,9 +70,12 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
 
     /// Factory default: model fields left empty = not sent up, and the server falls back to the first item of its configuration (consistent with the first item of the capabilities list).
     /// Do not hard-code a model ID here — when the backend changes its recommendation it only changes the YAML order, with no need to ship a client version.
+    /// Language left empty = automatic detection: Soniox treats an explicit language as a recognition hint, so a default of
+    /// en would bias Chinese speakers toward English. A persisted language is kept as is (a stored value cannot tell a
+    /// user's choice from the old default).
     static let `default` = SpeechSettingsSnapshot(
         polishEnabled: true,
-        speechLanguage: "en",
+        speechLanguage: "",
         sampleRate: 16_000,
         scenePolishEnabled: true,
         useAXApplicationContext: true,

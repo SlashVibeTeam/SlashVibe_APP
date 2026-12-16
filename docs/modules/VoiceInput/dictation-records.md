@@ -24,6 +24,7 @@ Only playable failed or interrupted takes can retry. Replay at the recorded rate
 
 - Success updates the same record, replacing partial text, session ID and second-pass result. Clear interruption and retain the original date, [source](dictation-source-context.md) and audio. Copy the result and confirm.
 - Failure increments the attempt count. Keep status, session ID and previous result intact and offer another try later.
+- Check the recognition language first, as [live dictation does](voice-session-state.md#choosing-the-failure-message). If it is not offered, open no session, count a failed attempt and ask the user to choose another language in Settings.
 
 ## Retention and storage compatibility
 

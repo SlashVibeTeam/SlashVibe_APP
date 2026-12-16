@@ -820,16 +820,22 @@ final class VoiceCaptureSessionRunner {
                 initialContext = SceneContextPayload(scene: sceneBase?.scene ?? .other, appName: sceneBase?.appName, screenLines: merged)
             }
         }
-        let request = SpeechSessionRequestBuilder.makeRequest(
-            caps: caps,
-            settings: settings,
-            hotWords: await hotWords,
-            sceneContext: initialContext,
-            // Second-pass resource negotiation: declare as soon as context.asr capture will be attempted (either AX or OCR on).
-            // The semantics are intent, not success — declared even if authorization fails, the only cost being server-side buffering within the window; if both sources are off
-            // context.asr is never sent, and declaring would only make the server wait out the 2s window for nothing.
-            asrContextPlanned: settings.useAXApplicationContext || settings.useScreenOCRContext
-        )
+        let sessionHotWords = await hotWords
+        guard isCurrent(gen), session != nil else { return }
+        let request: SpeechSessionRequest
+        do {
+            request = try SpeechSessionRequestBuilder.makeRequest(
+                caps: caps, settings: settings, hotWords: sessionHotWords, sceneContext: initialContext,
+                // Second-pass resource negotiation: declare as soon as context.asr capture will be attempted (either AX or OCR on).
+                // The semantics are intent, not success — declared even if authorization fails, the only cost being server-side buffering within the window; if both sources are off
+                // context.asr is never sent, and declaring would only make the server wait out the 2s window for nothing.
+                asrContextPlanned: settings.useAXApplicationContext || settings.useScreenOCRContext)
+        } catch {
+            // An unoffered recognition language: nothing can be recognized, so the session settles now, not at key-up.
+            logHandler("speech request rejected before connecting: \(error)", .error)
+            await fail(error)
+            return
+        }
         await transition(from: .capsLoaded)
         guard isCurrent(gen), canContinueSessionHandshake else { return }
 
@@ -1222,9 +1228,9 @@ final class VoiceCaptureSessionRunner {
             recordingSaved: recordingSaved && hasAudio, captureInterrupted: captureInterrupted)
         commit(userMessage: userMessage)
 
-        // Transient failures auto-return to idle: failures that need user action (empty-capture microphone prompt, not signed in) stay for 2.8s
+        // Transient failures auto-return to idle: failures that need user action (empty-capture microphone prompt, not signed in, recognition language unavailable) stay for 2.8s
         // to leave enough reading time, the rest keep 1.4s; pressing again/cancelling in the meantime can start over directly.
-        let needsUserAction = failure == .loginRequired
+        let needsUserAction = failure == .loginRequired || failure.isLanguageUnsupported
             || ((emptyCapture || failure.isNoSpeechVerdict)
                 && failure != .permissionDenied && userMessage.key != "voice.error.requiresLogin")
         let recoveryDelay = needsUserAction ? Duration.seconds(2.8) : failureRecoveryDelay
@@ -1677,6 +1683,7 @@ final class VoiceCaptureSessionRunner {
     ) -> UserFacingMessage {
         if failure == .permissionDenied { return Self.userMessage(key: "microphonePermissionRequired") }
         if failure == .loginRequired { return Self.userMessage(key: "voice.error.signInOrConnectSpeech") }
+        if failure.isLanguageUnsupported { return Self.userMessage(key: "voice.error.languageUnsupported") }
         if case .server(let code, _) = failure,
            ["AUTH_TOKEN_EXPIRED", "AUTH_TOKEN_INVALID", "AUTH_UNAUTHORIZED", "AUTH_REFRESH_INVALID"].contains(code) {
             return Self.userMessage(key: "voice.error.requiresLogin")

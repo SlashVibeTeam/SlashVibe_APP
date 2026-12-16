@@ -4,13 +4,16 @@ import Foundation
 /// The live session (VoiceCaptureSessionRunner) and the manual retry of failed records (DictationTranscriptionRetryEngine)
 /// share the same logic, ensuring a retry behaves the same as the live chain at the time.
 public enum SpeechSessionRequestBuilder {
+    /// - Throws: `SpeechFailure.languageUnsupported` when the recognition language in Settings is not offered by the
+    ///   provider that would take the session (`SpeechCapabilities.acceptsLanguage`). The server would answer only an
+    ///   unclassified `WS_CONFIG_INVALID`; failing here lets the user see that the language must change.
     public static func makeRequest(
         caps: SpeechCapabilities,
         settings: VoiceInputSettings,
         hotWords: [String],
         sceneContext: SceneContextPayload? = nil,
         asrContextPlanned: Bool = false
-    ) -> SpeechSessionRequest {
+    ) throws(SpeechFailure) -> SpeechSessionRequest {
         // An explicitly selected model takes priority; nil/empty/not in caps = backend default (the first model of the first provider in caps)
         let defaultModel = caps.asrProviders.first?.models.first ?? ""
         let selectedModel = settings.asrModel?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -22,8 +25,11 @@ public enum SpeechSessionRequestBuilder {
             resolvedModel = defaultModel
         }
 
-        let resolvedProvider = caps.asrProviders.first { $0.models.contains(resolvedModel) }
-            ?? caps.asrProviders.first
+        if let language = settings.language, !caps.acceptsLanguage(language, model: resolvedModel) {
+            throw .languageUnsupported(language: language)
+        }
+
+        let resolvedProvider = caps.asrProvider(forModel: resolvedModel)
         // The sample rate is clamped by the same caps as the model (zero presets): the uploaded value must come from caps sampleRates,
         // and a locally persisted old value (such as the converged-and-retired 44100/48000) falls back to the first caps item —
         // otherwise the server's WS_CONFIG_INVALID fatally rejects the whole connection.

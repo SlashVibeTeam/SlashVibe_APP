@@ -565,6 +565,7 @@ struct RecordsPageView: View {
         case .deleteFailed: (L10n.Notices.Records.deleteFailed, L10n.Notices.Common.diskBody, .error)
         case .clearFailed: (L10n.Notices.Records.clearFailed, L10n.Notices.Common.diskBody, .error)
         case .retryFailed: (L10n.Notices.Records.retryFailedTitle, L10n.Notices.Records.retryFailedBody, .error)
+        case .retryLanguageUnsupported: (L10n.Notices.Records.languageUnavailableTitle, L10n.Notices.Records.languageUnavailableBody, .warning)
         case .audioUnavailable: (L10n.Notices.Records.audioUnavailable, nil, .warning)
         case .exportFailed: (L10n.Notices.Records.exportFailed, L10n.Notices.Common.diskBody, .error)
         case .routeRecordMissing: (L10n.Notices.Records.missing, nil, .info)
@@ -584,7 +585,7 @@ struct RecordsPageView: View {
             L10n.AppRecords.recordsToastClearFailed
         case .retrySucceeded:
             L10n.AppRecords.recordsToastRetrySucceeded
-        case .retryFailed:
+        case .retryFailed, .retryLanguageUnsupported:
             L10n.AppRecords.recordsToastRetryFailed
         case .copied:
             L10n.AppRecords.recordsToastCopied
