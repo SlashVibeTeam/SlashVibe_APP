@@ -147,6 +147,20 @@ public actor AppSQLiteDatabase {
         }
     }
 
+    /// Runs `body` on this actor within one SQLite transaction, so no other caller reaches the database between its
+    /// reads and its writes. A thrown error ROLLBACKs and is rethrown.
+    func transaction<T: Sendable>(_ body: @Sendable (isolated AppSQLiteDatabase) throws -> T) throws -> T {
+        try execute("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            let result = try body(self)
+            try execute("COMMIT;")
+            return result
+        } catch {
+            _ = try? execute("ROLLBACK;")
+            throw error
+        }
+    }
+
     private func bind(_ values: [SQLiteBindingValue], to statement: OpaquePointer?) throws {
         guard let statement else { throw AppSQLiteDatabaseError.bindFailed }
         for (index, value) in values.enumerated() {

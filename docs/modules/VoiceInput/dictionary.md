@@ -5,7 +5,7 @@ Manual entries, imports and [learned corrections](dictionary-auto-learn.md) help
 ## Rules
 
 - Trim and collapse whitespace. Each entry must contain 1–30 grapheme clusters. Ignore case and diacritics for uniqueness.
-- Limit the dictionary to 200 entries to leave recognition context for screen text. At capacity, block additions but allow edits and deletions.
+- Limit the dictionary to 200 entries to leave recognition context for screen text. At capacity, block additions but allow edits and deletions. [Auto-add](dictionary-auto-learn.md#from-a-paste-to-a-candidate-correction) may replace an idle learned word, never a manual one.
 - New words go first. Edits preserve position. Undo restores the previous position as a manual entry.
 - Deleting a learned term blocks automatic learning of the same normalized key. Manual additions remain possible. Imports and entries predating origin tracking count as manual.
 
@@ -17,7 +17,7 @@ Accept UTF-8 text or single-column CSV, one word per line. Skip blank lines. Pre
 
 Read the latest dictionary at each session start and [manual retry](dictation-records.md). Log read failures and continue without hot words. Cloud uses the dictionary automatically. A [recognition plugin](../Plugins/speech-adapter-protocol-v1.md) can opt out.
 
-Apply the selected model's [limits](speech-websocket-protocol.md) in dictionary order, keeping the first normalized occurrence. Request character limits count Unicode scalars.
+Send manual words first, then the rest by [use weight](dictionary-auto-learn.md#hot-word-order). Apply the selected model's [limits](speech-websocket-protocol.md) in that order, keeping the first normalized occurrence. Request character limits count Unicode scalars.
 
 | Limit | When exceeded | Zero means |
 |---|---|---|

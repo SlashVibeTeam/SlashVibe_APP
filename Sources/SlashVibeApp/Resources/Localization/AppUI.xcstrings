@@ -5514,6 +5514,23 @@
         }
       }
     },
+    "removedLearnedWords" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Removed from dictionary: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已从词库移除：%@"
+          }
+        }
+      }
+    },
     "renews" : {
       "extractionState" : "manual",
       "localizations" : {

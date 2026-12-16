@@ -5,21 +5,25 @@ import SlashVibeDomain
 
 /// Uses Accessibility to read the target input field and see what the user changed after pasting (auto-add to dictionary).
 ///
-/// Timing follows OpenWhispr `textEditMonitor` (wait a moment after pasting before reading, poll every 0.5 seconds) and VoiceInk Auto Learn
+/// Timing follows OpenWhispr `textEditMonitor` (wait a moment after pasting before reading, then poll) and VoiceInk Auto Learn
 /// (observe at most 60 seconds, end when focus leaves, locate the changed segment using 16 characters before and after the paste position as anchors).
 /// Read-only, writes no Accessibility attribute; password fields are not read.
 public struct AXDictationEditObserver: DictationEditSource {
     static let settleDelay: Duration = .milliseconds(300)
-    static let pollInterval: Duration = .milliseconds(500)
+    /// Short, because an edit made after the last reading before Return is lost: a send clears the field before it can be read.
+    static let pollInterval: Duration = .milliseconds(150)
     static let observationLimit: Duration = .seconds(60)
     static let anchorLength = 16
     static let maxPastedCharacters = 12_000
     static let maxFieldCharacters = 200_000
 
-    /// The outcome of one observation, used only for local counting (carrying no text). `app` is the target app's bundle id, nil when it cannot be read.
+    /// The outcome of one watch, for local diagnostics only (it carries no text). `app` is the target app's bundle id, nil
+    /// when it cannot be read.
     public enum Outcome: String, Sendable {
         /// A change was read and handed to word extraction.
         case corrected
+        /// A change was read when the next delivery started (settled on the last reading) and handed to the word rules.
+        case correctedBeforeNextDelivery
         /// The segment was unchanged when the observation ended.
         case unchanged
         /// No Accessibility permission.
@@ -28,29 +32,30 @@ public struct AXDictationEditObserver: DictationEditSource {
         case noTextField
         /// The just-pasted segment cannot be found in the input field (mostly because the input field does not expose its content through Accessibility).
         case pasteNotFound
-        /// It was changed, but the segment could not be found again using the before/after anchors.
-        case anchorLost
-        /// Canceled by the next delivery.
+        /// Cancelled by the next delivery before the pasted text was found.
         case cancelled
     }
 
-    private let report: @Sendable (Outcome, String?) -> Void
-
-    public init(report: @escaping @Sendable (Outcome, String?) -> Void = { _, _ in }) {
-        self.report = report
-    }
+    public init() {}
 
     public func observeEdits(afterPasting pastedText: String) async -> DictationCorrection? {
         guard !pastedText.isEmpty, pastedText.count <= Self.maxPastedCharacters else { return nil }
-        guard AXIsProcessTrusted() else { report(.notTrusted, nil); return nil }
+        guard AXIsProcessTrusted() else { Self.log(.notTrusted, app: nil); return nil }
         guard let element = Self.focusedExternalElement(), !Self.isSecure(element.element) else {
-            report(.noTextField, nil)
+            Self.log(.noTextField, app: nil)
             return nil
         }
         let app = NSRunningApplication(processIdentifier: element.pid)?.bundleIdentifier
         let (outcome, correction) = await observe(element, pastedText: pastedText)
-        report(outcome, app)
+        Self.log(outcome, app: app)
         return correction
+    }
+
+    /// Logged at notice level (the system keeps it), so it can later show why nothing was learned in an app. Only the
+    /// outcome and bundle id are logged, never any text.
+    static func log(_ outcome: Outcome, app: String?) {
+        SlashVibeLog.log("auto-learn observation outcome=\(outcome.rawValue) app=\(app ?? "unknown")",
+                         category: .voice, level: .notice)
     }
 
     private func observe(_ element: FocusedElement, pastedText: String) async -> (Outcome, DictationCorrection?) {
@@ -66,25 +71,42 @@ public struct AXDictationEditObserver: DictationEditSource {
             }
         }
         guard let baseline else {
-            SlashVibeLog.log("auto-learn skipped: pasted text not found in the focused field", category: .voice)
             return (.pasteNotFound, nil)
         }
 
-        var latest = baseline.field
+        var watch = Watch(baseline: baseline, pasted: pastedText)
+        var settledByNextDelivery = false
         let clock = ContinuousClock(), deadline = clock.now + Self.observationLimit
         while clock.now < deadline {
             try? await Task.sleep(for: Self.pollInterval)
-            if Task.isCancelled { return (.cancelled, nil) }
+            // The next delivery cancels this watch before it starts: the user usually keeps dictating into the same field, so the
+            // earlier correction settles on the last reading instead of being dropped (as VoiceInk Auto Learn does). The last
+            // reading precedes the new paste and is at most one polling interval old.
+            if Task.isCancelled { settledByNextDelivery = true; break }
             guard Self.isStillFocused(element) else { break }
-            guard let value = Self.value(of: element.element) else { break }
-            // The input field was cleared, most likely sent by pressing Return: take its pre-clear appearance as authoritative.
-            if value.isEmpty { break }
-            latest = value
+            guard let value = Self.value(of: element.element), watch.read(value) else { break }
         }
-        guard latest != baseline.field else { return (.unchanged, nil) }
-        guard let corrected = baseline.correctedPastedText(in: latest) else { return (.anchorLost, nil) }
-        guard corrected != pastedText else { return (.unchanged, nil) }
-        return (.corrected, DictationCorrection(original: pastedText, corrected: corrected))
+        guard let correction = watch.correction, correction.corrected != correction.original else { return (.unchanged, nil) }
+        return (settledByNextDelivery ? .correctedBeforeNextDelivery : .corrected, correction)
+    }
+
+    /// The edit as of the last reading in which the pasted segment could still be located.
+    struct Watch {
+        let baseline: Baseline
+        let pasted: String
+        /// Nil until a reading has located the segment.
+        private(set) var correction: DictationCorrection?
+
+        /// Takes one reading of the field and returns whether to keep watching. A blank reading (the field was sent with
+        /// Return and cleared, possibly down to a line break) or one in which the anchors no longer locate the segment (the
+        /// field was sent and refilled, or the user edited the context) ends the watch on the last located edit, so a send
+        /// right after the edit still learns it, and text that no longer belongs to the paste is never read as its edit.
+        mutating func read(_ field: String) -> Bool {
+            guard !field.allSatisfy(\.isWhitespace),
+                  let located = baseline.correction(of: pasted, in: field) else { return false }
+            correction = located
+            return true
+        }
     }
 
     // MARK: - Locating
@@ -133,6 +155,20 @@ public struct AXDictationEditObserver: DictationEditSource {
                 upper = range.lowerBound
             }
             return String(final[lower..<upper])
+        }
+
+        /// The edit as the word rules need it. When the recovered span starts or ends inside a Latin word of the edited
+        /// field (the user typed letters right against letters that were already there: "C" before the paste, "laude"
+        /// typed into it), the glued letters of the untouched context are added to both sides, so the word rules see
+        /// "Claude" rather than "laude".
+        func correction(of pasted: String, in final: String) -> DictationCorrection? {
+            guard let corrected = correctedPastedText(in: final) else { return nil }
+            // Only the anchor's characters were checked against the edited field, so no more than those are added.
+            let isWord = DictationCorrectionLearner.isLatinWordCharacter, limit = AXDictationEditObserver.anchorLength
+            let lead = corrected.first.map(isWord) == true
+                ? String(before.reversed().prefix(while: isWord).prefix(limit).reversed()) : ""
+            let trail = corrected.last.map(isWord) == true ? String(after.prefix(while: isWord).prefix(limit)) : ""
+            return DictationCorrection(original: lead + pasted + trail, corrected: lead + corrected + trail)
         }
 
         static func uniqueRange(of anchor: String, in text: String) -> Range<String.Index>? {
