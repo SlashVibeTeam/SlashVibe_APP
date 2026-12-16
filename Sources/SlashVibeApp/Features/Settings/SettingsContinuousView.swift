@@ -113,7 +113,8 @@ struct SettingsContinuousView: View {
                                     accessibilityGranted: permissions.accessibilityGranted,
                                     openAccessibilitySettings: permissions.openAccessibilitySettings,
                                     reviewImport: { pendingKeymapImport = $0 },
-                                    editScript: { keymapScriptEdit = $0 })
+                                    editScript: { keymapScriptEdit = $0 },
+                                    recordingShield: appServices.keymapRecordingShield)
                             }
                             case .general: chapter(.general, hint: CreatorCopy.generalHint) { generalContent }
                             case .about: chapter(.about, hint: AppCopy.aboutSubtitle) { aboutContent }

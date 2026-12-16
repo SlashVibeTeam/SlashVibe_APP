@@ -1,6 +1,7 @@
 import Foundation
 
 /// Shortcut notation in the file: `cmd+enter`, `cmd+shift+k`. Modifiers come first; the last segment is the key name.
+/// A lone modifier key is written with its side and nothing in front of it: `left_cmd`, `right_alt`. A bare `cmd` has no side and is invalid.
 /// Key codes follow the macOS ANSI-layout virtual key codes (Carbon `kVK_*`); letter keys are sent by physical position on non-QWERTY layouts.
 public struct KeymapShortcut: Hashable, Sendable {
     public enum Modifier: String, CaseIterable, Sendable, Hashable {
@@ -14,6 +15,16 @@ public struct KeymapShortcut: Hashable, Sendable {
             case .command: "⌘"
             }
         }
+    }
+
+    public enum Side: String, Sendable, Hashable {
+        case left, right
+    }
+
+    /// One physical modifier key: which modifier, on which side of the keyboard.
+    public struct ModifierKey: Hashable, Sendable {
+        public let modifier: Modifier
+        public let side: Side
     }
 
     public let modifiers: Set<Modifier>
@@ -31,6 +42,8 @@ public struct KeymapShortcut: Hashable, Sendable {
         }
         let name = Self.keyAliases[last] ?? last
         guard let code = Self.keyCodes[name] else { return nil }
+        // A modifier key is pressed on its own; "shift+left_cmd" would be two modifiers and is not one shortcut.
+        if Self.modifierKeys[code] != nil, !modifiers.isEmpty { return nil }
         self.modifiers = modifiers
         self.key = name
         self.keyCode = code
@@ -39,6 +52,7 @@ public struct KeymapShortcut: Hashable, Sendable {
     /// Generated from a key pressed on the keyboard (used for recording in the settings page); returns nil for keys not in `keyCodes`.
     public init?(keyCode: UInt16, modifiers: Set<Modifier>) {
         guard let name = Self.keyNames[keyCode] else { return nil }
+        if Self.modifierKeys[keyCode] != nil, !modifiers.isEmpty { return nil }
         self.modifiers = modifiers
         self.key = name
         self.keyCode = keyCode
@@ -49,10 +63,22 @@ public struct KeymapShortcut: Hashable, Sendable {
         (Modifier.allCases.filter(modifiers.contains).map { $0.fileName } + [key]).joined(separator: "+")
     }
 
-    /// The form displayed in the UI, e.g. `⌘↩`.
+    /// Set when the shortcut is a lone modifier key (`left_cmd`): it is sent as that key's own press and release, not as a key with flags.
+    public var modifierKey: ModifierKey? { Self.modifierKeys[keyCode] }
+
+    /// The symbol form, e.g. `⌘↩`. A lone modifier key is its symbol alone; the side is worded by the caller, which owns localization.
     public var display: String {
-        Modifier.allCases.filter(modifiers.contains).map(\.symbol).joined() + (Self.keySymbols[key] ?? key.uppercased())
+        if let modifierKey { return modifierKey.modifier.symbol }
+        return Modifier.allCases.filter(modifiers.contains).map(\.symbol).joined() + (Self.keySymbols[key] ?? key.uppercased())
     }
+
+    /// Lone modifier keys by macOS virtual key code (Carbon `kVK_Command` ... `kVK_RightControl`). Caps Lock (57) and fn (63) are not modifiers here.
+    static let modifierKeys: [UInt16: ModifierKey] = [
+        55: ModifierKey(modifier: .command, side: .left), 54: ModifierKey(modifier: .command, side: .right),
+        56: ModifierKey(modifier: .shift, side: .left), 60: ModifierKey(modifier: .shift, side: .right),
+        58: ModifierKey(modifier: .option, side: .left), 61: ModifierKey(modifier: .option, side: .right),
+        59: ModifierKey(modifier: .control, side: .left), 62: ModifierKey(modifier: .control, side: .right),
+    ]
 
     private static let modifierNames: [String: Modifier] = [
         "cmd": .command, "command": .command, "⌘": .command,
@@ -61,10 +87,21 @@ public struct KeymapShortcut: Hashable, Sendable {
         "ctrl": .control, "control": .control, "⌃": .control,
     ]
 
-    private static let keyAliases: [String: String] = [
-        "return": "enter", "↩": "enter", "esc": "escape", "backspace": "delete", "⌫": "delete",
-        "↑": "up", "↓": "down", "←": "left", "→": "right",
-    ]
+    private static let keyAliases: [String: String] = {
+        var aliases = [
+            "return": "enter", "↩": "enter", "esc": "escape", "backspace": "delete", "⌫": "delete",
+            "↑": "up", "↓": "down", "←": "left", "→": "right",
+        ]
+        // Every spelled-out modifier word works on either side: left_command, lcmd, right_option, ropt ...
+        for (word, modifier) in modifierNames where word.allSatisfy(\.isLetter) {
+            for side in [Side.left, .right] {
+                let name = "\(side.rawValue)_\(modifier.fileName)"
+                aliases["\(side.rawValue)_\(word)"] = name
+                aliases["\(side.rawValue.prefix(1))\(word)"] = name
+            }
+        }
+        return aliases
+    }()
 
     private static let keySymbols: [String: String] = [
         "enter": "↩", "tab": "⇥", "space": "Space", "escape": "⎋", "delete": "⌫",
@@ -85,6 +122,7 @@ public struct KeymapShortcut: Hashable, Sendable {
         ]
         let functionKeys: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
         for (index, code) in functionKeys.enumerated() { codes["f\(index + 1)"] = code }
+        for (code, key) in modifierKeys { codes["\(key.side.rawValue)_\(key.modifier.fileName)"] = code }
         return codes
     }()
 }

@@ -27,7 +27,6 @@ public enum FocusedTextTranscriptPublisherError: LocalizedError {
 
 public final class FocusedTextTranscriptPublisher: TranscriptPublishPort, @unchecked Sendable {
     fileprivate static let pasteKeyCode: CGKeyCode = 9
-    fileprivate static let syntheticMarker: Int64 = 0x53504253
     private static let duplicateSuppressionWindow: TimeInterval = 1.0
     private static let activationSettlingDelay: Duration = .milliseconds(80)
     private static let restoredFocusSettlingDelay: Duration = .milliseconds(40)
@@ -820,8 +819,8 @@ private func postShortcutOnTap(
 
     keyDown.flags = CGEventFlags.maskCommand
     keyUp.flags = CGEventFlags.maskCommand
-    keyDown.setIntegerValueField(CGEventField.eventSourceUserData, value: FocusedTextTranscriptPublisher.syntheticMarker)
-    keyUp.setIntegerValueField(CGEventField.eventSourceUserData, value: FocusedTextTranscriptPublisher.syntheticMarker)
+    keyDown.setIntegerValueField(CGEventField.eventSourceUserData, value: SyntheticInputMarker.value)
+    keyUp.setIntegerValueField(CGEventField.eventSourceUserData, value: SyntheticInputMarker.value)
     keyDown.post(tap: tap)
     keyUp.post(tap: tap)
     return true

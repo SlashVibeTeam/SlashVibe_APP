@@ -8,10 +8,25 @@ enum KeymapMenuID: Hashable {
     case cell(KeymapTrigger)
 }
 
-struct KeymapMenuAnchorKey: PreferenceKey {
-    static let defaultValue: [KeymapMenuID: Anchor<CGRect>] = [:]
-    static func reduce(value: inout [KeymapMenuID: Anchor<CGRect>], nextValue: () -> [KeymapMenuID: Anchor<CGRect>]) {
+/// Each dropdown trigger's frame in `nightCanvas` coordinates, where the window's menu layer places its popups.
+struct KeymapMenuFrameKey: PreferenceKey {
+    static let defaultValue: [KeymapMenuID: CGRect] = [:]
+    static func reduce(value: inout [KeymapMenuID: CGRect], nextValue: () -> [KeymapMenuID: CGRect]) {
         value.merge(nextValue()) { $1 }
+    }
+}
+
+/// Read only when a popup opens, so it lives outside SwiftUI state: scrolling moves every frame and must not redraw the chapter.
+@MainActor
+final class KeymapTriggerFrames {
+    var byID: [KeymapMenuID: CGRect] = [:]
+}
+
+extension View {
+    func keymapMenuFrame(_ id: KeymapMenuID) -> some View {
+        background(GeometryReader { proxy in
+            Color.clear.preference(key: KeymapMenuFrameKey.self, value: [id: proxy.frame(in: .named("nightCanvas"))])
+        })
     }
 }
 

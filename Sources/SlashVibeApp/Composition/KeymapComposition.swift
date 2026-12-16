@@ -48,8 +48,10 @@ enum KeymapComposition {
     private static func perform(_ step: KeymapStep) async -> String? {
         let outcome: KeymapStepPerformer.Outcome
         switch step {
+        case .shortcut(let shortcut) where shortcut.modifierKey != nil:
+            outcome = KeymapStepPerformer.pressModifierKey(keyCode: shortcut.keyCode)
         case .shortcut(let shortcut):
-            outcome = KeymapStepPerformer.pressShortcut(keyCode: shortcut.keyCode, modifiers: modifiers(shortcut))
+            outcome = KeymapStepPerformer.pressShortcut(keyCode: shortcut.keyCode, modifiers: .init(shortcut.modifiers))
         case .text(let text):
             outcome = KeymapStepPerformer.typeText(text)
         case .openApp(let app):
@@ -87,14 +89,5 @@ enum KeymapComposition {
         case .failedToLaunch(let reason):
             return "\(script.language.rawValue) failed to launch: \(reason)"
         }
-    }
-
-    private static func modifiers(_ shortcut: KeymapShortcut) -> KeymapStepPerformer.Modifiers {
-        var result: KeymapStepPerformer.Modifiers = []
-        if shortcut.modifiers.contains(.command) { result.insert(.command) }
-        if shortcut.modifiers.contains(.shift) { result.insert(.shift) }
-        if shortcut.modifiers.contains(.option) { result.insert(.option) }
-        if shortcut.modifiers.contains(.control) { result.insert(.control) }
-        return result
     }
 }

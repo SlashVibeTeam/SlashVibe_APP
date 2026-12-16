@@ -21,6 +21,12 @@ The OCR preference defaults on. Enabling it while unauthorized requests access a
 
 The single-window image stays in memory. Only extracted text can leave the Mac, including for recognition with polish disabled. See [what can be sent](../VoiceInput/scene-routing.md#privacy-boundary).
 
+## Shortcut recorder
+
+- While the Buttons recorder is open, SlashVibe is in front and Accessibility is granted, take keys ahead of other apps' hotkeys and macOS shortcuts. Remove the interception the moment the recorder closes, SlashVibe leaves the front, or the window is minimized or changes Space.
+- Never intercept while VoiceOver or secure input is on. When keys cannot be held back, say why, keep recording the keys that still arrive, and offer Open System Settings when access is missing.
+- Let macOS default Accessibility shortcuts (zoom, invert colors, contrast, VoiceOver, the Accessibility Shortcuts panel) through; they are not recorded.
+
 ## Recovery and onboarding
 
 - Screen Recording requires one relaunch on a new grant. Preserve unfinished onboarding and reopen the same bundle after exit. A cold start with permission already granted must not relaunch.
