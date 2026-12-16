@@ -253,10 +253,9 @@ struct DictionaryImportOverlayView: View {
             VStack(alignment: .leading, spacing: 0) {
                 fileChip(fileName: plan.fileName, lineCount: plan.candidates.count)
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    summaryChips(plan: plan)
-                }
-                .frame(height: 20).padding(.top, Theme.Spacing.xs)
+                // Chips that do not fit on one line wrap: the app scrolls only vertically.
+                summaryChips(plan: plan)
+                    .padding(.top, Theme.Spacing.xs)
 
                 previewList(plan: plan)
                     .padding(.top, Theme.Spacing.sm)
@@ -321,7 +320,7 @@ struct DictionaryImportOverlayView: View {
     }
 
     private func summaryChips(plan: UserDictionaryImport.Plan) -> some View {
-        HStack(spacing: Theme.Spacing.sm) {
+        CreatorChipsLayout(spacing: Theme.Spacing.sm) {
             if plan.addedCount > 0 {
                 chip(
                     L10n.AppDictionary.dictionaryImportBadgeNew(plan.addedCount),
@@ -350,12 +349,11 @@ struct DictionaryImportOverlayView: View {
                     fill: Theme.Colors.waitOrange.opacity(0.12)
                 )
             }
-            Spacer(minLength: 0)
         }
     }
 
     private func previewList(plan: UserDictionaryImport.Plan) -> some View {
-        ScrollView(showsIndicators: true) {
+        SVScrollView(corner: .container(radius: Theme.Radius.control)) {
             LazyVStack(spacing: 0) {
                 ForEach(plan.candidates) { candidate in
                     if candidate.id != 0 {

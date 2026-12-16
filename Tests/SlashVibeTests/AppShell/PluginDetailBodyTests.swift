@@ -13,7 +13,7 @@ struct PluginDetailBodyTests {
           .bug(id: "plugin-preview-cropped-by-detail-scroll", "The preview is inside the scroll area; after the content scrolls its top is cropped and it looks flatter than the device screen"),
           arguments: [CGSize(width: 460, height: 600), CGSize(width: 460, height: 300)])
     func previewStaysWholeAtDeviceAspect(canvas: CGSize) throws {
-        let host = NSHostingView(rootView: PluginDetailBody {
+        let host = NSHostingView(rootView: PluginDetailBody(scrollCorner: .container(radius: Theme.Radius.card)) {
             DeviceScreenFrame { Color(nsColor: Self.marker) }
         } content: {
             VStack(spacing: 0) {

@@ -7,7 +7,9 @@
      this page, the app or our backend.
      The app calls svStart(config) after loading; results come back through webkit.messageHandlers.account.
      config: {mode: "checkout"|"setup"|"action", publishableKey, clientSecret, locale,
-              title, addressTitle, submitLabel, footnote, inset?: {top, leading, width}}
+              title, addressTitle, submitLabel, footnote, edgeFade, inset?: {top, leading, width}}
+     edgeFade: length of the fade over the bottom edge while the page still hides content below
+     (Theme.Layout.scrollEdgeFade, capped at a quarter of the viewport like the app's scroll views).
      inset: on the full-window page the web page fills the right column and the form sits inside it by these margins,
      so the whole form scrolls from anywhere in the column.
      checkout: Checkout Elements (session ui_mode=elements; account-api.md "Purchase inside the App",
@@ -20,9 +22,11 @@
   :root { color-scheme: light; }
   html, body { margin: 0; padding: 0; background: #ffffff; color: #111111;
                font: 13px -apple-system, "PingFang SC", system-ui, sans-serif; }
-  /* The payment page scrolls but draws no scroll bar. */
+  /* The payment page scrolls but draws no scroll bar; the bottom edge fades while content lies below it. */
   html { scrollbar-width: none; }
   html::-webkit-scrollbar { display: none; }
+  #edge-fade { position: fixed; left: 0; right: 0; bottom: 0; height: 0; pointer-events: none;
+               background: linear-gradient(to bottom, rgba(255, 255, 255, 0), #ffffff); }
   /* Stripe's iframe reaches 4px past each side to draw its focus ring (margin -4px, width 100% + 8px); a side
      padding of at least 4px keeps it from overflowing horizontally. */
   #root { box-sizing: border-box; padding: 4px 4px 24px; }
@@ -47,6 +51,7 @@
   <div id="message"></div>
   <div id="footnote"></div>
 </div>
+<div id="edge-fade" aria-hidden="true"></div>
 <script src="https://js.stripe.com/endive/stripe.js"></script>
 <script>
 (function () {
@@ -94,6 +99,21 @@
     });
   }
 
+  /// Shows the bottom fade only while content lies below the viewport. Stripe's elements grow after they load, so the
+  /// check also runs whenever the form resizes, not only on scroll.
+  function watchEdgeFade(length) {
+    var fade = document.getElementById("edge-fade");
+    function update() {
+      var page = document.scrollingElement || document.documentElement;
+      var hidesContent = page.scrollHeight - window.scrollY - window.innerHeight > 1;
+      fade.style.height = (hidesContent ? Math.min(length, window.innerHeight / 4) : 0) + "px";
+    }
+    window.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    new ResizeObserver(update).observe(document.getElementById("root"));
+    update();
+  }
+
   function setUp(config) {
     var inset = config.inset;
     if (inset) {
@@ -112,6 +132,7 @@
 
   window.svStart = function (config) {
     if (typeof Stripe !== "function") { fail("stripe.js unavailable"); return; }
+    watchEdgeFade(config.edgeFade);
     // The test assistant (the Stripe badge in the bottom-right corner) appears only in the Stripe sandbox and never in
     // production; turning it off makes sandbox acceptance match production.
     var stripe = Stripe(config.publishableKey, { locale: config.locale || "auto",

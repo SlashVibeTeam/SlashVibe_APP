@@ -291,6 +291,8 @@ struct PluginsPageView: View {
 
     /// Minimum width of the detail panel: enough for the three tabs Overview / Settings / Output and two columns of metrics.
     private static let detailMinWidth = nightScaled(340)
+    /// Inner padding of the detail card; `PluginDetailBody` runs its scroll thumb in it.
+    private static let detailPadding = Theme.Spacing.xxl
     /// When the detail panel is narrower than this width, the four metric blocks become two columns by two rows, so the labels are not truncated.
     private static let statTilesOneRowMinWidth = nightScaled(480)
 
@@ -308,7 +310,8 @@ struct PluginsPageView: View {
             let tableWidth = Self.tableWidth(contentWidth: geometry.size.width)
             let hidden = PluginTableColumns.hiddenColumns(tableWidth: tableWidth)
             HStack(alignment: .top, spacing: gutter) {
-                ScrollView(.vertical, showsIndicators: false) {
+                // The table card scrolls as a whole: its trailing edge is the scroll view's.
+                SVScrollView(corner: .container(radius: Theme.Radius.card)) {
                     processTable(hiddenColumns: hidden).padding(.bottom, Theme.Layout.pageBottom)
                 }
                 .frame(width: tableWidth)
@@ -463,7 +466,7 @@ struct PluginsPageView: View {
         let status = store.status(plugin.pluginID)
         return VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
             detailHeader(plugin, status: status)
-            PluginDetailBody {
+            PluginDetailBody(scrollCorner: .container(radius: Theme.Radius.card, trailingOutset: Self.detailPadding)) {
                 // A plugin whose kind does not take over the device screen has no device screen preview.
                 if status?.manifest.kind.attributes.showsOnDeviceScreen != false {
                     devicePreview(plugin)
@@ -484,7 +487,7 @@ struct PluginsPageView: View {
             }
             detailFooter(plugin, status: status)
         }
-        .padding(Theme.Spacing.xxl)
+        .padding(Self.detailPadding)
         .background(Theme.Colors.cardFill, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).stroke(Theme.Colors.cardBorder, lineWidth: 1))
     }
@@ -681,7 +684,7 @@ struct PluginsPageView: View {
     // MARK: - Settings
 
     private func settingsTab(_ plugin: DevicePluginConfigInput) -> some View {
-        VStack(spacing: 0) {
+        SVSettingsRowStack {
             // The speech recognition plugin's context switches are managed by the host and every speech recognition plugin has them, the same copy as in Settings › Voice.
             if store.status(plugin.pluginID)?.isSpeechRecognition == true {
                 SpeechPluginContextSwitchRows(pluginID: plugin.pluginID, speechSettings: appServices.speechSettings)

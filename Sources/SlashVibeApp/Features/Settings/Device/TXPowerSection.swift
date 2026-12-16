@@ -8,7 +8,7 @@ struct TXPowerSection: View {
 
     var body: some View {
         SectionLabel(title: L10n.AppDevice.txPowerTitle, topSpacingAmount: 24, bottomSpacing: 16)
-        ConfigCard {
+        SVSettingsCard {
             HStack(spacing: Theme.Spacing.md) {
                 Image(systemName: coordinator.snapshot.power?.isCharging == true ? "battery.100.bolt" : "battery.100")
                     .foregroundStyle(Theme.Colors.textSecondary)

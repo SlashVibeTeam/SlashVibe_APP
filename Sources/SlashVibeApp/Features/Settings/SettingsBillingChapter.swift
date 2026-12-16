@@ -24,7 +24,7 @@ struct SettingsBillingChapter: View {
             } else {
                 SVSettingsGroupLabel(AppCopy.plan)
                 SVSettingsCard {
-                    SVSettingsRow(title: AppCopy.plan, showsDivider: false) {
+                    SVSettingsRow(title: AppCopy.plan) {
                         Text(AccountDisplay(snapshot).unknownReason ?? AppCopy.accountUnavailable)
                             .foregroundStyle(Theme.Colors.textMuted)
                         if snapshot.summary.error != nil {
@@ -53,8 +53,7 @@ struct SettingsBillingChapter: View {
         if let failure = summary.renewalFailure {
             SVSettingsCard {
                 SVSettingsRow(title: AppCopy.paymentFailedTitle,
-                              hint: AppCopy.paymentRetryHint(AccountDisplay.renewalFailureDetail(failure)), hintBelow: true,
-                              showsDivider: false) {
+                              hint: AppCopy.paymentRetryHint(AccountDisplay.renewalFailureDetail(failure)), hintBelow: true) {
                     SVIcon(asset: "V2Alert", size: nightScaled(18)).foregroundStyle(Theme.Colors.error).frame(width: nightScaled(32))
                 } trailing: {
                     SVSmallButton(title: AppCopy.paymentChangeCard, disabled: busy != nil) {
@@ -97,6 +96,7 @@ struct SettingsBillingChapter: View {
                 }
             }
             .padding(.vertical, Theme.Spacing.md)
+            .svSettingsStackRow()
         }
         feedbackLine(.plan)
         if let subscription {
@@ -112,8 +112,7 @@ struct SettingsBillingChapter: View {
                         updateCard(recovering: subscription.paymentFailed, spot: .payment)
                     }
                 }
-                SVSettingsRow(title: AppCopy.billingAddress, hint: addressHint(summary.billingAddress), hintBelow: true,
-                              showsDivider: false) {
+                SVSettingsRow(title: AppCopy.billingAddress, hint: addressHint(summary.billingAddress), hintBelow: true) {
                     rowIcon(asset: "V2MapPin")
                 } trailing: {
                     SVSmallButton(title: summary.billingAddress == .none ? AppCopy.billingAddressAdd
@@ -165,12 +164,11 @@ struct SettingsBillingChapter: View {
         case .loaded(let page) where !page.items.isEmpty:
             SVSettingsGroupLabel(AppCopy.receipts)
             SVSettingsCard {
-                ForEach(Array(page.items.enumerated()), id: \.element.id) { index, invoice in
-                    receipt(invoice, catalog: account.snapshot.catalog.value,
-                            last: index == page.items.count - 1 && !page.hasMore)
+                ForEach(page.items, id: \.id) { invoice in
+                    receipt(invoice, catalog: account.snapshot.catalog.value)
                 }
                 if page.hasMore {
-                    SVSettingsRow(title: AppCopy.receiptsOlder, showsDivider: false) {
+                    SVSettingsRow(title: AppCopy.receiptsOlder) {
                         SVSmallButton(title: AppCopy.receiptsLoadMore, disabled: busy != nil) {
                             run("invoices", spot: .receipts, account.loadMoreInvoices)
                         }
@@ -180,7 +178,7 @@ struct SettingsBillingChapter: View {
         case .failed(let error):
             SVSettingsGroupLabel(AppCopy.receipts)
             SVSettingsCard {
-                SVSettingsRow(title: AccountDisplay.reason(error), showsDivider: false) {
+                SVSettingsRow(title: AccountDisplay.reason(error)) {
                     SVSmallButton(title: AppCopy.tryAgain) { Task { await account.refreshInvoices() } }
                 }
             }
@@ -190,7 +188,7 @@ struct SettingsBillingChapter: View {
     }
 
     /// One receipt row: date · description · amount · download; Stripe's English status codes are never shown.
-    private func receipt(_ invoice: AccountInvoice, catalog: AccountCatalog?, last: Bool) -> some View {
+    private func receipt(_ invoice: AccountInvoice, catalog: AccountCatalog?) -> some View {
         let date = AppFormat.fullDate(invoice.created)
         let status = AccountDisplay.receiptStatus(invoice)
         return HStack(spacing: Theme.Spacing.md) {
@@ -212,7 +210,7 @@ struct SettingsBillingChapter: View {
             .padding(.trailing, -6)
         }
         .padding(.vertical, Theme.Spacing.md)
-        .overlay(alignment: .bottom) { if !last { Rectangle().fill(Theme.Colors.popoverLine).frame(height: 1) } }
+        .svSettingsStackRow()
     }
 
     private func updateCard(recovering: Bool, spot: FeedbackSpot) {

@@ -131,7 +131,7 @@ struct SoftwareUpdatePageContent: View {
             if let description = failureDescription {
                 TechnicalDetailDisclosure(detail: description)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading).frame(height: 123, alignment: .top)
+        }.frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 123, alignment: .top)
     }
     private var failureDescription: String? {
         if phase == .failed { return snapshot.failure?.description }

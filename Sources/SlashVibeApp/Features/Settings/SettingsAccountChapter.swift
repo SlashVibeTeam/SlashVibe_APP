@@ -23,8 +23,7 @@ struct SettingsAccountChapter: View {
             SVSettingsGroupLabel(AppCopy.accountManagement)
             SVSettingsCard {
                 SVSettingsRow(title: status.copy?.title ?? AppCopy.signInTitle,
-                              hint: status.copy?.detail ?? AppCopy.signInHint, hintBelow: true,
-                              showsDivider: false) {
+                              hint: status.copy?.detail ?? AppCopy.signInHint, hintBelow: true) {
                     HStack(spacing: Theme.Spacing.sm) { signInControls(status, actions) }
                 }
             }
@@ -57,7 +56,7 @@ struct SettingsAccountChapter: View {
                 SVSettingsRow(title: CreatorCopy.name) {
                     Text(appServices.credentials.displayName ?? CreatorCopy.notRetrieved).foregroundStyle(Theme.Colors.textMuted)
                 }
-                SVSettingsRow(title: CreatorCopy.account, showsDivider: false) {
+                SVSettingsRow(title: CreatorCopy.account) {
                     Text(appServices.credentials.accountEmail ?? CreatorCopy.notRetrieved).foregroundStyle(Theme.Colors.textMuted)
                         .textSelection(.enabled)
                 }
@@ -66,7 +65,7 @@ struct SettingsAccountChapter: View {
             SVSettingsCard {
                 if let credits = display.credits {
                     SVSettingsRow(title: AppCopy.creditsThisPeriod, hint: AppCopy.resets(AppFormat.monthDayTime(credits.nextResetAt)),
-                                  hintBelow: true, showsDivider: false) {
+                                  hintBelow: true) {
                         (Text(credits.used.formatted()).foregroundColor(Theme.Colors.textPrimary)
                          + Text(" / \(credits.total.formatted())").foregroundColor(Theme.Colors.textMuted))
                             .monospacedDigit()
@@ -74,7 +73,7 @@ struct SettingsAccountChapter: View {
                     }
                     CreditsUsageBar(credits: credits).padding(.top, Theme.Spacing.xxs).padding(.bottom, Theme.Spacing.md)
                 } else {
-                    SVSettingsRow(title: AppCopy.creditsThisPeriod, showsDivider: false) {
+                    SVSettingsRow(title: AppCopy.creditsThisPeriod) {
                         Text(display.unknownReason ?? AppCopy.accountUnavailable).foregroundStyle(Theme.Colors.textMuted)
                         if account.snapshot.summary.error != nil {
                             SVSmallButton(title: AppCopy.tryAgain) { Task { await account.refreshSummary() } }
@@ -103,7 +102,7 @@ struct SettingsAccountChapter: View {
             }
             SVSettingsGroupLabel(AppCopy.accountManagement)
             SVSettingsCard {
-                SVSettingsRow(title: AppCopy.signOut, showsDivider: false) {
+                SVSettingsRow(title: AppCopy.signOut) {
                     SVSmallButton(title: AppCopy.signOutEllipsis) { router.present(.signOut) }
                 }
             }

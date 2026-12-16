@@ -9,16 +9,3 @@ enum SettingsChrome {
     static let insetPanelCornerRadius = Theme.Radius.control
 }
 
-// MARK: - Divider
-
-struct SettingsDivider: View {
-    var verticalPadding: CGFloat = 0
-
-    var body: some View {
-        Rectangle()
-            .fill(Theme.Colors.ruleSoft)
-            .frame(height: 1)
-            .padding(.vertical, verticalPadding)
-    }
-}
-

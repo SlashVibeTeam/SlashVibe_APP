@@ -8,7 +8,7 @@ struct DeviceInitializationSection: View {
 
     var body: some View {
         SectionLabel(title: L10n.AppDevice.initializationTitle, topSpacingAmount: 24, bottomSpacing: 16)
-        ConfigCard {
+        SVSettingsCard {
             VStack(alignment: .leading, spacing: Theme.Spacing.md) {
                 Text(L10n.AppDevice.initializationCombined)
                     .font(Typography.body(.medium)).foregroundStyle(Theme.Colors.textPrimary)
@@ -51,7 +51,8 @@ struct DeviceInitializationSection: View {
                 }
             }
             .padding(.vertical, SettingsChrome.rowVerticalPadding)
-            SettingsDivider()
+            .frame(maxWidth: .infinity)
+            .svSettingsStackRow()
             HStack(spacing: Theme.Spacing.md) {
                 SVPageButton(title: L10n.AppDevice.initializationCheck) { model.perform(checkOnly: true) }
                     .disabled(!model.uiState.isHydrated || model.uiState.isWorking)
@@ -60,6 +61,8 @@ struct DeviceInitializationSection: View {
                 }
             }
             .padding(.vertical, SettingsChrome.rowVerticalPadding)
+            .frame(maxWidth: .infinity)
+            .svSettingsStackRow()
         }
         .task { await model.observe() }
         .overlay {

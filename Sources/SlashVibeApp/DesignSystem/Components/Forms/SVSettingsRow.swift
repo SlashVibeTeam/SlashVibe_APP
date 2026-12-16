@@ -1,11 +1,11 @@
 import SwiftUI
 
 /// Settings row (`.st-row`): the title is followed by small gray description text (same line or next line), with the value and buttons on the right.
+/// It draws no divider of its own: the enclosing `SVSettingsRowStack` (an `SVSettingsCard` wraps one) separates it from its neighbors.
 struct SVSettingsRow<Leading: View, Trailing: View>: View {
     let title: String
     var hint: String? = nil
     var hintBelow = false
-    var showsDivider = true
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
 
@@ -33,9 +33,7 @@ struct SVSettingsRow<Leading: View, Trailing: View>: View {
         .foregroundStyle(Theme.Colors.textPrimary)
         .padding(.vertical, Theme.Spacing.md)
         .frame(minHeight: nightScaled(50))
-        .overlay(alignment: .bottom) {
-            if showsDivider { Rectangle().fill(Theme.Colors.divider).frame(height: 1) }
-        }
+        .svSettingsStackRow()
     }
 
     private func hintText(_ text: String) -> some View {
@@ -45,9 +43,7 @@ struct SVSettingsRow<Leading: View, Trailing: View>: View {
 
 
 extension SVSettingsRow where Leading == EmptyView {
-    init(title: String, hint: String? = nil, hintBelow: Bool = false, showsDivider: Bool = true,
-         @ViewBuilder trailing: () -> Trailing) {
-        self.init(title: title, hint: hint, hintBelow: hintBelow, showsDivider: showsDivider,
-                  leading: { EmptyView() }, trailing: trailing)
+    init(title: String, hint: String? = nil, hintBelow: Bool = false, @ViewBuilder trailing: () -> Trailing) {
+        self.init(title: title, hint: hint, hintBelow: hintBelow, leading: { EmptyView() }, trailing: trailing)
     }
 }

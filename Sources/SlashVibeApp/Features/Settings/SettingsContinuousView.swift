@@ -71,16 +71,21 @@ struct SettingsContinuousView: View {
                     .background(Theme.Colors.shellBackground)
 
                     // Design mock: the Settings page shows only the current chapter at a time, and the left navigation switches chapters.
-                    ScrollView(.vertical, showsIndicators: false) {
-                        PageContainer(maxWidth: Theme.Layout.settingsContentMaxWidth, top: Theme.Layout.pageTop + Theme.Layout.pageTitleOffset,
-                                      bottom: nightScaled(100)) {
-                        VStack(alignment: .leading, spacing: 48) {
+                    // The chapter title and subtitle stay put above the scroll area; only the chapter's content scrolls under them.
+                    VStack(spacing: 0) {
+                    PageContainer(maxWidth: Theme.Layout.settingsContentMaxWidth, top: Theme.Layout.pageTop + Theme.Layout.pageTitleOffset,
+                                  bottom: 0) {
+                        SVSettingsChapterHeader(title: selected.title, subtitle: selected.subtitle)
+                    }
+                    SVScrollView {
+                        PageContainer(maxWidth: Theme.Layout.settingsContentMaxWidth, top: Theme.Spacing.md, bottom: nightScaled(100)) {
+                        VStack(alignment: .leading, spacing: Theme.Spacing.md) {
                             switch selected {
-                            case .account: chapter(.account, hint: AppCopy.accountSubtitle) { SettingsAccountChapter() }
-                            case .billing: chapter(.billing, hint: AppCopy.billingSubtitle) { SettingsBillingChapter() }
-                            case .voice: chapter(.voice, hint: CreatorCopy.voiceHint) { voiceContent }
-                            case .software: chapter(.software, hint: AppCopy.agentsChapterHint) { softwareContent }
-                            case .device: chapter(.device, hint: AppCopy.deviceChapterHint) {
+                            case .account: SettingsAccountChapter()
+                            case .billing: SettingsBillingChapter()
+                            case .voice: voiceContent
+                            case .software: softwareContent
+                            case .device:
                                 SettingsDeviceOverview(device: appServices.screenCoordinator,
                                     updateBadge: appServices.updateBadgeStore,
                                     power: appServices.txPowerCoordinator,
@@ -106,26 +111,24 @@ struct SettingsContinuousView: View {
                                     txPowerCoordinator: appServices.txPowerCoordinator,
                                     screenBoardLEDCoordinator: appServices.screenBoardLEDCoordinator)
                                 }
-                            }
-                            case .buttons: chapter(.buttons, hint: AppCopy.buttonsSubtitle) {
+                            case .buttons:
                                 SettingsButtonsChapter(keymap: appServices.keymap,
                                     accessibilityGranted: permissions.accessibilityGranted,
                                     openAccessibilitySettings: permissions.openAccessibilitySettings,
                                     reviewImport: { pendingKeymapImport = $0 },
                                     editScript: { keymapScriptEdit = $0 },
                                     recordingShield: appServices.keymapRecordingShield)
-                            }
-                            case .general: chapter(.general, hint: CreatorCopy.generalHint) { generalContent }
-                            case .about: chapter(.about, hint: AppCopy.aboutSubtitle) { aboutContent }
-                            case .developer: chapter(.developer, hint: AppCopy.developerSubtitle) { developerContent }
+                            case .general: generalContent
+                            case .about: aboutContent
+                            case .developer: developerContent
                             }
                         }
+                        .id(selected.id)
                         }
                     }
-                    .scrollIndicators(.never)
                     // This chapter's content is rebuilt by UI language: most subviews take copy directly and do not refresh themselves with the locale environment.
                     .id(interfaceLocale.identifier)
-
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.Colors.mainBackground)
                 }
@@ -190,15 +193,6 @@ struct SettingsContinuousView: View {
         }.debugUIHotReloadable()
     }
 
-    private func chapter<Content: View>(_ chapter: SettingsChapter, hint: String, title: String? = nil,
-                                        @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.md) {
-            SVSettingsChapterHeader(title: title ?? chapter.title, subtitle: hint)
-            content()
-        }
-        .id(chapter.id)
-    }
-
     private func navItem(_ chapter: SettingsChapter, proxy: ScrollViewProxy) -> some View {
         SVSidebarItem(title: chapter.title, icon: chapter.icon, isSelected: selected == chapter) {
             jump(to: chapter, proxy: proxy)
@@ -228,9 +222,8 @@ struct SettingsContinuousView: View {
                     SVSettingsGroupLabel(CreatorCopy.permissions)
                     SVSettingsCard {
                         Group {
-                            ForEach(Array(missing.enumerated()), id: \.element.title) { index, item in
-                                SVSettingsRow(title: item.title, hint: permissionHint(item), hintBelow: true,
-                                              showsDivider: index < missing.count - 1) {
+                            ForEach(missing, id: \.title) { item in
+                                SVSettingsRow(title: item.title, hint: permissionHint(item), hintBelow: true) {
                                     SVSmallButton(title: item.actionTitle, action: item.action)
                                 }
                             }
@@ -268,7 +261,7 @@ struct SettingsContinuousView: View {
                 SVSettingsGroupLabel(AppCopy.interfaceGroup)
                 SVSettingsCard {
                     Group {
-                        SVSettingsRow(title: CreatorCopy.language, hint: CreatorCopy.languageHint, hintBelow: true, showsDivider: false) {
+                        SVSettingsRow(title: CreatorCopy.language, hint: CreatorCopy.languageHint, hintBelow: true) {
                             SVSelect(values: [("en", "English"), ("zh-Hans", "\u{7B80}\u{4F53}\u{4E2D}\u{6587}")], selection: Binding(get: {
                                 language.isEmpty ? AppLocale.resolvedIdentifier : language
                             }, set: { language = $0 }))
@@ -281,7 +274,7 @@ struct SettingsContinuousView: View {
                 SVSettingsGroupLabel(AppCopy.startupGroup)
                 SVSettingsCard {
                     Group {
-                        SVSettingsRow(title: AppCopy.launchAtLogin, hint: launchAtLoginHint, hintBelow: true, showsDivider: false) {
+                        SVSettingsRow(title: AppCopy.launchAtLogin, hint: launchAtLoginHint, hintBelow: true) {
                             if loginItemStatus == .requiresApproval || loginItemFailed {
                                 SVLink(title: CreatorCopy.openSystemSettings) { appServices.loginItem.openSystemSettings() }
                             }
@@ -302,7 +295,7 @@ struct SettingsContinuousView: View {
                 SVSettingsGroupLabel(AppCopy.privacyGroup)
                 SVSettingsCard {
                     Group {
-                        SVSettingsRow(title: AppCopy.recordsRetention, hint: AppCopy.recordsRetentionHint, hintBelow: true, showsDivider: false) {
+                        SVSettingsRow(title: AppCopy.recordsRetention, hint: AppCopy.recordsRetentionHint, hintBelow: true) {
                             SVSelect(values: [("0", AppCopy.retentionForever)] + [90, 30, 7].map { ("\($0)", AppCopy.retentionDays($0)) },
                                      selection: Binding(get: { "\(recordsRetentionDays)" }, set: { value in
                                          recordsRetentionDays = Int(value) ?? 0
@@ -317,7 +310,7 @@ struct SettingsContinuousView: View {
                 SVSettingsGroupLabel(AppCopy.helpGroup)
                 SVSettingsCard {
                     Group {
-                        SVSettingsRow(title: AppCopy.onboardingGuide, hint: CreatorCopy.rerunHint, hintBelow: true, showsDivider: false) {
+                        SVSettingsRow(title: AppCopy.onboardingGuide, hint: CreatorCopy.rerunHint, hintBelow: true) {
                             SVSmallButton(title: CreatorCopy.rerun) { rerunPresented = true }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -351,12 +344,10 @@ struct SettingsContinuousView: View {
                 SVSettingsGroupLabel(AppCopy.developer)
                 SVSettingsCard {
                     Group {
-                        SVSettingsRow(title: AppCopy.developerMode, hint: AppCopy.developerModeHint, hintBelow: true,
-                                      showsDivider: true) {
+                        SVSettingsRow(title: AppCopy.developerMode, hint: AppCopy.developerModeHint, hintBelow: true) {
                             SVSwitch(isOn: $developerMode, label: AppCopy.developerMode)
                         }
-                        SVSettingsRow(title: AppCopy.deviceWindowDebug, hint: AppCopy.deviceWindowDebugHint, hintBelow: true,
-                                      showsDivider: false) {
+                        SVSettingsRow(title: AppCopy.deviceWindowDebug, hint: AppCopy.deviceWindowDebugHint, hintBelow: true) {
                             SVSwitch(isOn: Binding(get: { deviceWindow.isEnabled },
                                                    set: { DeviceWindowPanel.shared.setEnabled($0) }),
                                      label: AppCopy.deviceWindowDebug)
@@ -368,8 +359,7 @@ struct SettingsContinuousView: View {
                 SVSettingsGroupLabel(AppCopy.devButtonsGroup)
                 SVSettingsCard {
                     Group {
-                        SVSettingsRow(title: AppCopy.devPerAppRules, hint: AppCopy.devPerAppRulesHint, hintBelow: true,
-                                      showsDivider: false) {
+                        SVSettingsRow(title: AppCopy.devPerAppRules, hint: AppCopy.devPerAppRulesHint, hintBelow: true) {
                             SVSmallButton(title: AppCopy.devOpenInButtons) { selected = .buttons }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -406,7 +396,7 @@ struct SettingsContinuousView: View {
                         SVSettingsRow(title: AppCopy.aboutCommunity) {
                             SVSmallButton(title: CreatorCopy.joinDiscord) { NSWorkspace.shared.open(SupportLinks.discord) }
                         }
-                        SVSettingsRow(title: CreatorCopy.contactUs, showsDivider: false) {
+                        SVSettingsRow(title: CreatorCopy.contactUs) {
                             SVSmallButton(title: AppCopy.aboutEmailSupport) { NSWorkspace.shared.open(SupportLinks.gmailCompose) }
                                 .help(SupportLinks.email)
                         }
@@ -417,7 +407,7 @@ struct SettingsContinuousView: View {
                 SVSettingsGroupLabel(AppCopy.legalGroup)
                 SVSettingsCard {
                     Group {
-                        SVSettingsRow(title: AppCopy.privacyPolicy, showsDivider: false) {
+                        SVSettingsRow(title: AppCopy.privacyPolicy) {
                             SVSmallButton(title: AppCopy.openLink) { NSWorkspace.shared.open(SupportLinks.privacy) }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
