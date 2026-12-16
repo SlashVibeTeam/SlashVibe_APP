@@ -59,44 +59,47 @@ public enum HookConfigInstaller {
 
     // MARK: - per-provider managed event catalog
 
+    /// Timeout of a hook the app only observes. Its relay connects, sends and exits with nothing to wait for, so the timeout bounds
+    /// only a relay that hangs — and the agent holds its turn for that whole time. A blocking hook waits for a real decision
+    /// and carries its own timeout.
+    public static let observeOnlyTimeout = 8
+
     /// The 13 Claude managed events. matcher `".*"` is for tool/agent_type events, `""` for events without a matcher.
     ///
-    /// Only PermissionRequest is blocking (must return approve/deny). UserPromptSubmit / Stop share the same
-    /// lesson as Codex: the app only observes and does not reply, and blocking would make the relay wait until the hook timeout (30s),
-    /// stalling for the full 30s on every prompt submission / every turn end.
+    /// Only PermissionRequest is blocking (must return approve/deny). The app only observes the other events and never replies;
+    /// a blocking relay there would wait out the whole hook timeout on every prompt submission and every turn end.
     public static let claudeManagedEvents: [ManagedHookEvent] = [
-        .init(eventName: "SessionStart",         matcher: "",   timeout: 30,     blocking: false),
-        .init(eventName: "UserPromptSubmit",     matcher: nil,  timeout: 30,     blocking: false),
-        .init(eventName: "PreToolUse",            matcher: ".*", timeout: 30,     blocking: false),
-        .init(eventName: "PermissionRequest",    matcher: ".*", timeout: 86400,  blocking: true),
-        .init(eventName: "Elicitation",          matcher: ".*", timeout: 30,     blocking: false),
-        .init(eventName: "ElicitationResult",    matcher: ".*", timeout: 30,     blocking: false),
-        .init(eventName: "PostToolUse",          matcher: ".*", timeout: 30,     blocking: false),
-        .init(eventName: "PostToolUseFailure",   matcher: ".*", timeout: 30,     blocking: false),
-        .init(eventName: "SubagentStart",        matcher: ".*", timeout: 30,     blocking: false),
-        .init(eventName: "SubagentStop",         matcher: ".*", timeout: 30,     blocking: false),
-        .init(eventName: "Stop",                 matcher: nil,  timeout: 30,     blocking: false),
-        .init(eventName: "StopFailure",          matcher: "",   timeout: 30,     blocking: false),
-        .init(eventName: "SessionEnd",           matcher: "",   timeout: 30,     blocking: false),
+        .init(eventName: "SessionStart",         matcher: "",   timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "UserPromptSubmit",     matcher: nil,  timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "PreToolUse",            matcher: ".*", timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "PermissionRequest",    matcher: ".*", timeout: 86400,               blocking: true),
+        .init(eventName: "Elicitation",          matcher: ".*", timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "ElicitationResult",    matcher: ".*", timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "PostToolUse",          matcher: ".*", timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "PostToolUseFailure",   matcher: ".*", timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "SubagentStart",        matcher: ".*", timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "SubagentStop",         matcher: ".*", timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "Stop",                 matcher: nil,  timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "StopFailure",          matcher: "",   timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "SessionEnd",           matcher: "",   timeout: observeOnlyTimeout, blocking: false),
     ]
 
-    /// The 8 Codex managed events. Only PermissionRequest needs blocking (must return approve/deny).
-    /// UserPromptSubmit / Stop are non-blocking: the app only observes these events and need not return a response;
-    /// blocking would make the relay wait for a 45s timeout.
+    /// The 8 Codex managed events. Only PermissionRequest needs blocking (must return approve/deny): the app only observes
+    /// the other events and need not return a response.
     ///
     /// Deliberately **does not manage SessionEnd** (verified): the desktop client
     /// fires SessionEnd on every session switch, and configuring that hook makes Codex run its session wrap-up flow on the switch path,
     /// making switching noticeably slower (the relay is already ~10ms; the cost is on the Codex side). Session-end cleanup is backstopped by
     /// liveness (expiry) + rollout archive detection (file moved into archived_sessions → sessionEnded).
     public static let codexManagedEvents: [ManagedHookEvent] = [
-        .init(eventName: "SessionStart",         matcher: "",   timeout: 45,    blocking: false),
-        .init(eventName: "UserPromptSubmit",     matcher: nil,  timeout: 45,    blocking: false),
-        .init(eventName: "PreToolUse",           matcher: ".*", timeout: 45,    blocking: false),
-        .init(eventName: "PostToolUse",          matcher: ".*", timeout: 45,    blocking: false),
-        .init(eventName: "PermissionRequest",    matcher: ".*", timeout: 3600,  blocking: true),
-        .init(eventName: "SubagentStart",        matcher: ".*", timeout: 45,    blocking: false),
-        .init(eventName: "SubagentStop",         matcher: ".*", timeout: 45,    blocking: false),
-        .init(eventName: "Stop",                 matcher: nil,  timeout: 45,    blocking: false),
+        .init(eventName: "SessionStart",         matcher: "",   timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "UserPromptSubmit",     matcher: nil,  timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "PreToolUse",           matcher: ".*", timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "PostToolUse",          matcher: ".*", timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "PermissionRequest",    matcher: ".*", timeout: 3600,               blocking: true),
+        .init(eventName: "SubagentStart",        matcher: ".*", timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "SubagentStop",         matcher: ".*", timeout: observeOnlyTimeout, blocking: false),
+        .init(eventName: "Stop",                 matcher: nil,  timeout: observeOnlyTimeout, blocking: false),
     ]
 
     // MARK: - uninstall

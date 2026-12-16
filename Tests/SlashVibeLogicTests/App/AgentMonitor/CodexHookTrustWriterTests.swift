@@ -8,8 +8,9 @@ struct CodexHookTrustWriterTests {
     private let hooksJSONPath = "/Users/user/.codex/hooks.json"
     private let marker = "# slashvibe-codex-managed"
 
-    /// Against a measurement on a local 0.149.x: the installer's current output shape (matcher "", timeout 45)
-    /// and its normalized identity hash. An algorithm change blows up here.
+    /// Against a measurement on a local 0.149.x: an identity shaped like the installer's output (matcher "", timeout 45,
+    /// the catalog's value when this was measured — the hash follows the values, not the catalog) and its normalized identity hash.
+    /// An algorithm change blows up here.
     @Test
     func trustHashMatchesVerifiedAlgorithm() {
         let identity: [String: Any] = [

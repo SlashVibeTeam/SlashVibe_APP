@@ -34,6 +34,42 @@ import SlashVibeInfrastructure
         return commands
     }
 
+    /// Timeouts of an event's hooks in the grouped format.
+    private func timeouts(for eventName: String, in data: Data) throws -> [Int] {
+        let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let hooks = try #require(root["hooks"] as? [String: Any])
+        let groups = try #require(hooks[eventName] as? [Any])
+        var timeouts: [Int] = []
+        for group in groups {
+            guard let groupHooks = (group as? [String: Any])?["hooks"] as? [Any] else { continue }
+            for hook in groupHooks {
+                if let timeout = (hook as? [String: Any])?["timeout"] as? Int {
+                    timeouts.append(timeout)
+                }
+            }
+        }
+        return timeouts
+    }
+
+    /// The agent waits for a hook for its whole timeout. A relay that only observes exits once it has sent, so a long timeout
+    /// would keep the agent waiting only on a relay that hangs; a blocking relay waits for the user's decision.
+    @Test
+    func anObserveOnlyHookTimesOutInEightSecondsAndABlockingHookWaitsAtLeastAnHour() throws {
+        for events in [HookConfigInstaller.claudeManagedEvents, HookConfigInstaller.codexManagedEvents] {
+            let contents = try #require(HookConfigInstaller.installConfig(
+                existingData: nil, command: spec, events: events, format: .grouped
+            ).contents)
+            for event in events {
+                let installed = try timeouts(for: event.eventName, in: contents)
+                if event.blocking {
+                    #expect(installed.allSatisfy { $0 >= 3600 })
+                } else {
+                    #expect(installed == [8])
+                }
+            }
+        }
+    }
+
     @Test
     func installAddsManagedEventsInGroupedFormat() throws {
         let mutation = HookConfigInstaller.installConfig(

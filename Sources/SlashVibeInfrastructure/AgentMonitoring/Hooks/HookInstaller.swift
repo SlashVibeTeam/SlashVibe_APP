@@ -231,6 +231,20 @@ public actor HookInstaller {
                 // hash in config.toml (hooks.json itself has no drift), and without reassertion the trust button stays stuck in /hooks.
                 // The reassertion result is written back to the entry's pending marker — the manifest is the on-disk source of truth for
                 // the health-patrol exemption, and after the user upgrades codex past the version gate the exemption is lifted automatically here.
+                // The health check compares commands only, so an entry the current catalog shapes differently — a changed
+                // timeout — is not drift: the catalog is merged again so the change reaches an installed provider. It writes only on a
+                // difference; a merge failure is retried by the next reconcile and leaves the entry as it is.
+                if spec.format != .pluginFiles {
+                    do {
+                        try mergeManagedHooks(spec)
+                    } catch {
+                        SlashVibeLog.log(
+                            "hook catalog merge failed provider=\(health.provider): \(error)",
+                            category: .agent,
+                            level: .warning
+                        )
+                    }
+                }
                 let existing = HookManifestJournal.load(url: manifestURL, fileManager: fileManager)?
                     .entries.first(where: { $0.provider == health.provider })
                 var trustPendingReason = existing?.trustPendingReason
@@ -459,6 +473,36 @@ public actor HookInstaller {
         )
     }
 
+    /// Merge the managed entries and the status line into the provider's config as the current catalog shapes them, keeping
+    /// third-party hooks. The file is backed up and written only when the result differs from what is on disk.
+    private func mergeManagedHooks(_ spec: ProviderSpec) throws {
+        let existingData = readConfig(at: spec.configPath)
+        var preparedData = existingData
+        if let socketPath = spec.statusLineSocketPath {
+            preparedData = try ClaudeStatusLineConfig.install(
+                existingData: existingData, relayPath: relayDestinationURL.path, socketPath: socketPath
+            )
+        }
+        let mutation = HookConfigInstaller.installConfig(
+            existingData: preparedData,
+            command: managedCommandSpec(for: spec),
+            events: spec.managedEvents,
+            format: spec.format
+        )
+        guard let contents = mutation.contents, contents != existingData else { return }
+        backupConfig(at: spec.configPath, existingData: existingData)
+        try contents.write(to: URL(fileURLWithPath: spec.configPath), options: .atomic)
+    }
+
+    private func managedCommandSpec(for spec: ProviderSpec) -> HookCommandSpec {
+        HookCommandSpec(
+            relayPath: relayDestinationURL.path,
+            socketPath: spec.socketPath,
+            source: spec.provider,
+            marker: "# slashvibe-\(spec.provider)-managed"
+        )
+    }
+
     /// Delete only files carrying the marker; delete the directory only if it becomes empty, and keep other files the user put in as-is.
     private func uninstallPluginFiles(_ spec: ProviderSpec) {
         let marker = spec.pluginMarker ?? ""
@@ -499,32 +543,8 @@ public actor HookInstaller {
             return (try installPluginFiles(spec, installedAt: installedAt), nil)
         }
         let marker = "# slashvibe-\(spec.provider)-managed"
-        let commandSpec = HookCommandSpec(
-            relayPath: relayDestinationURL.path,
-            socketPath: spec.socketPath,
-            source: spec.provider,
-            marker: marker
-        )
-        let existingData = readConfig(at: spec.configPath)
-        backupConfig(at: spec.configPath, existingData: existingData)
-
-        let preparedData: Data?
-        if let socketPath = spec.statusLineSocketPath {
-            preparedData = try ClaudeStatusLineConfig.install(
-                existingData: existingData, relayPath: relayDestinationURL.path, socketPath: socketPath
-            )
-        } else {
-            preparedData = existingData
-        }
-        let mutation = HookConfigInstaller.installConfig(
-            existingData: preparedData,
-            command: commandSpec,
-            events: spec.managedEvents,
-            format: spec.format
-        )
-        if let contents = mutation.contents, contents != existingData {
-            try contents.write(to: URL(fileURLWithPath: spec.configPath), options: .atomic)
-        }
+        let commandSpec = managedCommandSpec(for: spec)
+        try mergeManagedHooks(spec)
 
         // Codex `config.toml`: ensure the hooks feature flag (idempotent, never produce a second one) + trust entries.
         // A trust failure does not roll back the install: config is in place, trust is pending, and the UI presents it explicitly.

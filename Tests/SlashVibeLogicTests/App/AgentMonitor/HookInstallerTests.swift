@@ -115,6 +115,17 @@ import SlashVibeInfrastructure
         return Array(hooks.keys).sorted()
     }
 
+    /// Timeouts of every hook installed for an event, in file order.
+    private func timeouts(ofEvent eventName: String, inConfigAt path: String) throws -> [Int] {
+        let data = try #require(FileManager.default.contents(atPath: path))
+        let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let hooks = try #require(root["hooks"] as? [String: Any])
+        let groups = try #require(hooks[eventName] as? [Any])
+        return groups.flatMap { group in
+            ((group as? [String: Any])?["hooks"] as? [Any] ?? []).compactMap { ($0 as? [String: Any])?["timeout"] as? Int }
+        }
+    }
+
     // MARK: - bootstrap (in spec but not in manifest)
 
     @Test
@@ -384,6 +395,41 @@ import SlashVibeInfrastructure
             return
         }
         #expect(detail.missingEvents == ["codexTrust"])
+    }
+
+    /// The catalog changed an entry the health check does not compare — a hook's timeout. The install still reads healthy, and
+    /// reconcile brings the entry to the catalog; the trust entries are recomputed from the rewritten file, so health stays clean.
+    @Test
+    func aHealthyInstallTakesAChangedCatalogEntryOnReconcile() async throws {
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let version: @Sendable () -> String? = { "codex-cli 0.149.1" }
+        // The app version before the catalog change installs with the earlier timeout.
+        let earlierEvents = HookConfigInstaller.codexManagedEvents.map { event in
+            ManagedHookEvent(eventName: event.eventName, matcher: event.matcher, timeout: 45, blocking: event.blocking)
+        }
+        let earlier = HookInstaller.ProviderSpec(
+            provider: "codex",
+            configPath: dir.appendingPathComponent("codex-hooks.json").path,
+            socketPath: "/tmp/test-codex-cli.sock",
+            managedEvents: earlierEvents,
+            format: .grouped,
+            featureFlagPath: flagPath,
+            managesHookTrust: true
+        )
+        _ = try await makeCoordinator(providers: [earlier], codexVersionProbe: version).installProvider(named: "codex")
+
+        // The next app version carries the changed catalog over the same files.
+        let codex = codexSpec(featureFlagPath: flagPath, managesHookTrust: true)
+        let coordinator = makeCoordinator(providers: [codex], codexVersionProbe: version)
+        let report = await coordinator.startupHealthCheck(consentedProviders: ["codex"])
+        #expect(report.entries.first?.status == .healthy)
+
+        try await coordinator.reconcileHealthReport(report)
+
+        #expect(try timeouts(ofEvent: "SessionStart", inConfigAt: codex.configPath) == [8])
+        #expect(try timeouts(ofEvent: "PermissionRequest", inConfigAt: codex.configPath) == [3600])
+        let after = await coordinator.startupHealthCheck(consentedProviders: ["codex"])
+        #expect(after.entries.first?.status == .healthy)
     }
 
     /// Uninstall: removes managed entries and trust entries, third-party hooks are kept as is.
