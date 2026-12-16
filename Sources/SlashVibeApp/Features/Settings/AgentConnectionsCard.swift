@@ -39,7 +39,7 @@ struct AgentConnectionsCard: View {
     /// the row height.
     private func hooksRow(for provider: HookIntegrationStore.Provider) -> some View {
         let store = appServices.hookIntegration
-        return SVSettingsRow(title: provider.displayName, showsDivider: true) {
+        return SVSettingsRow(title: provider.displayName) {
             if store.isInFlight(provider) {
                 ProgressView().controlSize(.small)
             } else if store.isEnabled(provider), store.lastFailureText(for: provider) == nil {
@@ -58,7 +58,7 @@ struct AgentConnectionsCard: View {
     /// Grok Bot: reads only the local conversation cache, installs no hook, and the switch takes effect immediately.
     private var grokBotToggleRow: some View {
         let store = appServices.hookIntegration
-        return SVSettingsRow(title: "Grok Bot", hint: AppCopy.grokBotHint, hintBelow: true, showsDivider: false) {
+        return SVSettingsRow(title: "Grok Bot", hint: AppCopy.grokBotHint, hintBelow: true) {
             if store.grokBotEnabled {
                 AgentSessionStatusWord(display: appServices.displayCoordinator, product: .grokBot)
             }
@@ -67,7 +67,8 @@ struct AgentConnectionsCard: View {
         }
     }
 
-    /// Codex trust pending: amber row + retry (copy shared with the onboarding page).
+    /// Codex trust pending: amber notice + retry (copy shared with the onboarding page). It is not a row of the card: it
+    /// stays with the Codex row above it, and the card's next line falls below it.
     @ViewBuilder
     private var codexTrustNotice: some View {
         let store = appServices.hookIntegration

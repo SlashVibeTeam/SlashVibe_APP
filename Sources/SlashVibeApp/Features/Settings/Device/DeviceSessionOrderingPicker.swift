@@ -21,8 +21,8 @@ struct DeviceSessionOrderingPicker: View {
                 .frame(width: nightScaled(Self.screenWidth))
             }
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(AgentSessionOrdering.allCases.enumerated()), id: \.element) { index, option in
-                    optionRow(option, showsDivider: index < AgentSessionOrdering.allCases.count - 1)
+                ForEach(AgentSessionOrdering.allCases, id: \.self) { option in
+                    optionRow(option)
                 }
                 Spacer(minLength: nightScaled(12))
                 Text(AppCopy.sessionOrderingHint)
@@ -35,7 +35,7 @@ struct DeviceSessionOrderingPicker: View {
         .padding(.vertical, Theme.Spacing.lg)
     }
 
-    private func optionRow(_ option: AgentSessionOrdering, showsDivider: Bool) -> some View {
+    private func optionRow(_ option: AgentSessionOrdering) -> some View {
         let selected = option == ordering
         return Button {
             ordering = option
@@ -57,9 +57,7 @@ struct DeviceSessionOrderingPicker: View {
             }
             .padding(.vertical, Theme.Spacing.sm)
             .contentShape(Rectangle())
-            .overlay(alignment: .bottom) {
-                if showsDivider { Rectangle().fill(Theme.Colors.divider).frame(height: 1) }
-            }
+            .svSettingsStackRow()
         }
         .buttonStyle(.plain).focusable(false)
         .accessibilityAddTraits(selected ? [.isSelected] : [])

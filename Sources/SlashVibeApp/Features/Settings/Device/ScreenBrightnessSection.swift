@@ -23,7 +23,7 @@ struct ScreenBrightnessSection: View {
             SVSettingsGroupLabel(L10n.AppDevice.deviceScreenTitle)
             SVSettingsCard {
                 Group {
-                    SVSettingsRow(title: L10n.AppDevice.deviceBrightness, showsDivider: false) {
+                    SVSettingsRow(title: L10n.AppDevice.deviceBrightness) {
                         Text("\(brightness)%").foregroundStyle(Theme.Colors.textMuted).monospacedDigit()
                         Slider(value: Binding(
                             get: { draggingBrightness ?? Double(brightness) },

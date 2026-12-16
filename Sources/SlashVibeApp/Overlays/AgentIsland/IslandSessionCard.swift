@@ -11,7 +11,8 @@ import SwiftUI
 /// Expand/collapse = a single measured accordion: the body tree stays resident, and height changes are tweened to an explicit height after the accordion measures the natural
 /// height; content is top-aligned and clipped, so the message "grows" downward from its first line without shifting.
 /// The full-text layout is warmed up on hover (ready before the click, so expanding does not reflow); when not hovered / during resize it falls back to a single-line
-/// lightweight representation, so a collapsed card does not keep a resident full-text layout → resize does not stutter. In the expanded state the scrollbar is always shown (it appears on overflow).
+/// lightweight representation, so a collapsed card does not keep a resident full-text layout → resize does not stutter. Expanded, an overflowing message scrolls in an `SVScrollView`: its thumb shows while it scrolls or
+/// the pointer enters, then fades out.
 struct IslandSessionCard: View {
     let card: IslandCard
     /// Expanded state (decided by the parent according to expandedCardID).
@@ -42,6 +43,9 @@ struct IslandSessionCard: View {
     /// single line of text in the same font, not estimated from the font size.
     @State private var messageLineHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Scroll areas inside the card reach its content edge: the thumb runs at the card corner's radius, in the card padding.
+    private static let scrollCorner = SVScrollCorner.container(radius: Theme.Radius.card, trailingOutset: Theme.Spacing.md)
 
     private var cardShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
@@ -157,8 +161,8 @@ struct IslandSessionCard: View {
 
     /// The session card's agent message itself: **the same Text keeps a resident full-text layout** (laid out once on mount/hover,
     /// expanding triggers no reflow → clicking open does not stutter). Collapsed = the viewport at the exact line height (`messageLineHeight`)
-    /// clips it to a single line (scrolling disabled, scrollbar hidden, no second line leaks out); expanded = the viewport is capped at 120pt
-    /// and scrolls internally, with the scrollbar always shown. During resize / surface open/close it falls back to the `lineLimit(1)` single-line
+    /// clips it to a single line (scrolling disabled, so no thumb and no edge fade; no second line leaks out); expanded = the viewport is
+    /// capped at 120pt and scrolls internally, its thumb showing while it scrolls or the pointer enters. During resize / surface open/close it falls back to the `lineLimit(1)` single-line
     /// lightweight representation — a collapsed card has no resident full-text layout, each width event reflows only one line, and resize does not stutter.
     @ViewBuilder
     private var sessionAgentMessage: some View {
@@ -203,10 +207,10 @@ struct IslandSessionCard: View {
     }
 
     /// Resident full-text representation: hover warms up the full-text layout; collapsed it is clipped by the exact line height to a single line (no second line of glyphs leaks,
-    /// same height as the single-line representation → switching does not shift), expanded it is capped at 120pt and scrolls internally. The scrollbar is shown along with the expanded state
-    /// (`.visible`) — it appears stably whenever the reply overflows, with no timing state.
+    /// same height as the single-line representation → switching does not shift), expanded it is capped at 120pt and scrolls internally. Collapsed,
+    /// scrolling is disabled, so the scroll view draws neither its thumb nor its edge fade.
     private func fullMessage(_ row: IslandCompactSummary.Row) -> some View {
-        ScrollView {
+        SVScrollView(corner: Self.scrollCorner) {
             Text(row.text)
                 .font(Typography.control())
                 .foregroundStyle(tone(for: row.tone).color)
@@ -215,7 +219,6 @@ struct IslandSessionCard: View {
         }
         .frame(maxHeight: isExpanded ? 120 : messageLineHeight)
         .scrollDisabled(!isExpanded)
-        .scrollIndicators(isExpanded ? .visible : .hidden)
         .padding(.top, Theme.Spacing.xs)
         .contentShape(Rectangle())
         .onTapGesture(perform: onToggleExpand)
@@ -455,7 +458,7 @@ struct IslandSessionCard: View {
     @ViewBuilder
     private func planApprovalItem(_ item: IslandPlanApprovalItem) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
-            ScrollView {
+            SVScrollView(corner: Self.scrollCorner) {
                 if let plan = item.request.prompt.plan {
                     Text(plan)
                         .font(Typography.control())
@@ -470,7 +473,6 @@ struct IslandSessionCard: View {
                 }
             }
             .frame(maxHeight: 120)
-            .scrollIndicators(.visible)
 
             if item.canWriteBack {
                 VStack(spacing: Theme.Spacing.xs) {

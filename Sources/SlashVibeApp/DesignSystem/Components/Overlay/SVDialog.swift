@@ -5,6 +5,12 @@ import SwiftUI
 /// - When `height` is nil the card follows content height; when a height is given it is fixed in three sections: title and footer stay put, only the middle content scrolls, and it shrinks when exceeding the window.
 /// - When `onClose` is nil there is no close button, and neither Esc nor clicking the dim layer closes (saving, importing).
 /// - Esc is equivalent to the close button's cancel; when `dismissOnScrim == false`, clicking the dim layer does not close (sign-out confirmation, to prevent accidental touches).
+/// Measurements of `SVDialog` shared outside it; a generic type cannot hold them as static stored properties.
+enum SVDialogLayout {
+    /// The card's inner padding on every side; `SVScrollCorner.dialog` runs the scroll thumb in it.
+    static let padding = Theme.Spacing.xxl
+}
+
 struct SVDialog<Content: View, Footer: View>: View {
     enum Width {
         case medium, large
@@ -85,10 +91,9 @@ struct SVDialog<Content: View, Footer: View>: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xl) {
             header
             if let height {
-                ScrollView(.vertical, showsIndicators: false) {
+                SVScrollView(corner: .dialog) {
                     content.frame(maxWidth: .infinity, alignment: .topLeading)
                 }
-                .scrollIndicators(.never)
                 .frame(maxHeight: .infinity)
             } else {
                 content
@@ -107,7 +112,7 @@ struct SVDialog<Content: View, Footer: View>: View {
                 .overlay(alignment: .top) { Rectangle().fill(Theme.Colors.popoverLine).frame(height: 1) }
             }
         }
-        .padding(Theme.Spacing.xxl)
+        .padding(SVDialogLayout.padding)
         .frame(width: min(width.value, canvas.width - 48),
                height: height.map { min($0, canvas.height - 48) }, alignment: .topLeading)
         .foregroundStyle(Theme.Colors.textPrimary)

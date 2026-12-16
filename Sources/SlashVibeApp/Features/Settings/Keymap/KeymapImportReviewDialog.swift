@@ -99,6 +99,8 @@ struct KeymapScriptEditorDialog: View {
                     .font(Typography.mono())
                     .foregroundStyle(Theme.Colors.textPrimary)
                     .scrollContentBackground(.hidden)
+                    // The caret drives a text editor's scrolling: it gets no design-system thumb, only no system scroller.
+                    .scrollIndicators(.never)
                     .autocorrectionDisabled()
                     .padding(Theme.Spacing.sm)
                     .frame(height: nightScaled(220))

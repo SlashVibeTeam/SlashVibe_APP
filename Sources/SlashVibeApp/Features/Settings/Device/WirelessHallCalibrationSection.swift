@@ -12,7 +12,7 @@ struct WirelessHallCalibrationSection: View {
     @FocusState private var focusedField: String?
     var body: some View {
         SectionLabel(title: L10n.AppDevice.hallTitle, topSpacingAmount: 24, bottomSpacing: 16)
-        ConfigCard {
+        SVSettingsCard {
             VStack(alignment: .leading, spacing: Theme.Spacing.md) {
                 Text(L10n.AppDevice.hallHint)
                     .font(Typography.caption()).foregroundStyle(Theme.Colors.textSecondary)
@@ -25,9 +25,9 @@ struct WirelessHallCalibrationSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }.padding(.vertical, SettingsChrome.rowVerticalPadding)
-            SettingsDivider()
+            .frame(maxWidth: .infinity)
+            .svSettingsStackRow()
             remoteControls
-            SettingsDivider()
             HStack(spacing: Theme.Spacing.md) {
                 SVPageButton(title: L10n.AppDevice.hallQuery) { model.perform(.query) }
                     .disabled(!model.uiState.canStart)
@@ -37,6 +37,8 @@ struct WirelessHallCalibrationSection: View {
                 SVPageButton(title: L10n.AppDevice.hallCancel) { model.perform(.cancel) }
                     .disabled(!model.uiState.canCancel)
             }.padding(.vertical, SettingsChrome.rowVerticalPadding)
+            .frame(maxWidth: .infinity)
+            .svSettingsStackRow()
         }
         .task { await model.observe() }
         .onDisappear { if model.uiState.snapshot.capture?.active == true { model.stopCapture() } }
@@ -105,6 +107,8 @@ struct WirelessHallCalibrationSection: View {
                 }.disabled(capture.records.isEmpty)
             }
         }.padding(.vertical, SettingsChrome.rowVerticalPadding)
+        .frame(maxWidth: .infinity)
+        .svSettingsStackRow()
     }
     private var statusText: String {
         switch model.uiState.snapshot.phase {

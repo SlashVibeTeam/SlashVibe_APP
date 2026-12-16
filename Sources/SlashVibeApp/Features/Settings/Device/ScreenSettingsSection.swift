@@ -40,7 +40,7 @@ struct ScreenSettingsSection: View {
                 }
             }
             // These settings count as saved only after the device confirms: changes stay here first, and pressing "Save" writes them to the device.
-            SVSettingsRow(title: footerText, showsDivider: false) {
+            SVSettingsRow(title: footerText) {
                 if showsEngineering {
                     SVSmallButton(title: L10n.AppDevice.deviceSettingsReload, disabled: model.snapshot.phase == .saving) { model.reload() }
                 }

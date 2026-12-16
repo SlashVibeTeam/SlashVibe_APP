@@ -29,7 +29,6 @@ struct AppRootView: View {
                     #endif
                 }
                 .environment(\.slashVibeBreakpoint, breakpoint)
-                .scrollsOnlyWhenOverflowing()
             }
             .ignoresSafeArea(.container, edges: .top)
             .appLockedAppearance()
@@ -88,7 +87,7 @@ struct AppRootView: View {
         if menuNavigation.destination == .diagnostics {
             VStack {
                 Button(CreatorCopy.back) { menuNavigation.destination = nil }
-                ScrollView {
+                SVScrollView {
                     SettingsDeviceSection(
                         audioInputSettings: appServices.audioInputSettings,
                         audioInputRoutingDiagnostics: appServices.audioInputRoutingDiagnostics,

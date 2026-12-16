@@ -49,11 +49,11 @@ struct VoicePageView: View {
                             #endif
                             pickerRow(L10n.AppVoice.voiceLanguageTitle,
                                 selection: setting(\.speechLanguage, update: speechSettings.setSpeechLanguage),
-                                options: languageOptions, last: !Self.showsEngineeringRows)
+                                options: languageOptions)
                             #if DEBUG
                             pickerRow(L10n.AppVoice.voiceSampleRateTitle,
                                 selection: setting(\.sampleRate, update: speechSettings.setSampleRate),
-                                options: sampleRateOptions, last: true)
+                                options: sampleRateOptions)
                             #endif
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -69,7 +69,7 @@ struct VoicePageView: View {
                             toggleRow(L10n.AppVoice.voiceAppContextAXTitle, hint: L10n.AppVoice.voiceAppContextAXHint,
                                 selection: setting(\.useAXApplicationContext, update: model.setUseAXContext))
                             toggleRow(L10n.AppVoice.voiceAppContextOCRTitle, hint: L10n.AppVoice.voiceAppContextOCRHint,
-                                selection: setting(\.useScreenOCRContext, update: model.setUseOCRContext), last: true)
+                                selection: setting(\.useScreenOCRContext, update: model.setUseOCRContext))
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -96,8 +96,7 @@ struct VoicePageView: View {
                             // Output-style selection was explicitly removed; preserve saved settings.
                             toggleRow(AppCopy.voiceAutoLearn, hint: AppCopy.voiceAutoLearnHint, selection: $autoLearnEnabled)
                             toggleRow(L10n.AppVoice.voiceClipboardHistoryTitle, hint: L10n.AppVoice.voiceClipboardHistoryHint,
-                                selection: setting(\.keepsTranscriptInClipboardHistory, update: speechSettings.setKeepsTranscriptInClipboardHistory),
-                                last: true)
+                                selection: setting(\.keepsTranscriptInClipboardHistory, update: speechSettings.setKeepsTranscriptInClipboardHistory))
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -125,23 +124,14 @@ struct VoicePageView: View {
         })
     }
 
-    /// The recognition model, sample rate, and polish model are shown only in development builds; used to decide which row is the last row in the card.
-    #if DEBUG
-    private static let showsEngineeringRows = true
-    #else
-    private static let showsEngineeringRows = false
-    #endif
-
-    private func pickerRow<Value: Hashable>(_ title: String, selection: Binding<Value>, options: [(Value, String)],
-                                            last: Bool = false) -> some View {
-        SVSettingsRow(title: title, showsDivider: !last) {
+    private func pickerRow<Value: Hashable>(_ title: String, selection: Binding<Value>, options: [(Value, String)]) -> some View {
+        SVSettingsRow(title: title) {
             SVSelect(values: options, selection: selection)
         }
     }
 
-    private func toggleRow(_ title: String, hint: String, selection: Binding<Bool>, last: Bool = false,
-                           disabled: Bool = false) -> some View {
-        SVSettingsRow(title: title, hint: hint, hintBelow: true, showsDivider: !last) {
+    private func toggleRow(_ title: String, hint: String, selection: Binding<Bool>, disabled: Bool = false) -> some View {
+        SVSettingsRow(title: title, hint: hint, hintBelow: true) {
             SVSwitch(isOn: selection, label: title, disabled: disabled)
         }
     }
@@ -170,6 +160,7 @@ struct VoicePageView: View {
                     SVSmallButton(title: AppCopy.managePlugins) { AppMenuNavigation.shared.open(.page(.plugins)) }
                 }
                 .padding(.vertical, Theme.Spacing.sm)
+                .svSettingsStackRow()
                 SpeechPluginContextSwitchRows(pluginID: id, speechSettings: speechSettings)
                 PluginConfigForm(plugin: input) { key, value in
                     await pluginConfig.setConfigValue(pluginID: id, key: key, value: value)

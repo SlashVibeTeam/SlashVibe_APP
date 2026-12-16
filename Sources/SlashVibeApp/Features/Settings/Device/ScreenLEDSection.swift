@@ -9,7 +9,7 @@ struct ScreenLEDSection: View {
 
     var body: some View {
         SVSettingsCard {
-            SVSettingsRow(title: L10n.AppDevice.boardLEDTitle, hint: hintText, hintBelow: true, showsDivider: false) {
+            SVSettingsRow(title: L10n.AppDevice.boardLEDTitle, hint: hintText, hintBelow: true) {
                 if showsEngineering {
                     SVSmallButton(title: L10n.AppDevice.deviceSettingsReload, disabled: coordinator.snapshot.state == .working) {
                         coordinator.refresh()

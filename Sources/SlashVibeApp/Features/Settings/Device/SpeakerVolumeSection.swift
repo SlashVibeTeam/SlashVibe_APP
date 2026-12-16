@@ -23,7 +23,7 @@ struct SpeakerVolumeSection: View {
             SVSettingsGroupLabel(L10n.AppDevice.deviceSpeakerTitle)
             SVSettingsCard {
                 Group {
-                    SVSettingsRow(title: L10n.AppDevice.deviceSpeakerVolume, showsDivider: false) {
+                    SVSettingsRow(title: L10n.AppDevice.deviceSpeakerVolume) {
                         Text(volumePercent).foregroundStyle(Theme.Colors.textMuted).monospacedDigit()
                         Slider(value: Binding(
                             get: { dragPercentage ?? percentage ?? 0 },

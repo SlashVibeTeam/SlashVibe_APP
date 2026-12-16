@@ -10,6 +10,9 @@ enum OverlayMotion {
     static let dialogOut = Animation.easeIn(duration: 0.12)
     static let popoverIn = Animation.easeOut(duration: 0.16)
     static let popoverOut = Animation.easeIn(duration: 0.12)
+    /// How long the scroll thumb (`SVScrollView`) stays after the last scroll or pointer entry before it fades out
+    /// with `popoverOut`; it fades in with `popoverIn`.
+    static let scrollThumbHideDelay: Duration = .seconds(1)
 
     /// Dialog transition. Inside the dialog, the dim layer and the card are faded and scaled separately per `\.overlayPresentation`.
     static func dialog(reduceMotion: Bool) -> AnyTransition {

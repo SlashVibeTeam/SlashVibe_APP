@@ -71,6 +71,8 @@ enum Theme {
         static let inkSecondaryStrong = Color.adaptive(dark: 0xE8EEF1, light: 0x2B2B2B)
         /// Design spec `--ic2`.
         static let iconMuted = Color.adaptive(dark: 0xAAAAAA, light: 0x8A8A8A)
+        /// The design-system scroll thumb (`SVScrollView`). `ink4` reads too faint for a control the pointer grabs.
+        static let scrollThumb = inkMuted
 
         // Forms / overlays text roles — Figma dark + ink2 mid-tier
         static let textPrimary = inkPrimary
@@ -215,6 +217,10 @@ enum Theme {
         static let minWindowHeight: CGFloat = 620
         static let defaultWindowHeight: CGFloat = 800
         static let minWindowWidth: CGFloat = 920
+
+        /// Longest band over which a scroll area fades the edge that still hides content (`SVScrollView`); a short
+        /// viewport fades over at most a quarter of its length instead.
+        static let scrollEdgeFade: CGFloat = night(24)
     }
 
     /// Corner radius uses only 6 / 8 / 12 / 16 (final v133, design spec values scaled by night). Switches and count badges use `Capsule()`.
@@ -227,6 +233,10 @@ enum Theme {
         static let control: CGFloat = Layout.night(8)
         /// Dialogs, windows. Floating layers and dropdown menu panels use `card`.
         static let dialog: CGFloat = Layout.night(16)
+        /// The window's own corner, drawn by the system, so absolute rather than night-scaled: the corner radius of a
+        /// titled, full-size-content document window on macOS 26 and later, measured on macOS 27 (`NSWindow._cornerRadius`).
+        /// Older systems draw a smaller corner. Used where a shape must be concentric with the window corner.
+        static let window: CGFloat = 16
         /// Small labels only in floating layers (recording capsule); not used in the main window.
         static let badge: CGFloat = 5
     }

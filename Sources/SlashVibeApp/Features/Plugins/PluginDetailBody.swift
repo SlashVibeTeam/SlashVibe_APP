@@ -7,6 +7,8 @@ struct PluginDetailBody<Preview: View, Content: View>: View {
     /// Minimum height of the scroll area: the tab bar plus one row of content.
     static var scrollMinHeight: CGFloat { nightScaled(120) }
 
+    /// The detail card around this body: the scroll thumb runs in its padding, at its corner's radius.
+    let scrollCorner: SVScrollCorner
     @ViewBuilder let preview: Preview
     @ViewBuilder let content: Content
 
@@ -16,7 +18,7 @@ struct PluginDetailBody<Preview: View, Content: View>: View {
             preview
                 .frame(maxWidth: .infinity)
                 .layoutPriority(1)
-            ScrollView(.vertical, showsIndicators: false) {
+            SVScrollView(corner: scrollCorner) {
                 content.frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(minHeight: Self.scrollMinHeight)

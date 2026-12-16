@@ -231,7 +231,8 @@ struct AgentIslandView: View {
                     .foregroundStyle(Theme.Colors.textMuted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView(.vertical, showsIndicators: false) {
+                // The list is padded by `Theme.Spacing.md` inside the panel: the thumb runs at the panel corner's radius.
+                SVScrollView(corner: .container(radius: Theme.Radius.card, trailingOutset: Theme.Spacing.md)) {
                     LazyVStack(alignment: .leading, spacing: Theme.Spacing.sm) {
                         // Identity = card ID: one card per session (parallel approvals are also merged into the same card,
                         // approve all is session-level, inside the card).
