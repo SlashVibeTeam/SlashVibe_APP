@@ -27,8 +27,10 @@ public enum CGEventInputAdapter {
             SlashVibeLog.log("Agent stop failed: cannot create Escape events", category: .display, level: .error)
             return
         }
-        down.flags = []
-        up.flags = []
+        for event in [down, up] {
+            event.flags = []
+            event.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
+        }
         for index in 0..<presses {
             if index > 0 {
                 do { try await Task.sleep(for: .milliseconds(100)) }
@@ -84,8 +86,10 @@ public enum CGEventInputAdapter {
         let returnKeyCode: CGKeyCode = 36
         let keyDown = CGEvent(keyboardEventSource: source, virtualKey: returnKeyCode, keyDown: true)
         let keyUp = CGEvent(keyboardEventSource: source, virtualKey: returnKeyCode, keyDown: false)
-        keyDown?.post(tap: .cghidEventTap)
-        keyUp?.post(tap: .cghidEventTap)
+        for event in [keyDown, keyUp] {
+            event?.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
+            event?.post(tap: .cghidEventTap)
+        }
     }
 
     public static let undoTextInput: @Sendable () -> Void = {
@@ -99,7 +103,9 @@ public enum CGEventInputAdapter {
         let keyUp = CGEvent(keyboardEventSource: source, virtualKey: zKeyCode, keyDown: false)
         keyDown?.flags = .maskCommand
         keyUp?.flags = .maskCommand
-        keyDown?.post(tap: .cghidEventTap)
-        keyUp?.post(tap: .cghidEventTap)
+        for event in [keyDown, keyUp] {
+            event?.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
+            event?.post(tap: .cghidEventTap)
+        }
     }
 }

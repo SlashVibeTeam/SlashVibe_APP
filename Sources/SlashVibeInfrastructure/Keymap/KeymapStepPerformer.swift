@@ -20,22 +20,81 @@ public enum KeymapStepPerformer {
         public static let control = Modifiers(rawValue: 1 << 3)
     }
 
+    /// Posted at the HID tap like the keyboard's own keys, so a macOS shortcut or another app's global hotkey takes them first
+    /// (the recorder warns about both: `KeymapShortcutConflicts`).
     @MainActor
     public static func pressShortcut(keyCode: UInt16, modifiers: Modifiers) -> Outcome {
-        guard let source = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+        let source = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState)
+        guard source != nil, let events = shortcutEvents(keyCode: keyCode, modifiers: modifiers, source: source) else {
             return .failed("cannot create key events")
+        }
+        events.forEach { $0.post(tap: .cghidEventTap) }
+        return .done
+    }
+
+    /// The key down and key up of a shortcut, flags only (no separate modifier key events), carrying `SyntheticInputMarker`.
+    static func shortcutEvents(keyCode: UInt16, modifiers: Modifiers, source: CGEventSource?) -> [CGEvent]? {
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+            return nil
         }
         var flags: CGEventFlags = []
         if modifiers.contains(.command) { flags.insert(.maskCommand) }
         if modifiers.contains(.shift) { flags.insert(.maskShift) }
         if modifiers.contains(.option) { flags.insert(.maskAlternate) }
         if modifiers.contains(.control) { flags.insert(.maskControl) }
-        down.flags = flags
-        up.flags = flags
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+        for event in [down, up] {
+            event.flags = flags
+            event.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
+        }
+        return [down, up]
+    }
+
+    /// A synthetic keyboard event as it will be posted.
+    public struct KeyEvent: Equatable {
+        public let type: CGEventType
+        public let keyCode: UInt16
+        public let flags: CGEventFlags
+    }
+
+    /// A lone modifier key (left Command, right Option ...) is not a key down with flags: apps see it as two flags changes,
+    /// the press carrying the modifier and its device side bit, the release carrying none, as the hardware sends them.
+    /// Returns nil for a key code that is not one of the eight side-specific modifier keys.
+    public static func modifierKeyEvents(keyCode: UInt16) -> [KeyEvent]? {
+        guard let down = modifierKeyFlags[keyCode] else { return nil }
+        return [
+            KeyEvent(type: .flagsChanged, keyCode: keyCode, flags: down.union(.maskNonCoalesced)),
+            KeyEvent(type: .flagsChanged, keyCode: keyCode, flags: .maskNonCoalesced),
+        ]
+    }
+
+    /// Device-dependent side bits from IOKit `NX_DEVICE*KEYMASK`.
+    private static let modifierKeyFlags: [UInt16: CGEventFlags] = [
+        55: [.maskCommand, CGEventFlags(rawValue: 0x08)], 54: [.maskCommand, CGEventFlags(rawValue: 0x10)],
+        56: [.maskShift, CGEventFlags(rawValue: 0x02)], 60: [.maskShift, CGEventFlags(rawValue: 0x04)],
+        58: [.maskAlternate, CGEventFlags(rawValue: 0x20)], 61: [.maskAlternate, CGEventFlags(rawValue: 0x40)],
+        59: [.maskControl, CGEventFlags(rawValue: 0x01)], 62: [.maskControl, CGEventFlags(rawValue: 0x2000)],
+    ]
+
+    /// Press and release one modifier key. Both events are posted in this call, so the key is never left down.
+    /// They carry `SyntheticInputMarker`, so a mapped right Command does not toggle SlashVibe's own dictation.
+    @MainActor
+    public static func pressModifierKey(keyCode: UInt16) -> Outcome {
+        guard let specs = modifierKeyEvents(keyCode: keyCode) else { return .failed("not a modifier key: \(keyCode)") }
+        guard let source = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState) else {
+            return .failed("cannot create event source")
+        }
+        var events: [CGEvent] = []
+        for spec in specs {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: spec.keyCode, keyDown: true) else {
+                return .failed("cannot create key events")
+            }
+            event.type = spec.type
+            event.flags = spec.flags
+            event.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
+            events.append(event)
+        }
+        events.forEach { $0.post(tap: .cghidEventTap) }
         return .done
     }
 
@@ -58,6 +117,8 @@ public enum KeymapStepPerformer {
             }
             down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
             up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+            down.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
+            up.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
             down.post(tap: .cghidEventTap)
             up.post(tap: .cghidEventTap)
             index = end
