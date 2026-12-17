@@ -12,7 +12,7 @@ The Codex open-source baseline for the citations is commit [`7498521`](https://g
 
 ChatGPT.app 26.1212.32238 no longer exposed the older desktop follower methods. An independent stdio client cannot answer requests owned by ChatGPT. SlashVibe uses the permission hook for supported desktop approvals.
 
-On ChatGPT.app 26.1212.42035 the [Accessibility probe](../../../../../Tests/E2E/README.md#optional-macos-accessibility-check) could press a single choice for synchronous and asynchronous questions, allow a command once and deny it. The isolated test launched the target process with renderer accessibility enabled. The Screen experiment supplied request metadata through a test adapter. Identifying the exact pending request in an independently opened window remains unverified.
+The [desktop scenarios](../../end-to-end-testing.md#desktop-agents) on ChatGPT.app 26.1212.42035 verify question answers through ChatGPT’s own controls. Desktop questions remain read-only on Screen.
 
 ### What each entry point provides
 

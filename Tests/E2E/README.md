@@ -83,18 +83,6 @@ Tested with ChatGPT.app 26.1212.42035 and English controls. A changed label or o
 
 The simulated device approves and denies commands through the hook. The offline case disables the simulator and requires the native prompt without waiting for the deadline. Unplug physical hardware before running it. The native handoff case waits out the full 60-second window before denying in ChatGPT. Question answers use ChatGPT controls. See [desktop coverage](../../docs/modules/AgentMonitoring/end-to-end-testing.md#desktop-agents) before interpreting a pass as evidence of Screen write-back.
 
-### Optional macOS Accessibility check
-
-Install the probe once with `./Scripts/testing/install_screen_probe.sh`. Enable `~/Applications/SlashVibe Screen Probe.app` in System Settings → Privacy & Security → Accessibility. Run the following in a Mac terminal.
-
-```sh
-SLASHVIBE_E2E_DESKTOP_AX=1 ./Scripts/testing/run_e2e.sh --harnesses codex-desktop
-```
-
-The driver requests the full Electron accessibility tree at launch and sets up the test session over its private pipe. A normally launched window may expose only the window frame until accessibility is activated. The probe uses macOS AXPress for the fixture choices and decisions. It checks the test process, profile, mock provider, prompt and unique control. A failed press stops the case. This test has the process ID from launch and does not prove that a normal desktop session can be identified. The helper is separate from the shipped app.
-
-The installer reuses an unchanged build. The default ad-hoc signature may require a fresh grant after a rebuild. Set `SIGNING_IDENTITY` to choose a local signing identity. To remove the tool, revoke its Accessibility access and delete the app from your Applications folder.
-
 ## The Codex CLI harness
 
 The `codex-cli` harness runs the `codex` CLI in a pseudo-terminal against `harness/mock_openai.py`, the OpenAI Responses API. What a scenario has to respect:

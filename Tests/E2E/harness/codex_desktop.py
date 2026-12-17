@@ -37,8 +37,6 @@ class DesktopWindow:
         bundle = PROGRAM.find()
         if not bundle:
             raise AgentStartError("ChatGPT.app is not installed")
-        self.sandbox = sandbox
-        self.use_ax = os.environ.get("SLASHVIBE_E2E_DESKTOP_AX") == "1"
         profile = sandbox / "profile"
         temp = sandbox / "tmp"
         profile.mkdir()
@@ -60,9 +58,6 @@ class DesktopWindow:
                    "--disable-backgrounding-occluded-windows",
                    "--remote-debugging-pipe", "--use-mock-keychain", "--disable-background-networking",
                    f"--proxy-server={proxy}", "--proxy-bypass-list=localhost;127.0.0.1", "--disable-component-update"]
-        if self.use_ax:
-            # Without activation Electron can expose only the window chrome.
-            command.append("--force-renderer-accessibility")
         incoming, self._write = os.pipe()
         self._read, outgoing = os.pipe()
         try:
@@ -128,12 +123,6 @@ class DesktopWindow:
         return self._last_screen[-size:]
 
     def click(self, label: str) -> bool:
-        if self.use_ax:
-            self.press_accessibility(label)
-            return True
-        return self._click_control(label)
-
-    def _click_control(self, label: str) -> bool:
         # The approval buttons include a second line for the keyboard shortcut.
         return self._evaluate("""(() => {
             const label = %s;
@@ -144,25 +133,6 @@ class DesktopWindow:
             controls[0].click();
             return true;
         })()""" % json.dumps(label))
-
-    def press_accessibility(self, label: str) -> None:
-        probe = pathlib.Path.home() / "Applications/SlashVibe Screen Probe.app"
-        if not probe.is_dir():
-            raise AgentStartError("run ./Scripts/testing/install_screen_probe.sh before using Accessibility")
-        output = self.sandbox / "probe-result"
-        output.write_text("", encoding="utf-8")
-        try:
-            # A failed or timed-out press may already have reached ChatGPT. Never retry it.
-            result = subprocess.run(
-                ["open", "-n", "-g", "-W", "--stdout", str(output), str(probe), "--args",
-                 str(self.process.pid), str(self.sandbox), label],
-                timeout=10, capture_output=True, text=True)
-            receipt = output.read_text(encoding="utf-8").strip()
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise AgentStartError(f"Accessibility probe failed: {error}") from error
-        if receipt != "pressed":
-            raise AgentStartError(f"AXPress {label} failed: {receipt or result.stderr or 'no receipt'}")
-        print(f"    AXPress confirmed for {label}", flush=True)
 
     def start(self, spec: SessionSpec) -> None:
         sessions = {}
@@ -182,13 +152,13 @@ class DesktopWindow:
 
         if not wait_until(locate, 35):
             raise AgentStartError("ChatGPT did not show the test window, see desktop.log")
-        if "What type of work do you do?" in self.screen() and not wait_until(lambda: self._click_control("Skip"), 5):
+        if "What type of work do you do?" in self.screen() and not wait_until(lambda: self.click("Skip"), 5):
             raise AgentStartError("could not skip the test profile's preference picker")
         if not wait_until(lambda: PROVIDER_NAME in self.screen(), 15):
             raise AgentStartError("the mock provider is not visible, no prompt sent")
         if spec.mode == "plan":
-            if not wait_until(lambda: self._click_control("Add files and more"), 6) or not wait_until(
-                    lambda: self._click_control("Plan mode"), 5):
+            if not wait_until(lambda: self.click("Add files and more"), 6) or not wait_until(
+                    lambda: self.click("Plan mode"), 5):
                 raise AgentStartError("could not enter Plan mode")
             if not wait_until(lambda: "Plan" in self.screen().splitlines(), 5):
                 raise AgentStartError("ChatGPT did not show the Plan indicator")
@@ -202,7 +172,7 @@ class DesktopWindow:
         })()"""), 6):
             raise AgentStartError("no unique visible desktop composer")
         self._call("Input.insertText", text=spec.prompt)
-        if not wait_until(lambda: spec.prompt in self.screen() and self._click_control("Send"), 6):
+        if not wait_until(lambda: spec.prompt in self.screen() and self.click("Send"), 6):
             raise AgentStartError("the test prompt could not be sent")
 
     def stop(self) -> None:
