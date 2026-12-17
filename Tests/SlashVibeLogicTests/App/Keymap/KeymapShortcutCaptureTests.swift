@@ -45,6 +45,20 @@ struct KeymapShortcutCaptureTests {
         #expect(record(inputs) == .unsupported, "\(name)")
     }
 
+    @Test(.bug(id: "keymap-fn-with-lone-modifier", "fn held with left Command, released without a key, was saved as a lone left Command"),
+          arguments: [
+        ("fn first", [Input.modifiersChanged(keyCode: 63, held: [], fnDown: true), .modifiersChanged(keyCode: 55, held: [.command], fnDown: true),
+                      .modifiersChanged(keyCode: 55, held: [], fnDown: true), .modifiersChanged(keyCode: 63, held: [], fnDown: false)]),
+        ("Command first", [.modifiersChanged(keyCode: 55, held: [.command]), .modifiersChanged(keyCode: 63, held: [.command], fnDown: true),
+                           .modifiersChanged(keyCode: 55, held: [], fnDown: true), .modifiersChanged(keyCode: 63, held: [], fnDown: false)]),
+    ])
+    func fnWithALoneModifierIsUnsupportedAndCapturesNothing(_ name: String, inputs: [Input]) {
+        var capture = KeymapShortcutCapture()
+        let outcomes = inputs.map { capture.handle($0) }
+        #expect(!outcomes.contains { if case .captured = $0 { true } else { false } }, "\(name)")
+        #expect(outcomes.contains(.unsupported), "\(name)")
+    }
+
     @Test
     func holdingFnForOneKeyThenAnotherShowsNoWarning() {
         var capture = KeymapShortcutCapture()

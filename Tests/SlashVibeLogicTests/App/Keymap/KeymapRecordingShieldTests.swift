@@ -182,10 +182,28 @@ struct KeymapRecordingShieldTests {
         let session = shield.begin { heard.append($0) }
         let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true))
         #expect(shield.handleTap(type: .tapDisabledByUserInput, event: event))
-        #expect(heard == [.shieldLost])
+        #expect(heard == [.shieldLost(.unavailable)])
         #expect(fake.liveTaps == 0 && fake.tapsReenabled == 0 && fake.shortcutsSuspended == 0 && fake.dictationPaused == [true])
         shield.end(session)
         #expect(fake.liveTaps == 0 && fake.dictationPaused == [true, false])
+    }
+
+    @Test(.bug(id: "keymap-voiceover-on-while-recording", "VoiceOver turned on with Command-F5 while recording, then the recorder kept its keys until the popup closed"))
+    @MainActor
+    func voiceOverTurnedOnWhileRecordingEndsTheShieldAndItsKeysGoOn() throws {
+        let fake = FakeSystem()
+        let shield = fake.makeShield()
+        var heard: [KeymapRecordingShield.Input] = []
+        let session = shield.begin { heard.append($0) }
+        fake.voiceOver = true
+        // VoiceOver's own Control-Option-Right Arrow: before the fix the shield swallowed and recorded it.
+        let voKey = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 124, keyDown: true))
+        voKey.flags = [.maskControl, .maskAlternate]
+        #expect(shield.handleTap(type: .keyDown, event: voKey))
+        #expect(heard == [.shieldLost(.voiceOver)])
+        #expect(fake.liveTaps == 0 && fake.shortcutsSuspended == 0 && fake.dictationPaused == [true])
+        shield.end(session)
+        #expect(fake.dictationPaused == [true, false])
     }
 
     @Test @MainActor
