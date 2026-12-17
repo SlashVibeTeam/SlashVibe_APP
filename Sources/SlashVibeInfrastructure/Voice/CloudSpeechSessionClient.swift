@@ -33,27 +33,15 @@ actor CloudSpeechSessionClient: SpeechSessionClient {
     }
 
     func replaceSceneContext(with context: SceneContextPayload) async throws {
-        let frame = try Self.contextPolishFrame(context)
-        try await task.send(.string(frame))
+        throw CloudContextError.unsupported
     }
 
     func sendASRContext(lines: [String]) async throws {
-        let frame = try Self.asrContextFrame(lines)
-        try await task.send(.string(frame))
+        throw CloudContextError.unsupported
     }
 
-    /// Outbound frame encoding (tested directly by wire tests, the single place for the type literal): context.polish
-    /// (a misspelled type gets a fatal WS_UNKNOWN_TYPE rejection).
-    /// JSONEncoder output is always valid UTF-8, so String(decoding:) cannot fail.
-    static func contextPolishFrame(_ context: SceneContextPayload) throws -> String {
-        let data = try JSONEncoder().encode(ContextPolishFramePayload(sceneContext: SceneContextFramePayload(context)))
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    /// Outbound frame encoding (tested directly by wire tests): context.asr, where the line array is the entire payload.
-    static func asrContextFrame(_ lines: [String]) throws -> String {
-        let data = try JSONEncoder().encode(ASRContextFramePayload(lines: lines))
-        return String(decoding: data, as: UTF8.self)
+    private enum CloudContextError: Error {
+        case unsupported
     }
 
     func close() async {
@@ -113,22 +101,12 @@ actor CloudSpeechSessionClient: SpeechSessionClient {
             return .opened(sessionID: frame.sessionId)
         case "speechStarted":
             return .speechStarted
+        case "partial":
+            return .partial(text: frame.text ?? "")
         case "final":
-            return .final(text: frame.text ?? "", secondPass: frame.secondPass)
+            return .final(text: frame.text ?? "", secondPass: nil)
         case "utteranceEnded":
             return .utteranceEnded
-        case "polishDone":
-            // status is a field the protocol always sends (the server's polishDoneMsg always sends it, with no old-server compatibility scenario);
-            // a missing / unknown value = a contract violation, terminate the session as an internal error, with no silent fallback.
-            guard let status = frame.status.flatMap(VoicePolishStatus.init) else {
-                return .error(code: "internal", message: "polishDone missing or unknown status", fatal: true)
-            }
-            return .polishDone(
-                polished: frame.polished ?? "",
-                changed: frame.changed ?? false,
-                status: status,
-                errorCode: frame.errorCode
-            )
         case "closed":
             return .closed
         case "error":
@@ -140,32 +118,10 @@ actor CloudSpeechSessionClient: SpeechSessionClient {
     }
 }
 
-/// context.polish frame (corresponds one-to-one with contextPolishMsg in server ws/protocol.go):
-/// the channel is dedicated to polish.
-private struct ContextPolishFramePayload: Encodable {
-    let type: String = "context.polish"
-    let sceneContext: SceneContextFramePayload
-}
-
-/// context.asr frame (corresponds one-to-one with asrContextMsg in server ws/protocol.go):
-/// the ASR context lines are the sole raw material of the second-pass engine's context.text, with a minimal shape -- the line array is the entire payload.
-private struct ASRContextFramePayload: Encodable {
-    let type: String = "context.asr"
-    let lines: [String]
-}
-
 private struct WSFrame: Decodable {
     let type: String
     let sessionId: String?
     let text: String?
-    /// Second-pass conclusion (whole-session semantics): used/missed/engine_error/short_bypass; nil = the second pass
-    /// was not triggered (context.asr not received / empty result after word-extraction failure timeout / second pass not enabled), and the client attributes it using what it knows itself.
-    let secondPass: String?
-    let polished: String?
-    let changed: Bool?
-    let status: String?
-    /// Failure reason code (timeout/upstream/no_choices/finalize_fallback); omitted as nil when status=ok.
-    let errorCode: String?
     let code: String?
     let message: String?
     let fatal: Bool?

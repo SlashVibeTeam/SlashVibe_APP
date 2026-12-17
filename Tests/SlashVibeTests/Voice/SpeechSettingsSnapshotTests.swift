@@ -82,17 +82,23 @@ struct SpeechSettingsSnapshotTests {
         #expect(!reloaded.useScreenOCRContext)
     }
 
-    /// Factory language is automatic (not sent up); a stored language, the old default en included, is not rewritten.
     @Test
     @MainActor
-    func factoryLanguageIsAutoAndStoredLanguageIsKept() throws {
+    func systemDefaultAndExplicitAutoRemainDistinctAcrossLaunches() throws {
         let suite = "SpeechSettingsSnapshotTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        #expect(SpeechSettingsStore(defaults: defaults).voiceInputSettings.language == nil)
-
-        let legacy = #"{"polishEnabled":true,"speechLanguage":"en","sampleRate":16000}"#
-        defaults.set(Data(legacy.utf8), forKey: AppPreferenceKeys.SpeechSettings.configuration)
+        let store = SpeechSettingsStore(defaults: defaults)
+        #expect(store.voiceInputSettings.systemLanguage == Locale.preferredLanguages.first)
+        #expect(!store.snapshot.effectiveVoiceInputSettings.useAXApplicationContext)
+        #expect(!store.snapshot.effectiveVoiceInputSettings.useScreenOCRContext)
+        #expect(!store.snapshot.effectiveVoiceInputSettings.scenePolishEnabled)
+        store.setSpeechLanguage("")
+        let auto = SpeechSettingsStore(defaults: defaults)
+        #expect(auto.voiceInputSettings.systemLanguage == nil)
+        #expect(auto.voiceInputSettings.language == nil)
+        #expect(!auto.snapshot.sendsHotWords)
+        store.setSpeechLanguage("en")
         #expect(SpeechSettingsStore(defaults: defaults).voiceInputSettings.language == "en")
     }
 

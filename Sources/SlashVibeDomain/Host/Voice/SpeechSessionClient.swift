@@ -27,6 +27,7 @@ public protocol SpeechSessionClient: Sendable {
 public struct SpeechSessionRequest: Sendable, Equatable {
     public var model: String               // ASR model (from caps)
     public var sampleRate: Int             // capture sample rate (aligned with AudioInputSource)
+    public var smartCleanup: Bool
     public var language: String?           // nil = auto-detect
     public var hotWords: [String]          // hot words (may be empty)
     public var polish: PolishRequest?      // nil = no polish
@@ -42,6 +43,7 @@ public struct SpeechSessionRequest: Sendable, Equatable {
         sampleRate: Int,
         language: String? = nil,
         hotWords: [String] = [],
+        smartCleanup: Bool = true,
         polish: PolishRequest? = nil,
         sceneContext: SceneContextPayload? = nil,
         asrContextPlanned: Bool = false
@@ -49,6 +51,7 @@ public struct SpeechSessionRequest: Sendable, Equatable {
         self.model = model
         self.sampleRate = sampleRate
         self.language = language
+        self.smartCleanup = smartCleanup
         self.hotWords = hotWords
         self.polish = polish
         self.sceneContext = sceneContext

@@ -121,7 +121,7 @@ public final class DictationTranscriptionRetryEngine: DictationTranscriptionRetr
                 if let sessionID {
                     serverSessionID = sessionID
                 }
-            case .speechStarted, .utteranceEnded:
+            case .partial, .speechStarted, .utteranceEnded:
                 break
             case .final(let text, let secondPass):
                 finalText = finalText.isEmpty ? text : finalText + " " + text

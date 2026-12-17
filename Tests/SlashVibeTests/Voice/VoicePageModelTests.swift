@@ -30,6 +30,23 @@ struct VoicePageModelTests {
 
     @Test
     @MainActor
+    func failedRefreshMarksLanguagesUnavailableAndPreservesTheUserChoice() async {
+        let settings = makeIsolatedSpeechSettingsStore()
+        settings.setSpeechLanguage("ja")
+        let caps = TestFixtures.speechCapabilities()
+        let model = VoicePageModel(
+            usageStatsStore: TestUsageStatsStore(monthly: MonthlyUsageStats(voiceTotalDuration: 0)),
+            capabilitiesProvider: MockCapabilitiesProvider(capabilities: caps, error: SpeechCapabilitiesError.invalidResponse),
+            speechSettings: settings,
+            uiState: VoicePageUIState(monthlyUsageDuration: 0, caps: caps)
+        )
+        await model.refresh()
+        #expect(model.uiState.caps == nil)
+        #expect(settings.voiceInputSettings.language == "ja")
+    }
+
+    @Test
+    @MainActor
     func refreshClearsStoredSelectionsMissingFromCapabilities() async {
         let store = makeIsolatedSpeechSettingsStore()
         let caps = TestFixtures.speechCapabilities()

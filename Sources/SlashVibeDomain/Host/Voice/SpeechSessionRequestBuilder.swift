@@ -25,7 +25,8 @@ public enum SpeechSessionRequestBuilder {
             resolvedModel = defaultModel
         }
 
-        if let language = settings.language, !caps.acceptsLanguage(language, model: resolvedModel) {
+        let language = settings.recognitionLanguage(using: caps)
+        if let language, !caps.acceptsLanguage(language, model: resolvedModel) {
             throw .languageUnsupported(language: language)
         }
 
@@ -81,8 +82,9 @@ public enum SpeechSessionRequestBuilder {
         return SpeechSessionRequest(
             model: resolvedModel,
             sampleRate: resolvedSampleRate,
-            language: settings.language,
-            hotWords: resolvedHotWords,
+            language: language,
+            hotWords: settings.speechEngine == .slashVibeCloud && language == nil ? [] : resolvedHotWords,
+            smartCleanup: settings.polishEnabled,
             polish: resolvedPolish,
             sceneContext: sceneEligible ? sceneContext : nil,
             asrContextPlanned: asrContextPlanned

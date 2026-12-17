@@ -47,6 +47,7 @@ final class RecordingOverlayController: NSObject {
 
     private func bindCoordinator() {
         coordinator.$snapshot
+            .removeDuplicates { $0.state == $1.state && $0.userMessage == $1.userMessage && $0.pushToTalkMode == $1.pushToTalkMode }
             .receive(on: RunLoop.main)
             .sink { [weak self] snapshot in
                 self?.handleSnapshotChange(snapshot)
@@ -158,6 +159,18 @@ struct RecordingOverlayView: View {
         VoiceCapsule(state: coordinator.snapshot.state, samples: coordinator.audioLevelWindow,
                      message: coordinator.snapshot.userMessage, presentation: presentation)
             .padding(48)
+            .overlay(alignment: .top) {
+                if let preview = coordinator.snapshot.preview, !preview.isEmpty {
+                    Text(verbatim: preview)
+                        .font(.body)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .padding(.horizontal, Theme.Spacing.md)
+                        .padding(.vertical, Theme.Spacing.sm)
+                        .background(.regularMaterial, in: Capsule())
+                        .allowsHitTesting(false)
+                }
+            }
             .debugUIHotReloadable()
     }
 }

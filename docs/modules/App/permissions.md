@@ -17,9 +17,9 @@ Denying a permission disables only dependent actions. Recheck on return from Sys
 
 ## Screen Recording
 
-The OCR preference defaults on. Enabling it while unauthorized requests access and saves the change only on success. Revocation preserves the preference. Check permission at each capture. When access is missing, never try another capture method.
+For speech plugins the OCR preference defaults on. Cloud dictation skips screen capture. Enabling it while unauthorized requests access and saves the change only on success. Revocation preserves the preference. Check permission at each capture. When access is missing, never try another capture method.
 
-The single-window image stays in memory. Only extracted text can leave the Mac, including for recognition with polish disabled. See [what can be sent](../VoiceInput/scene-routing.md#privacy-boundary).
+The single-window image stays in memory. Only extracted text can go to the selected plugin. See [what can be sent](../VoiceInput/scene-routing.md#privacy-boundary).
 
 ## Shortcut recorder
 

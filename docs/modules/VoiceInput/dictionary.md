@@ -15,7 +15,7 @@ Accept UTF-8 text or single-column CSV, one word per line. Skip blank lines. Pre
 
 ## Sending hot words
 
-Read the latest dictionary at each session start and [manual retry](dictation-records.md). Log read failures and continue without hot words. Cloud uses the dictionary automatically. A [recognition plugin](../Plugins/speech-adapter-protocol-v1.md) can opt out.
+Read the latest dictionary at each session start and [manual retry](dictation-records.md). Log read failures and continue without hot words. Cloud uses the dictionary with a specified language. Automatic language detection excludes hot words. A [recognition plugin](../Plugins/speech-adapter-protocol-v1.md) can opt out.
 
 Send manual words first, then the rest by [use weight](dictionary-auto-learn.md#hot-word-order). Apply the selected model's [limits](speech-websocket-protocol.md) in that order, keeping the first normalized occurrence. Request character limits count Unicode scalars.
 

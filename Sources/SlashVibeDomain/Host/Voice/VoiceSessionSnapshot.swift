@@ -8,15 +8,18 @@ public struct VoiceSessionSnapshot: Sendable, Equatable {
     /// Transient completion/failure hint ("Pasted", "Copied to clipboard", "No speech detected", "Recording failed").
     /// Structured outcome/failure goes to the diagnostics/statistics layer and does not enter this snapshot.
     public var userMessage: UserFacingMessage?
+    public var preview: String?
 
     public init(
         state: VoiceSessionState,
         pushToTalkMode: PushToTalkMode? = nil,
-        userMessage: UserFacingMessage? = nil
+        userMessage: UserFacingMessage? = nil,
+        preview: String? = nil
     ) {
         self.state = state
         self.pushToTalkMode = pushToTalkMode
         self.userMessage = userMessage
+        self.preview = preview
     }
 
     public static let idle = VoiceSessionSnapshot(state: .idle, pushToTalkMode: nil, userMessage: nil)

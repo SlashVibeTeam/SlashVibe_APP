@@ -43,9 +43,34 @@ struct SpeechSessionRequestBuilderTests {
     ) throws -> SpeechSessionRequest {
         try SpeechSessionRequestBuilder.makeRequest(
             caps: caps,
-            settings: VoiceInputSettings(polishEnabled: false, language: nil, sampleRate: 16_000),
+            settings: VoiceInputSettings(polishEnabled: false, language: "en", sampleRate: 16_000),
             hotWords: hotWords
         )
+    }
+
+    @Test
+    func onlySystemDefaultsFallBackAndOnlyCloudAutoOmitsHotWords() throws {
+        var caps = makeCaps(maxHotWords: 10, maxHotWordItemChars: 30, maxHotWordChars: 100)
+        caps.asrProviders[0].languages = ["zh", "en", "ja"]
+        var settings = VoiceInputSettings(polishEnabled: false, language: nil, systemLanguage: "ja-JP", sampleRate: 16_000)
+        func request() throws -> SpeechSessionRequest {
+            try SpeechSessionRequestBuilder.makeRequest(caps: caps, settings: settings, hotWords: ["SlashVibe"])
+        }
+        #expect(try request().language == "ja")
+        #expect(try request().smartCleanup == false)
+        settings.systemLanguage = "zh-Hant-TW"
+        #expect(try request().language == "zh")
+        settings.systemLanguage = "sv-SE"
+        #expect(try request().language == "en")
+        #expect(try request().hotWords == ["SlashVibe"])
+        settings.language = "ko"
+        #expect(throws: SpeechFailure.languageUnsupported(language: "ko")) { try request() }
+        settings.language = nil
+        settings.systemLanguage = nil
+        #expect(try request().language == nil)
+        #expect(try request().hotWords.isEmpty)
+        settings.speechEngine = .plugin(id: "test.asr")
+        #expect(try request().hotWords == ["SlashVibe"])
     }
 
     /// Triple-limit matrix: stop appending when the total character count exceeds the limit, unlimited when the total is 0, a single over-limit word only drops that word.

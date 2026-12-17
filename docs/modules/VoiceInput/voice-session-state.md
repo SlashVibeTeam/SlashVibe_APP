@@ -18,6 +18,7 @@ Only Screen KEY1 latches. A release inside the 400 ms decision window is a tap a
 | Preparing or connecting | Stop | Enter finalizing and finish the handshake in the background. Tutorial practice can briefly enter recording first. |
 | Recording | Stop or duration limit | Finalize, or settle any previously recorded failure directly. |
 | Recording | Nonfatal warning | Continue. Only audio idle shows a hint. |
+| Recording | Cloud preview | Replace the overlay text. Clear it on stop or cancellation. Exclude it from history, delivery and retry. |
 | Recording or finalizing | Final text or polish | Append final segments with spaces. The latest polish replaces the earlier one. Neither completes the session. |
 | Finalizing | Server closes normally | Decide delivery and return to idle. Fatal errors and an unexpected stream end fail immediately. Ignore repeated stop, press, release, latch and duration events. |
 | Failed | New press | Begin again immediately. Cancel or timeout returns to idle. Release and stop have no effect. |

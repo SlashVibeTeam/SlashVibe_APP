@@ -887,9 +887,9 @@ final class VoiceCaptureSessionRunner {
             case .opened(let sessionID):
                 // On the production path opened was already consumed by the starter (see runSession comment); this branch serves
                 // test doubles (events sent straight into this loop) and potential multi-path implementations.
-                if let sessionID {
-                    serverSessionID = sessionID
-                }
+                if let sessionID { serverSessionID = sessionID }
+            case .partial(let text):
+                if session?.state == .recording { commit(preview: text) }
             case .speechStarted, .utteranceEnded:
                 break
             case .final(let text, let secondPass):
@@ -1424,10 +1424,10 @@ final class VoiceCaptureSessionRunner {
 
     // MARK: - Snapshot commit
 
-    private func commit() {
+    private func commit(preview: String? = nil) {
         guard let session else { return }
         delegate?.captureRunnerDidPublish(
-            VoiceSessionSnapshot(state: session.state, pushToTalkMode: session.pushToTalkMode, userMessage: nil)
+            VoiceSessionSnapshot(state: session.state, pushToTalkMode: session.pushToTalkMode, preview: preview)
         )
     }
 

@@ -7,6 +7,27 @@ import SlashVibeInfrastructure
 @Suite("VoiceCaptureSessionRunner", .serialized)
 @MainActor
 struct VoiceCaptureSessionRunnerTests {
+    @Test
+    func recordingReplacesPreviewsAndPublishesOnlyTheFinalTranscript() async throws {
+        let starter = MockSpeechSessionStarter()
+        let publisher = MockTranscriptPublisher()
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let runner = makeTestVoiceRunner(starter: starter, publisher: publisher,
+            minimumRecordingDuration: .zero, delegate: delegate)
+        await runner.handleKeyDown(source: .onScreenButton)
+        try await eventually { delegate.lastSnapshot?.state == .recording }
+        starter.client.emit(.partial(text: "hello"))
+        starter.client.emit(.partial(text: "hello there"))
+        try await eventually { delegate.lastSnapshot?.preview == "hello there" }
+        #expect(await publisher.snapshot().isEmpty)
+        await runner.handleKeyUp()
+        #expect(delegate.lastSnapshot?.preview == nil)
+        starter.client.emit(.final(text: "Hello!", secondPass: nil))
+        starter.client.emit(.closed)
+        try await eventually { delegate.lastSnapshot?.state == .idle }
+        #expect(await publisher.snapshot() == ["Hello!"])
+    }
+
     @Test(arguments: [TranscriptDeliveryOutcome.pasted, .copiedToClipboard])
     func completionMessageDistinguishesConfirmedPasteFromClipboard(outcome: TranscriptDeliveryOutcome) async throws {
         let starter = MockSpeechSessionStarter()
@@ -779,6 +800,7 @@ struct VoiceCaptureSessionRunnerTests {
         let runner = makeTestVoiceRunner(
             starter: starter,
             capabilities: row.caps,
+            settings: VoiceInputSettings(polishEnabled: true, language: "en", sampleRate: 16_000),
             hotWords: row.hotWords,
             delegate: delegate
         )

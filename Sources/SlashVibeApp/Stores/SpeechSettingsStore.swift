@@ -6,8 +6,8 @@ import SlashVibeDomain
 struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
     /// Whether polish is enabled.
     var polishEnabled: Bool
-    /// Recognition language; empty string = auto-detect. Values must align with the languages of the caps provider.
-    var speechLanguage: String
+    /// nil follows the system for cloud dictation. The empty string explicitly requests automatic detection. Values must align with the languages of the caps provider.
+    var speechLanguage: String?
     /// Capture sample rate (aligned with caps sampleRates).
     var sampleRate: Int
     /// ASR model; empty string = not sent up, and the server falls back to the first item of its configuration (consistent with the first item of that capability list in caps).
@@ -19,13 +19,9 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
     var scenePolishEnabled: Bool
     /// Per-scene output style tier (tone tier + structured tier). A missing key = the formal tier. Takes effect only when scene awareness is on.
     var polishStyleLevelByScene: [Scene: StyleLevel]
-    /// AX screen capture (the focused app's accessibility tree); on by default; actual capture still requires Accessibility authorization.
-    /// Effective in all scenes, one capture consumed by two paths: context.asr (recognition enhancement, independent of the polish chain)
-    /// + sceneContext (polish context, following the scene awareness chain).
+    /// Global permission preference for plugin text capture via Accessibility.
     var useAXApplicationContext: Bool
-    /// Frozen-window screenshot OCR capture; strongly depends on Screen Recording authorization (authorization does not take effect hot, a restart is needed),
-    /// on by default, not captured without authorization; permission state does not change the user preference. Looks only at this switch and is decoupled from the polish chain: OCR lines feed the polish merge lines (sceneContext),
-    /// and when the AX final state is empty it falls back to feed context.asr (second-pass recognition, within the 2.5s budget from capture start).
+    /// Plugin OCR fallback. Actual capture also requires Screen Recording access.
     var useScreenOCRContext: Bool
     /// Whether the transcription stays on the clipboard after a successful paste (enters clipboard history). false (default) = restore the original clipboard after confirming the target has consumed it;
     /// when it cannot be confirmed, the transcription is kept, so the target app does not paste stale content.
@@ -42,7 +38,7 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
 
     init(
         polishEnabled: Bool,
-        speechLanguage: String,
+        speechLanguage: String?,
         sampleRate: Int,
         asrModel: String = "",
         polishModel: String = "",
@@ -70,12 +66,9 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
 
     /// Factory default: model fields left empty = not sent up, and the server falls back to the first item of its configuration (consistent with the first item of the capabilities list).
     /// Do not hard-code a model ID here — when the backend changes its recommendation it only changes the YAML order, with no need to ship a client version.
-    /// Language left empty = automatic detection: Soniox treats an explicit language as a recognition hint, so a default of
-    /// en would bias Chinese speakers toward English. A persisted language is kept as is (a stored value cannot tell a
-    /// user's choice from the old default).
     static let `default` = SpeechSettingsSnapshot(
         polishEnabled: true,
-        speechLanguage: "",
+        speechLanguage: nil,
         sampleRate: 16_000,
         scenePolishEnabled: true,
         useAXApplicationContext: true,
@@ -87,7 +80,7 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         polishEnabled = try container.decode(Bool.self, forKey: .polishEnabled)
-        speechLanguage = try container.decode(String.self, forKey: .speechLanguage)
+        speechLanguage = try container.decodeIfPresent(String.self, forKey: .speechLanguage)
         sampleRate = try container.decode(Int.self, forKey: .sampleRate)
         asrModel = try container.decodeIfPresent(String.self, forKey: .asrModel) ?? ""
         polishModel = try container.decodeIfPresent(String.self, forKey: .polishModel) ?? ""
@@ -109,7 +102,7 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(polishEnabled, forKey: .polishEnabled)
-        try container.encode(speechLanguage, forKey: .speechLanguage)
+        try container.encodeIfPresent(speechLanguage, forKey: .speechLanguage)
         try container.encode(sampleRate, forKey: .sampleRate)
         try container.encode(asrModel, forKey: .asrModel)
         try container.encode(polishModel, forKey: .polishModel)
@@ -150,24 +143,30 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
 
     /// Settings actually used by dictation: when a recognition plugin is selected, merge in its context switches (screen context and OCR take "global AND plugin").
     var effectiveVoiceInputSettings: VoiceInputSettings {
-        let settings = voiceInputSettings
-        guard case .plugin(let id) = settings.speechEngine else { return settings }
-        return settings.applying(contextSwitches(pluginID: id))
+        var settings = voiceInputSettings
+        if case .plugin(let id) = settings.speechEngine {
+            return settings.applying(contextSwitches(pluginID: id))
+        }
+        // Cloud ASR accepts audio and dictionary entries only.
+        settings.useAXApplicationContext = false
+        settings.useScreenOCRContext = false
+        settings.scenePolishEnabled = false
+        return settings
     }
 
-    /// When a recognition plugin is selected and it has turned hot words off, the personal dictionary is not sent.
+    /// Automatic cloud language detection excludes hot words. Plugins opt out independently.
     var sendsHotWords: Bool {
-        guard case .plugin(let id) = speechEngine else { return true }
+        guard case .plugin(let id) = speechEngine else { return speechLanguage != "" }
         return contextSwitches(pluginID: id).hotwords
     }
 
     /// Settings consumed by the runner. Empty language → nil (auto-detect); empty model → nil (backend default).
     var voiceInputSettings: VoiceInputSettings {
-        VoiceInputSettings(
+        let followsSystem = speechLanguage == nil && speechEngine == .slashVibeCloud
+        return VoiceInputSettings(
             polishEnabled: polishEnabled,
-            language: speechLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? nil
-                : speechLanguage,
+            language: speechLanguage == "" ? nil : speechLanguage,
+            systemLanguage: followsSystem ? (Locale.preferredLanguages.first ?? "en") : nil,
             sampleRate: sampleRate,
             asrModel: asrModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? nil
@@ -212,10 +211,6 @@ final class SpeechSettingsStore: ObservableObject {
 
     var polishEnabled: Bool {
         snapshot.polishEnabled
-    }
-
-    var speechLanguage: String {
-        snapshot.speechLanguage
     }
 
     var sampleRate: Int {

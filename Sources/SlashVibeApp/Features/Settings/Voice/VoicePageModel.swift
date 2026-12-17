@@ -96,12 +96,17 @@ final class VoicePageModel: ObservableObject {
             uiState = state
         }
 
-        if let caps = try? await capabilitiesProvider.load() {
+        do {
+            let caps = try await capabilitiesProvider.load()
             guard generation == refreshGeneration else { return }
             reconcileStoredSelection(against: caps)
             var state = uiState
             state.caps = caps
             uiState = state
+        } catch {
+            guard generation == refreshGeneration else { return }
+            uiState.caps = nil
+            SlashVibeLog.log("Speech capabilities unavailable: \(type(of: error))", category: .voice, level: .warning)
         }
     }
 
