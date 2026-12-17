@@ -14,6 +14,17 @@ The zstd license text is included at `Sources/SlashVibeApp/Resources/ThirdPartyN
 
 swift-syntax and swift-testing are used at build and test time only and are not linked into the App.
 
+## Bundled data
+
+Auto-add to dictionary uses two bundled word tables, derived from the sources below.
+
+| Data | Version | License | Source | License text |
+|---|---|---|---|---|
+| pinyin-data (`pinyin.txt`, U+4E00–U+9FFF, tone marks removed) | 0.16.1 | MIT | https://github.com/mozillazg/pinyin-data | `Sources/SlashVibeApp/Resources/ThirdPartyNotices/pinyin-data-LICENSE.txt` |
+| SymSpell `frequency_dictionary_en_82_765.txt` (first 30,000 words, lowercased, counts removed) | commit 91fe939 | MIT | https://github.com/wolfgarbe/SymSpell | `Sources/SlashVibeApp/Resources/ThirdPartyNotices/SymSpell-LICENSE.txt` |
+
+The SymSpell frequency dictionary is derived by its author from Google Books Ngram data, licensed under the Creative Commons Attribution 3.0 Unported License (https://creativecommons.org/licenses/by/3.0/), and from SCOWL (Spell Checker Oriented Word Lists, http://wordlist.aspell.net/). Google Books Ngram data: Google Books Ngram Viewer, http://books.google.com/ngrams. SlashVibe keeps only the most frequent words and removes the counts.
+
 ## Fonts
 
 | Font | License | License text |

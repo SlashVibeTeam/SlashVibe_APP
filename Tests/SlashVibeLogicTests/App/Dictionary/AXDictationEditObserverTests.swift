@@ -1,3 +1,4 @@
+import SlashVibeDomain
 import Testing
 @testable import SlashVibeInfrastructure
 
@@ -48,6 +49,47 @@ struct AXDictationEditObserverTests {
         #expect(baseline.correctedPastedText(in: "Dear team, ask Sinead today. Thanks") == "ask Sinead today.")
         // Surrounding text was modified and the anchor cannot be found: give up, do not guess.
         #expect(baseline.correctedPastedText(in: "Hello all, ask Sinead today. Cheers") == nil)
+    }
+
+    /// `dictionary-auto-learn.md`, "Flow", step 5.
+    @Test(.bug(id: "auto-learn-laude", "Letters typed against a letter that was already before the paste reached the word rules without it, learning laude"))
+    func handsOverTheWholeWordWhenTheEditIsGluedToLettersBeforeThePaste() throws {
+        let before = "\u{6211}\u{5728}\u{7528}C", pasted = "\u{52B3}\u{5FB7}\u{5199}\u{4EE3}\u{7801}"
+        let baseline = try #require(Baseline(field: before + pasted, pasted: pasted, caret: (before + pasted).utf16.count))
+        #expect(baseline.correction(of: pasted, in: "\u{6211}\u{5728}\u{7528}Claude\u{5199}\u{4EE3}\u{7801}")
+            == DictationCorrection(original: "C" + pasted, corrected: "Claude\u{5199}\u{4EE3}\u{7801}"))
+        // Not glued: the context stays out.
+        #expect(baseline.correction(of: pasted, in: before + "\u{8C46}\u{5305}\u{5199}\u{4EE3}\u{7801}")
+            == DictationCorrection(original: pasted, corrected: "\u{8C46}\u{5305}\u{5199}\u{4EE3}\u{7801}"))
+    }
+
+    /// Feeds readings to a watch the way the polling loop does, until the watch ends; returns what it hands over.
+    func settle(_ baseline: Baseline, pasted: String, readings: [String]) -> DictationCorrection? {
+        var watch = AXDictationEditObserver.Watch(baseline: baseline, pasted: pasted)
+        for reading in readings {
+            guard watch.read(reading) else { break }
+        }
+        return watch.correction
+    }
+
+    /// `dictionary-auto-learn.md`, "Flow", step 4: what the field shows after Return (cleared, a leftover line break, text
+    /// where the paste can no longer be found) does not replace the edit read before it.
+    @Test(.bug(id: "auto-learn-send-immediately", "Correcting a word and pressing Return right away learned nothing: unchanged or anchorLost"),
+          arguments: ["", "\n", " \n", "Reply to Claude"])
+    func learnsTheEditWhenTheFieldIsSentRightAfterIt(_ afterSending: String) throws {
+        let pasted = "ask Shunade today."
+        let baseline = try #require(Baseline(field: "Dear team, " + pasted, pasted: pasted, caret: nil))
+        #expect(settle(baseline, pasted: pasted, readings: ["Dear team, ask Sinead today.", afterSending])
+            == DictationCorrection(original: pasted, corrected: "ask Sinead today."))
+    }
+
+    @Test func aReadingThatLosesThePasteEndsTheWatchWithoutGuessing() throws {
+        let pasted = "ask Shunade today."
+        let baseline = try #require(Baseline(field: "Dear team, " + pasted + " Thanks", pasted: pasted, caret: nil))
+        // The context was edited: nothing after that reading counts, even if the anchors reappear later.
+        #expect(settle(baseline, pasted: pasted, readings: ["Hello all, ask Shunade today. Thanks", "Dear team, ask Sinead today. Thanks"]) == nil)
+        #expect(settle(baseline, pasted: pasted, readings: ["Dear team, ask Sinead today. Thanks", "Hello all, ask Sineady today. Thanks"])
+            == DictationCorrection(original: pasted, corrected: "ask Sinead today."))
     }
 
     @Test func worksForChineseAndAFieldThatHoldsOnlyThePaste() throws {

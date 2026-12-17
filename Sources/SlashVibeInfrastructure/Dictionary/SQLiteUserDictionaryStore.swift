@@ -58,6 +58,85 @@ public actor SQLiteUserDictionaryStore: UserDictionaryStore {
         }
     }
 
+    public func restoreLearnedWord(_ word: String) async throws -> UserDictionaryEntry {
+        let entry = try await insertWord(word, at: 0, source: .learned)
+        do {
+            _ = try await database.execute("DELETE FROM dictionary_rejected_learned WHERE word_key = ?;",
+                                           bindings: [.text(UserDictionaryWord.duplicateKey(for: entry.word))])
+            return entry
+        } catch {
+            throw map(error)
+        }
+    }
+
+    public func fetchUsage() async throws -> UserDictionaryUsageSnapshot {
+        do {
+            return try await database.transaction { try Self.usage(in: $0) }
+        } catch let error as UserDictionaryError {
+            throw error
+        } catch {
+            throw map(error)
+        }
+    }
+
+    /// Reads the weights and writes the new ones in one database transaction: a use counted by another caller meanwhile
+    /// is not overwritten.
+    public func recordUsage(entryIDs: Set<Int64>, advancingClock: Bool) async throws {
+        guard advancingClock || !entryIDs.isEmpty else { return }
+        do {
+            try await database.transaction { database in
+                let usage = try Self.usage(in: database)
+                let tick = advancingClock ? usage.tick + 1 : usage.tick
+                if advancingClock {
+                    try database.execute("UPDATE dictionary_usage_clock SET tick = ? WHERE id = 1;", bindings: [.int(tick)])
+                }
+                for id in entryIDs {
+                    let updated = (usage.byEntryID[id] ?? .unused).recordingUse(at: tick)
+                    try database.execute(
+                        "UPDATE dictionary_entries SET use_weight = ?, last_used_tick = ? WHERE id = ?;",
+                        bindings: [.double(updated.weight), .int(updated.lastUsedTick), .int(id)])
+                }
+            }
+        } catch let error as UserDictionaryError {
+            throw error
+        } catch {
+            throw map(error)
+        }
+    }
+
+    /// Same single transaction as `recordUsage`.
+    public func recordReverts(entryIDs: Set<Int64>) async throws {
+        guard !entryIDs.isEmpty else { return }
+        do {
+            try await database.transaction { database in
+                let usage = try Self.usage(in: database)
+                for id in entryIDs {
+                    let updated = (usage.byEntryID[id] ?? .unused).recordingRevert(at: usage.tick)
+                    try database.execute(
+                        "UPDATE dictionary_entries SET use_weight = ?, last_used_tick = ?, revert_count = ? WHERE id = ?;",
+                        bindings: [.double(updated.weight), .int(updated.lastUsedTick), .int(Int64(updated.reverts)), .int(id)])
+                }
+            }
+        } catch let error as UserDictionaryError {
+            throw error
+        } catch {
+            throw map(error)
+        }
+    }
+
+    private static func usage(in database: isolated AppSQLiteDatabase) throws -> UserDictionaryUsageSnapshot {
+        let rows = try database.query("SELECT id, use_weight, last_used_tick, revert_count FROM dictionary_entries;")
+        var usage: [Int64: UserDictionaryUsage] = [:]
+        for row in rows {
+            guard let id = row.int64Value(at: 0) else { continue }
+            usage[id] = UserDictionaryUsage(weight: row.doubleValue(at: 1) ?? 0, lastUsedTick: row.int64Value(at: 2) ?? 0,
+                                            reverts: row.intValue(at: 3) ?? 0)
+        }
+        guard let tick = try database.query("SELECT tick FROM dictionary_usage_clock WHERE id = 1;").first?.int64Value(at: 0)
+        else { throw UserDictionaryError.persistenceFailed }
+        return UserDictionaryUsageSnapshot(tick: tick, byEntryID: usage)
+    }
+
     private func insertWord(_ word: String, at index: Int, source: UserDictionaryEntry.Origin) async throws -> UserDictionaryEntry {
         let normalized = UserDictionaryWord.normalize(word)
         let existingKeys = try await loadExistingKeys()
