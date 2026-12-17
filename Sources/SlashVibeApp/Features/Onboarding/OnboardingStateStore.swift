@@ -41,12 +41,18 @@ final class OnboardingStateStore: ObservableObject {
     /// The Accessibility authorization dialog is one-shot: after it has been requested (regardless of result) the system no longer shows it, and the onboarding card switches
     /// to the "Open System Settings" path accordingly. Persisted with the same lifetime as the TCC record; rerunning onboarding does not clear it.
     @Published private(set) var accessibilityPrompted: Bool
-    /// Passing the account page signed out. Persisted because granting Screen Recording relaunches the app mid-onboarding,
-    /// and the relaunched flow must continue past the account page instead of showing it again.
+    /// A manual restart during setup must preserve the decision to skip sign-in.
     @Published private(set) var accountSkipped: Bool
-    /// Snapshot of Screen Recording authorization at the start of the onboarding session (not written to disk): authorization does not take effect live, and only
-    /// "authorization newly obtained within this session" needs a restart prompt; after the restart the new instance's snapshot is already authorized, and the prompt disappears.
-    private(set) var screenRecordingGrantedAtLaunch: Bool
+    /// Rerunning setup in the same process does not apply a new Screen Recording grant.
+    let screenRecordingGrantedAtLaunch: Bool
+
+    func offersScreenRecordingRestart(for access: ScreenRecordingAccess) -> Bool {
+        switch access {
+        case .granted: !screenRecordingGrantedAtLaunch
+        case .unverified(let previouslyGranted): previouslyGranted
+        case .denied: false
+        }
+    }
 
     private let defaults: UserDefaults
 
@@ -110,7 +116,6 @@ final class OnboardingStateStore: ObservableObject {
         pendingStep = nil
         setAccountSkipped(false)
         isCompleted = false
-        screenRecordingGrantedAtLaunch = ScreenRecordingPermissionManager.preflight()
     }
 
     func complete() {

@@ -13,7 +13,8 @@ struct OnboardingFlowView: View {
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var appServices: AppServices
     @StateObject private var tutorial = DeviceTutorialCoordinator()
-    @StateObject private var permissions = OnboardingPermissionMonitor()
+    @EnvironmentObject private var permissions: OnboardingPermissionMonitor
+    @State private var pollingID = UUID()
     @State private var finishing = false
     @State private var started = false
     @State private var connectionAdmitted = false
@@ -47,8 +48,7 @@ struct OnboardingFlowView: View {
         posturesDeparting || (previousStep == .split && step == .statuses)
     }
     private var allPermissions: Bool {
-        permissions.microphone == .granted && permissions.accessibilityGranted && permissions.screenRecordingGranted
-            && store.screenRecordingGrantedAtLaunch
+        practicePermissions && permissions.screenRecording == .granted && store.screenRecordingGrantedAtLaunch
     }
     private var showsAccount: Bool {
         OnboardingFlowGate.showsAccount(step: step, isPreview: isPreview,
@@ -73,14 +73,14 @@ struct OnboardingFlowView: View {
     }
     private var notice: OnboardingFlowGate.Notice {
         OnboardingFlowGate.notice(step: step, isPreview: isPreview, deviceReady: deviceReady,
-            missingPermissions: !practicePermissions || !permissions.screenRecordingGranted)
+            missingPermissions: !practicePermissions || permissions.screenRecording == .denied)
     }
     /// A quiet one-line reminder; each permission's consequence lives on its card.
     private var missingPermissionsText: String {
         var names: [String] = []
         if permissions.microphone != .granted { names.append(OnboardingCopy.microphone) }
         if !permissions.accessibilityGranted { names.append(OnboardingCopy.accessibility) }
-        if !permissions.screenRecordingGranted { names.append(OnboardingCopy.screen) }
+        if permissions.screenRecording == .denied { names.append(OnboardingCopy.screen) }
         return OnboardingCopy.missingPermissionsSummary(names.joined(separator: "\u{3001}")) // Chinese enumeration comma
     }
     var body: some View {
@@ -122,6 +122,7 @@ struct OnboardingFlowView: View {
                 .frame(width: window.size.width, height: window.size.height)
             }
             .background(.black)
+            .onAppear { if !isPreview { permissions.startPolling(owner: pollingID, showsSettingsGuide: true) } }
             .task {
                 tutorial.setPracticeContent(localizedPracticeContent)
                 guard !started, !isPreview else { return }
@@ -138,7 +139,6 @@ struct OnboardingFlowView: View {
                     connectionAdmitted = true
                     admitTutorial(saved)
                 }
-                permissions.startPolling(showsSettingsGuide: true)
                 var nextConnectionCheck = ContinuousClock.now
                 while !Task.isCancelled && !finishing {
                     let display = appServices.screenCoordinator
@@ -202,7 +202,7 @@ struct OnboardingFlowView: View {
             }
             .onDisappear {
                 tutorial.finishRequested = nil
-                permissions.stopPolling()
+                permissions.stopPolling(owner: pollingID)
                 if !finishing && !isPreview { Task { await appServices.onboardingVoicePreview.finishTutorial(false) } }
             }
         }.debugUIHotReloadable()
@@ -386,7 +386,7 @@ struct OnboardingFlowView: View {
         var effects: [String] = []
         if permissions.microphone != .granted { effects.append(OnboardingCopy.microphoneOff) }
         if !permissions.accessibilityGranted { effects.append(OnboardingCopy.accessibilityOff) }
-        if !permissions.screenRecordingGranted { effects.append(OnboardingCopy.screenOff) }
+        if permissions.screenRecording == .denied { effects.append(OnboardingCopy.screenOff) }
         return effects
     }
     /// Resumes a saved checkpoint once. A checkpoint still at `.preparation`
@@ -417,7 +417,7 @@ struct OnboardingFlowView: View {
         if showsPermissions {
             VStack(alignment: .leading, spacing: n(36)) {
                 if showsAccount { heading(OnboardingCopy.accountTitle, OnboardingCopy.accountSubtitle) } else {
-                heading(showsConnection ? OnboardingCopy.connectionTitle : (permissions.screenRecordingGranted && !store.screenRecordingGrantedAtLaunch ? CreatorCopy.restartTitle : OnboardingCopy.prepareTitle),
+                heading(showsConnection ? OnboardingCopy.connectionTitle : (store.offersScreenRecordingRestart(for: permissions.screenRecording) ? CreatorCopy.restartTitle : OnboardingCopy.prepareTitle),
                     showsConnection ? OnboardingCopy.connectDevice : OnboardingCopy.prepareSubtitle)
                 }
                 if showsAccount {
@@ -590,29 +590,29 @@ struct OnboardingFlowView: View {
                 if store.accessibilityPrompted { permissions.openAccessibilitySettings() }
                 else { store.markAccessibilityPrompted(); permissions.requestAccessibility() }
             }
-            permissionCard(OnboardingCopy.screen, OnboardingCopy.screenHint, granted: permissions.screenRecordingGranted) {
-                if didRequestScreenRecording {
+            let recovery = permissions.screenRecording.recoveryHint
+            OnboardingPermissionCard(title: OnboardingCopy.screen, hint: recovery ?? OnboardingCopy.screenHint,
+                granted: permissions.screenRecording == .granted, actionLabel: recovery == nil ? OnboardingCopy.enable : CreatorCopy.settings) {
+                savePermissionCheckpoint()
+                if didRequestScreenRecording || recovery != nil {
                     permissions.openScreenRecordingSettings()
                 } else {
-                    if step != .preparation || store.savedTutorial == nil {
-                        store.saveTutorial(tutorial.snapshot)
-                    }
-                    store.setPendingStep(.permissions)
                     didRequestScreenRecording = true
                     permissions.requestScreenRecording()
                 }
-            }
-            if permissions.screenRecordingGranted && !store.screenRecordingGrantedAtLaunch {
+            }.disabled(isPreview)
+            if store.offersScreenRecordingRestart(for: permissions.screenRecording) {
                 Button(L10n.AppOnboarding.onboardingPermissionsScreenRecordingRestart) {
-                    guard !isPreview, let shell = ApplicationShell.current else { return }
-                    if step != .preparation || store.savedTutorial == nil {
-                        store.saveTutorial(tutorial.snapshot)
-                    }
-                    store.setPendingStep(.permissions)
-                    AppRelauncher.relaunchAndQuit(shell: shell)
+                    guard !isPreview else { return }
+                    savePermissionCheckpoint()
+                    appServices.requestRelaunch?()
                 }.buttonStyle(.svText).foregroundStyle(green)
             }
         }
+    }
+    private func savePermissionCheckpoint() {
+        if step != .preparation || store.savedTutorial == nil { store.saveTutorial(tutorial.snapshot) }
+        store.setPendingStep(.permissions)
     }
     private func permissionCard(_ title: String, _ hint: String, granted: Bool, action: @escaping () -> Void) -> some View {
         OnboardingPermissionCard(title: title, hint: hint, granted: granted, action: action).disabled(isPreview)

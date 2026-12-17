@@ -445,8 +445,8 @@ struct AppDependencies {
         self.appServices.pluginNoticeFeed?.isDeveloperMode = {
             AppPreferenceStore.current.bool(forKey: AppPreferenceKeys.Developer.mode)
         }
-        self.applicationShell = ApplicationShell(appServices: self.appServices)
-        // Software update "Restart now" goes through AppRelauncher; AppServices is created before the shell,
+        self.applicationShell = ApplicationShell()
+        // User-requested restarts go through AppRelauncher. AppServices is created before the shell,
         // and is exposed to the UI as a closure that can be wired later.
         self.appServices.requestRelaunch = { [applicationShell] in
             AppRelauncher.relaunchAndQuit(shell: applicationShell)

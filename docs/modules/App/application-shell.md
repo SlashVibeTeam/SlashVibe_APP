@@ -29,4 +29,4 @@ LaunchServices already activates the app for the [browser return link](../Auth/b
 
 Menu Quit and Command-Q dismiss sheets and transient panels, finish cleanup and terminate the process. If termination arrives before cleanup completes, cancel it and request termination again after cleanup. A nested termination loop can otherwise block the main actor that must finish the work.
 
-A new [Screen Recording grant](permissions.md#recovery-and-onboarding) also requires an orderly exit. Save the setup checkpoint so the next launch can resume where the user left off.
+After a new [Screen Recording grant](permissions.md#recovery-and-onboarding), wait for the user to choose when to restart. Preserve the setup checkpoint so the next launch resumes where the user left off.

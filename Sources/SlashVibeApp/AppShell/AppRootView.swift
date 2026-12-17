@@ -36,6 +36,7 @@ struct AppRootView: View {
             .environmentObject(nextRouter)
             .environment(\.shellRouter, nextRouter)
             .environmentObject(appServices.account)
+            .environmentObject(appServices.permissions)
             .onReceive(menuNavigation.$destination) { destination in
                 guard destination == .rerun, !appServices.onboarding.isCompleted else { return }
                 Task { @MainActor in

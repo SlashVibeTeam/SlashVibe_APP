@@ -15,7 +15,8 @@ struct DashboardPageView: View {
     let contentWidth: CGFloat
     let onNavigate: (NavItemID) -> Void
     var onViewRecord: (UUID) -> Void = { _ in }
-    @StateObject private var permissions = OnboardingPermissionMonitor()
+    @EnvironmentObject private var permissions: OnboardingPermissionMonitor
+    @State private var pollingID = UUID()
     @AppStorage(AppPreferenceKeys.Dashboard.reviewDays, store: AppPreferenceStore.current) private var savedReviewDays = 7
     private var days: Int { [7, 14, 30].contains(savedReviewDays) ? savedReviewDays : 7 }
     @State private var loadFailed = false
@@ -47,7 +48,7 @@ struct DashboardPageView: View {
         var missing: Set<DashboardPermissionBanner.Permission> = []
         if permissions.microphone != .granted { missing.insert(.microphone) }
         if !permissions.accessibilityGranted { missing.insert(.accessibility) }
-        if !permissions.screenRecordingGranted { missing.insert(.screenRecording) }
+        if permissions.screenRecording != .granted { missing.insert(.screenRecording) }
         return missing
     }
     private var showsPermissionBanner: Bool {
@@ -90,7 +91,7 @@ struct DashboardPageView: View {
             }
             .background(Theme.Colors.mainBackground)
             .task {
-                permissions.startPolling(showsSettingsGuide: true)
+                permissions.startPolling(owner: pollingID, showsSettingsGuide: true)
                 reconcileDismissedPermissionBanner()
                 do {
                     try await coordinator.load()
@@ -99,7 +100,7 @@ struct DashboardPageView: View {
                 hasLoaded = true
             }
             .onChange(of: missingPermissions) { _ in reconcileDismissedPermissionBanner() }
-            .onDisappear { permissions.stopPolling() }
+            .onDisappear { permissions.stopPolling(owner: pollingID) }
         }
         .debugUIHotReloadable()
     }
@@ -309,7 +310,7 @@ struct DashboardPageView: View {
         VStack(alignment: .leading, spacing: n(12)) {
             HStack(spacing: n(10)) {
                 SVIcon(asset: "DashboardPermissionDot", size: n(9), template: false)
-                Text(CreatorCopy.missingPermissions)
+                Text(permissions.screenRecording.recoveryHint ?? CreatorCopy.missingPermissions)
                     .font(Typography.sectionTitle(.medium))
                     .lineLimit(1)
                 Spacer(minLength: n(8))
@@ -325,9 +326,13 @@ struct DashboardPageView: View {
                     permissionAction(OnboardingCopy.accessibility, hint: CreatorCopy.permissionInsertionHint,
                                      icon: "DashboardAccessibility", action: permissions.openAccessibilitySettings)
                 }
-                if !permissions.screenRecordingGranted {
+                if permissions.screenRecording != .granted {
+                    let restart = appServices.onboarding.offersScreenRecordingRestart(for: permissions.screenRecording)
+                    let label = permissions.screenRecording == .denied ? CreatorCopy.permissionAuthorize : CreatorCopy.settings
                     permissionAction(OnboardingCopy.screen, hint: CreatorCopy.permissionContextHint,
-                                     icon: "DashboardScreenRecording", action: permissions.openScreenRecordingSettings)
+                                     icon: "DashboardScreenRecording", label: restart ? AppCopy.restart : label) {
+                        if restart { appServices.requestRelaunch?() } else { permissions.openScreenRecordingSettings() }
+                    }
                 }
             }
         }
@@ -338,7 +343,7 @@ struct DashboardPageView: View {
         .background(Theme.Colors.logoAccent.opacity(0.1), in: RoundedRectangle(cornerRadius: n(12)))
     }
 
-    private func permissionAction(_ title: String, hint: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func permissionAction(_ title: String, hint: String, icon: String, label: String = CreatorCopy.permissionAuthorize, action: @escaping () -> Void) -> some View {
         HStack(spacing: n(10)) {
             SVIcon(asset: icon, size: n(20))
             VStack(alignment: .leading, spacing: n(3)) {
@@ -348,7 +353,7 @@ struct DashboardPageView: View {
             }.lineLimit(1).truncationMode(.tail)
             Spacer(minLength: n(8))
             Button(action: action) {
-                Text(CreatorCopy.permissionAuthorize)
+                Text(label)
                     .font(Typography.control(.medium))
                     .frame(width: n(96), height: n(36))
                     .contentShape(Capsule())

@@ -53,6 +53,7 @@ final class AppServices: ObservableObject {
     /// "Restart now" entry (AppDependencies wires it after ApplicationShell is created; wrapped by AppRelauncher).
     var requestRelaunch: (() -> Void)?
     let onboarding: OnboardingStateStore
+    let permissions = OnboardingPermissionMonitor()
     let hookIntegration: HookIntegrationStore
     let onboardingVoicePreview: OnboardingVoicePreview
     /// Plugin host: app-level lifecycle (closing and reopening the window does not restart plugin processes). High-frequency changes go through page-level observation, not forwarded by AppServices.

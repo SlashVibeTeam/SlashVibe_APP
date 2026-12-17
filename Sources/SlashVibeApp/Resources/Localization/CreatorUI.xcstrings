@@ -4319,6 +4319,40 @@
         }
       }
     },
+    "creator.checkScreenSettings" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check Screen Recording in System Settings. If it’s on, restart SlashVibe."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在系统设置中确认屏幕录制权限。若已开启，请重启 SlashVibe。"
+          }
+        }
+      }
+    },
+    "creator.restartToCheckScreen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart SlashVibe to check Screen Recording access again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请重启 SlashVibe 以重新确认屏幕录制权限。"
+          }
+        }
+      }
+    },
     "creator.restartHint" : {
       "extractionState" : "manual",
       "localizations" : {

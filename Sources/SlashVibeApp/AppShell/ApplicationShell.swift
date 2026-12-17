@@ -1,6 +1,5 @@
 import SlashVibeDeviceProtocols
 import AppKit
-import Combine
 import SlashVibeInfrastructure
 
 /// Single owner for SlashVibe process lifecycle and activation policy.
@@ -24,57 +23,24 @@ final class ApplicationShell {
     private(set) var presentationMode: PresentationMode = .menuBarOnly
 
     let homeWindow = HomeWindowOpener()
-    let appServices: AppServices
 
     private static weak var installed: ApplicationShell?
     static var current: ApplicationShell? { installed }
 
     private lazy var activationPolicyController = ActivationPolicyController(shell: self)
-    private let permissionMonitor = OnboardingPermissionMonitor(freshScreenRecordingCheck: {
-        guard let executableURL = Bundle.main.executableURL else {
-            preconditionFailure("Permission probe requires the packaged app executable")
-        }
-        return try await ScreenRecordingPermissionManager.freshPreflight(executableURL: executableURL)
-    })
-    private var screenRecordingGrantObservation: AnyCancellable?
-    private var permissionReturnObservation: AnyCancellable?
-    private lazy var permissionRelaunchGate = PermissionRelaunchGate { [weak self] reason in
-        self?.relaunchAfterPermissionGrant(reason: reason)
-    }
     private var terminationCleanupCompleted = false
 
     /// Async cleanup hook before quitting: stop each source + coordinator shutdown, with no disk writes.
     /// Finish the async cleanup first, then initiate the native quit; do not enter terminateLater's nested event loop inside a MainActor Task.
     var onQuit: (@MainActor () async -> Void)?
 
-    init(appServices: AppServices) {
-        self.appServices = appServices
+    init() {
         Self.installed = self
     }
 
     func finishLaunching() {
         applyActivationPolicy(hasMainWindow: false)
         activationPolicyController.start()
-        screenRecordingGrantObservation = permissionMonitor.observeScreenRecordingGrant { [weak self] in
-            self?.permissionRelaunchGate.permissionGranted(reason: "screen recording", applicationIsActive: NSApp.isActive)
-        }
-        permissionReturnObservation = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-            .sink { [weak self] _ in
-                self?.permissionRelaunchGate.applicationBecameActive(applicationIsActive: NSApp.isActive)
-            }
-        permissionMonitor.startPolling()
-    }
-
-    private func relaunchAfterPermissionGrant(reason: String) {
-        // Save progress after leaving the publish stack; phase guarantees a single restart.
-        Task { @MainActor in
-            guard phase == .running else { return }
-            if !appServices.onboarding.isCompleted {
-                appServices.onboarding.setPendingStep(.permissions)
-            }
-            SlashVibeLog.log("permission granted, relaunching: \(reason)", category: .ui)
-            AppRelauncher.relaunchAndQuit(shell: self)
-        }
     }
 
     func applyActivationPolicy(hasMainWindow: Bool) {
@@ -95,9 +61,6 @@ final class ApplicationShell {
     func quit() {
         guard phase == .running else { return }
         phase = .terminating
-        permissionMonitor.stopPolling()
-        screenRecordingGrantObservation?.cancel()
-        permissionReturnObservation?.cancel()
         dismissOverlayTransientPresentation()
         Task { @MainActor in
             await onQuit?()

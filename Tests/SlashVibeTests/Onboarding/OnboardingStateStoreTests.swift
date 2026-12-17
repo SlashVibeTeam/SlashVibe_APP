@@ -13,6 +13,18 @@ struct OnboardingStateStoreTests {
         )
     }
 
+    @Test(.bug(id: "screen-grant-relaunches-after-later", "Choosing Later leaves the restart decision to the user"))
+    func restartIsOfferedForANewGrantAndRetainedWhenRecheckingFails() {
+        let defaults = UserDefaults(suiteName: "onboarding-tests-\(UUID().uuidString)")!
+        let store = OnboardingStateStore(defaults: defaults, screenRecordingGrantedAtLaunch: false)
+        #expect(store.offersScreenRecordingRestart(for: .granted))
+        #expect(store.offersScreenRecordingRestart(for: .unverified(previouslyGranted: true)))
+        #expect(!store.offersScreenRecordingRestart(for: .unverified(previouslyGranted: false)))
+        #expect(!store.offersScreenRecordingRestart(for: .denied))
+        let relaunched = OnboardingStateStore(defaults: defaults, screenRecordingGrantedAtLaunch: true)
+        #expect(!relaunched.offersScreenRecordingRestart(for: .granted))
+    }
+
     @Test
     func freshStoreIsIncomplete() {
         let store = makeStore()

@@ -409,6 +409,8 @@ enum CreatorCopy {
     static var folded: String { L10n.string("creator.folded", table: "CreatorUI") }
     static var foldedHint: String { L10n.string("creator.foldedHint", table: "CreatorUI") }
     static var learned: String { L10n.string("creator.learned", table: "CreatorUI") }
+    static var checkScreenSettings: String { L10n.string("creator.checkScreenSettings", table: "CreatorUI") }
+    static var restartToCheckScreen: String { L10n.string("creator.restartToCheckScreen", table: "CreatorUI") }
     static var restartHint: String { L10n.string("creator.restartHint", table: "CreatorUI") }
     static var buttonMeaning: String { L10n.string("creator.buttonMeaning", table: "CreatorUI") }
     static var voiceTrial: String { L10n.string("creator.voiceTrial", table: "CreatorUI") }

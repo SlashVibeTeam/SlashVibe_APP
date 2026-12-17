@@ -29,7 +29,8 @@ The single-window image stays in memory. Only extracted text can go to the selec
 
 ## Recovery and onboarding
 
-- Screen Recording requires one relaunch on a new grant. Preserve unfinished onboarding and reopen the same bundle after exit. A cold start with permission already granted must not relaunch.
-- If the old process still sees stale access, a read-only check by the same signed executable may confirm the grant. It cannot take screenshots, prompt or start business services. Log errors and keep permission unknown. Finish cleanup before native termination to avoid blocking the old process from exiting.
+- Screen Recording takes effect on the next launch. A new grant only updates permission status and offers Restart SlashVibe in setup and Settings. Returning from System Settings must never trigger a restart. When the user chooses Restart SlashVibe, preserve unfinished setup and reopen the same bundle after exit.
+- If the old process still sees stale access, a read-only check by the same signed executable may confirm the grant. It cannot take screenshots, prompt or start business services. Log a failed check and retry once. If both attempts fail, keep access unverified across pages. After a confirmed grant, keep Restart SlashVibe available to check again. Otherwise direct the user to System Settings and suggest restarting if access is already on. A confirmed denial or revocation clears the restart offer.
+- Finish cleanup before native termination to avoid blocking the old process from exiting.
 - Accessibility changes take effect without restart. Retry global keyboard capture. Keep onboarding at normal window level during permission dialogs. After the microphone prompt, restore focus once only if the window is still visible, unminimized and unfocused.
 - A dismissed dashboard warning returns for a newly missing permission, including one granted and later revoked.

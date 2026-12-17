@@ -11,20 +11,44 @@ enum OnboardingPermissionState {
     case undetermined
 }
 
-/// Polling of the three permission states on the onboarding page. AX / Screen Recording have no reliable system notification,
-/// held by the page or process lifecycle; polls every 0.75s and rechecks when returning to the app.
+/// Only a confirmed grant can mark the permission enabled. A failed check
+/// can preserve a useful restart action without asserting current access.
+enum ScreenRecordingAccess: Equatable {
+    case denied
+    case granted
+    case unverified(previouslyGranted: Bool)
+
+    var previouslyGranted: Bool {
+        switch self {
+        case .granted: true
+        case .denied: false
+        case .unverified(let granted): granted
+        }
+    }
+
+    var recoveryHint: String? {
+        switch self {
+        case .unverified(true): CreatorCopy.restartToCheckScreen
+        case .unverified(false): CreatorCopy.checkScreenSettings
+        case .granted, .denied: nil
+        }
+    }
+}
+
+/// Permission evidence survives switching pages. Only the visible page polls.
 @MainActor
 final class OnboardingPermissionMonitor: ObservableObject {
     @Published private(set) var microphone: OnboardingPermissionState = .undetermined
     @Published private(set) var accessibilityGranted: Bool
-    @Published private(set) var screenRecordingGranted: Bool
+    @Published private(set) var screenRecording: ScreenRecordingAccess
 
+    private var pollingOwner: UUID?
     private var pollingCancellable: AnyCancellable?
     private var microphoneRequestPending = false
     private let accessibilityCheck: () -> Bool
     private let screenRecordingCheck: () -> Bool
-    private let freshScreenRecordingCheck: (() async throws -> Bool)?
-    private var freshScreenRecordingGranted = false
+    private let freshScreenRecordingCheck: () async throws -> Bool
+    private var freshScreenRecording: ScreenRecordingAccess = .denied
     private var screenRefreshTask: Task<Void, Never>?
     private var returnToAppCancellable: AnyCancellable?
     private weak var permissionWindow: NSWindow?
@@ -36,12 +60,17 @@ final class OnboardingPermissionMonitor: ObservableObject {
     init(
         accessibilityCheck: @escaping () -> Bool = { AccessibilityPermissionManager.isTrusted() },
         screenRecordingCheck: @escaping () -> Bool = { ScreenRecordingPermissionManager.preflight() },
-        freshScreenRecordingCheck: (() async throws -> Bool)? = nil
+        freshScreenRecordingCheck: @escaping () async throws -> Bool = {
+            guard let executableURL = Bundle.main.executableURL else {
+                preconditionFailure("Permission probe requires the packaged app executable")
+            }
+            return try await ScreenRecordingPermissionManager.freshPreflight(executableURL: executableURL)
+        }
     ) {
         self.accessibilityCheck = accessibilityCheck
         self.accessibilityGranted = accessibilityCheck()
         self.screenRecordingCheck = screenRecordingCheck
-        self.screenRecordingGranted = screenRecordingCheck()
+        self.screenRecording = screenRecordingCheck() ? .granted : .denied
         self.freshScreenRecordingCheck = freshScreenRecordingCheck
     }
 
@@ -51,14 +80,10 @@ final class OnboardingPermissionMonitor: ObservableObject {
             .sink { _ in onGranted() }
     }
 
-    func observeScreenRecordingGrant(_ onGranted: @escaping () -> Void) -> AnyCancellable {
-        $screenRecordingGranted.removeDuplicates().dropFirst().filter { $0 }.prefix(1)
-            .sink { _ in onGranted() }
-    }
-
-    func startPolling(showsSettingsGuide: Bool = false) {
+    func startPolling(owner: UUID, showsSettingsGuide: Bool = false) {
+        if let pollingOwner { stopPolling(owner: pollingOwner) }
+        pollingOwner = owner
         self.showsSettingsGuide = showsSettingsGuide
-        guard pollingCancellable == nil else { return }
         poll()
         scheduleFreshScreenRecordingCheck()
         returnToAppCancellable = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
@@ -74,7 +99,10 @@ final class OnboardingPermissionMonitor: ObservableObject {
             }
     }
 
-    func stopPolling() {
+    func stopPolling(owner: UUID) {
+        // SwiftUI can mount the next page before the previous one disappears.
+        guard pollingOwner == owner else { return }
+        pollingOwner = nil
         settingsGuide.dismiss()
         pollingCancellable?.cancel()
         pollingCancellable = nil
@@ -93,29 +121,39 @@ final class OnboardingPermissionMonitor: ObservableObject {
     func poll() {
         let microphone = currentMicrophoneState()
         let accessibility = accessibilityCheck()
-        let screenRecording = freshScreenRecordingGranted || screenRecordingCheck()
+        let processGranted = screenRecordingCheck()
+        if processGranted { freshScreenRecording = .denied }
+        let access = processGranted ? .granted : freshScreenRecording
         if self.microphone != microphone { self.microphone = microphone }
         if accessibilityGranted != accessibility { accessibilityGranted = accessibility }
-        if screenRecordingGranted != screenRecording { screenRecordingGranted = screenRecording }
-        settingsGuide.updateGranted(accessibility: accessibility, screen: screenRecording, microphone: microphone == .granted)
+        if screenRecording != access { screenRecording = access }
+        settingsGuide.updateGranted(accessibility: accessibility, screen: access == .granted, microphone: microphone == .granted)
     }
 
     func refreshScreenRecordingGrant() async {
-        guard !screenRecordingGranted, let freshScreenRecordingCheck else { return }
-        do {
-            let granted = try await freshScreenRecordingCheck()
+        for attempt in 1...2 {
             guard !Task.isCancelled else { return }
-            if granted {
-                freshScreenRecordingGranted = true
-                screenRecordingGranted = true
+            if screenRecordingCheck() {
+                poll()
+                return
             }
-        } catch {
-            SlashVibeLog.log("screen permission fresh check failed: \(error)", category: .ui, level: .error)
+            do {
+                let granted = try await freshScreenRecordingCheck()
+                guard !Task.isCancelled else { return }
+                freshScreenRecording = granted ? .granted : .denied
+                poll()
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                SlashVibeLog.log("screen permission check \(attempt) failed: \(error)", category: .ui, level: .error)
+            }
         }
+        freshScreenRecording = .unverified(previouslyGranted: screenRecording.previouslyGranted)
+        poll()
     }
 
     private func scheduleFreshScreenRecordingCheck() {
-        guard screenRefreshTask == nil, !screenRecordingGranted, freshScreenRecordingCheck != nil else { return }
+        guard screenRefreshTask == nil, !screenRecordingCheck() else { return }
         screenRefreshTask = Task { [weak self] in
             await self?.refreshScreenRecordingGrant()
             if !Task.isCancelled { self?.screenRefreshTask = nil }
@@ -171,8 +209,9 @@ final class OnboardingPermissionMonitor: ObservableObject {
     /// Restore once from its completion callback; never elevate the window or poll for focus.
     static func finishMicrophoneRequest(window: NSWindow?, activate: () -> Void = { NSApp.activate(ignoringOtherApps: true) }) {
         guard let window, window.isVisible, !window.isMiniaturized else { return }
+        guard !window.isKeyWindow else { return }
         activate()
-        if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+        window.makeKeyAndOrderFront(nil)
     }
 
     func requestMicrophone() {
@@ -196,7 +235,7 @@ final class OnboardingPermissionMonitor: ObservableObject {
         }
     }
 
-    /// Show the system Screen Recording authorization prompt; restart is handled uniformly by the process lifecycle.
+    /// The grant only updates the page. The user decides when to restart.
     func requestScreenRecording() {
         if showsSettingsGuide { settingsGuide.show(.screen) }
         preparePermissionRequest()

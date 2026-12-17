@@ -29,7 +29,8 @@ struct SettingsContinuousView: View {
     @State private var loginItemFailed = false
     @AppStorage(AppPreferenceKeys.AgentSessions.ordering, store: AppPreferenceStore.current) private var sessionOrdering = AgentSessionOrdering.default.rawValue
     @AppStorage(AppLocale.preferenceKey, store: AppPreferenceStore.current) private var language = ""
-    @StateObject private var permissions = OnboardingPermissionMonitor()
+    @EnvironmentObject private var permissions: OnboardingPermissionMonitor
+    @State private var pollingID = UUID()
 
     /// When a full-page overlay is open, freeze the scroll linkage and hit testing underneath.
     private var isShowingPageOverlay: Bool {
@@ -134,14 +135,14 @@ struct SettingsContinuousView: View {
                 }
                 .foregroundStyle(Theme.Colors.textPrimary)
                 .task {
-                    permissions.startPolling()
+                    permissions.startPolling(owner: pollingID)
                     selected = initialChapter
                     navigating = true
                     if initialChapter != .account { proxy.scrollTo(initialChapter.id, anchor: .top) }
                     await Task.yield()
                     navigating = false
                 }
-                .onDisappear { permissions.stopPolling() }
+                .onDisappear { permissions.stopPolling(owner: pollingID) }
                 .allowsHitTesting(!isShowingPageOverlay)
                 .overlay {
                 if showFirmware {
@@ -215,17 +216,14 @@ struct SettingsContinuousView: View {
                 devicePlugins: appServices.devicePlugins,
                 pluginStore: appServices.devicePluginStore
             )
-            // Final v133: permissions list only those not yet granted, with the description saying what each governs and which others are already granted; when all are granted the whole group is hidden.
-            let missing = missingPermissions
-            if !missing.isEmpty {
+            let actions = allPermissions.filter { !$0.granted || $0.recoveryHint != nil }
+            if !actions.isEmpty {
                 VStack(alignment: .leading, spacing: Theme.Spacing.md) {
                     SVSettingsGroupLabel(CreatorCopy.permissions)
                     SVSettingsCard {
-                        Group {
-                            ForEach(missing, id: \.title) { item in
-                                SVSettingsRow(title: item.title, hint: permissionHint(item), hintBelow: true) {
-                                    SVSmallButton(title: item.actionTitle, action: item.action)
-                                }
+                        ForEach(actions, id: \.title) { item in
+                            SVSettingsRow(title: item.title, hint: item.recoveryHint ?? permissionHint(item), hintBelow: true) {
+                                SVSmallButton(title: item.actionTitle, action: item.action)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -434,23 +432,28 @@ struct SettingsContinuousView: View {
         let granted: Bool
         let actionTitle: String
         var extraHint: String? = nil
+        var recoveryHint: String? = nil
         let action: () -> Void
     }
 
     private var allPermissions: [PermissionItem] {
-        [PermissionItem(title: OnboardingCopy.microphone, need: AppCopy.permissionNeedMic,
-                        granted: permissions.microphone == .granted,
-                        actionTitle: permissions.microphone == .denied ? CreatorCopy.openSystemSettings : OnboardingCopy.enable,
-                        action: permissions.requestMicrophone),
-         PermissionItem(title: OnboardingCopy.accessibility, need: AppCopy.permissionNeedAccessibility,
-                        granted: permissions.accessibilityGranted, actionTitle: CreatorCopy.openSystemSettings,
-                        action: permissions.openAccessibilitySettings),
-         PermissionItem(title: OnboardingCopy.screen, need: AppCopy.permissionNeedScreen,
-                        granted: permissions.screenRecordingGranted, actionTitle: CreatorCopy.openSystemSettings,
-                        extraHint: CreatorCopy.restartHint, action: permissions.openScreenRecordingSettings)]
+        let screen = permissions.screenRecording
+        let restart = appServices.onboarding.offersScreenRecordingRestart(for: screen)
+        return [
+            PermissionItem(title: OnboardingCopy.microphone, need: AppCopy.permissionNeedMic,
+                granted: permissions.microphone == .granted,
+                actionTitle: permissions.microphone == .denied ? CreatorCopy.openSystemSettings : OnboardingCopy.enable,
+                action: permissions.requestMicrophone),
+            PermissionItem(title: OnboardingCopy.accessibility, need: AppCopy.permissionNeedAccessibility,
+                granted: permissions.accessibilityGranted, actionTitle: CreatorCopy.openSystemSettings,
+                action: permissions.openAccessibilitySettings),
+            PermissionItem(title: OnboardingCopy.screen, need: AppCopy.permissionNeedScreen, granted: screen == .granted,
+                actionTitle: restart ? L10n.AppOnboarding.onboardingPermissionsScreenRecordingRestart : CreatorCopy.openSystemSettings,
+                extraHint: CreatorCopy.restartHint, recoveryHint: screen.recoveryHint ?? (restart ? CreatorCopy.restartHint : nil)) {
+                    if restart { appServices.requestRelaunch?() } else { permissions.openScreenRecordingSettings() }
+                }
+        ]
     }
-
-    private var missingPermissions: [PermissionItem] { allPermissions.filter { !$0.granted } }
 
     private func permissionHint(_ item: PermissionItem) -> String {
         var parts = [AppCopy.voicePermissionMissing(item.need)]
