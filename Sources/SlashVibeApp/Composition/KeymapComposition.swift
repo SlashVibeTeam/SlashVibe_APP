@@ -28,7 +28,7 @@ enum KeymapComposition {
             case .builtin(.windowPrevious):
                 voiceCoordinator.routePhysicalControlEvent(PhysicalControlEvent(source: .screen, kind: .switchBoardPrevious))
             case .builtin(.openSlashVibe):
-                HomeWindowOpener.requestOpen()
+                ApplicationShell.current?.homeWindow.requestOpen()
             case .builtin:
                 // Speak, confirm, cancel, and undo are handled by the device router and do not reach here.
                 break

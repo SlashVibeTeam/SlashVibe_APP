@@ -18,7 +18,7 @@ final class AppMenuNavigation: ObservableObject {
 
     func open(_ destination: Destination) {
         self.destination = destination
-        HomeWindowOpener.requestOpen()
+        ApplicationShell.current?.homeWindow.requestOpen()
     }
 }
 
@@ -54,7 +54,7 @@ struct AppMenuCommands: Commands {
             Divider()
         }
         CommandGroup(before: .windowList) {
-            Button("SlashVibe") { HomeWindowOpener.requestOpen() }
+            Button("SlashVibe") { ApplicationShell.current?.homeWindow.requestOpen() }
             if deviceWindow.isEnabled {
                 Button(AppCopy.deviceWindowMenu) { DeviceWindowPanel.shared.show() }
             }

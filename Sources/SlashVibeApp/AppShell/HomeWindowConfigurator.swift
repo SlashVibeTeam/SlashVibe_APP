@@ -44,11 +44,7 @@ private final class HomeWindowChromeView: NSView {
             Self.applyDefaultFrame(to: window, display: true)
         }
 
-        // Bring the home window to the front on open. SwiftUI `openWindow` creates the
-        // window but under `.accessory` activation policy it may not become key/frontmost
-        // on its own; `ActivationPolicyController` flips to `.regular` on `didBecomeKey`.
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        ApplicationShell.current?.homeWindow.attach(window)
     }
 
     private static func applyDefaultFrame(to window: NSWindow, display: Bool) {

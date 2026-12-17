@@ -87,7 +87,7 @@ struct SlashVibeApp: App {
         } label: {
             if isProductionRuntime {
                 MenuBarSessionLabel(notices: root.appServices.notices)
-                    .background(HomeAutoOpener())
+                    .background(HomeWindowSceneBridge())
             } else {
                 EmptyView()
             }
@@ -120,36 +120,26 @@ struct SlashVibeApp: App {
                 minHeight: Theme.Layout.minWindowHeight
             )
             .background(HomeWindowConfigurator())
-            .openHomeWindowOnRequest()
     }
 }
 
-/// Opens the home window once on cold launch.
-///
-/// `MenuBarExtra`'s label mounts as soon as the menu bar icon appears, so this is the
-/// earliest reliable SwiftUI surface that can call `openWindow`. The notification path
-/// (`HomeWindowOpener`) only works after a view with `openHomeWindowOnRequest` has mounted,
-/// which does not happen on cold launch before any window/popover is shown.
-private struct HomeAutoOpener: View {
-    @Environment(\.locale) private var interfaceLocale
+/// The menu bar label stays available after the home scene closes.
+private struct HomeWindowSceneBridge: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        let _ = interfaceLocale
         Color.clear
             .frame(width: 0, height: 0)
             .onAppear {
-                guard let shell = ApplicationShell.current, !shell.didAutoOpenHomeWindow else { return }
-                shell.markAutoOpenedHomeWindow()
-                // Skip during XCTest runs: the test host launches the full app, which would
-                // auto-open the home window and perturb shell/activation-policy tests.
                 guard AppLaunchContext.launchRole == .production else { return }
                 #if DEBUG
-                // Skip under a debug input launch: it is driven from outside, and nobody is at the app's windows.
-                guard !DebugDeviceInputComposition.isEnabled else { return }
+                let openAtLaunch = !DebugDeviceInputComposition.isEnabled
+                #else
+                let openAtLaunch = true
                 #endif
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: AppWindowID.home)
+                ApplicationShell.current?.homeWindow.connect(openAtLaunch: openAtLaunch) { [openWindow] in
+                    openWindow(id: AppWindowID.home)
+                }
             }
     }
 }
@@ -158,27 +148,28 @@ private struct HomeAutoOpener: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard AppLaunchContext.launchRole == .production else { return }
+        // Handle the link before SwiftUI routes it through document opening.
+        // That path can hand focus back to the browser after activating this app.
+        NSAppleEventManager.shared().setEventHandler(
+            self, andSelector: #selector(openURL(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL)
+        )
         ApplicationShell.current?.finishLaunching()
         TextFieldBlankClickResigner.install()
         AppLaunchContext.presentMislaunchAlertIfNeeded()
-        // Home window auto-open is handled by `HomeAutoOpener` mounted on the MenuBarExtra label,
-        // which is the earliest reliable SwiftUI surface with `@Environment(\.openWindow)`.
     }
 
-    /// The "Open SlashVibe" button on the browser sign-in callback page: the system brings the app to the front through LaunchServices, and this only opens the main window.
-    /// Only `slashvibe://open` is recognized; other links do nothing, so a web page cannot use this protocol to trigger other actions.
-    func application(_ application: NSApplication, open urls: [URL]) {
-        guard AppLaunchContext.launchRole == .production,
-              urls.contains(where: { $0.absoluteString == BrowserSignInConfiguration.appLink }) else { return }
-        HomeWindowOpener.requestOpen()
+    /// The result page can only request the main window. Sign-in completes over the local callback.
+    @objc private func openURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        guard event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue == BrowserSignInConfiguration.appLink else { return }
+        ApplicationShell.current?.homeWindow.requestOpen(systemActivates: true)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard AppLaunchContext.launchRole == .production else { return false }
-        if !flag {
-            HomeWindowOpener.requestOpen()
-        }
-        return true
+        // A menu or floating panel can be visible even when the home window is closed.
+        ApplicationShell.current?.homeWindow.requestOpen(systemActivates: true)
+        return false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

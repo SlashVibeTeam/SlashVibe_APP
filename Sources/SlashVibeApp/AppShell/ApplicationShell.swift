@@ -23,14 +23,7 @@ final class ApplicationShell {
     private(set) var phase: Phase = .running
     private(set) var presentationMode: PresentationMode = .menuBarOnly
 
-    /// Cold-launch home window auto-open guard. Set once by `HomeAutoOpener`;
-    /// survives `MenuBarExtra` label recreation (which resets any `@State`).
-    private(set) var didAutoOpenHomeWindow = false
-
-    func markAutoOpenedHomeWindow() {
-        didAutoOpenHomeWindow = true
-    }
-
+    let homeWindow = HomeWindowOpener()
     let appServices: AppServices
 
     private static weak var installed: ApplicationShell?

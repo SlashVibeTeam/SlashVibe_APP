@@ -8,7 +8,7 @@ import SlashVibeInfrastructure
 /// `ScreenInputEventKind` name a line, such as `switchBoardNext`, `rotateNext` or `pressPrimary` — and every line is sent to the current
 /// device endpoint as the debug keys are (`ActiveDeviceEndpoint.sendInputCommand`). The end-to-end run launches the packaged app this way
 /// to press the simulated device's keys without taking the keyboard focus; a launch without the variable reads nothing.
-/// Nobody is at the window of such a launch: it opens no home window and does not activate the app (`HomeAutoOpener`), and the
+/// Nobody is at the window of such a launch: it opens no home window and does not activate the app (`HomeWindowSceneBridge`), and the
 /// simulated device's screen keeps running while its window is covered or on another desktop (`DeviceWindowScreen`) — the
 /// firmware runs only while frames are rendered.
 @MainActor

@@ -29,6 +29,7 @@ Before adding a page, check [when to write a pitfall](../governance.md#when-to-w
 
 | Symptom | Check |
 |---|---|
+| Clicking the Dock icon does nothing or returning from the browser flashes the window | [Main window reopening](../modules/App/application-shell.md#diagnosing-a-missed-reopen-or-a-focus-flash) |
 | The UI keeps its previous language or uses the system language | [String Catalog lookup](string-catalog-locale-lookup.md) |
 | Long translations shift the layout or overflow a narrow window | [Fixed SwiftUI frames](swiftui-frame-overflow-shifts-layout.md) |
 | A standing scroll bar or empty gutter appears only with a mouse or "Show scroll bars: Always" | [Scroll indicator variants](swiftui-scroll-indicator-variants-differ.md) |

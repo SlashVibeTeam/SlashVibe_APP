@@ -326,7 +326,7 @@ struct AppDependencies {
         let credentialService = BrowserSignInStore(
             authSession: speech.authSession,
             signInFlow: browserSignIn,
-            openMainWindow: { HomeWindowOpener.requestOpen() },
+            openMainWindow: { ApplicationShell.current?.homeWindow.requestOpen() },
             refreshOnInitialization: !OnboardingVisualPreview.isEnabled,
             onAuthenticated: { [sceneRulesStore = speech.sceneRulesStore, capabilitiesClient = speech.capabilitiesClient] in
                 await sceneRulesStore.forceRefresh()
