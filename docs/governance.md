@@ -16,6 +16,18 @@ Start with one task and the outcome the reader should be able to predict. Introd
 
 Keep sibling headings at the same level of detail. A short exception can be a row in a table. Give it a section only when the reader needs a separate explanation. A directory guide chooses a path, an overview teaches the model, and a reference supplies exact values on demand. Link to the next question where it arises.
 
+## When to write a pitfall
+
+Keep expected behavior in the module guide, local constraints beside the code and regression coverage in [tests](architecture/testing.md#why-a-test-exists). A `.bug(id:)` can stand on its own.
+
+Give a failure its own page only when all three conditions hold.
+
+1. A non-obvious platform behavior, external contract or runtime condition explains the symptom.
+2. Another change could realistically encounter the same cause.
+3. The page adds a way to reproduce or distinguish the failure that the code, tests and module guide do not already give the reader.
+
+Search the [symptom index](pitfalls/README.md) first. Extend an entry for the same cause. Link to the owner of the prevention rule. When the cause no longer applies or its diagnosis fits in the owning guide, move any useful clues there, remove the page and update the index and incoming links. Git keeps the history.
+
 ## Decision lifetime
 
 Only records directly under `adr/` govern current work. A different implementation of the same decision leaves the decision active. Update stale examples and keep the rationale.

@@ -48,7 +48,7 @@ When a change involves a trade-off, these decide it.
 - `docs/` is the knowledge base; start at [docs/README.md](docs/README.md). When a document conflicts with the implementation, fix the document in the same change.
 - Before changing documentation, read [Documentation rules](docs/governance.md). Keep business invariants, exceptions and external constraints. Leave reconstructible implementation details in code. Run `./Scripts/checks/check_docs.sh`.
 - Read [active ADRs](docs/adr/README.md) when revisiting a design choice. Archived decisions are historical evidence only. Consult them for regressions, history or reassessing a trade-off.
-- A failure mode that could recur is recorded under `docs/pitfalls/` ([index](docs/pitfalls/README.md)), following the pitfall skeleton.
+- Guard a bug fix with a regression test. Check the [symptom index](docs/pitfalls/README.md) before writing a pitfall and apply the [criteria for a separate page](docs/governance.md#when-to-write-a-pitfall).
 
 ## Read before you change
 

@@ -4,6 +4,8 @@
 
 Find the symptom below, then use the entry's clues to check whether the failure has the same cause. Its rules describe how to avoid a recurrence. For the expected behavior, return to the [module guide](../modules/README.md).
 
+Before adding a page, check [when to write a pitfall](../governance.md#when-to-write-a-pitfall). Add a new symptom for an existing cause to the same entry.
+
 ## The app will not build or start
 
 | Symptom | Check |

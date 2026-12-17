@@ -43,4 +43,4 @@ Use these distinctions when reading a session trace. Exact [timing](design/mecha
 
 ## Where a new rule belongs
 
-Record source-specific evidence in the profile and supported actions in the capability table. Share a rule when a second source can fail for the same reason. Introduce an abstraction only if a type can enforce the rule, a real consumer exists and it reduces per-agent code and tests. Keep timing obligations in the owning contract. Capture recurring failures in [pitfalls](../../pitfalls/README.md).
+Record source-specific evidence in the profile and supported actions in the capability table. Share a rule when a second source can fail for the same reason. Introduce an abstraction only if a type can enforce the rule, a real consumer exists and it reduces per-agent code and tests. Keep timing obligations in the owning contract. For recurring failures, check [when to write a pitfall](../../governance.md#when-to-write-a-pitfall).
