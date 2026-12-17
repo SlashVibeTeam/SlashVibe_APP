@@ -37,8 +37,9 @@ public final class KeymapRecordingShield {
         case cancel
         /// Power, brightness, volume or a media key: macOS handles it before any key event exists, so it cannot be recorded or sent.
         case systemKey
-        /// The tap was disabled from outside while recording: keys may now reach other apps' shortcuts first.
-        case shieldLost
+        /// The shield ended while recording, for the reason `begin` would give for not holding keys back (`.voiceOver`:
+        /// VoiceOver came on; `.unavailable`: the tap was disabled from outside). Keys may now reach other apps first.
+        case shieldLost(Mode)
         /// The system switched the tap off for a moment (`tapDisabledByTimeout`) and it is back: modifier changes in
         /// between went past it, so what the recorder holds of the modifiers down may be wrong and it starts over.
         case tapResumed
@@ -145,6 +146,15 @@ public final class KeymapRecordingShield {
 
     /// Returns whether the event goes on to the rest of the system.
     func handleTap(type: CGEventType, event: CGEvent) -> Bool {
+        // VoiceOver came on while recording (its Command-F5 passes below): from now on its keys must reach it, so the
+        // shield ends as if `begin` had found VoiceOver on, and this event goes on.
+        if tap != nil, system.isVoiceOverOn() {
+            SlashVibeLog.log("VoiceOver turned on while recording a shortcut; recording continues without holding keys back",
+                             category: .display, level: .info)
+            dropShield()
+            onInput?(.shieldLost(.voiceOver))
+            return true
+        }
         switch Self.verdict(type: type, event: event, recorderInFront: system.isRecorderInFront()) {
         case .pass(let input):
             if let input { onInput?(input) }
@@ -161,7 +171,7 @@ public final class KeymapRecordingShield {
             SlashVibeLog.log("keymap recording tap disabled by user input; recording continues without it",
                              category: .display, level: .warning)
             dropShield()
-            onInput?(.shieldLost)
+            onInput?(.shieldLost(.unavailable))
             return true
         }
     }
