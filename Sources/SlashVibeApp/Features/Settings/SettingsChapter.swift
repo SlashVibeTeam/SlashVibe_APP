@@ -18,6 +18,20 @@ enum SettingsChapter: String, CaseIterable, Identifiable {
         case .developer: AppCopy.developer
         }
     }
+    /// The line under the chapter's title.
+    var subtitle: String {
+        switch self {
+        case .account: AppCopy.accountSubtitle
+        case .billing: AppCopy.billingSubtitle
+        case .voice: CreatorCopy.voiceHint
+        case .software: AppCopy.agentsChapterHint
+        case .device: AppCopy.deviceChapterHint
+        case .buttons: AppCopy.buttonsSubtitle
+        case .general: CreatorCopy.generalHint
+        case .about: AppCopy.aboutSubtitle
+        case .developer: AppCopy.developerSubtitle
+        }
+    }
     var icon: String {
         switch self {
         case .account: "V2User"

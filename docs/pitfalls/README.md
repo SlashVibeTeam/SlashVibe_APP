@@ -29,6 +29,7 @@ Find the symptom below, then use the entry's clues to check whether the failure 
 |---|---|
 | The UI keeps its previous language or uses the system language | [String Catalog lookup](string-catalog-locale-lookup.md) |
 | Long translations shift the layout or overflow a narrow window | [Fixed SwiftUI frames](swiftui-frame-overflow-shifts-layout.md) |
+| A standing scroll bar or empty gutter appears only with a mouse or "Show scroll bars: Always" | [Scroll indicator variants](swiftui-scroll-indicator-variants-differ.md) |
 | Wide waveforms blur around 512 pixels | [Canvas tiling](swiftui-canvas-fill-subpath-tile-artifact.md) |
 | Process CPU is far too low on Apple Silicon | [Mach tick units](proc-pid-rusage-mach-tick-units.md) |
 | Log commands fail or omit expected entries | [Unified logging](unified-log-cli-quirks.md) |

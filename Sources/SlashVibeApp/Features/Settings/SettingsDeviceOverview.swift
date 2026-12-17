@@ -33,7 +33,7 @@ struct SettingsDeviceOverview: View {
                         }
                         row(CreatorCopy.runningVersion, value: Self.shownVersion(readout.info?.firmwareVersion))
                         SVSettingsRow(title: CreatorCopy.firmwareOnlineStatus, hint: CreatorCopy.firmwareOneClickHint,
-                                      hintBelow: true, showsDivider: developerMode || readout.isConnected) {
+                                      hintBelow: true) {
                             // When no device is connected the running version cannot be read and "whether there is an update" cannot be judged: show that connection is needed first and offer no update entry.
                             if readout.isConnected {
                                 Text(firmwareStatusText).foregroundStyle(Theme.Colors.textMuted).lineLimit(1)
@@ -43,7 +43,7 @@ struct SettingsDeviceOverview: View {
                             }
                         }
                         if readout.isConnected {
-                            SVSettingsRow(title: AppCopy.repairTitle, showsDivider: developerMode) {
+                            SVSettingsRow(title: AppCopy.repairTitle) {
                                 SVSmallButton(title: AppCopy.repairButton, action: onRepair)
                             }
                         }
@@ -51,7 +51,7 @@ struct SettingsDeviceOverview: View {
                             row(CreatorCopy.identifier, value: readout.info?.deviceID ?? CreatorCopy.notRetrieved)
                             SVSettingsRow(title: L10n.AppDevice.txPowerTitle) { TXPowerIndicator(coordinator: power) }
                             row(CreatorCopy.firmwareLastReceived,
-                                value: readout.receivedAt?.formatted(date: .abbreviated, time: .shortened) ?? CreatorCopy.notRetrieved, last: true)
+                                value: readout.receivedAt?.formatted(date: .abbreviated, time: .shortened) ?? CreatorCopy.notRetrieved)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -89,8 +89,8 @@ struct SettingsDeviceOverview: View {
         default: CreatorCopy.firmwareNotCheckedStatus
         }
     }
-    private func row(_ title: String, value: String, last: Bool = false) -> some View {
-        SVSettingsRow(title: title, showsDivider: !last) {
+    private func row(_ title: String, value: String) -> some View {
+        SVSettingsRow(title: title) {
             Text(value).foregroundStyle(Theme.Colors.textMuted).textSelection(.enabled).lineLimit(1)
         }
     }

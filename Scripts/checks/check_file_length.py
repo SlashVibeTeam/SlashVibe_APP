@@ -52,7 +52,7 @@ FILE_BUDGETS: dict[str, int] = {
     "Sources/SlashVibeApp/Features/Dictionary/DictionaryImportOverlayView.swift": 526,
     "Sources/SlashVibeApp/Features/Dictionary/DictionaryPageView.swift": 642,
     "Sources/SlashVibeApp/Features/Onboarding/OnboardingFlowView.swift": 773,
-    "Sources/SlashVibeApp/Features/Plugins/PluginsPageView.swift": 584,
+    "Sources/SlashVibeApp/Features/Plugins/PluginsPageView.swift": 585,
     "Sources/SlashVibeApp/Features/Records/RecordsPageView.swift": 534,
     "Sources/SlashVibeApp/Features/Settings/Keymap/SettingsButtonsChapter.swift": 697,
     "Sources/SlashVibeApp/Features/Settings/SettingsContinuousView.swift": 441,

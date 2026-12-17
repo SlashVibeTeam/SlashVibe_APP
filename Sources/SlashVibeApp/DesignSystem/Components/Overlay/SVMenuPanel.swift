@@ -18,15 +18,15 @@ struct SVMenuPanel: View {
         let limit = min(nightScaled(Self.inset * 2 + SVMenuRow.height * Self.rowLimit), roomHeight ?? .infinity)
         let overflows = contentHeight > limit
         ScrollViewReader { reader in
-            ScrollView(.vertical, showsIndicators: overflows) {
+            SVScrollView(corner: .container(radius: Theme.Radius.card)) {
                 rows
+                    .padding(.trailing, overflows ? Theme.Spacing.sm : 0)
                     .background(GeometryReader { proxy in
                         Color.clear
                             .onAppear { contentHeight = proxy.size.height }
                             .onChange(of: proxy.size.height) { contentHeight = $0 }
                     })
             }
-            .scrollsOnlyWhenOverflowing()
             .frame(height: min(contentHeight, limit))
             // The first layout has no height yet, so the selected row is brought into view once the panel has measured itself.
             .onChange(of: overflows) { overflowing in

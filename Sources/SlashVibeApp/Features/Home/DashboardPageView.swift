@@ -73,7 +73,7 @@ struct DashboardPageView: View {
             GeometryReader { geometry in
                 let availableWidth = min(contentWidth, geometry.size.width) - 2 * Theme.Layout.pageMarginH
                 let wideLayout = availableWidth >= n(600)
-                ScrollView(.vertical, showsIndicators: false) {
+                SVScrollView {
                     PageContainer {
                         VStack(alignment: .leading, spacing: n(20)) {
                             header

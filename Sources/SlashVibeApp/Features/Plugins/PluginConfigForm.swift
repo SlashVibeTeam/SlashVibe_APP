@@ -20,14 +20,21 @@ struct PluginConfigForm: View {
     var body: some View {
         VStack(spacing: nightScaled(0)) {
             // The managed config cannot be read: what follows are default values and the original file is untouched; the next write will rewrite it.
+            // Both notices open the form and are rows of the enclosing stack, so a line parts them from the rows above
+            // (the speech switches) instead of leaving them under the last of those.
             if plugin.configLoadFailed {
                 Text(CreatorCopy.pluginsConfigLoadFailed)
                     .font(Typography.control()).foregroundStyle(Theme.Colors.error)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, Theme.Spacing.sm)
+                    .padding(.vertical, Theme.Spacing.md)
+                    .frame(maxWidth: .infinity)
+                    .svSettingsStackRow()
             }
             if plugin.fields.isEmpty {
                 Text(AppCopy.pluginsNoSettings).font(Typography.control()).foregroundStyle(Theme.Colors.textMuted)
+                    .padding(.vertical, Theme.Spacing.md)
+                    .frame(maxWidth: .infinity)
+                    .svSettingsStackRow()
             } else {
                 ForEach(plugin.fields, id: \.key) { field in
                     fieldRow(field)

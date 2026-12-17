@@ -102,6 +102,7 @@ struct AccountStripeFormView: NSViewRepresentable {
             "addressTitle": copy.addressTitle,
             "submitLabel": copy.submitLabel,
             "footnote": copy.footnote,
+            "edgeFade": Theme.Layout.scrollEdgeFade,
         ]
         if let inset {
             config["inset"] = ["top": inset.top, "leading": inset.leading, "width": inset.width]

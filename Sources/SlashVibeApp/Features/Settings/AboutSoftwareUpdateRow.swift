@@ -12,7 +12,7 @@ struct AboutSoftwareUpdateRow: View {
     let onViewUpdate: () -> Void
 
     var body: some View {
-        SVSettingsRow(title: AppCopy.aboutUpdates, hint: statusText, hintBelow: true, showsDivider: false) { actions }
+        SVSettingsRow(title: AppCopy.aboutUpdates, hint: statusText, hintBelow: true) { actions }
     }
 
     private var hasUpdate: Bool {

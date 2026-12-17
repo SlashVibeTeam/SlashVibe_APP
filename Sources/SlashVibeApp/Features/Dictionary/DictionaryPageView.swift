@@ -67,7 +67,8 @@ struct DictionaryPageView: View {
                     }
 
                     ScrollViewReader { proxy in
-                        ScrollView(.vertical, showsIndicators: false) {
+                        // The word list sits inside the page margin: the thumb runs in that margin, at the window corner's radius.
+                        SVScrollView(corner: .container(radius: Theme.Radius.window, trailingOutset: Theme.Layout.pageMarginH)) {
                             Group {
                                 if state.isLoading && state.entries.isEmpty {
                                     ProgressView()

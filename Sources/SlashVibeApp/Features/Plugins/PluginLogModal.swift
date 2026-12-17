@@ -9,6 +9,8 @@ struct PluginLogModal: View {
     let onDismiss: () -> Void
 
     private static let bottomAnchor = "plugin-log-bottom"
+    /// The log box: the scroll thumb runs at its corner's radius, inside it.
+    private static let logCorner = SVScrollCorner.container(radius: Theme.Radius.control)
 
     var body: some View {
         SVDialog(title: AppCopy.pluginsLogTitle(model.title), subtitle: AppCopy.pluginsLogSubtitle, width: .large,
@@ -31,7 +33,7 @@ struct PluginLogModal: View {
                     .frame(maxWidth: .infinity, minHeight: 320, alignment: .center)
             } else {
                 ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: true) {
+                    SVScrollView(corner: Self.logCorner) {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(model.lines.enumerated()), id: \.offset) { _, line in
                                 Text(line.text)
@@ -45,7 +47,9 @@ struct PluginLogModal: View {
                         }
                         .font(Typography.mono(.regular))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
+                        .padding([.leading, .vertical], 10)
+                        // The scroll thumb runs inside the log box: the lines keep clear of it at its widest.
+                        .padding(.trailing, max(10, Self.logCorner.thumbClearance))
                     }
                     .background(Theme.Colors.mainBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.control))
                     .frame(height: 320)

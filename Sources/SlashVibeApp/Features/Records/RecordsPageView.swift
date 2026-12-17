@@ -323,7 +323,8 @@ struct RecordsPageView: View {
     private func feed(records: [DictationRecord], isLoading: Bool) -> some View {
         GeometryReader { viewport in
             ScrollViewReader { scrollProxy in
-                ScrollView(.vertical, showsIndicators: false) {
+                // The feed sits inside the page margin: the thumb runs in that margin, at the window corner's radius.
+                SVScrollView(corner: .container(radius: Theme.Radius.window, trailingOutset: Theme.Layout.pageMarginH)) {
                     if isLoading && model.uiState.records.isEmpty {
                         ProgressView()
                             .frame(maxWidth: .infinity, minHeight: 180)
@@ -356,7 +357,6 @@ struct RecordsPageView: View {
                             }
                         }
                         .padding(.bottom, Theme.Spacing.xxl)
-                        .background(RecordsScrollAppearance())
                     }
                 }
                 .onChange(of: page) { _ in scrollProxy.scrollTo("records-page-top", anchor: .top) }

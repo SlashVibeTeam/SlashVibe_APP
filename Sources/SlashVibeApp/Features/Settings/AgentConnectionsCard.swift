@@ -41,7 +41,7 @@ struct AgentConnectionsCard: View {
     /// session status of a connected agent, else the failure reason of one that is off. Appearing or disappearing does not change
     /// the row height.
     private func hooksRow(for provider: HookIntegrationStore.Provider, product: AgentProduct) -> some View {
-        SVSettingsRow(title: provider.displayName, showsDivider: true) {
+        SVSettingsRow(title: provider.displayName) {
             AgentIcon(product: product)
         } trailing: {
             if store.isInFlight(provider) {
@@ -60,7 +60,7 @@ struct AgentConnectionsCard: View {
 
     /// Grok Bot: reads only the local conversation cache, installs no hook, and the switch takes effect immediately.
     private var grokBotToggleRow: some View {
-        SVSettingsRow(title: "Grok Bot", showsDivider: false) {
+        SVSettingsRow(title: "Grok Bot") {
             AgentIcon(product: .grokBot)
         } trailing: {
             if store.grokBotEnabled {
@@ -71,7 +71,8 @@ struct AgentConnectionsCard: View {
         }
     }
 
-    /// Codex trust pending: amber row + retry (copy shared with the onboarding page).
+    /// Codex trust pending: amber notice + retry (copy shared with the onboarding page). It is not a row of the card: it
+    /// stays with the Codex row above it, and the card's next line falls below it.
     @ViewBuilder
     private var codexTrustNotice: some View {
         if store.codexTrustPendingReason != nil {

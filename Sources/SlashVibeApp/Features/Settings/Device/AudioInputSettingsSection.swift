@@ -20,7 +20,7 @@ struct AudioInputSettingsSection: View {
         SVSettingsGroupLabel(AppCopy.deviceMicrophone).padding(.top, Theme.Spacing.md)
         SVSettingsCard {
             SVSettingsRow(title: L10n.AppDevice.deviceAudioMacDevice, hint: L10n.AppDevice.deviceAudioMacDeviceHint,
-                          hintBelow: true, showsDivider: showsEngineering) {
+                          hintBelow: true) {
                 SVSelect(values: deviceOptions, selection: deviceBinding)
             }
             if showsEngineering {
@@ -29,7 +29,7 @@ struct AudioInputSettingsSection: View {
                 }
                 SVSettingsRow(title: L10n.AppDevice.deviceAudioUACStatus,
                               hint: routingDiagnostics.snapshot.fallbackReason.map { "\(L10n.AppDevice.deviceAudioFallback): \($0)" },
-                              hintBelow: true, showsDivider: false) {
+                              hintBelow: true) {
                     SVSettingsValue(settings.slashVibeUACDevice?.name ?? L10n.AppDevice.deviceAudioUnavailable)
                     SVSmallButton(title: L10n.AppDevice.deviceAudioRefresh) { settings.refreshAvailableDevices() }
                 }
