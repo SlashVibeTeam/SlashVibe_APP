@@ -85,6 +85,20 @@ if [[ "${SLASHVIBE_RERUN_ONBOARDING:-0}" == "1" ]]; then
 fi
 typeset -a preview_args
 preview_args=()
+# xcodebuild does not pack the firmware rendering library the simulated device's screen needs
+# (loaded from DeviceFirmwareRenderer.libraryEnvironmentKey). Build it on first use and hand the path over.
+FIRMWARE_SCREEN_LIBRARY="$ROOT_DIR/.build/firmware-screen/libSlashVibeFirmwareScreen.dylib"
+if [[ ! -f "$FIRMWARE_SCREEN_LIBRARY" ]]; then
+    if ! "$ROOT_DIR/Scripts/firmware-screen/build_firmware_screen.sh"; then
+        print -u2 'Firmware rendering library build failed; launching without it: the simulated device screen shows "Preview unavailable". Rerun dev.sh once online to retry.'
+    fi
+fi
+if [[ -f "$FIRMWARE_SCREEN_LIBRARY" ]]; then
+    # The app runs hardened runtime: library validation rejects the linker-signed CMake output, so hand it
+    # over signed with the same identity; build_app.sh signs its embedded copy the same way.
+    /usr/bin/codesign --force --sign "$RESOLVED_SIGNING_KEY" --options runtime --timestamp=none "$FIRMWARE_SCREEN_LIBRARY"
+    preview_args+=(--env "SLASHVIBE_FIRMWARE_SCREEN_LIBRARY=$FIRMWARE_SCREEN_LIBRARY")
+fi
 if (( HOT_RELOAD )); then
     # InjectionIII's standalone watcher skips hidden paths (including .codex/worktrees).
     # Use the official menu-bar server, which accepts the isolated checkout path.

@@ -81,7 +81,7 @@ The simulated device stands in for a SlashVibe on your Mac, so you can try the d
 
 Its screen needs the firmware rendering library from [SlashVibe_Screen](https://github.com/SlashVibeTeam/SlashVibe_Screen), which the normal build does not include. If the window shows "Preview unavailable", build with `./Scripts/build/build_app.sh --firmware-screen` to download it.
 
-The app loads the library from the bundle, or from the path named by the `SLASHVIBE_FIRMWARE_SCREEN_LIBRARY` environment variable. The test runners use that variable to hand the app-hosted tests a library built by `./Scripts/firmware-screen/build_firmware_screen.sh`.
+The app loads the library from the bundle, or from the path named by the `SLASHVIBE_FIRMWARE_SCREEN_LIBRARY` environment variable. `dev.sh` builds the library on first use and hands the app that path, so the simulated device renders without extra setup. The test runners use the same variable to hand the app-hosted tests a library built by `./Scripts/firmware-screen/build_firmware_screen.sh`.
 
 ## Repository layout
 
