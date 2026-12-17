@@ -43,13 +43,13 @@ struct SceneRequestBuildingTests {
         AttachRow(polishEnabled: true, serverHasSceneTemplates: true, sceneAwarenessEnabled: false,
                   expectsPolish: true, expectsSceneContext: false),
     ])
-    func builderAttachesSceneContextOnlyWhenPolishingIsUsable(_ row: AttachRow) {
+    func builderAttachesSceneContextOnlyWhenPolishingIsUsable(_ row: AttachRow) throws {
         var settings = VoiceInputSettings(polishEnabled: row.polishEnabled, language: "zh", sampleRate: 16_000)
         settings.scenePolishEnabled = row.sceneAwarenessEnabled
         let caps = row.serverHasSceneTemplates
             ? TestFixtures.speechCapabilities()
             : TestFixtures.speechCapabilities(polishScenes: [])
-        let request = SpeechSessionRequestBuilder.makeRequest(
+        let request = try SpeechSessionRequestBuilder.makeRequest(
             caps: caps,
             settings: settings,
             hotWords: [],
@@ -65,7 +65,7 @@ struct SceneRequestBuildingTests {
 
     @Test
     func startFrameEncodesSceneContextInsidePolish() throws {
-        let request = SpeechSessionRequestBuilder.makeRequest(
+        let request = try SpeechSessionRequestBuilder.makeRequest(
             caps: TestFixtures.speechCapabilities(),
             settings: polishSettings,
             hotWords: [],
@@ -95,7 +95,7 @@ struct SceneRequestBuildingTests {
     /// is not sent (the server falls back to the first term-extraction entry per caps), and no build may contain that key.
     @Test
     func startFrameEncodesAsrContextPlannedAndOmitsTermExtraction() throws {
-        let declared = SpeechSessionRequestBuilder.makeRequest(
+        let declared = try SpeechSessionRequestBuilder.makeRequest(
             caps: TestFixtures.speechCapabilities(),
             settings: polishSettings,
             hotWords: [],
@@ -111,7 +111,7 @@ struct SceneRequestBuildingTests {
         #expect(polish["contextTrace"] == nil)
         #expect(object["termExtraction"] == nil)
 
-        let undeclared = SpeechSessionRequestBuilder.makeRequest(
+        let undeclared = try SpeechSessionRequestBuilder.makeRequest(
             caps: TestFixtures.speechCapabilities(),
             settings: polishSettings,
             hotWords: []
@@ -125,7 +125,7 @@ struct SceneRequestBuildingTests {
     /// Sample rate zero preset: when the locally persisted value is not in caps sampleRates (e.g. a stored 44100 after the backend converged to [16000])
     /// it falls back to the first caps entry — passing it through would get the whole connection rejected by the server with WS_CONFIG_INVALID.
     @Test
-    func builderClampsStoredSampleRateToCaps() {
+    func builderClampsStoredSampleRateToCaps() throws {
         // Backend converged shape: caps broadcasts only 16000
         let converged = SpeechCapabilities(
             asrProviders: [
@@ -143,14 +143,14 @@ struct SceneRequestBuildingTests {
             polishProviders: [],
             timeouts: TestFixtures.defaultTimeouts
         )
-        let clamped = SpeechSessionRequestBuilder.makeRequest(
+        let clamped = try SpeechSessionRequestBuilder.makeRequest(
             caps: converged,
             settings: VoiceInputSettings(polishEnabled: false, language: "zh", sampleRate: 44_100),
             hotWords: []
         )
         #expect(clamped.sampleRate == 16_000)
 
-        let known = SpeechSessionRequestBuilder.makeRequest(
+        let known = try SpeechSessionRequestBuilder.makeRequest(
             caps: TestFixtures.speechCapabilities(),
             settings: VoiceInputSettings(polishEnabled: false, language: "zh", sampleRate: 48_000),
             hotWords: []
@@ -180,7 +180,7 @@ struct SceneRequestBuildingTests {
         StyleRow(scene: .personalChat, style: .verycasual, expected: .verycasual),
         StyleRow(scene: .personalChat, style: .excited, expected: nil),
     ])
-    func builderInjectsPerSceneStyleOnlyWhereSupported(_ row: StyleRow) {
+    func builderInjectsPerSceneStyleOnlyWhereSupported(_ row: StyleRow) throws {
         var settings = polishSettings
         settings.polishStyleLevelByScene = [row.scene: row.style]
         let payload = SceneContextPayload(
@@ -188,7 +188,7 @@ struct SceneRequestBuildingTests {
             appName: row.scene == .workIm ? "Slack" : (row.scene == .ai ? "ChatGPT" : "Messages"),
             screenLines: row.scene == .ai ? ["\u{4EE3}\u{7801}\u{884C}"] : []
         )
-        let request = SpeechSessionRequestBuilder.makeRequest(
+        let request = try SpeechSessionRequestBuilder.makeRequest(
             caps: styleCaps, settings: settings, hotWords: [], sceneContext: payload
         )
         #expect(request.polish?.styleLevel == row.expected)

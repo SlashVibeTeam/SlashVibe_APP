@@ -12,6 +12,8 @@ enum RecordsToastKind: Equatable {
     case clearFailed
     case retrySucceeded
     case retryFailed
+    /// The retry was not sent: the recognition language in Settings is not offered now.
+    case retryLanguageUnsupported
     case copied
     case audioUnavailable
     case exported
@@ -172,7 +174,11 @@ final class RecordsPageModel: ObservableObject {
         } catch {
             // The attempt count may already be +1 on the failure side; refresh from the coordinator snapshot
             await syncFromSnapshot()
-            presentToast(.retryFailed)
+            if case DictationTranscriptionRetryError.speech(let failure) = error, failure.isLanguageUnsupported {
+                presentToast(.retryLanguageUnsupported)
+            } else {
+                presentToast(.retryFailed)
+            }
         }
     }
 

@@ -1327,6 +1327,40 @@
         }
       }
     },
+    "notice.records.languageUnavailable.body" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose another recognition language in Settings, then try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "去设置换一个识别语言后再试。"
+          }
+        }
+      }
+    },
+    "notice.records.languageUnavailable.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognition language unavailable"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别语言当前不可用"
+          }
+        }
+      }
+    },
     "notice.records.loadFailed.title" : {
       "extractionState" : "manual",
       "localizations" : {

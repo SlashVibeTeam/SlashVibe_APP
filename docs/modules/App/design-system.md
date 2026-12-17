@@ -30,7 +30,7 @@ Each kind of control has exactly one implementation under `DesignSystem/Componen
 | Icon-only button (close, paging, delete, play) | `SVIconButton`; close is `SVIconButton.close`, with a 40pt hit area |
 | Dialog and confirmation | `SVDialog` (optional fixed height, scrolling content), `SVConfirmDialog` |
 | Toggle | `SVSwitch` |
-| Dropdown | `SVSelect`. The one exception is the keymap page's `KeymapMenuPanel`, which carries position notes and keyboard navigation |
+| Dropdown | `SVSelect`; past ten rows, or the room the window leaves, its menu scrolls and opens on the selected item. An option's `gloss` names it again in the interface language. The one exception is the keymap page's `KeymapMenuPanel`, which carries position notes and keyboard navigation |
 | Text input | `FormField`, in place of `.textFieldStyle(.roundedBorder)` outside the design system |
 
 - **Focus rings.** Desktop controls replace the system blue keyboard focus ring: `SVButton` draws `svFocusRing` (a 2px accent stroke, 2pt from the control) and calls `focusEffectDisabled()` (macOS 14+); the other components (`SVMenuRow`, `SVLink`, `SVIconButton`) use their own button style plus `.focusable(false)`. A new interactive component follows one of the two patterns.

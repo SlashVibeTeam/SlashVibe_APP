@@ -79,6 +79,8 @@ extension L10n {
             static var clearFailed: String { L10n.string("notice.records.clearFailed", table: "Errors") }
             static var retryFailedTitle: String { L10n.string("notice.records.retryFailed.title", table: "Errors") }
             static var retryFailedBody: String { L10n.string("notice.records.retryFailed.body", table: "Errors") }
+            static var languageUnavailableTitle: String { L10n.string("notice.records.languageUnavailable.title", table: "Errors") }
+            static var languageUnavailableBody: String { L10n.string("notice.records.languageUnavailable.body", table: "Errors") }
             static var audioUnavailable: String { L10n.string("notice.records.audioUnavailable", table: "Errors") }
             static var exportFailed: String { L10n.string("notice.records.exportFailed", table: "Errors") }
             static var missing: String { L10n.string("notice.records.missing", table: "Errors") }

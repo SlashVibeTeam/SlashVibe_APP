@@ -40,8 +40,8 @@ struct SpeechSessionRequestBuilderTests {
     private func makeHotWordsRequest(
         caps: SpeechCapabilities,
         hotWords: [String]
-    ) -> SpeechSessionRequest {
-        SpeechSessionRequestBuilder.makeRequest(
+    ) throws -> SpeechSessionRequest {
+        try SpeechSessionRequestBuilder.makeRequest(
             caps: caps,
             settings: VoiceInputSettings(polishEnabled: false, language: nil, sampleRate: 16_000),
             hotWords: hotWords
@@ -57,8 +57,8 @@ struct SpeechSessionRequestBuilderTests {
         Row(maxHotWords: 10, maxHotWordItemChars: 2, maxHotWordChars: 10_000,
             hotWords: ["abc", "de", "fg"], expected: ["de", "fg"]),
     ])
-    func hotWordLimitsTruncate(_ row: Row) {
-        let request = makeHotWordsRequest(
+    func hotWordLimitsTruncate(_ row: Row) throws {
+        let request = try makeHotWordsRequest(
             caps: makeCaps(
                 maxHotWords: row.maxHotWords,
                 maxHotWordItemChars: row.maxHotWordItemChars,
@@ -72,8 +72,8 @@ struct SpeechSessionRequestBuilderTests {
     /// Character counting is by Unicode scalar (= the server's rune convention): the combining sequence "e" + U+0301 is
     /// 1 grapheme but 2 scalars; the scalar convention catches it, while the grapheme convention would let it through.
     @Test
-    func itemCharsCountUnicodeScalarsNotGraphemes() {
-        let request = makeHotWordsRequest(
+    func itemCharsCountUnicodeScalarsNotGraphemes() throws {
+        let request = try makeHotWordsRequest(
             caps: makeCaps(maxHotWords: 10, maxHotWordItemChars: 1, maxHotWordChars: 0),
             hotWords: ["e\u{0301}"]
         )

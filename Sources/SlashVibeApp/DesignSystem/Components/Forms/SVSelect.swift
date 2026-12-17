@@ -3,7 +3,13 @@ import SwiftUI
 /// The only dropdown select (`.st-sel`): fixed width 208 in a settings row (aligned within the same card), the same height as the buttons in the row, the current value is checked, and an "Add" action can be placed last;
 /// the filter bar of transcription records passes `height`, and the sort control uses `isBare`. The dropdown of the key-mapping table on the keys page needs right-side annotations and keyboard navigation; see `KeymapMenuPanel` separately.
 struct SVSelect: View {
-    struct Option: Hashable { let id: String; let title: String; var icon: String? = nil }
+    struct Option: Hashable {
+        let id: String
+        let title: String
+        var icon: String? = nil
+        /// The same option named in the interface language, shown gray after `title`; the collapsed control shows it alone when both do not fit.
+        var gloss: String? = nil
+    }
     let options: [Option]
     @Binding var selection: String
     var addTitle: String? = nil
@@ -14,6 +20,8 @@ struct SVSelect: View {
     static let rowWidth: CGFloat = 208
     /// Design spec width; option text that overflows is truncated and does not widen the control.
     var width: CGFloat = SVSelect.rowWidth
+    /// Menu width when options carry a gloss: two names side by side need more than a row's width.
+    static let glossedMenuWidth: CGFloat = 264
     /// Design spec height; when nil, takes the height of the in-row button (a frameless `isBare` follows the text). The filter bar of transcription records uses 44.
     var height: CGFloat? = nil
     /// Sort control of design spec Records (`.rc-ctl` transparent background): only text and an arrow, no background color or border.
@@ -24,11 +32,11 @@ struct SVSelect: View {
     var fillsWidth = false
 
     var body: some View {
-        SVMenuButton(accessibilityLabel: accessibilityTitle ?? "", minWidth: isBare || isPlain ? 180 : width,
+        SVMenuButton(accessibilityLabel: accessibilityTitle ?? "", minWidth: menuMinWidth,
                        edge: isBare ? .trailing : .leading, sections: { menuSections }) {
             if isPlain {
                 HStack(spacing: Theme.Spacing.md) {
-                    Text(options.first(where: { $0.id == selection })?.title ?? "—").lineLimit(1)
+                    selectedTitle
                     SVIcon(asset: "V2ChevronDown", size: nightScaled(14))
                 }
                 .font(Typography.body())
@@ -39,7 +47,7 @@ struct SVSelect: View {
                 if let icon = options.first(where: { $0.id == selection })?.icon {
                     SVIcon(asset: icon, size: nightScaled(14)).foregroundStyle(Theme.Colors.inkSecondaryStrong)
                 }
-                Text(options.first(where: { $0.id == selection })?.title ?? "—").lineLimit(1)
+                selectedTitle
                 Spacer(minLength: nightScaled(8))
                 SVIcon(asset: "V2ChevronDown", size: nightScaled(14)).foregroundStyle(Theme.Colors.textMuted)
             }
@@ -54,7 +62,30 @@ struct SVSelect: View {
             }
         }
         .fixedSize(horizontal: !fillsWidth, vertical: true)
-        .accessibilityValue(options.first(where: { $0.id == selection })?.title ?? "")
+        .accessibilityValue([selected?.title, selected?.gloss].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    private var selected: Option? { options.first(where: { $0.id == selection }) }
+
+    private var menuMinWidth: CGFloat {
+        let base = isBare || isPlain ? 180 : width
+        return options.contains { $0.gloss != nil } ? max(base, Self.glossedMenuWidth) : base
+    }
+
+    @ViewBuilder
+    private var selectedTitle: some View {
+        if let selected, let gloss = selected.gloss {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Theme.Spacing.xs) {
+                    Text(selected.title)
+                    Text(gloss).foregroundStyle(Theme.Colors.textMuted)
+                }
+                Text(gloss)
+            }
+            .lineLimit(1)
+        } else {
+            Text(selected?.title ?? "—").lineLimit(1)
+        }
     }
 
     private var resolvedHeight: CGFloat? {
@@ -63,7 +94,7 @@ struct SVSelect: View {
 
     private var menuSections: [SVMenuSection] {
         var sections = [SVMenuSection(items: options.map { option in
-            SVMenuItem(title: option.title, icon: option.icon.map { .asset($0) },
+            SVMenuItem(title: option.title, detail: option.gloss, icon: option.icon.map { .asset($0) },
                          isSelected: option.id == selection) { selection = option.id }
         })]
         if let addTitle {

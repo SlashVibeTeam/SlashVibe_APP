@@ -39,12 +39,15 @@ private struct SVMenuPositioned: View {
 
     var body: some View {
         let gap = nightScaled(4)
-        let x = min(max(nightScaled(8), request.edge == .leading ? request.anchor.minX : request.anchor.maxX - request.width),
-                    canvas.width - request.width - nightScaled(8))
+        let margin = nightScaled(8)
+        let x = min(max(margin, request.edge == .leading ? request.anchor.minX : request.anchor.maxX - request.width),
+                    canvas.width - request.width - margin)
         let below = request.anchor.maxY + gap
-        let opensUp = below + height > canvas.height - nightScaled(8)
-        let y = opensUp ? max(nightScaled(8), request.anchor.minY - gap - height) : below
+        let opensUp = below + height > canvas.height - margin
+        let y = opensUp ? max(margin, request.anchor.minY - gap - height) : below
+        let room = max(canvas.height - below - margin, request.anchor.minY - gap - margin)
         request.content
+            .environment(\.svMenuMaxHeight, max(room, 0))
             .frame(width: request.width, alignment: .leading)
             .popoverReveal(progress: presentation ?? 1, from: opensUp ? .bottom : .top)
             .background(GeometryReader { proxy in

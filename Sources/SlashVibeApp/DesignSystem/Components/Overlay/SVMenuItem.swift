@@ -16,6 +16,8 @@ struct SVMenuItem: Identifiable {
 
     let id = UUID()
     let title: String
+    /// Gray secondary text after the title, such as the same name in the interface language.
+    var detail: String? = nil
     var icon: Icon? = nil
     var isSelected = false
     var isDestructive = false

@@ -52,6 +52,14 @@ extension L10n {
             String(localized: LocalizedStringResource("voice.languageAuto", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
+        static func voiceLanguageUnavailable(_ arg0: String) -> String {
+            String(
+            format: String(localized: LocalizedStringResource("voice.languageUnavailableFormat", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main)),
+            locale: AppLocale.resolutionLocale,
+            arguments: [arg0]
+        )
+        }
+
         static var voiceLanguageTitle: String {
             String(localized: LocalizedStringResource("voice.languageTitle", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
         }

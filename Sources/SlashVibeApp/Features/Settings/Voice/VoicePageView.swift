@@ -47,9 +47,10 @@ struct VoicePageView: View {
                                 selection: setting(\.asrModel, update: speechSettings.setAsrModel),
                                 options: modelOptions(model.uiState.caps?.asrProviders.flatMap(\.models) ?? [], stored: speechSettings.asrModel))
                             #endif
-                            pickerRow(L10n.AppVoice.voiceLanguageTitle,
-                                selection: setting(\.speechLanguage, update: speechSettings.setSpeechLanguage),
-                                options: languageOptions, last: !Self.showsEngineeringRows)
+                            SVSettingsRow(title: L10n.AppVoice.voiceLanguageTitle, showsDivider: Self.showsEngineeringRows) {
+                                SVSelect(options: languageOptions,
+                                    selection: setting(\.speechLanguage, update: speechSettings.setSpeechLanguage))
+                            }
                             #if DEBUG
                             pickerRow(L10n.AppVoice.voiceSampleRateTitle,
                                 selection: setting(\.sampleRate, update: speechSettings.setSampleRate),
@@ -220,12 +221,23 @@ struct VoicePageView: View {
         }
     }
 
-    private var languageOptions: [(String, String)] {
-        let languages = unique((model.uiState.caps?.asrProviders.flatMap(\.languages) ?? []) + [speechSettings.speechLanguage])
-        // Show the language name rather than the code (en → English / its localized name); codes the system does not recognize are shown as is.
-        return [("", L10n.AppVoice.voiceLanguageAuto)] + languages.filter { !$0.isEmpty }.map { code in
-            (code, interfaceLocale.localizedString(forIdentifier: code)?.localizedCapitalized ?? code)
-        }
+    /// A stored language missing from the cloud caps is still listed and marked "currently unavailable" (dictation fails
+    /// and sends the user here to change it); the app never picks another language for the user.
+    /// The caps on this page are the cloud's; a recognition plugin accepts any language, so nothing is marked for it.
+    /// The mark goes on the interface-language name: the gloss, or the title when the two names are the same.
+    private var languageOptions: [SVSelect.Option] {
+        let caps = model.uiState.caps
+        let checksCloudLanguages = speechSettings.speechEngine == .slashVibeCloud
+        let stored = speechSettings.speechLanguage
+        let languages = unique((caps?.asrProviders.flatMap(\.languages) ?? []) + [stored])
+        return [SVSelect.Option(id: "", title: L10n.AppVoice.voiceLanguageAuto)]
+            + RecognitionLanguageName.ordered(languages.filter { !$0.isEmpty }, interfaceLocale: interfaceLocale).map { name in
+                let unavailable = checksCloudLanguages && name.code == stored
+                    && caps.map { !$0.acceptsLanguage(name.code, model: speechSettings.asrModel) } == true
+                guard unavailable else { return SVSelect.Option(id: name.code, title: name.title, gloss: name.gloss) }
+                return name.gloss.map { SVSelect.Option(id: name.code, title: name.title, gloss: L10n.AppVoice.voiceLanguageUnavailable($0)) }
+                    ?? SVSelect.Option(id: name.code, title: L10n.AppVoice.voiceLanguageUnavailable(name.title))
+            }
     }
 
     private var sampleRateOptions: [(Int, String)] {

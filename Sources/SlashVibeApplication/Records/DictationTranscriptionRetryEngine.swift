@@ -8,7 +8,8 @@ public enum DictationTranscriptionRetryError: Error, Sendable, Equatable {
     case emptyTranscript
     /// Watchdog timeout (the session did not wrap up within maxSession + settle).
     case timeout
-    /// Transcription pipeline failure (mapped to the domain SpeechFailure, presented to the user uniformly as "retry still unsuccessful").
+    /// Transcription pipeline failure (mapped to the domain SpeechFailure). The records page tells the user to change the
+    /// recognition language for `.languageUnsupported` and shows "retry still unsuccessful" for the rest.
     case speech(SpeechFailure)
 }
 
@@ -50,7 +51,7 @@ public final class DictationTranscriptionRetryEngine: DictationTranscriptionRetr
     public func transcribe(pcm: Data, sampleRate: Int) async throws -> VoiceTranscriptResult {
         do {
             let caps = try await capabilitiesProvider.load()
-            var request = SpeechSessionRequestBuilder.makeRequest(
+            var request = try SpeechSessionRequestBuilder.makeRequest(
                 caps: caps,
                 settings: settingsProvider(),
                 hotWords: await hotWordsProvider()
@@ -158,6 +159,9 @@ public final class DictationTranscriptionRetryEngine: DictationTranscriptionRetr
     private static func map(_ error: Error) -> DictationTranscriptionRetryError {
         if let retryError = error as? DictationTranscriptionRetryError {
             return retryError
+        }
+        if let speechFailure = error as? SpeechFailure {
+            return .speech(speechFailure)
         }
         if error is CancellationError {
             return .timeout

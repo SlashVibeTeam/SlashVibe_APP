@@ -72,6 +72,19 @@ struct DictationTranscriptionRetryEngineTests {
         }
     }
 
+    /// The same preflight as live dictation: a language the provider does not offer is reported as such, never as a
+    /// generic failure, and no session is opened.
+    @Test
+    func unsupportedLanguageFailsAsSuchWithoutConnecting() async throws {
+        let starter = MockSpeechSessionStarter()
+        let engine = makeEngine(starter: starter,
+                                settings: VoiceInputSettings(polishEnabled: false, language: "it", sampleRate: 16_000))
+
+        await #expect(throws: DictationTranscriptionRetryError.speech(.languageUnsupported(language: "it"))) {
+            try await engine.transcribe(pcm: makePCM(byteCount: 3_200), sampleRate: 16_000)
+        }
+        #expect(starter.startRequests.isEmpty)
+    }
 }
 
 // MARK: - Helpers
