@@ -92,13 +92,17 @@ public enum UserDictionaryHotWords {
 
     /// The transcript looks like the model echoing the hot-word list (common for Whisper-like models on silence) rather
     /// than what the user said: at least 3 dictionary words appear and they make up over 75% of the characters.
-    /// Modeled on Handy `echoes_vocabulary`.
+    /// Modeled on Handy `echoes_vocabulary`. Coverage counts each character of the text once, so entries that contain
+    /// one another (one word inside a longer one) do not add up past the text they share.
     public static func isEcho(_ text: String, words: [String]) -> Bool {
-        let matched = words.filter { occurs($0, in: text) }
-        guard matched.count >= 3 else { return false }
-        let total = text.filter { !$0.isWhitespace && !$0.isPunctuation }.count
-        let covered = matched.reduce(0) { $0 + $1.filter { !$0.isWhitespace }.count }
-        return total > 0 && Double(covered) >= Double(total) * 0.75
+        let found = words.map { occurrences(of: $0, in: text) }.filter { !$0.isEmpty }
+        guard found.count >= 3 else { return false }
+        let characters = Array(text)
+        var isCovered = [Bool](repeating: false, count: characters.count)
+        for range in found.joined() { for offset in range { isCovered[offset] = true } }
+        let counted = characters.indices.filter { !characters[$0].isWhitespace && !characters[$0].isPunctuation }
+        let covered = counted.filter { isCovered[$0] }.count
+        return !counted.isEmpty && Double(covered) >= Double(counted.count) * 0.75
     }
 
     static func occurs(_ word: String, in text: String) -> Bool {
