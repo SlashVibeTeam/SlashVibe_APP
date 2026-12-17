@@ -56,17 +56,16 @@ enum AgentComposition {
             },
             log: { SlashVibeLog.log($0, category: .voice, level: $1) }
         )
-        weak var screenDisplay: ScreenCoordinator?
+        weak var screenCoordinator: ScreenCoordinator?
         let txPowerCoordinator = TXPowerCoordinator(
             reader: DeviceRuntimeIPCDebugAdapter(transport: debugPort),
             endpoints: deviceEndpointStore,
             // The loopback endpoint (simulated device) has no controller to read: do not send reads to the real device's debug port.
-            isSimulatedEndpoint: { [weak screenDisplay] in
-                screenDisplay?.connectionState.isLoopback == true
+            isSimulatedEndpoint: {
+                screenCoordinator?.connectionState.isLoopback == true
             }
         )
         let keymapCoordinator = KeymapComposition.makeCoordinator()
-        weak var tutorialDisplay: ScreenCoordinator?
         let screen = ScreenComposition.make(
             monitor: monitor.coordinator,
             deviceEndpointStore: deviceEndpointStore,
@@ -79,14 +78,14 @@ enum AgentComposition {
             voiceInputHandler: { kind, target, otherCandidate in
                 if let otherCandidate, kind == .pushToTalkPressed {
                     // Dictation inside the Screen's Other row is started by the Screen coordinator, which reports to the device.
-                    if screenDisplay?.beginScreenOtherDictation(otherCandidate) == false {
+                    if screenCoordinator?.beginScreenOtherDictation(otherCandidate) == false {
                         deviceVoice.repeatActiveCapture()
                     }
                     return
                 }
                 // Tutorial owns its capture target. The physical-control branch's contextual
                 // voice path must not bypass its interceptor into a real host session.
-                if tutorialDisplay?.tutorial != nil {
+                if screenCoordinator?.tutorial != nil {
                     voiceCoordinator.routePhysicalControlEvent(PhysicalControlEvent(source: .screen, kind: kind))
                     return
                 }
@@ -115,8 +114,7 @@ enum AgentComposition {
             frontmostApplication: { KeymapComposition.frontmostApplication() },
             keymapActionHandler: KeymapComposition.actionHandler(voiceCoordinator: voiceCoordinator)
         )
-        tutorialDisplay = screen.screenCoordinator
-        screenDisplay = screen.screenCoordinator
+        screenCoordinator = screen.screenCoordinator
         monitorRuntime.observeScreen(screen.screenCoordinator)
         #if DEBUG
         // Debug builds: the device's debug keys from standard input, when the environment asks for them (the end-to-end run).
