@@ -56,7 +56,6 @@ enum ScreenComposition {
             voiceCoordinator: voiceCoordinator,
             taskObservation: monitor,
             responsePort: monitor,
-            displayBuilder: DefaultDisplaySnapshotBuilder(),
             transport: deviceEndpoint,
             projectionPublisher: deviceEndpoint,
             endpointStore: deviceEndpointStore,

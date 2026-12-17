@@ -3,14 +3,13 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
+/// Coordinates the active Screen endpoint. Task actions must match an applied display transaction.
 @MainActor
 public final class ScreenCoordinator: ObservableObject {
-    @Published public private(set) var presentationSnapshot: DisplayPresentationSnapshot = .disconnected
-    @Published public private(set) var screenSnapshot: DisplayStateSnapshot = .empty
+    // Connection observers must not receive a new event for every board refresh.
+    @Published public private(set) var connectionState: ScreenConnectionState = .disconnected
+    @Published public private(set) var displayState = DisplayState()
 
-    private var storedConnectionState: ScreenConnectionState = .disconnected
-    private var storedDisplayState = DisplayState()
-    private var storedLastSnapshot: DisplaySnapshot?
     private var storedLastSentAt: Date?
     private var storedLastAppliedSequence: UInt64?
     private var lastPublishedContent: DisplaySnapshot?
@@ -20,9 +19,7 @@ public final class ScreenCoordinator: ObservableObject {
     }
     private let navigationSubject = CurrentValueSubject<DisplayNavigationState?, Never>(nil)
 
-    public var connectionState: ScreenConnectionState { presentationSnapshot.connectionState }
-    public var displayState: DisplayState { screenSnapshot.displayState }
-    public var lastSnapshot: DisplaySnapshot? { screenSnapshot.lastSnapshot }
+    public var lastSnapshot: DisplaySnapshot? { displayState.snapshot }
     public var lastSentAt: Date? { storedLastSentAt }
     /// Snapshot sequence number most recently committed by the device. It may lag behind the latest local rebuild, which is still in flight.
     public var lastAppliedSequence: UInt64? { storedLastAppliedSequence }
@@ -36,7 +33,6 @@ public final class ScreenCoordinator: ObservableObject {
     private let taskObservation: (any AgentMonitorSnapshotSource)?
     private let responsePort: (any AgentMonitorResponsePort)?
     private var pendingApprovals: Set<UserInputID> = []
-    private let displayBuilder: any DisplaySnapshotBuilder
     private let transport: any ScreenRuntimeTransport
     private let projectionPublisher: any DisplayProjectionPort
     private let endpointStore: DeviceEndpointStore
@@ -88,7 +84,6 @@ public final class ScreenCoordinator: ObservableObject {
         voiceCoordinator: any DisplayVoiceStateSource,
         taskObservation: (any AgentMonitorSnapshotSource)? = nil,
         responsePort: (any AgentMonitorResponsePort)? = nil,
-        displayBuilder: any DisplaySnapshotBuilder,
         transport: any ScreenRuntimeTransport,
         projectionPublisher: any DisplayProjectionPort,
         endpointStore: DeviceEndpointStore,
@@ -123,7 +118,6 @@ public final class ScreenCoordinator: ObservableObject {
         self.txBatteryHandler = txBatteryHandler
         self.taskObservation = taskObservation
         self.responsePort = responsePort
-        self.displayBuilder = displayBuilder
         self.transport = transport
         self.projectionPublisher = projectionPublisher
         self.endpointStore = endpointStore
@@ -320,7 +314,7 @@ public final class ScreenCoordinator: ObservableObject {
                 do { try await Task.sleep(for: .seconds(1)) }
                 catch { return }
                 guard let self else { return }
-                guard self.storedConnectionState.phase == .ready,
+                guard self.connectionState.phase == .ready,
                       self.agentMonitorSnapshot.presences.values.contains(where: {
                           if case .working? = $0.currentMainTurn?.state { return true }
                           return false
@@ -410,7 +404,7 @@ public final class ScreenCoordinator: ObservableObject {
     }
     /// An available input route, not a claim that a separate wireless controller is online.
     public var tutorialInputAvailable: Bool {
-        screenEndpointPolicy.isReady && storedConnectionState.deviceInfo?.supportsInputReturn == true
+        screenEndpointPolicy.isReady && connectionState.deviceInfo?.supportsInputReturn == true
     }
     public func setTutorialBoard(_ board: TaskBoardSnapshot?) {
         var previous = tutorialBoard
@@ -530,7 +524,7 @@ public final class ScreenCoordinator: ObservableObject {
         sequence += 1
         let generatedAt = Date()
         let voiceActivity = voiceCoordinator.voiceActivity
-        let previousSelection = storedLastSnapshot?.taskBoard?.selectedCardID
+        let previousSelection = lastSnapshot?.taskBoard?.selectedCardID
         orderingMemory.observe(agentMonitorSnapshot.presences.values, now: generatedAt)
         let browsing = isBrowsingDevice(now: generatedAt)
         scheduleOrderingWake(now: generatedAt, browsing: browsing)
@@ -540,7 +534,7 @@ public final class ScreenCoordinator: ObservableObject {
         ).makeTaskBoard(
             from: agentMonitorSnapshot,
             selectedCardID: previousSelection,
-            previousOrder: storedLastSnapshot?.taskBoard?.cards.map(\.id) ?? [],
+            previousOrder: lastSnapshot?.taskBoard?.cards.map(\.id) ?? [],
             questionProgressByCardID: questionWorkflow.questionProgressByCardID,
             generatedAt: generatedAt
         )
@@ -558,23 +552,10 @@ public final class ScreenCoordinator: ObservableObject {
             ),
             generatedAt: generatedAt
         )
-        let projectedSnapshot = projection.snapshot
-        var snapshot = displayBuilder.makeSnapshot(
-            sequence: projectedSnapshot.sequence,
-            mode: projectedSnapshot.mode,
-            waveform: projectedSnapshot.waveform,
-            generatedAt: projectedSnapshot.generatedAt
-        )
-        snapshot.taskBoard = projectedSnapshot.taskBoard
-        snapshot.tokenAudit = projectedSnapshot.tokenAudit
-        snapshot.tokenMetrics = projectedSnapshot.taskBoard?.tokenMetrics ?? projectedSnapshot.tokenMetrics
-        snapshot.fault = projectedSnapshot.fault
-        var updatedDisplayState = projection.displayState
-        updatedDisplayState.snapshot = snapshot
-        storedDisplayState = updatedDisplayState
-        storedLastSnapshot = snapshot
         snapshotScheduler.noteRebuilt()
-        commitScreenSnapshot()
+        if projection != displayState {
+            displayState = projection
+        }
 
         scheduleSnapshotSend(force: forceSend, reason: reason)
     }
@@ -582,25 +563,10 @@ public final class ScreenCoordinator: ObservableObject {
     private func scheduleSnapshotSend(force: Bool, reason: String) {
         snapshotScheduler.scheduleSend(force: force, reason: reason) { [weak self] force, reason in
             guard let self else { return false }
-            let targetSequence = storedLastSnapshot?.sequence
+            let targetSequence = lastSnapshot?.sequence
             await sendCurrentSnapshot(force: force, reason: reason)
-            return storedLastSnapshot?.sequence != targetSequence
+            return lastSnapshot?.sequence != targetSequence
         }
-    }
-
-    private func commitPresentationSnapshot() {
-        let nextSnapshot = DisplayPresentationSnapshot(connectionState: storedConnectionState)
-        guard nextSnapshot != presentationSnapshot else { return }
-        presentationSnapshot = nextSnapshot
-    }
-
-    private func commitScreenSnapshot() {
-        let nextSnapshot = DisplayStateSnapshot(
-            displayState: storedDisplayState,
-            lastSnapshot: storedLastSnapshot
-        )
-        guard nextSnapshot != screenSnapshot else { return }
-        screenSnapshot = nextSnapshot
     }
 
     private static func contentComparableSnapshot(_ snapshot: DisplaySnapshot) -> DisplaySnapshot {
@@ -626,7 +592,7 @@ public final class ScreenCoordinator: ObservableObject {
 
     private func sendCurrentSnapshot(force: Bool, reason: String) async {
         // Only snapshots carrying a dashboard are sent to the device; other display modes are left to the in-app screen view.
-        guard let snapshot = storedLastSnapshot, snapshot.taskBoard != nil else { return }
+        guard let snapshot = lastSnapshot, snapshot.taskBoard != nil else { return }
         let endpointPolicy = screenEndpointPolicy
         guard endpointPolicy.isReady,
               let generation = endpointPolicy.expectedBindingGeneration else {
@@ -782,8 +748,8 @@ public final class ScreenCoordinator: ObservableObject {
             hostScroll?.resetSession()
             hostSessionHandoff.reset()
         }
-        storedConnectionState = ScreenConnectionState(
-            phase: Self.presentationPhase(for: ingestion.currentEndpoint.status),
+        let nextConnection = ScreenConnectionState(
+            phase: ScreenConnectionPhase(status: ingestion.currentEndpoint.status),
             deviceInfo: state.deviceInfo,
             bindingGeneration: ingestion.currentEndpoint.bindingGeneration == .initial
                 ? nil
@@ -798,7 +764,9 @@ public final class ScreenCoordinator: ObservableObject {
             hostScroll?.cancel()
             hostSessionHandoff.reset()
         }
-        commitPresentationSnapshot()
+        if nextConnection != connectionState {
+            connectionState = nextConnection
+        }
         if endpointPolicy.isReady,
            previousGeneration != endpointPolicy.expectedBindingGeneration || !wasReady {
             rebuildSnapshot(reason: "connection-ready", forceSend: true)
@@ -808,16 +776,6 @@ public final class ScreenCoordinator: ObservableObject {
             "transport connection state changed phase=\(state.phase.rawValue) reason=\(state.reason ?? "") transport=\(state.deviceInfo?.transportKind.rawValue ?? "unknown")",
             level
         )
-    }
-
-    static func presentationPhase(for status: DeviceEndpointStatus) -> ScreenConnectionPhase {
-        switch status {
-        case .disconnected: .disconnected
-        case .connecting: .connecting
-        case .ready: .ready
-        case .degraded: .degraded
-        case .failed: .failed
-        }
     }
 
     /// The first joystick direction after input state is invalidated comes from the re-established input source.
@@ -996,7 +954,7 @@ public final class ScreenCoordinator: ObservableObject {
                         waitingID: action.waitingID,
                         renderedInteraction: renderedInteraction,
                         snapshot: agentMonitorSnapshot,
-                        previousOrder: storedLastSnapshot?.taskBoard?.cards.map(\.id) ?? []
+                        previousOrder: lastSnapshot?.taskBoard?.cards.map(\.id) ?? []
                     ),
                     action: action,
                     bindingGeneration: bindingGeneration
@@ -1021,7 +979,7 @@ public final class ScreenCoordinator: ObservableObject {
                     dictationRound: action.dictationRound,
                     renderedInteraction: renderedInteraction,
                     snapshot: agentMonitorSnapshot,
-                    previousOrder: storedLastSnapshot?.taskBoard?.cards.map(\.id) ?? []
+                    previousOrder: lastSnapshot?.taskBoard?.cards.map(\.id) ?? []
                 ),
                 action: action,
                 bindingGeneration: bindingGeneration
@@ -1039,7 +997,7 @@ public final class ScreenCoordinator: ObservableObject {
                     waitingID: action.waitingID,
                     renderedInteraction: renderedInteraction,
                     snapshot: agentMonitorSnapshot,
-                    previousOrder: storedLastSnapshot?.taskBoard?.cards.map(\.id) ?? []
+                    previousOrder: lastSnapshot?.taskBoard?.cards.map(\.id) ?? []
                 ),
                 action: action,
                 bindingGeneration: bindingGeneration
@@ -1051,7 +1009,7 @@ public final class ScreenCoordinator: ObservableObject {
                     waitingID: action.waitingID,
                     renderedInteraction: renderedInteraction,
                     snapshot: agentMonitorSnapshot,
-                    previousOrder: storedLastSnapshot?.taskBoard?.cards.map(\.id) ?? []),
+                    previousOrder: lastSnapshot?.taskBoard?.cards.map(\.id) ?? []),
                 action: action,
                 bindingGeneration: bindingGeneration
             )
@@ -1091,7 +1049,7 @@ public final class ScreenCoordinator: ObservableObject {
         questionWorkflow.currentInteraction(
             forTaskID: taskID,
             snapshot: agentMonitorSnapshot,
-            previousOrder: storedLastSnapshot?.taskBoard?.cards.map(\.id) ?? [])
+            previousOrder: lastSnapshot?.taskBoard?.cards.map(\.id) ?? [])
     }
 
     private func submitApproval(

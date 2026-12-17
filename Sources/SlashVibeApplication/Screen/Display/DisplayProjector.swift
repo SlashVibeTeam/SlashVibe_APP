@@ -27,29 +27,12 @@ public struct DisplayProjectionInput: Sendable, Equatable {
     }
 }
 
-public struct DisplayProjectionOutput: Sendable, Equatable {
-    public var displayState: DisplayState
-    public var snapshot: DisplaySnapshot
-
-    public init(
-        displayState: DisplayState,
-        snapshot: DisplaySnapshot
-    ) {
-        self.displayState = displayState
-        self.snapshot = snapshot
-    }
-}
-
 public protocol DisplayProjector: Sendable {
     func project(
         sequence: UInt64,
         input: DisplayProjectionInput,
         generatedAt: Date
-    ) -> DisplayProjectionOutput
-
-    func effectivePage(for input: DisplayProjectionInput) -> DisplayPage
-    func makeTokenAuditSnapshot(from input: DisplayProjectionInput) -> TokenAuditSnapshot?
-    func makeFaultSnapshot(from input: DisplayProjectionInput) -> DisplayFaultSnapshot?
+    ) -> DisplayState
 }
 
 public struct DefaultDisplayProjector: DisplayProjector, Sendable {
@@ -59,7 +42,7 @@ public struct DefaultDisplayProjector: DisplayProjector, Sendable {
         sequence: UInt64,
         input: DisplayProjectionInput,
         generatedAt: Date
-    ) -> DisplayProjectionOutput {
+    ) -> DisplayState {
         let preferredPage = input.preferredPage
         let effectivePage = effectivePage(for: input)
         let waveform = makeWaveformSnapshot(from: input, generatedAt: generatedAt)
@@ -67,17 +50,19 @@ public struct DefaultDisplayProjector: DisplayProjector, Sendable {
         let fault = makeFaultSnapshot(from: input)
         let mode = snapshotMode(effectivePage: effectivePage, taskBoard: input.taskBoard, fault: fault)
 
+        let board = mode == .multiTaskBoard || mode == .blank ? input.taskBoard : nil
         let snapshot = DisplaySnapshot(
             sequence: sequence,
             mode: mode,
-            taskBoard: mode == .multiTaskBoard || mode == .blank ? input.taskBoard : nil,
+            taskBoard: board,
             tokenAudit: tokenAuditPayload(for: mode, tokenAudit: tokenAudit),
+            tokenMetrics: board?.tokenMetrics,
             waveform: waveform,
             fault: faultPayload(for: mode, fault: fault),
             generatedAt: generatedAt
         )
 
-        let displayState = DisplayState(
+        return DisplayState(
             connection: makeConnectionSnapshot(from: input),
             page: DisplayPageSnapshot(active: effectivePage, preferred: preferredPage),
             selection: DisplayPageSelectionSnapshot(
@@ -95,26 +80,21 @@ public struct DefaultDisplayProjector: DisplayProjector, Sendable {
             fault: fault,
             snapshot: snapshot
         )
-
-        return DisplayProjectionOutput(
-            displayState: displayState,
-            snapshot: snapshot
-        )
     }
 
-    public func effectivePage(for input: DisplayProjectionInput) -> DisplayPage {
+    private func effectivePage(for input: DisplayProjectionInput) -> DisplayPage {
         input.endpointStatus == .failed || input.endpointStatus == .degraded
             ? .fault
             : input.preferredPage
     }
 
-    public func makeTokenAuditSnapshot(from input: DisplayProjectionInput) -> TokenAuditSnapshot? {
+    private func makeTokenAuditSnapshot(from input: DisplayProjectionInput) -> TokenAuditSnapshot? {
         // Token audit was fed by the retired agent-monitor provider summaries;
         // re-wire from the new chain before restoring this view.
         nil
     }
 
-    public func makeFaultSnapshot(from input: DisplayProjectionInput) -> DisplayFaultSnapshot? {
+    private func makeFaultSnapshot(from input: DisplayProjectionInput) -> DisplayFaultSnapshot? {
         if input.endpointStatus == .failed || input.endpointStatus == .degraded {
             return DisplayFaultSnapshot(
                 severity: 2,
@@ -129,21 +109,9 @@ public struct DefaultDisplayProjector: DisplayProjector, Sendable {
 
     private func makeConnectionSnapshot(from input: DisplayProjectionInput) -> DisplayConnectionSnapshot {
         DisplayConnectionSnapshot(
-            phase: Self.connectionPhase(for: input.endpointStatus),
+            phase: ScreenConnectionPhase(status: input.endpointStatus ?? .disconnected),
             hostConnected: input.endpointStatus == .ready
         )
-    }
-
-    static func connectionPhase(
-        for status: DeviceEndpointStatus?
-    ) -> ScreenConnectionPhase {
-        switch status {
-        case .none, .some(.disconnected): .disconnected
-        case .some(.connecting): .connecting
-        case .some(.ready): .ready
-        case .some(.degraded): .degraded
-        case .some(.failed): .failed
-        }
     }
 
     private func makeWaveformSnapshot(

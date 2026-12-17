@@ -26,9 +26,33 @@ struct DisplayProjectorEndpointPolicyTests {
             generatedAt: Date(timeIntervalSince1970: 1)
         )
 
-        #expect(projected.snapshot.mode == .multiTaskBoard)
-        #expect(projected.displayState.page.active == .glance)
-        #expect(projected.displayState.audio.isPushToTalkActive)
+        #expect(projected.snapshot?.mode == .multiTaskBoard)
+        #expect(projected.page.active == .glance)
+        #expect(projected.audio.isPushToTalkActive)
+    }
+
+    @Test
+    func anEmptyBoardStillPublishesTokenMetricsButAFaultPageDoesNot() {
+        let metrics = TokenMetricsSnapshot(providers: [
+            TokenProviderMetricSnapshot(
+                tokenID: 1, provider: .codexApp, name: "Codex", collapsedValue: 12,
+                expandedPrimaryValue: 12, expandedSecondaryValue: 34, unit: "%", dataSource: "usage"
+            )
+        ], selectedIndex: 0)
+        var input = projectionInput(endpointStatus: .ready)
+        input.taskBoard.tokenMetrics = metrics
+        let projector = DefaultDisplayProjector()
+        let now = Date(timeIntervalSince1970: 1)
+        let blank = projector.project(sequence: 1, input: input, generatedAt: now)
+        #expect(blank.snapshot?.mode == .blank)
+        #expect(blank.snapshot?.tokenMetrics == metrics)
+
+        input.endpointStatus = .failed
+        let fault = projector.project(sequence: 2, input: input, generatedAt: now)
+        #expect(fault.snapshot?.mode == .fault)
+        #expect(fault.snapshot?.taskBoard == nil)
+        #expect(fault.snapshot?.tokenMetrics == nil)
+        #expect(fault.snapshot?.fault == fault.fault)
     }
 
     @Test
@@ -54,8 +78,8 @@ struct DisplayProjectorEndpointPolicyTests {
                 generatedAt: Date(timeIntervalSince1970: 1)
             )
 
-            #expect(projected.snapshot.waveform?.recordingState == expectedState)
-            #expect(projected.displayState.audio.isPushToTalkActive == expectedPushToTalk)
+            #expect(projected.snapshot?.waveform?.recordingState == expectedState)
+            #expect(projected.audio.isPushToTalkActive == expectedPushToTalk)
         }
     }
 
@@ -75,10 +99,10 @@ struct DisplayProjectorEndpointPolicyTests {
                 generatedAt: Date(timeIntervalSince1970: 1)
             )
 
-            #expect(output.displayState.connection.phase == expectedPhase)
-            #expect(output.displayState.connection.hostConnected == expectedHostConnected)
+            #expect(output.connection.phase == expectedPhase)
+            #expect(output.connection.hostConnected == expectedHostConnected)
             #expect(
-                (output.displayState.fault?.title == "Display link degraded")
+                (output.fault?.title == "Display link degraded")
                     == expectsLinkFault
             )
         }

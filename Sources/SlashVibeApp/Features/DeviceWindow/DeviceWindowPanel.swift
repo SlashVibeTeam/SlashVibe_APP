@@ -137,7 +137,7 @@ final class DeviceWindowPanel {
         state.bind(defaults: defaults)
         state.plugins = plugins
         state.availability = availability
-        device.bind(snapshots: display.$screenSnapshot.map(\.lastSnapshot).removeDuplicates().eraseToAnyPublisher())
+        device.bind(snapshots: display.$displayState.map(\.snapshot).removeDuplicates().eraseToAnyPublisher())
         syncSimulatedPresence()
         endpointTask?.cancel()
         endpointTask = Task { [weak self] in

@@ -579,7 +579,7 @@ struct DeviceEndpointStoreTests {
         try await eventually { coordinator.lastAppliedSequence == publisher.lastSnapshot?.sequence }
         let publishesBeforeSwitch = publisher.publishCallCount
         var screenPublishes = 0
-        let screenObservation = coordinator.$screenSnapshot.dropFirst().sink { _ in screenPublishes += 1 }
+        let screenObservation = coordinator.$displayState.dropFirst().sink { _ in screenPublishes += 1 }
         defer { screenObservation.cancel() }
 
         ordering = .needsYouFirst
@@ -1410,7 +1410,6 @@ struct DeviceEndpointStoreTests {
             ),
             taskObservation: taskObservation,
             responsePort: responsePort,
-            displayBuilder: DefaultDisplaySnapshotBuilder(),
             transport: transport,
             projectionPublisher: publisher ?? EndpointProjectionPublisherDouble(),
             endpointStore: store,

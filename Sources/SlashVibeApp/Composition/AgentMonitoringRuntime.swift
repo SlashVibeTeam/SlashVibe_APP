@@ -57,8 +57,8 @@ final class AgentMonitoringRuntime {
     private var screenSubscription: AnyCancellable?
 
     func observeScreen(_ screen: ScreenCoordinator) {
-        screenSubscription = screen.$presentationSnapshot
-            .map { $0.connectionState.phase == .ready && $0.connectionState.deviceInfo?.supportsInputReturn == true }
+        screenSubscription = screen.$connectionState
+            .map { $0.phase == .ready && $0.deviceInfo?.supportsInputReturn == true }
             .removeDuplicates()
             .sink { [monitorIngress] available in
                 Task { @MainActor in await monitorIngress.setScreenInputAvailable(available) }

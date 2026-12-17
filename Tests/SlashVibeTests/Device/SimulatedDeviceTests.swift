@@ -227,7 +227,6 @@ struct SimulatedDeviceTests {
         let coordinator = ScreenCoordinator(
             voiceCoordinator: makeTestVoiceCoordinator(
                 usageStats: TestUsageStatsStore(), sleepClock: ImmediateSleepClock()),
-            displayBuilder: DefaultDisplaySnapshotBuilder(),
             transport: device,
             projectionPublisher: device,
             endpointStore: DeviceEndpointStore(),

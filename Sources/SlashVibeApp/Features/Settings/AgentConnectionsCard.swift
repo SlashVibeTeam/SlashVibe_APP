@@ -108,7 +108,7 @@ private struct AgentSessionStatusWord: View {
     let product: AgentProduct
 
     var body: some View {
-        if let cards = display.screenSnapshot.lastSnapshot?.taskBoard?.cards {
+        if let cards = display.lastSnapshot?.taskBoard?.cards {
             let count = cards.count { $0.agentProduct == product }
             Text(count > 0 ? AppCopy.agentConnected(count) : AppCopy.agentNotDetected)
                 .font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted).lineLimit(1)
