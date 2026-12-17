@@ -8,7 +8,7 @@ import SlashVibeDomain
 /// after each probe — is centralized in `PresenceReducer.ingest(.probe)`. This type only composes:
 /// - forwards the binding fact reported by the fold to the content axis's zombie-turn check (`ZombieTurnReducer`,
 ///   design/perception.md "Zombie-turn check");
-/// - assembles the user-visible effect gate (`DisplayEffectGate`): a death judgment during hiding is not news.
+/// - assembles the user-visible effect gate (`SessionVisibilityEffectGate`): a death judgment during hiding is not news.
 ///
 /// An alive arriving after the end is a revival — holding a contact refresh is the revival, with no dedicated branch needed.
 /// (design/perception.md "Revoking an end").
@@ -28,7 +28,7 @@ public enum LivenessReducer {
             next = reduction.registry
             effects = reduction.effects
         }
-        let gated = DisplayEffectGate.reconcile(
+        let gated = SessionVisibilityEffectGate.reconcile(
             before: registry,
             after: next,
             isDirectInput: false,

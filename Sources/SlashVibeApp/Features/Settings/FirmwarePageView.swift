@@ -12,10 +12,10 @@ struct FirmwarePageView: View {
     @StateObject private var model: ScreenFirmwareUpdateModel
     let onBack: () -> Void
     let onUpdateApp: () -> Void
-    let device: DisplayCoordinator
+    let device: ScreenCoordinator
     init(coordinator: DeviceFirmwareWorkflowCoordinator,
          remoteFlow: DeviceFirmwareRemoteUpdateFlow,
-         device: DisplayCoordinator,
+         device: ScreenCoordinator,
          isServiceActive: @escaping () -> Bool,
          onBack: @escaping () -> Void,
          onUpdateApp: @escaping () -> Void) {

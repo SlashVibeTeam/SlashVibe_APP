@@ -128,12 +128,12 @@ class TestSummaryRawLogTest(unittest.TestCase):
     def test_a_skipped_test_is_reported_with_its_reason_and_not_counted_as_passed(self):
         reason = "needs the firmware rendering library: run ./Scripts/firmware-screen/build_firmware_screen.sh"
         log = MODULE.log_summary([
-            '◇ Suite DisplayCompositionTests started.\n',
+            '◇ Suite ScreenCompositionTests started.\n',
             f'➜ Test theAgentReadsTheOptionTheUserChoseWithTheDeviceKeys() skipped: "{reason}"\n',
-            '✔ Suite DisplayCompositionTests passed after 0.001 seconds.\n',
+            '✔ Suite ScreenCompositionTests passed after 0.001 seconds.\n',
             '✔ Test run with 1 test in 1 suite passed after 0.003 seconds.\n',
         ])
-        identifier = "DisplayCompositionTests/theAgentReadsTheOptionTheUserChoseWithTheDeviceKeys()"
+        identifier = "ScreenCompositionTests/theAgentReadsTheOptionTheUserChoseWithTheDeviceKeys()"
         self.assertEqual([], log["tests"])
         self.assertEqual([(identifier, reason)], log["skipped"])
         code, out = summarize(bundle(tests=[(0.0, "Skipped", identifier)], tests_count=1), log)
@@ -158,11 +158,11 @@ class TestSummaryRawLogTest(unittest.TestCase):
 
     def test_expect_matches_a_skipped_test(self):
         log = MODULE.log_summary([
-            '◇ Suite DisplayCompositionTests started.\n',
+            '◇ Suite ScreenCompositionTests started.\n',
             '➜ Test theAgentReadsTheOptionTheUserChoseWithTheDeviceKeys() skipped: "needs a library"\n',
         ])
         self.assertTrue(MODULE.expect_matches(
-            "SlashVibeTests/DisplayCompositionTests/theAgentReadsTheOptionTheUserChoseWithTheDeviceKeys", None, log))
+            "SlashVibeTests/ScreenCompositionTests/theAgentReadsTheOptionTheUserChoseWithTheDeviceKeys", None, log))
 
     def test_nothing_to_read_is_an_error(self):
         code, out = summarize(None, None)

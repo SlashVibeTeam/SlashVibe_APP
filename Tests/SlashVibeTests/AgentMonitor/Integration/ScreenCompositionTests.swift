@@ -5,7 +5,7 @@ import SlashVibeDomain
 import Testing
 @testable import SlashVibeApp
 
-/// The display side as the product assembles it (`DisplayComposition`), fed by the live hook lane and driving the real screen
+/// The display side as the product assembles it (`ScreenComposition`), fed by the live hook lane and driving the real screen
 /// firmware through the simulated device: an agent event reaches the device, the user answers it with the device's keys, and the
 /// agent reads the answer.
 ///
@@ -16,7 +16,7 @@ import Testing
 /// render, and carry the keys. The rendering library is an in-process singleton: this suite is serialized, and no other test drives it.
 @Suite(.serialized)
 @MainActor
-struct DisplayCompositionTests {
+struct ScreenCompositionTests {
     enum Decision: CaseIterable, Sendable {
         case single, allowOnce, deny
     }
@@ -37,7 +37,7 @@ struct DisplayCompositionTests {
         let runtime = UnconnectedRuntimePort()
         let simulator = SimulatedDevice(renderer: renderer)
         let screen = SimulatedScreen(renderer: renderer, device: simulator)
-        let display = DisplayComposition.make(
+        let assembly = ScreenComposition.make(
             monitor: scenario.lane.coordinator,
             deviceEndpointStore: DeviceEndpointStore(),
             runtimePort: runtime,
@@ -46,19 +46,19 @@ struct DisplayCompositionTests {
             projectionPort: UnconnectedProjectionLink(),
             simulatedDevice: simulator,
             voiceCoordinator: IdleVoiceState())
-        let deviceCommits = Arrivals(display.deviceEndpoint.commits)
+        let deviceCommits = Arrivals(assembly.deviceEndpoint.commits)
         let deviceEvents = Arrivals(simulator.inboundEvents)
         // What the device-availability observer's stream says with a present simulated device and no real device: the simulated device is the endpoint.
         let endpoints = AsyncStream<DeviceServiceAvailabilityObserver.Endpoint?>.makeStream()
         try await withTeardown({
             screen.collapse()
-            await display.displayCoordinator.stop()
+            await assembly.screenCoordinator.stop()
             endpoints.continuation.finish()
             await scenario.stop()
         }) {
             // Started as the product starts it: the endpoint stream is connected, the display starts, the simulated device takes over, its window appears.
-            display.deviceEndpoint.follow(endpoints.stream)
-            display.displayCoordinator.start()
+            assembly.deviceEndpoint.follow(endpoints.stream)
+            assembly.screenCoordinator.start()
             endpoints.continuation.yield(.simulator)
             screen.show()
 

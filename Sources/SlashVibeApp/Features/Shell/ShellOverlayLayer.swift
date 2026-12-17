@@ -48,7 +48,7 @@ struct ShellOverlayLayer: View {
                         account: AccountDisplay(account.snapshot),
                         updateBadge: appServices.updateBadgeStore.badge,
                         appVersion: appServices.updateBadgeStore.softwareSummary.availableVersionText,
-                        device: appServices.displayCoordinator,
+                        device: appServices.screenCoordinator,
                         onUpdate: onUpdate, onOpenPlans: { router.present(.plans) }, onClose: router.dismiss)
                 }
                 // The panel's bottom status row must match the sidebar's to the pixel so it does not jump on expanding:

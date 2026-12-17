@@ -196,7 +196,7 @@ struct PluginsPageView: View {
 
     /// What the device screen currently shows and who is using the microphone: two read-only fact rows, and write unknown when unreadable.
     private var deviceFactsLine: some View {
-        PluginDeviceFactsLine(device: appServices.displayCoordinator, store: store,
+        PluginDeviceFactsLine(device: appServices.screenCoordinator, store: store,
                               micText: micListenersText)
     }
 

@@ -94,7 +94,7 @@ Choose the concrete dependencies at the edge. Then verify the assembled targets 
 `SlashVibeApp/Composition` creates and wires concrete dependencies; OS adapter behavior lives in Infrastructure and runtime business truth lives in Application.
 
 - Only `SlashVibeApp/Composition` instantiates concrete Infrastructure adapters and injects them into Application.
-- Injected closures (e.g. `returnKeyHandler`) are valid seams, provided OS behavior lives in Infrastructure (precedent: `CGEventInputAdapter`) and business decisions live in Application coordinators, leaving only mechanical translation in Composition (precedents: `DeviceTutorialCoordinator.devicePollPlan`, `DisplayCoordinator.applyTutorialInputDiagnostics`).
+- Injected closures (e.g. `returnKeyHandler`) are valid seams, provided OS behavior lives in Infrastructure (precedent: `CGEventInputAdapter`) and business decisions live in Application coordinators, leaving only mechanical translation in Composition (precedents: `DeviceTutorialCoordinator.devicePollPlan`, `ScreenCoordinator.applyTutorialInputDiagnostics`).
 - Use protocol ports for new cross-layer seams instead of adding more closure-bundle wrappers (such as `OnboardingVoicePreview`).
 - Inject test seams through `init` rather than adding test-only branches in Application ([Testability](testability.md)).
 - **Registered deviation**: `RuntimeActivationGate` and `AgentMonitoringRuntime` stay in Composition because each coordinates over a dozen concrete composition types whose port inversion costs more than it returns. Keep new runtime truth in Application rather than extending this deviation.

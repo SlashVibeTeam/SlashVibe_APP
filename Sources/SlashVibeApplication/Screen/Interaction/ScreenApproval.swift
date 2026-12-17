@@ -41,11 +41,11 @@ enum ScreenApproval {
     ) -> ApprovalSubmission? {
         let matches = snapshot.presences.values.filter { presence in
             presence.currentMainTurn != nil && TaskCardInteractionIdentifiers.taskID(
-                for: AgentMonitorDisplayProjection.cardID(for: presence.id)) == taskID
+                for: AgentTaskBoardProjection.cardID(for: presence.id)) == taskID
         }
         guard matches.count == 1, let presence = matches.first,
               let request = presence.inputInbox.pendingApprovals.first,
-              AgentMonitorDisplayProjection.interaction(
+              AgentTaskBoardProjection.interaction(
                   for: presence, questionProgress: nil) == rendered,
               rendered.kind == .approval,
               let decision = decision(

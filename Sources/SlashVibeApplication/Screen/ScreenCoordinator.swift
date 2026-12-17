@@ -4,7 +4,7 @@ import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
 @MainActor
-public final class DisplayCoordinator: ObservableObject {
+public final class ScreenCoordinator: ObservableObject {
     @Published public private(set) var presentationSnapshot: DisplayPresentationSnapshot = .disconnected
     @Published public private(set) var screenSnapshot: DisplayStateSnapshot = .empty
 
@@ -94,7 +94,7 @@ public final class DisplayCoordinator: ObservableObject {
         endpointStore: DeviceEndpointStore,
         physicalControlEventHandler: @escaping @MainActor (PhysicalControlEventKind) -> Void = { _ in },
         voiceInputHandler: (@MainActor (PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)? = nil,
-        screenOtherDictation: (any DisplayOtherDictationPort)? = nil,
+        screenOtherDictation: (any ScreenOtherDictationPort)? = nil,
         voiceRoutingPolicy: VoiceRoutingPolicy = .presentedDetail,
         newConversationChordHandler: (@MainActor (Bool) -> Void)? = nil,
         undoCurrentInputHandler: @escaping @MainActor () -> Void = {},
@@ -495,7 +495,7 @@ public final class DisplayCoordinator: ObservableObject {
     private func markDetailViewedOnDevice(_ state: DisplayNavigationState) {
         guard state.page == .detail else { return }
         for presence in agentMonitorSnapshot.presences.values {
-            let card = AgentMonitorDisplayProjection.cardID(for: presence.id)
+            let card = AgentTaskBoardProjection.cardID(for: presence.id)
             if TaskCardInteractionIdentifiers.taskID(for: card) == state.detailTaskID {
                 orderingMemory.markViewedOnDevice(cardID: card, at: Date())
                 return
@@ -534,7 +534,7 @@ public final class DisplayCoordinator: ObservableObject {
         orderingMemory.observe(agentMonitorSnapshot.presences.values, now: generatedAt)
         let browsing = isBrowsingDevice(now: generatedAt)
         scheduleOrderingWake(now: generatedAt, browsing: browsing)
-        var taskBoard = AgentMonitorDisplayProjection(
+        var taskBoard = AgentTaskBoardProjection(
             readyCompletionAfter: readyCompletionAfter, ordering: sessionOrdering(),
             memory: orderingMemory, frozen: browsing
         ).makeTaskBoard(
@@ -706,7 +706,7 @@ public final class DisplayCoordinator: ObservableObject {
         var voiceTargets: [UInt64: VoiceTarget] = [:]
         let grouped = Dictionary(grouping: snapshot.taskBoard?.cards ?? [], by: { TaskCardInteractionIdentifiers.taskID(for: $0.id) })
         for (taskID, cards) in grouped where cards.count == 1 {
-            let matches = agentMonitorSnapshot.presences.values.filter { AgentMonitorDisplayProjection.cardID(for: $0.id) == cards[0].id }
+            let matches = agentMonitorSnapshot.presences.values.filter { AgentTaskBoardProjection.cardID(for: $0.id) == cards[0].id }
             guard matches.count == 1, let presence = matches.first else { continue }
             if presence.id.product != .codex {
                 voiceTargets[taskID] = .focusedInput
@@ -1067,7 +1067,7 @@ public final class DisplayCoordinator: ObservableObject {
             guard permitted,
                   currentInteraction(forTaskID: action.taskID) == renderedInteraction,
                   hostSessionHandoff.canOpen,
-                  let anchor = AgentMonitorDisplayProjection.jumpAnchor(
+                  let anchor = AgentTaskBoardProjection.jumpAnchor(
                     forTaskID: action.taskID,
                     in: agentMonitorSnapshot
                   ) else {

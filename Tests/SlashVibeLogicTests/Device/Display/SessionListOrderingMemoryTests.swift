@@ -212,12 +212,12 @@ struct SessionListOrderingMemoryTests {
 
     private func board(_ ordering: AgentSessionOrdering, _ memory: SessionListOrderingMemory,
                        _ presences: [AgentPresence], now: Date, previous: [String] = [], frozen: Bool = false) -> TaskBoardSnapshot {
-        AgentMonitorDisplayProjection(readyCompletionAfter: .distantPast, ordering: ordering, memory: memory, frozen: frozen)
+        AgentTaskBoardProjection(readyCompletionAfter: .distantPast, ordering: ordering, memory: memory, frozen: frozen)
             .makeTaskBoard(from: AgentMonitorSnapshot(presences: Dictionary(uniqueKeysWithValues: presences.map { ($0.id, $0) })),
                            previousOrder: previous, generatedAt: now)
     }
 
-    private func card(_ presence: AgentPresence) -> String { AgentMonitorDisplayProjection.cardID(for: presence.id) }
+    private func card(_ presence: AgentPresence) -> String { AgentTaskBoardProjection.cardID(for: presence.id) }
 
     private func presence(_ key: String, startedAt: Date, turnKey: String = "t1", state: TurnState? = nil,
                           waitingAt: Date? = nil, lastWorkingAt: Date? = nil) -> AgentPresence {

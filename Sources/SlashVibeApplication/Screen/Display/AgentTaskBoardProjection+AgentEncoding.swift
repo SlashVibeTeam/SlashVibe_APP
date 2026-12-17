@@ -4,7 +4,7 @@ import SlashVibeDomain
 
 /// Which agents the device dashboard shows, and how each is encoded for the firmware (design/perception.md "Display formula",
 /// design/agents/opencode.md "Presentation").
-extension AgentMonitorDisplayProjection {
+extension AgentTaskBoardProjection {
 
     /// Whether the device dashboard shows an agent's sessions. The switch is exhaustive, so an agent added to `AgentProduct` says
     /// whether the dashboard shows it.

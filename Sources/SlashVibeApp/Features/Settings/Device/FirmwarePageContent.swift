@@ -26,7 +26,7 @@ struct DeviceFirmwareReadout: Equatable {
 struct FirmwarePageContent: View {
     @Environment(\.locale) private var locale
     @ObservedObject var model: ScreenFirmwareUpdateModel
-    @ObservedObject var device: DisplayCoordinator
+    @ObservedObject var device: ScreenCoordinator
     let onBack: () -> Void
     /// Jump for the requiresAppUpdate phase: close this page and switch the Settings page to the software section.
     var onUpdateApp: (() -> Void)? = nil

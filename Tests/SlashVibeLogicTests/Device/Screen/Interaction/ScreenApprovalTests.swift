@@ -9,7 +9,7 @@ struct ScreenApprovalTests {
     @Test
     func writableApprovalOffersOnlyAllowOnceAndDeny() throws {
         let presence = makePresence(capability: .writeBack)
-        let card = try #require(AgentMonitorDisplayProjection().makeTaskBoard(from: snapshot(presence)).cards.first)
+        let card = try #require(AgentTaskBoardProjection().makeTaskBoard(from: snapshot(presence)).cards.first)
         let interaction = try #require(card.interaction)
         #expect(interaction.kind == .approval)
         #expect(interaction.options.map(\.label) == ["Allow", "Deny"])
@@ -34,7 +34,7 @@ struct ScreenApprovalTests {
 
     @Test
     func aReadOnlyApprovalKeepsNativeReview() throws {
-        let readOnlyInteraction = try #require(AgentMonitorDisplayProjection().makeTaskBoard(
+        let readOnlyInteraction = try #require(AgentTaskBoardProjection().makeTaskBoard(
             from: snapshot(makePresence(capability: .sourceOnly))).cards.first?.interaction)
         #expect(readOnlyInteraction.kind == .hostHandoff)
         #expect(readOnlyInteraction.waiting?.metadata?.canSkip == false)

@@ -12,7 +12,7 @@ import SlashVibeDomain
 ///   terminal, one is re-issued. A logical clock advance pushing other sessions out of the window also goes through here — withdrawal belongs to a display change,
 ///   not to the content disposition of some input.
 /// - `drainResponseRoutes` is not a user-visible effect and is let through as is.
-enum DisplayEffectGate {
+enum SessionVisibilityEffectGate {
 
     static func reconcile(
         before: AgentPresenceIndex,

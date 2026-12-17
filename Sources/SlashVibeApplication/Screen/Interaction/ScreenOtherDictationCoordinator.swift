@@ -16,7 +16,7 @@ final class ScreenOtherDictationCoordinator {
     private let hostSessionHandoff: HostSessionHandoffCoordinator
     private let logHandler: @Sendable (String, LogLevel) -> Void
     /// Dictation inside the Screen's Other row; with no voice port, pressing a candidate produces no round.
-    private let voicePort: (any DisplayOtherDictationPort)?
+    private let voicePort: (any ScreenOtherDictationPort)?
     /// The in-progress Other round: candidate, task, and the write task for the round-open confirmation (the terminal state waits for it to finish writing).
     private struct ScreenOtherRound {
         let candidate: USBInputReport.OtherCandidate
@@ -27,7 +27,7 @@ final class ScreenOtherDictationCoordinator {
     private var screenOtherRound: ScreenOtherRound?
 
     init(
-        voicePort: (any DisplayOtherDictationPort)?,
+        voicePort: (any ScreenOtherDictationPort)?,
         transport: any ScreenOtherDictationResultPort,
         questionWorkflow: ScreenQuestionWorkflow,
         hostSessionHandoff: HostSessionHandoffCoordinator,
@@ -88,7 +88,7 @@ final class ScreenOtherDictationCoordinator {
         let matches = context.snapshot.presences.values.compactMap { presence -> UInt64? in
             guard presence.currentMainTurn != nil else { return nil }
             let taskID = TaskCardInteractionIdentifiers.taskID(
-                for: AgentMonitorDisplayProjection.cardID(for: presence.id))
+                for: AgentTaskBoardProjection.cardID(for: presence.id))
             guard let binding = context.bindings.binding(forTaskID: taskID),
                   binding.kind == .waiting,
                   !hostSessionHandoff.controlsWaitingScroll(taskID: taskID),

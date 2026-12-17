@@ -12,7 +12,7 @@ import SlashVibeDeviceProtocols
 /// only does content folding — merging an observation's content into the content table, and classifying presence facts (direct activity
 /// messages, source-side end) into `PresenceInput` for the presence fold (`PresenceReducer`) to book.
 /// Display is derived by the formula of `AgentPresenceIndex` (display = present ∧ fresh), and completion notification / withdrawal is decided by
-/// `DisplayEffectGate` from the before/after difference of the display set; there are no slot transitions and no admission phase here.
+/// `SessionVisibilityEffectGate` from the before/after difference of the display set; there are no slot transitions and no admission phase here.
 /// - Direct activity messages (`.turn` / `.activity` = UserPromptSubmit / PreToolUse / … /
 ///   PermissionRequest) are presence facts: triggered only by real user input / real tool execution.
 /// - The SessionStart bundle (`.session` started / descriptor / jumpAnchor) is an existence declaration,
@@ -52,7 +52,7 @@ public enum AgentObservationReducer {
         } ?? (isStale(decision) ? nil : PresenceInput.contact(from: observation))
             ?? PresenceInput.tick(arrivedAt: observation.observedAt)
         PresenceReducer.ingest(input, into: &next)
-        let effects = DisplayEffectGate.reconcile(
+        let effects = SessionVisibilityEffectGate.reconcile(
             before: registry,
             after: next,
             isDirectInput: observation.evidence == .directEvent,

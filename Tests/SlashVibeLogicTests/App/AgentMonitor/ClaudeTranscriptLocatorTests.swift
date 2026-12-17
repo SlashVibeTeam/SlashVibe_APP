@@ -83,7 +83,7 @@ import Testing
             ).registry
         }
         let snapshot = AgentMonitorSnapshot(presences: registry.presentPresences)
-        let board = AgentMonitorDisplayProjection(readyCompletionAfter: now)
+        let board = AgentTaskBoardProjection(readyCompletionAfter: now)
             .makeTaskBoard(from: snapshot, generatedAt: now)
         let card = try #require(board.cards.first)
         #expect(board.cards.count == 1)
@@ -92,7 +92,7 @@ import Testing
         #expect(card.promptText == "Review this project")
         #expect(card.replyText == "Historical review complete")
         #expect(card.elapsedSeconds == 30)
-        #expect(AgentMonitorDisplayProjection.jumpAnchor(
+        #expect(AgentTaskBoardProjection.jumpAnchor(
             forTaskID: TaskCardInteractionIdentifiers.taskID(for: card.id), in: snapshot
         ) == .application(.claudeDesktopSession(sessionID: "official-history")))
     }

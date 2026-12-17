@@ -57,7 +57,7 @@ import Testing
 
     @Test func newerUnavailableSnapshotOverwritesGoodValue() async throws {
         // AgentQuotaCoordinator keeps its original source-of-truth semantics: an unavailable snapshot overwrites the old value.
-        // The embedded projection's last-valid-value cache lives at the DisplayCoordinator boundary, not here.
+        // The embedded projection's last-valid-value cache lives at the ScreenCoordinator boundary, not here.
         let source = FakeQuotaSource()
         let coordinator = AgentQuotaCoordinator(sources: [source])
         let stream = await coordinator.makeSnapshotStream()

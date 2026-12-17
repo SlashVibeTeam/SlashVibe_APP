@@ -5,7 +5,7 @@ import Testing
 @testable import SlashVibeApplication
 
 @Suite
-struct AgentMonitorDisplayProjectionTests {
+struct AgentTaskBoardProjectionTests {
     private let now = Date(timeIntervalSince1970: 1_785_000_000)
 
     @Test(arguments: [false, true])
@@ -37,7 +37,7 @@ struct AgentMonitorDisplayProjectionTests {
             )]
         )
         let snapshot = AgentMonitorSnapshot(presences: [sessionID: presence])
-        let card = try #require(AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(from: snapshot).cards.first)
+        let card = try #require(AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(from: snapshot).cards.first)
         let interaction = try #require(card.interaction)
         let expectedPrompt = questions[firstAnswered ? 1 : 0].text
         #expect(card.progressText == expectedPrompt)
@@ -60,7 +60,7 @@ struct AgentMonitorDisplayProjectionTests {
             sessionKey: "fresh", title: "Fresh", lastActivityAt: now,
             state: .completed(TurnCompletion(endedAt: now.addingTimeInterval(1)))
         )
-        let board = AgentMonitorDisplayProjection(readyCompletionAfter: now, ordering: .needsYouFirst).makeTaskBoard(
+        let board = AgentTaskBoardProjection(readyCompletionAfter: now, ordering: .needsYouFirst).makeTaskBoard(
             from: snapshot([history, working, fresh]),
             previousOrder: ["codex:history", "codex:working", "codex:fresh"],
             generatedAt: now.addingTimeInterval(100)
@@ -84,7 +84,7 @@ struct AgentMonitorDisplayProjectionTests {
                 activityLog: TurnActivityLog(turnID: grokTurn), state: .working(lastActivityAt: now)
             )]
         )
-        let board = AgentMonitorDisplayProjection().makeTaskBoard(
+        let board = AgentTaskBoardProjection().makeTaskBoard(
             from: snapshot([codex, grok]), generatedAt: now
         )
         let byTitle = Dictionary(uniqueKeysWithValues: board.cards.map { ($0.title, $0) })
@@ -110,7 +110,7 @@ struct AgentMonitorDisplayProjectionTests {
             )]
         )
 
-        let board = AgentMonitorDisplayProjection().makeTaskBoard(
+        let board = AgentTaskBoardProjection().makeTaskBoard(
             from: snapshot([codex, openCode]), generatedAt: now)
 
         let byTitle = Dictionary(uniqueKeysWithValues: board.cards.map { ($0.title, $0) })
@@ -124,7 +124,7 @@ struct AgentMonitorDisplayProjectionTests {
         var cli = presence(sessionKey: "cli", title: "Codex CLI", lastActivityAt: now)
         cli.surface = .cli
         let unknown = presence(sessionKey: "unknown", title: "Codex", lastActivityAt: now)
-        let board = AgentMonitorDisplayProjection().makeTaskBoard(
+        let board = AgentTaskBoardProjection().makeTaskBoard(
             from: snapshot([cli, unknown]), generatedAt: now
         )
         let providers = Dictionary(uniqueKeysWithValues: board.cards.map { ($0.title, $0.providerCode) })
@@ -136,7 +136,7 @@ struct AgentMonitorDisplayProjectionTests {
     @Test
     func workingElapsedTimeAdvancesWithoutNewActivity() throws {
         let task = presence(sessionKey: "working-time", title: "Working", lastActivityAt: now)
-        let projector = AgentMonitorDisplayProjection(ordering: .needsYouFirst)
+        let projector = AgentTaskBoardProjection(ordering: .needsYouFirst)
         let initial = try #require(projector.makeTaskBoard(
             from: snapshot([task]), generatedAt: now
         ).cards.first)
@@ -153,7 +153,7 @@ struct AgentMonitorDisplayProjectionTests {
         // This turn started at now - 30 and ends at now + 30; even with delayed receipt or a rebuild it only worked for 60 seconds.
         let completion = TurnCompletion(endedAt: now.addingTimeInterval(30))
         let states: [TurnState] = [.completed(completion), .failed(completion), .aborted(completion)]
-        let projector = AgentMonitorDisplayProjection(ordering: .needsYouFirst)
+        let projector = AgentTaskBoardProjection(ordering: .needsYouFirst)
         for state in states {
             let task = presence(
                 sessionKey: "terminal-time", title: "Finished", lastActivityAt: now, state: state
@@ -182,7 +182,7 @@ struct AgentMonitorDisplayProjectionTests {
             state: .working(lastActivityAt: nextStart)
         )
 
-        let card = try #require(AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(
+        let card = try #require(AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
             from: snapshot([task]), generatedAt: nextStart.addingTimeInterval(10)
         ).cards.first)
 
@@ -195,7 +195,7 @@ struct AgentMonitorDisplayProjectionTests {
         var task = presence(sessionKey: "progress-only", title: "User prompt", lastActivityAt: now)
         let turnID = try #require(task.currentMainTurn?.id)
         task.turns[turnID]?.progress = TurnProgress(text: "Inspecting files", occurredAt: now)
-        let projector = AgentMonitorDisplayProjection(ordering: .needsYouFirst)
+        let projector = AgentTaskBoardProjection(ordering: .needsYouFirst)
         var card = try #require(projector.makeTaskBoard(from: snapshot([task]), generatedAt: now).cards.first)
         #expect(card.progressText == "Inspecting files")
         #expect(card.promptText == "User prompt")
@@ -212,7 +212,7 @@ struct AgentMonitorDisplayProjectionTests {
 
     @Test
     func emptyObservationProducesEmptyBoard() {
-        let board = AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(
+        let board = AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
             from: AgentMonitorSnapshot(),
             generatedAt: now
         )
@@ -234,7 +234,7 @@ struct AgentMonitorDisplayProjectionTests {
             title: "Newer task",
             lastActivityAt: now
         )
-        let projector = AgentMonitorDisplayProjection(ordering: .needsYouFirst)
+        let projector = AgentTaskBoardProjection(ordering: .needsYouFirst)
         let initial = projector.makeTaskBoard(
             from: AgentMonitorSnapshot(presences: [older.id: older, newer.id: newer]),
             generatedAt: now
@@ -255,7 +255,7 @@ struct AgentMonitorDisplayProjectionTests {
 
     @Test
     func newerCompletionsPrecedeOlderOnesAcrossOldOrderAndNewTurns() {
-        let projector = AgentMonitorDisplayProjection(ordering: .needsYouFirst)
+        let projector = AgentTaskBoardProjection(ordering: .needsYouFirst)
         // Both turns started 200 seconds ago; the completion time decides the order (effective activity is the later of start and completion).
         let early = presence(
             sessionKey: "early", title: "Early", lastActivityAt: now.addingTimeInterval(-200),
@@ -307,7 +307,7 @@ struct AgentMonitorDisplayProjectionTests {
             title: "Second",
             lastActivityAt: now.addingTimeInterval(-20)
         )
-        let projector = AgentMonitorDisplayProjection(ordering: .needsYouFirst)
+        let projector = AgentTaskBoardProjection(ordering: .needsYouFirst)
         let initial = projector.makeTaskBoard(
             from: AgentMonitorSnapshot(presences: [first.id: first, second.id: second]),
             generatedAt: now
@@ -347,7 +347,7 @@ struct AgentMonitorDisplayProjectionTests {
             title: "Second",
             lastActivityAt: now.addingTimeInterval(-1)
         )
-        let projector = AgentMonitorDisplayProjection(ordering: .needsYouFirst)
+        let projector = AgentTaskBoardProjection(ordering: .needsYouFirst)
         let initial = projector.makeTaskBoard(
             from: AgentMonitorSnapshot(presences: [first.id: first, second.id: second]),
             generatedAt: now
@@ -371,7 +371,7 @@ struct AgentMonitorDisplayProjectionTests {
     @Test(arguments: [false, true])
     func newNeedYouCardDisplacesAnOldLowPriorityCardFromVisibleCapacity(failureInsteadOfApproval: Bool) {
         let old = oldWorkingPresences()
-        let projector = AgentMonitorDisplayProjection(ordering: .needsYouFirst)
+        let projector = AgentTaskBoardProjection(ordering: .needsYouFirst)
         let initial = projector.makeTaskBoard(
             from: snapshot(old),
             generatedAt: now
@@ -397,7 +397,7 @@ struct AgentMonitorDisplayProjectionTests {
         )
 
         let expectedState: BoardState = failureInsteadOfApproval ? .error : .approve
-        #expect(updated.cards.count == AgentMonitorDisplayProjection.maximumTaskCount)
+        #expect(updated.cards.count == AgentTaskBoardProjection.maximumTaskCount)
         #expect(updated.cards.first?.title == (failureInsteadOfApproval ? "Failure" : "Approval"))
         #expect(updated.cards.first?.boardState == expectedState)
         #expect(updated.hiddenCount == 1)
@@ -417,7 +417,7 @@ struct AgentMonitorDisplayProjectionTests {
             lastActivityAt: now.addingTimeInterval(-1)
         )
 
-        let board = AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(
+        let board = AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
             from: AgentMonitorSnapshot(presences: [
                 approval.id: approval,
                 ordinary.id: ordinary,
@@ -440,7 +440,7 @@ struct AgentMonitorDisplayProjectionTests {
             requiresPlanApproval: true
         )
 
-        let card = try #require(AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(
+        let card = try #require(AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
             from: AgentMonitorSnapshot(presences: [plan.id: plan]),
             generatedAt: now
         ).cards.first)
@@ -488,7 +488,7 @@ struct AgentMonitorDisplayProjectionTests {
             )]
         )
         let snapshot = AgentMonitorSnapshot(presences: [presence.id: presence])
-        let card = try #require(AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(
+        let card = try #require(AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
             from: snapshot,
             generatedAt: now
         ).cards.first)
@@ -564,7 +564,7 @@ struct AgentMonitorDisplayProjectionTests {
             )]
         )
         let snapshot = AgentMonitorSnapshot(presences: [presence.id: presence])
-        let projector = AgentMonitorDisplayProjection(ordering: .needsYouFirst)
+        let projector = AgentTaskBoardProjection(ordering: .needsYouFirst)
         let firstCard = try #require(projector.makeTaskBoard(
             from: snapshot,
             generatedAt: now
@@ -631,7 +631,7 @@ struct AgentMonitorDisplayProjectionTests {
                 state: .working(lastActivityAt: now)
             )]
         )
-        let card = try #require(AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(
+        let card = try #require(AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
             from: AgentMonitorSnapshot(presences: [presence.id: presence]),
             generatedAt: now
         ).cards.first)
@@ -678,7 +678,7 @@ struct AgentMonitorDisplayProjectionTests {
                 state: .working(lastActivityAt: now)
             )]
         )
-        let card = try #require(AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(
+        let card = try #require(AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
             from: AgentMonitorSnapshot(presences: [presence.id: presence]),
             generatedAt: now
         ).cards.first)
@@ -718,7 +718,7 @@ struct AgentMonitorDisplayProjectionTests {
             )]
         )
 
-        let card = try #require(AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(
+        let card = try #require(AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
             from: AgentMonitorSnapshot(presences: [presence.id: presence]),
             generatedAt: now
         ).cards.first)
@@ -730,7 +730,7 @@ struct AgentMonitorDisplayProjectionTests {
     @Test
     func selectionMovesToFirstVisibleCardWhenPriorityEvictsTheOldSelection() {
         let old = oldWorkingPresences()
-        let projector = AgentMonitorDisplayProjection(ordering: .needsYouFirst)
+        let projector = AgentTaskBoardProjection(ordering: .needsYouFirst)
         let initial = projector.makeTaskBoard(
             from: snapshot(old),
             generatedAt: now
@@ -769,7 +769,7 @@ struct AgentMonitorDisplayProjectionTests {
             sessionKey: "stale-error", title: "Stale error", lastActivityAt: now.addingTimeInterval(-2000),
             state: .failed(TurnCompletion(endedAt: now.addingTimeInterval(-1500)))
         )
-        let board = AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(from: snapshot(completed + [staleError]), generatedAt: now)
+        let board = AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(from: snapshot(completed + [staleError]), generatedAt: now)
         // Sort first, then truncate: an errored session is at the front no matter how old, and what gets truncated is the completed items at the end.
         #expect(board.cards.map(\.title) == ["Stale error"] + (0..<19).map { "Completed \($0)" })
         #expect(board.hiddenCount == 1)
@@ -785,7 +785,7 @@ struct AgentMonitorDisplayProjectionTests {
                 lastActivityAt: now.addingTimeInterval(-Double(index))
             )
         }
-        let board = AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(
+        let board = AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
             from: AgentMonitorSnapshot(presences: Dictionary(uniqueKeysWithValues: presences.map { ($0.id, $0) })),
             generatedAt: now
         )
@@ -805,7 +805,7 @@ struct AgentMonitorDisplayProjectionTests {
         )
         let active = presence(sessionKey: "active", title: "Active task", lastActivityAt: now)
 
-        let board = AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(
+        let board = AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
             from: AgentMonitorSnapshot(presences: [history.id: history, active.id: active]),
             generatedAt: now
         )
@@ -835,7 +835,7 @@ struct AgentMonitorDisplayProjectionTests {
             )
         )
 
-        let board = AgentMonitorDisplayProjection(ordering: .needsYouFirst).makeTaskBoard(
+        let board = AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
             from: AgentMonitorSnapshot(presences: [
                 completed.id: completed,
                 aborted.id: aborted,
@@ -852,7 +852,7 @@ struct AgentMonitorDisplayProjectionTests {
 
     @Test
     func newestResponseOrderFollowsTheLatestAgentReply() {
-        let projector = AgentMonitorDisplayProjection(ordering: .newestResponse)
+        let projector = AgentTaskBoardProjection(ordering: .newestResponse)
         let working = presence(sessionKey: "working", title: "Working", lastActivityAt: now.addingTimeInterval(100))
         let finished = presence(
             sessionKey: "finished", title: "Finished", lastActivityAt: now,
@@ -919,7 +919,7 @@ struct AgentMonitorDisplayProjectionTests {
     }
 
     private func oldWorkingPresences() -> [AgentPresence] {
-        (0..<AgentMonitorDisplayProjection.maximumTaskCount).map { index in
+        (0..<AgentTaskBoardProjection.maximumTaskCount).map { index in
             presence(
                 sessionKey: "old-\(index)",
                 title: "Old \(index)",

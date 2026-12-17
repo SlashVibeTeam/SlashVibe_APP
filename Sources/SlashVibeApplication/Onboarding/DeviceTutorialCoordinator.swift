@@ -975,7 +975,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         state.page == .detail
             && state.detailTaskID == TaskCardInteractionIdentifiers.taskID(for: "onboarding-A")
     }
-    /// Called only after the display coordinator validates the rendered snapshot binding.
+    /// Called only after the Screen coordinator validates the rendered snapshot binding.
     /// Returns whether this action was handled by the tutorial: true for a successful open, false otherwise.
     @discardableResult
     public func semantic(_ action: ScreenSemanticInteractionAction) -> Bool {
@@ -988,7 +988,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         }
         return false
     }
-    /// Called only after the display coordinator validates the rendered snapshot binding and resolves the
+    /// Called only after the Screen coordinator validates the rendered snapshot binding and resolves the
     /// device's ticks to option IDs. The device reports ticks only when the user submits them, so the
     /// report is the answer; any non-empty set of this question's options answers it.
     @discardableResult

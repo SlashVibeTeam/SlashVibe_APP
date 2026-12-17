@@ -5,7 +5,7 @@ import SlashVibeDeviceProtocols
 
 /// Settings › Device › Session list ordering: on the left the device screen's real firmware picture (showing only the screen, not the body or keys), on the right three radio options.
 /// The picture is drawn by the firmware rendering library, and only builds that carry it have the left part (`build_app.sh --firmware-screen`).
-/// The screen holds five sample sessions, whose order is computed by `AgentMonitorDisplayProjection`, which actually orders sessions for the device,
+/// The screen holds five sample sessions, whose order is computed by `AgentTaskBoardProjection`, which actually orders sessions for the device,
 /// so whichever way is chosen, what is seen here is the order on the device. For layout see the Next device settings final (NextDevice).
 struct DeviceSessionOrderingPicker: View {
     @Binding var ordering: AgentSessionOrdering
@@ -99,7 +99,7 @@ enum DeviceSessionSamples {
         // Memory starts 40 minutes ago: the two rounds started after that (weekly report script, database migration) are fresh, used to show the fresh group.
         var memory = SessionListOrderingMemory(startedAt: now.addingTimeInterval(-40 * 60))
         memory.observe(presences, now: now)
-        var board = AgentMonitorDisplayProjection(readyCompletionAfter: now.addingTimeInterval(-3_600), ordering: ordering,
+        var board = AgentTaskBoardProjection(readyCompletionAfter: now.addingTimeInterval(-3_600), ordering: ordering,
                                                  memory: memory)
             .makeTaskBoard(from: snapshot, generatedAt: now)
         board.tokenMetrics = sampleMetrics

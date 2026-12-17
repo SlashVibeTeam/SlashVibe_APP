@@ -11,7 +11,7 @@ final class OnboardingInputDiagnosticsBinding {
 
     func start(
         inputDiagnostics: AsyncStream<ScreenDebugInputDiagnosticsObservation>,
-        display: DisplayCoordinator
+        display: ScreenCoordinator
     ) {
         stop()
         task = Task { [weak display] in

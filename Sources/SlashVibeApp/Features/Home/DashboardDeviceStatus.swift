@@ -4,7 +4,7 @@ import SwiftUI
 /// Observe controller reports here so battery/connection updates do not refresh
 /// the Dashboard's records and usage cards through AppServices.
 struct DashboardDeviceStatus: View {
-    @ObservedObject var device: DisplayCoordinator
+    @ObservedObject var device: ScreenCoordinator
     @ObservedObject var power: TXPowerCoordinator
 
     /// Design mock V2MainNoDevice: when not connected, no battery is shown and the status text is gray.

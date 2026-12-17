@@ -317,7 +317,7 @@ extension AgentObservationReducer {
     /// End bookkeeping (design/perception.md "End and presence contact"): an end earlier than the accepted time
     /// is stale; a candidate never contacted that receives a source-side end is removed without trace — the candidate was never displayed, and keeping a record would only
     /// block legitimate rediscovery later; otherwise content is sealed untouched, and `endedAt` is written by the subsequent presence fold recording
-    /// sourceEnd (`ContentFold.sourceEndAt`). Completion withdrawal is re-issued by `DisplayEffectGate` according to changes in the display
+    /// sourceEnd (`ContentFold.sourceEndAt`). Completion withdrawal is re-issued by `SessionVisibilityEffectGate` according to changes in the display
     /// set.
     static func endSession(
         _ observation: AgentObservation,

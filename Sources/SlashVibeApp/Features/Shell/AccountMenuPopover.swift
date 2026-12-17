@@ -110,7 +110,7 @@ struct StatusPanelPopover: View {
     let appVersion: String
     /// A firmware update installs only with the device connected: while disconnected there is no Update button, and
     /// the caption asks to connect first.
-    @ObservedObject var device: DisplayCoordinator
+    @ObservedObject var device: ScreenCoordinator
     let onUpdate: (UpdateBadgeKind) -> Void
     let onOpenPlans: () -> Void
     let onClose: () -> Void

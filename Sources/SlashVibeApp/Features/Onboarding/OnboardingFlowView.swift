@@ -68,7 +68,7 @@ struct OnboardingFlowView: View {
         permissions.microphone == .granted && permissions.accessibilityGranted
     }
     private var deviceReady: Bool {
-        let display = appServices.displayCoordinator
+        let display = appServices.screenCoordinator
         return display.connectionState.phase == .ready && display.tutorialInputAvailable
     }
     private var notice: OnboardingFlowGate.Notice {
@@ -141,7 +141,7 @@ struct OnboardingFlowView: View {
                 permissions.startPolling(showsSettingsGuide: true)
                 var nextConnectionCheck = ContinuousClock.now
                 while !Task.isCancelled && !finishing {
-                    let display = appServices.displayCoordinator
+                    let display = appServices.screenCoordinator
                     let power = appServices.txPowerCoordinator
                     if !connectionAdmitted {
                         if display.connectionState.phase == .ready && ContinuousClock.now >= nextConnectionCheck {
@@ -423,7 +423,7 @@ struct OnboardingFlowView: View {
                 if showsAccount {
                     Text(OnboardingCopy.accountContinue).font(font(20)).foregroundStyle(green)
                 } else if store.isFirstRun && !isPreview && !connectionAdmitted {
-                    OnboardingConnectionHint(device: appServices.displayCoordinator, power: appServices.txPowerCoordinator)
+                    OnboardingConnectionHint(device: appServices.screenCoordinator, power: appServices.txPowerCoordinator)
                         .font(font(20))
                 } else {
                     Text(OnboardingCopy.autoContinue).font(font(20)).foregroundStyle(green)

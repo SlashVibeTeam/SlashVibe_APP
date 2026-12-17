@@ -67,7 +67,7 @@ struct Sidebar: View {
                     .transition(.opacity.combined(with: .offset(y: n(8))))
             }
             SidebarStatusRow(account: account, updateBadge: appServices.updateBadgeStore.badge,
-                             device: appServices.displayCoordinator,
+                             device: appServices.screenCoordinator,
                              onOpen: onStatusPanel)
         }
         .animation(.easeOut(duration: 0.2), value: account.creditsOut)
@@ -216,7 +216,7 @@ struct SidebarStatusRow: View {
     let updateBadge: UpdateBadgeKind?
     /// A firmware update installs only while the device is connected, so the dot follows the connection state; it is
     /// observed here, within this row.
-    @ObservedObject var device: DisplayCoordinator
+    @ObservedObject var device: ScreenCoordinator
     let onOpen: () -> Void
 
     private func n(_ value: CGFloat) -> CGFloat { Theme.Layout.night(value) }

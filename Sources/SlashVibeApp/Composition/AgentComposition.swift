@@ -9,7 +9,7 @@ import SlashVibeDeviceClient
 @MainActor
 enum AgentComposition {
     struct Result {
-        let displayCoordinator: DisplayCoordinator
+        let screenCoordinator: ScreenCoordinator
         let deviceEndpoint: ActiveDeviceEndpoint
         let screenSettingsCoordinator: ScreenSettingsCoordinator
         let txPowerCoordinator: TXPowerCoordinator
@@ -56,7 +56,7 @@ enum AgentComposition {
             },
             log: { SlashVibeLog.log($0, category: .voice, level: $1) }
         )
-        weak var screenDisplay: DisplayCoordinator?
+        weak var screenDisplay: ScreenCoordinator?
         let txPowerCoordinator = TXPowerCoordinator(
             reader: DeviceRuntimeIPCDebugAdapter(transport: debugPort),
             endpoints: deviceEndpointStore,
@@ -66,8 +66,8 @@ enum AgentComposition {
             }
         )
         let keymapCoordinator = KeymapComposition.makeCoordinator()
-        weak var tutorialDisplay: DisplayCoordinator?
-        let display = DisplayComposition.make(
+        weak var tutorialDisplay: ScreenCoordinator?
+        let screen = ScreenComposition.make(
             monitor: monitor.coordinator,
             deviceEndpointStore: deviceEndpointStore,
             runtimePort: runtimePort,
@@ -78,7 +78,7 @@ enum AgentComposition {
             voiceCoordinator: deviceVoice,
             voiceInputHandler: { kind, target, otherCandidate in
                 if let otherCandidate, kind == .pushToTalkPressed {
-                    // Dictation inside the Screen's Other row is started by the display coordinator, which reports to the device.
+                    // Dictation inside the Screen's Other row is started by the Screen coordinator, which reports to the device.
                     if screenDisplay?.beginScreenOtherDictation(otherCandidate) == false {
                         deviceVoice.repeatActiveCapture()
                     }
@@ -115,12 +115,12 @@ enum AgentComposition {
             frontmostApplication: { KeymapComposition.frontmostApplication() },
             keymapActionHandler: KeymapComposition.actionHandler(voiceCoordinator: voiceCoordinator)
         )
-        tutorialDisplay = display.displayCoordinator
-        screenDisplay = display.displayCoordinator
-        monitorRuntime.observeScreen(display.displayCoordinator)
+        tutorialDisplay = screen.screenCoordinator
+        screenDisplay = screen.screenCoordinator
+        monitorRuntime.observeScreen(screen.screenCoordinator)
         #if DEBUG
         // Debug builds: the device's debug keys from standard input, when the environment asks for them (the end-to-end run).
-        DebugDeviceInputComposition.startIfEnabled(endpoint: display.deviceEndpoint)
+        DebugDeviceInputComposition.startIfEnabled(endpoint: screen.deviceEndpoint)
         #endif
         let screenSettingsCoordinator = ScreenSettingsCoordinator(
             transport: settingsPort,
@@ -156,8 +156,8 @@ enum AgentComposition {
         )
 
         return Result(
-            displayCoordinator: display.displayCoordinator,
-            deviceEndpoint: display.deviceEndpoint,
+            screenCoordinator: screen.screenCoordinator,
+            deviceEndpoint: screen.deviceEndpoint,
             screenSettingsCoordinator: screenSettingsCoordinator,
             txPowerCoordinator: txPowerCoordinator,
             wirelessHallCoordinator: screenFirmwareUpdate.hallCoordinator,

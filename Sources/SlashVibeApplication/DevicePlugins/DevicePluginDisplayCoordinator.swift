@@ -17,7 +17,7 @@ public struct DevicePluginDisplayState: Sendable, Equatable {
     /// it is the source the host decided to show (the host draws that screen itself); nil when there is no ready device endpoint.
     public var shown: DisplayOrigin?
     /// The user-selected display source; `.automatic` if KEY4 has never been pressed (first come, first served).
-    public var selection: DisplaySelection
+    public var selection: DisplaySourceSelection
     /// Plugins in the KEY4 cycle, sorted by display name.
     public var candidates: [DisplayCandidate]
     /// Mac display state; nil = unknown.
@@ -29,7 +29,7 @@ public struct DevicePluginDisplayState: Sendable, Equatable {
         logicalHolder: String? = nil,
         nameCard: String? = nil,
         shown: DisplayOrigin? = nil,
-        selection: DisplaySelection = .automatic,
+        selection: DisplaySourceSelection = .automatic,
         candidates: [DisplayCandidate] = [],
         hostDisplayAsleep: Bool? = nil
     ) {
@@ -254,7 +254,7 @@ public actor DevicePluginDisplayCoordinator {
     private var isDeviceAvailable = false
 
     /// The user-selected display source (KEY4 switching); `.automatic` = never selected, keeping first come, first served.
-    private var selection: DisplaySelection = .automatic
+    private var selection: DisplaySourceSelection = .automatic
     /// Plugins in the KEY4 cycle, sorted by display name; pushed by plugin orchestration.
     private var candidates: [DisplayCandidate] = []
     /// Mac display state; nil = unknown. While asleep the device slot does not accept sessions.
@@ -506,7 +506,7 @@ public actor DevicePluginDisplayCoordinator {
     /// plugin on screen right now; when the cursor is the last candidate it switches back to the built-in source.
     public func selectNextSource() async {
         guard !stopped, !candidates.isEmpty else { return }
-        let next: DisplaySelection
+        let next: DisplaySourceSelection
         if let cursor = cycleCursorPluginID(),
            let index = candidates.firstIndex(where: { $0.pluginID == cursor }) {
             next = index + 1 < candidates.count ? .plugin(candidates[index + 1].pluginID) : .builtin
@@ -561,7 +561,7 @@ public actor DevicePluginDisplayCoordinator {
         }
     }
 
-    private func applySelection(_ next: DisplaySelection) async {
+    private func applySelection(_ next: DisplaySourceSelection) async {
         guard !stopped else { return }
         cancelNameCardTasks()
         selection = next

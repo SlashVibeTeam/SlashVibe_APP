@@ -224,7 +224,7 @@ struct SimulatedDeviceTests {
                "The simulated device has no input diagnostics, and the onboarding's 'open session' step relies on them to read joystick right, so without hardware this step cannot pass"))
     func windowJoystickOpensThePracticeConversationThroughTheTutorial() async throws {
         let device = SimulatedDevice(renderer: MirrorRendererStub())
-        let coordinator = DisplayCoordinator(
+        let coordinator = ScreenCoordinator(
             voiceCoordinator: makeTestVoiceCoordinator(
                 usageStats: TestUsageStatsStore(), sleepClock: ImmediateSleepClock()),
             displayBuilder: DefaultDisplaySnapshotBuilder(),
@@ -244,7 +244,7 @@ struct SimulatedDeviceTests {
         await coordinator.stop()
     }
 
-    private func exerciseTutorial(device: SimulatedDevice, coordinator: DisplayCoordinator) async throws {
+    private func exerciseTutorial(device: SimulatedDevice, coordinator: ScreenCoordinator) async throws {
         try #require(await eventuallyHolds { await MainActor.run { coordinator.connectionState.phase == .ready } })
 
         // Onboarding stays on the detail page of the practice task, waiting for the user to open a session on the screen.

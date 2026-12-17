@@ -39,7 +39,7 @@ How to decide the order:
 - **Left to right, say whose it is first and the role last.** `DevicePluginView` is the view of a device plugin; `ScreenFirmwareUpdateCoordinator` is the coordinator of Screen firmware updates. The role word comes last, which is why `ViewDevicePlugin` is wrong.
 - **When unsure, follow the prefix of the sibling types.** Look at what the sibling types in the target directory start with, and reuse that start.
 
-A file takes the name of its primary type, for example `DisplayCoordinator.swift`.
+A file takes the name of its primary type, for example `ScreenCoordinator.swift`.
 
 > [!NOTE]
 > **Precedent**: `DevicePluginView`, `DevicePluginViewEvent` and `DevicePluginCoordinator` are one family and all start with `DevicePlugin`.
@@ -67,7 +67,9 @@ The words in the table below have fixed meanings in this repository; use a new n
 | `CDC` | The USB link between the Mac and Screen | `CDCTransport` |
 | `SpeechPlugin` | A speech recognition plugin | `SpeechPluginSessionClient` |
 
-`Device` contains `Screen`; the two are parent and child.
+`Device` includes the Screen, controller and receiver. Use `Screen` for the P4 endpoint and the actions it handles. Use `Display` for the picture, its publication and its source. For example, `ScreenCoordinator` validates a button action against a confirmed `DisplaySnapshot`. A simulated Screen follows the same rule.
+
+Keep the user's choice of source (`DisplaySourceSelection`), the visible content (`DisplayOrigin`) and the firmware channel (`DisplayChannel`) distinct. Choosing a plugin can show its name card before a plugin frame arrives. A selection inside a page belongs to `DisplayPageSelectionSnapshot`.
 
 > [!NOTE]
 > **`Owner` stops being the right word when the resource gains a second consumer**: access then sinks into a shared mechanism word (`FileTailPool`, `DirectoryEventWatcher`), and the original owner slims down to "subscribe and publish" under the `Source` suffix. The read-layer owner vocabulary is in [read-layer.md, Owner Vocabulary](../modules/AgentMonitoring/design/read-layer.md#owner-vocabulary-naming).

@@ -87,7 +87,7 @@ struct DeviceEndpointStoreTests {
             pluginInput: NoInputDiagnostics(), simulated: simulated)
         endpoint.follow(arbitration.stream)
         var physicalControlEvents: [PhysicalControlEventKind] = []
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: endpoint,
             store: DeviceEndpointStore(),
             publisher: endpoint,
@@ -129,7 +129,7 @@ struct DeviceEndpointStoreTests {
         // keys after re-login would never arrive.
         let transport = EndpointTransportDouble()
         var physicalControlEvents: [PhysicalControlEventKind] = []
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport,
             store: DeviceEndpointStore(),
             physicalControlEventHandler: { physicalControlEvents.append($0) }
@@ -174,7 +174,7 @@ struct DeviceEndpointStoreTests {
         let transport = EndpointTransportDouble()
         var stops = 0
         var events: [PhysicalControlEventKind] = []
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport, store: DeviceEndpointStore(),
             physicalControlEventHandler: { events.append($0) },
             undoCurrentInputHandler: { stops += 1 }
@@ -202,7 +202,7 @@ struct DeviceEndpointStoreTests {
         // Keys held during a disconnect are not replayed; a release from the old generation cannot end the key after reconnecting either.
         let replayTransport = EndpointTransportDouble()
         var replayEvents: [PhysicalControlEventKind] = []
-        let replayCoordinator = makeDisplayCoordinator(
+        let replayCoordinator = makeScreenCoordinator(
             transport: replayTransport, store: DeviceEndpointStore(),
             physicalControlEventHandler: { replayEvents.append($0) },
             newConversationChordHandler: { _ in })
@@ -242,7 +242,7 @@ struct DeviceEndpointStoreTests {
         let transport = EndpointTransportDouble()
         let store = DeviceEndpointStore()
         var physicalControlEvents: [PhysicalControlEventKind] = []
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport,
             store: store,
             physicalControlEventHandler: { physicalControlEvents.append($0) }
@@ -359,7 +359,7 @@ struct DeviceEndpointStoreTests {
         let currentGeneration = EndpointBindingGeneration(rawValue: 2)
         let transport = EndpointTransportDouble()
         let publisher = EndpointProjectionPublisherDouble()
-        let coordinator = makeDisplayCoordinator(transport: transport, store: store, publisher: publisher)
+        let coordinator = makeScreenCoordinator(transport: transport, store: store, publisher: publisher)
 
         coordinator.start()
         try await eventually { transport.startCallCount == 1 }
@@ -430,7 +430,7 @@ struct DeviceEndpointStoreTests {
     @Test
     func queuedOldGenerationInboundCannotPolluteNewReadyBinding() async throws {
         let transport = EndpointTransportDouble()
-        let coordinator = makeDisplayCoordinator(transport: transport, store: DeviceEndpointStore())
+        let coordinator = makeScreenCoordinator(transport: transport, store: DeviceEndpointStore())
         let firstGeneration = EndpointBindingGeneration(rawValue: 1)
         let secondGeneration = firstGeneration.advanced()
 
@@ -472,7 +472,7 @@ struct DeviceEndpointStoreTests {
         let transport = EndpointTransportDouble()
         let publisher = EndpointProjectionPublisherDouble()
         var routes: [VoiceTarget] = []
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport,
             store: DeviceEndpointStore(),
             publisher: publisher,
@@ -507,7 +507,7 @@ struct DeviceEndpointStoreTests {
         let transport = EndpointTransportDouble()
         let observation = AgentMonitorSnapshotObservationDouble()
         let publisher = EndpointProjectionPublisherDouble()
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport,
             store: DeviceEndpointStore(),
             publisher: publisher,
@@ -553,7 +553,7 @@ struct DeviceEndpointStoreTests {
         let observation = AgentMonitorSnapshotObservationDouble()
         let publisher = EndpointProjectionPublisherDouble()
         var ordering = AgentSessionOrdering.newestResponse
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport,
             store: DeviceEndpointStore(),
             publisher: publisher,
@@ -601,7 +601,7 @@ struct DeviceEndpointStoreTests {
         let publisher = EndpointProjectionPublisherDouble()
         let jumpPort = SuspendedJumpPortDouble()
         let focus = ExternalApplicationFocusDouble(capturedProcessIdentifier: 42)
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport,
             store: DeviceEndpointStore(),
             publisher: publisher,
@@ -675,7 +675,7 @@ struct DeviceEndpointStoreTests {
         let jumpPort = SuspendedJumpPortDouble()
         let focus = ExternalApplicationFocusDouble(capturedProcessIdentifier: 42)
         let scroll = EndpointScrollDouble()
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport,
             store: DeviceEndpointStore(),
             publisher: publisher,
@@ -788,7 +788,7 @@ struct DeviceEndpointStoreTests {
         let publisher = EndpointProjectionPublisherDouble()
         let jumpPort = SuspendedJumpPortDouble()
         let focus = ExternalApplicationFocusDouble(capturedProcessIdentifier: 42)
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport,
             store: DeviceEndpointStore(),
             publisher: publisher,
@@ -882,7 +882,7 @@ struct DeviceEndpointStoreTests {
         let observation = AgentMonitorSnapshotObservationDouble()
         let publisher = EndpointProjectionPublisherDouble()
         let responsePort = QuestionResponsePortDouble()
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport,
             store: DeviceEndpointStore(),
             publisher: publisher,
@@ -947,7 +947,7 @@ struct DeviceEndpointStoreTests {
         let observation = AgentMonitorSnapshotObservationDouble()
         let publisher = EndpointProjectionPublisherDouble()
         let responsePort = QuestionResponsePortDouble()
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport, store: DeviceEndpointStore(), publisher: publisher,
             taskObservation: observation, responsePort: responsePort
         )
@@ -1024,7 +1024,7 @@ struct DeviceEndpointStoreTests {
         let observation = AgentMonitorSnapshotObservationDouble()
         let publisher = EndpointProjectionPublisherDouble()
         let responsePort = QuestionResponsePortDouble()
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport, store: DeviceEndpointStore(), publisher: publisher,
             taskObservation: observation, responsePort: responsePort
         )
@@ -1079,7 +1079,7 @@ struct DeviceEndpointStoreTests {
         let observation = AgentMonitorSnapshotObservationDouble()
         let publisher = EndpointProjectionPublisherDouble()
         let responsePort = QuestionResponsePortDouble()
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport, store: DeviceEndpointStore(), publisher: publisher,
             taskObservation: observation, responsePort: responsePort
         )
@@ -1139,8 +1139,8 @@ struct DeviceEndpointStoreTests {
         let publisher = EndpointProjectionPublisherDouble()
         let dictation = ScreenOtherDictationDouble()
         var foregroundStarts = 0
-        weak var display: DisplayCoordinator?
-        let coordinator = makeDisplayCoordinator(
+        weak var display: ScreenCoordinator?
+        let coordinator = makeScreenCoordinator(
             transport: transport, store: DeviceEndpointStore(), publisher: publisher,
             taskObservation: observation,
             voiceInputHandler: { kind, _, candidate in
@@ -1196,7 +1196,7 @@ struct DeviceEndpointStoreTests {
     func practiceBoardInputIsAnsweredOnADeviceSnapshotNumberBehindTheSequence() async throws {
         let transport = EndpointTransportDouble()
         let publisher = EndpointProjectionPublisherDouble()
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport, store: DeviceEndpointStore(), publisher: publisher)
         coordinator.tutorial = DeviceTutorialCoordinator()
         coordinator.start()
@@ -1206,7 +1206,7 @@ struct DeviceEndpointStoreTests {
             phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: generation))
         try await eventually { publisher.lastSnapshot != nil }
         let cardID = "tutorial-practice"
-        let interaction = AgentMonitorDisplayProjection.hostInteraction(
+        let interaction = AgentTaskBoardProjection.hostInteraction(
             cardID: cardID, requestID: "practice", question: "Open this practice task on Mac.")
         coordinator.setTutorialBoard(TaskBoardSnapshot(
             cards: [TaskCardSnapshot(
@@ -1238,7 +1238,7 @@ struct DeviceEndpointStoreTests {
         let observation = AgentMonitorSnapshotObservationDouble()
         let publisher = EndpointProjectionPublisherDouble()
         let dictation = ScreenOtherDictationDouble()
-        let coordinator = makeDisplayCoordinator(
+        let coordinator = makeScreenCoordinator(
             transport: transport, store: DeviceEndpointStore(), publisher: publisher,
             taskObservation: observation, screenOtherDictation: dictation
         )
@@ -1338,11 +1338,11 @@ struct DeviceEndpointStoreTests {
         ]
 
         for event in events {
-            #expect(DisplayCoordinator.acceptsInboundObservation(
+            #expect(ScreenCoordinator.acceptsInboundObservation(
                 ScreenInboundObservation(event: event, bindingGeneration: generation),
                 policy: policy
             ))
-            #expect(!DisplayCoordinator.acceptsInboundObservation(
+            #expect(!ScreenCoordinator.acceptsInboundObservation(
                 ScreenInboundObservation(
                     event: event,
                     bindingGeneration: EndpointBindingGeneration(rawValue: 1)
@@ -1363,7 +1363,7 @@ struct DeviceEndpointStoreTests {
                 ]), expectedBindingGeneration: generation
             )
             for event in events {
-                #expect(!DisplayCoordinator.acceptsInboundObservation(
+                #expect(!ScreenCoordinator.acceptsInboundObservation(
                     ScreenInboundObservation(event: event, bindingGeneration: generation),
                     policy: unavailable
                 ))
@@ -1384,7 +1384,7 @@ struct DeviceEndpointStoreTests {
         )
     }
 
-    private func makeDisplayCoordinator(
+    private func makeScreenCoordinator(
         transport: any ScreenRuntimeTransport,
         store: DeviceEndpointStore,
         publisher: (any DisplayProjectionPort)? = nil,
@@ -1394,7 +1394,7 @@ struct DeviceEndpointStoreTests {
         newConversationChordHandler: (@MainActor (Bool) -> Void)? = nil,
         undoCurrentInputHandler: @escaping @MainActor () -> Void = {},
         voiceInputHandler: (@MainActor (PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)? = nil,
-        screenOtherDictation: (any DisplayOtherDictationPort)? = nil,
+        screenOtherDictation: (any ScreenOtherDictationPort)? = nil,
         voiceRoutingPolicy: VoiceRoutingPolicy = .presentedDetail,
         externalAppFocus: (any HostApplicationFocusPort)? = nil,
         jumpPort: (any JumpAnchorExecutionPort)? = nil,
@@ -1402,8 +1402,8 @@ struct DeviceEndpointStoreTests {
         sleepClock: any SleepClock = ImmediateSleepClock(),
         snapshotRebuildMinimumInterval: TimeInterval = 0.5,
         sessionOrdering: @escaping @MainActor () -> AgentSessionOrdering = { .default }
-    ) -> DisplayCoordinator {
-        DisplayCoordinator(
+    ) -> ScreenCoordinator {
+        ScreenCoordinator(
             voiceCoordinator: makeTestVoiceCoordinator(
                 usageStats: TestUsageStatsStore(),
                 sleepClock: ImmediateSleepClock()
@@ -1571,7 +1571,7 @@ private enum QuestionResponseFailure: Error {
 }
 
 @MainActor
-private final class ScreenOtherDictationDouble: DisplayOtherDictationPort {
+private final class ScreenOtherDictationDouble: ScreenOtherDictationPort {
     private(set) var starts = 0
     var nextStart: ScreenOtherStart = .started
     private var completion: (@MainActor (VoiceSessionCompletion) -> Void)?

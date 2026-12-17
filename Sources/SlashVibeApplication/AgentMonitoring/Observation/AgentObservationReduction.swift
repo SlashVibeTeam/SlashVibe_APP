@@ -34,7 +34,7 @@ public struct AgentObservationReduction: Sendable, Equatable {
         self.disposition = disposition
     }
 
-    /// Result after the display gate (`DisplayEffectGate`): effects belong to changes of the display set (a logical clock
+    /// Result after the display gate (`SessionVisibilityEffectGate`): effects belong to changes of the display set (a logical clock
     /// advance can push other sessions out of the window and re-issue withdrawals), and have nothing to do with this observation's content disposition, so they are not bound by the
     /// "ignored / rejected produce no effects" constraint.
     public init(

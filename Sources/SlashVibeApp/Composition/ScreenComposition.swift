@@ -5,22 +5,14 @@ import SlashVibeDeviceClient
 import SlashVibeDeviceProtocols
 import SlashVibeInfrastructure
 
-/// The display side of the agent monitor: the monitor's snapshot becomes the device's dashboard, and what the user does on
-/// the device goes back to the monitor.
-///
-/// One recipe for the product and for the display side's integration tests. It owns the joints of that flow, so a test cannot
-/// wire them differently from the product: one monitor is both the snapshot source and the question write-back, the snapshot
-/// builder is the product's, and the coordinator publishes to and listens on the current device endpoint only. Everything
-/// else is passed through: the real device's ports, the simulated device, and what the other features hang on the display
-/// (voice, keymap, TX power, token metrics, the host session) — those keep `DisplayCoordinator`'s own defaults, which stand
-/// for a host without that feature; the product passes every one it has. Which endpoint is current is not decided here:
-/// the assembly root connects the device-availability observer's endpoint stream to `deviceEndpoint`.
+/// Production and integration tests share one Screen assembly. One monitor supplies the
+/// task board and receives replies. Both directions use the same active device endpoint.
 @MainActor
-enum DisplayComposition {
+enum ScreenComposition {
     struct Result {
         /// The current device endpoint as the coordinator sees it: real device and simulated device are relayed through it.
         let deviceEndpoint: ActiveDeviceEndpoint
-        let displayCoordinator: DisplayCoordinator
+        let screenCoordinator: ScreenCoordinator
     }
 
     /// - Parameters:
@@ -38,7 +30,7 @@ enum DisplayComposition {
         simulatedDevice: (any SimulatedEndpointLifecycle)?,
         voiceCoordinator: any DisplayVoiceStateSource,
         voiceInputHandler: (@MainActor (PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)? = nil,
-        screenOtherDictation: (any DisplayOtherDictationPort)? = nil,
+        screenOtherDictation: (any ScreenOtherDictationPort)? = nil,
         undoCurrentInputHandler: @escaping @MainActor () -> Void = {},
         voiceInputResetHandler: @escaping @MainActor () -> Void = {},
         txBatteryHandler: @escaping @MainActor (USBTXBattery, EndpointBindingGeneration) -> Void = { _, _ in },
@@ -60,7 +52,7 @@ enum DisplayComposition {
             pluginInput: pluginInput,
             simulated: simulatedDevice
         )
-        let displayCoordinator = DisplayCoordinator(
+        let screenCoordinator = ScreenCoordinator(
             voiceCoordinator: voiceCoordinator,
             taskObservation: monitor,
             responsePort: monitor,
@@ -83,6 +75,6 @@ enum DisplayComposition {
             frontmostApplication: frontmostApplication,
             keymapActionHandler: keymapActionHandler
         )
-        return Result(deviceEndpoint: deviceEndpoint, displayCoordinator: displayCoordinator)
+        return Result(deviceEndpoint: deviceEndpoint, screenCoordinator: screenCoordinator)
     }
 }

@@ -10,7 +10,7 @@ struct DashboardPageView: View {
     @Environment(\.locale) private var interfaceLocale
     @ObservedObject var coordinator: DictationHistoryCoordinator
     @ObservedObject var dictionary: UserDictionaryCoordinator
-    @ObservedObject var device: DisplayCoordinator
+    @ObservedObject var device: ScreenCoordinator
     let homeStats: HomeStatsCoordinator
     let contentWidth: CGFloat
     let onNavigate: (NavItemID) -> Void

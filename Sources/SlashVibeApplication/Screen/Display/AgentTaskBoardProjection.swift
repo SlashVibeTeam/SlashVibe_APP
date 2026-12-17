@@ -2,7 +2,7 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-public struct AgentMonitorDisplayProjection: Sendable {
+public struct AgentTaskBoardProjection: Sendable {
     public static let maximumTaskCount = 20
 
     private let readyCompletionAfter: Date

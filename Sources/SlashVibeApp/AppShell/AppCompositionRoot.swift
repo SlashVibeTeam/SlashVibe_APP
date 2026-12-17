@@ -11,7 +11,7 @@ final class AppCompositionRoot: ObservableObject {
 
     var appServices: AppServices { dependencies.appServices }
     var coordinator: VoiceSessionCoordinator { dependencies.coordinator }
-    var displayCoordinator: DisplayCoordinator { dependencies.displayCoordinator }
+    var screenCoordinator: ScreenCoordinator { dependencies.screenCoordinator }
     var applicationShell: ApplicationShell { dependencies.applicationShell }
 
     init(launchRole: AppLaunchRole) {

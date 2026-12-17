@@ -67,7 +67,7 @@ A snapshot is one address-1 transaction: a 22-byte header (version `6`, full or 
 
 #### Task providers
 
-Task field 1 uses the [provider codes sent by Mac](../../../../Sources/SlashVibeDeviceProtocols/Display/ScreenTaskProviderCode.swift). The [Screen task snapshot specification](https://github.com/SlashVibeTeam/SlashVibe_Screen/blob/main/docs/development/cross_device_protocol.md#task-snapshots) defines the field. The firmware uses the code to look up the task provider name and icon.
+Task field 1 uses the [provider codes sent by Mac](../../../../Sources/SlashVibeDeviceProtocols/Screen/Display/ScreenTaskProviderCode.swift). The [Screen task snapshot specification](https://github.com/SlashVibeTeam/SlashVibe_Screen/blob/main/docs/development/cross_device_protocol.md#task-snapshots) defines the field. The firmware uses the code to look up the task provider name and icon.
 
 | Mac Agent Monitor | Screen V6 ID | Firmware label |
 | --- | ---: | --- |

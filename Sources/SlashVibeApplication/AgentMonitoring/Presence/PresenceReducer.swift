@@ -14,7 +14,7 @@ import SlashVibeDomain
 /// while the clock and close-out still run (a session rejected within a probe batch does not freeze the judgment clocks of its provider).
 ///
 /// It produces no user-visible effects: presence changes are derived into the snapshot through the display formula, and completion notification / withdrawal is decided by
-/// `DisplayEffectGate` from the before/after difference of the display set. Content-layer actions on the probe side (zombie-turn
+/// `SessionVisibilityEffectGate` from the before/after difference of the display set. Content-layer actions on the probe side (zombie-turn
 /// death judgment) are not here — the consumer triggers them via `ingestion.boundHost`, see `LivenessReducer`.
 public enum PresenceReducer {
 

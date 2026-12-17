@@ -48,18 +48,18 @@ struct ScreenQuestionWorkflowTests {
     func reusingAProviderQuestionKeyCannotReuseTheBitmapAfterReordering() throws {
         let request = try #require(snapshot(blocking: true).presences.values.first?.inputInbox.nextQuestion)
         let question = try #require(request.prompt.questions.first)
-        let options = try #require(AgentMonitorDisplayProjection.answerOptions(for: question))
+        let options = try #require(AgentTaskBoardProjection.answerOptions(for: question))
         let reordered = QuestionItem(id: question.id, text: question.text,
                                      answerMode: .singleChoice(options: Array(options.reversed())))
-        let originalID = AgentMonitorDisplayProjection.waitingID(for: question, cardID: "card")
-        #expect(AgentMonitorDisplayProjection.waitingID(for: reordered, cardID: "card") != originalID)
+        let originalID = AgentTaskBoardProjection.waitingID(for: question, cardID: "card")
+        #expect(AgentTaskBoardProjection.waitingID(for: reordered, cardID: "card") != originalID)
     }
 
     private func card(
         _ snapshot: AgentMonitorSnapshot,
         workflow: ScreenQuestionWorkflow
     ) throws -> TaskCardSnapshot {
-        try #require(AgentMonitorDisplayProjection().makeTaskBoard(
+        try #require(AgentTaskBoardProjection().makeTaskBoard(
             from: snapshot,
             questionProgressByCardID: workflow.questionProgressByCardID
         ).cards.first)

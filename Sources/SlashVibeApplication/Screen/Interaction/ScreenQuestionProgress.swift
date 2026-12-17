@@ -36,7 +36,7 @@ public struct ScreenQuestionProgress: Equatable {
         draftShown = stagedAnswers[request.prompt.questions[index].id]
     }
 
-    func draft(for current: AgentMonitorDisplayProjection.ScreenAnswerableQuestion) -> TaskCardWaitingDraft? {
+    func draft(for current: AgentTaskBoardProjection.ScreenAnswerableQuestion) -> TaskCardWaitingDraft? {
         // A late source receipt can advance an async request after a local write failure.
         guard let staged = draftShown, staged.answer.questionID == current.question.id else { return nil }
         let waitingID = current.waitingID

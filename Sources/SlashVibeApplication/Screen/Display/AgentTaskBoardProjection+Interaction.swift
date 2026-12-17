@@ -4,7 +4,7 @@ import SlashVibeDomain
 
 /// The interaction part of a task card: which questions a card shows, their options, and when the user is handed off to the Mac
 /// (design/reduction.md "Requests").
-extension AgentMonitorDisplayProjection {
+extension AgentTaskBoardProjection {
 
     /// The option key that asks for the previous question of a card.
     static let screenBackOptionKey = "screen-question-back"

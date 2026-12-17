@@ -18,7 +18,7 @@ import SlashVibeDomain
 /// not existing) is conservatively skipped.
 ///
 /// Idempotent: after a death judgment the turn is terminal and no longer matches working. The resulting completion notification is
-/// decided by `DisplayEffectGate` whether to let through (a death judgment during hiding is not news).
+/// decided by `SessionVisibilityEffectGate` whether to let through (a death judgment during hiding is not news).
 enum ZombieTurnReducer {
 
     static func reduce(

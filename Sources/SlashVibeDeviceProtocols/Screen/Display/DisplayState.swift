@@ -35,7 +35,7 @@ public struct DisplayPageSnapshot: Sendable, Equatable, Codable {
     }
 }
 
-public struct DisplaySelectionSnapshot: Sendable, Equatable, Codable {
+public struct DisplayPageSelectionSnapshot: Sendable, Equatable, Codable {
     public var selectedTaskCardID: String?
     public var selectedTokenProvider: AgentProvider?
     public var isGlobalBrowseMode: Bool
@@ -67,7 +67,7 @@ public struct DisplayAudioSnapshot: Sendable, Equatable, Codable {
 public struct DisplayState: Sendable, Equatable, Codable {
     public var connection: DisplayConnectionSnapshot
     public var page: DisplayPageSnapshot
-    public var selection: DisplaySelectionSnapshot
+    public var selection: DisplayPageSelectionSnapshot
     public var audio: DisplayAudioSnapshot
     public var fault: DisplayFaultSnapshot?
     public var snapshot: DisplaySnapshot?
@@ -75,7 +75,7 @@ public struct DisplayState: Sendable, Equatable, Codable {
     public init(
         connection: DisplayConnectionSnapshot = DisplayConnectionSnapshot(),
         page: DisplayPageSnapshot = DisplayPageSnapshot(),
-        selection: DisplaySelectionSnapshot = DisplaySelectionSnapshot(),
+        selection: DisplayPageSelectionSnapshot = DisplayPageSelectionSnapshot(),
         audio: DisplayAudioSnapshot = DisplayAudioSnapshot(),
         fault: DisplayFaultSnapshot? = nil,
         snapshot: DisplaySnapshot? = nil

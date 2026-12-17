@@ -38,7 +38,7 @@ public struct SessionListOrderingMemory: Sendable {
         var present = Set<String>()
         for presence in presences {
             guard let turn = presence.currentMainTurn else { continue }
-            let card = AgentMonitorDisplayProjection.cardID(for: presence.id)
+            let card = AgentTaskBoardProjection.cardID(for: presence.id)
             present.insert(card)
             let derived = Self.derivedActivity(of: presence)
             let latest = max(activity[card] ?? derived, derived)
@@ -81,7 +81,7 @@ public struct SessionListOrderingMemory: Sendable {
     /// The most recent effective activity: the user submits a new round, the Agent completes or errors, or raises a request needing your attention; take the latest.
     /// Streaming output, tool steps, and continuing execution after approval do not change it.
     public func effectiveActivity(of presence: AgentPresence) -> Date {
-        let card = AgentMonitorDisplayProjection.cardID(for: presence.id)
+        let card = AgentTaskBoardProjection.cardID(for: presence.id)
         return max(activity[card] ?? .distantPast, Self.derivedActivity(of: presence))
     }
 
@@ -89,12 +89,12 @@ public struct SessionListOrderingMemory: Sendable {
 
     /// Ordering time for "by recent activity": the same session moves forward at most once within 10 seconds.
     public func recentKey(of presence: AgentPresence) -> Date {
-        recentKeys[AgentMonitorDisplayProjection.cardID(for: presence.id)]?.key ?? effectiveActivity(of: presence)
+        recentKeys[AgentTaskBoardProjection.cardID(for: presence.id)]?.key ?? effectiveActivity(of: presence)
     }
 
     /// Whether this ended (completed or failed) round was seen on the device and the retention time has passed.
     public func isViewedOnDevice(_ presence: AgentPresence, completedAt: Date, now: Date) -> Bool {
-        guard let viewed = viewedAt[AgentMonitorDisplayProjection.cardID(for: presence.id)], viewed >= completedAt else {
+        guard let viewed = viewedAt[AgentTaskBoardProjection.cardID(for: presence.id)], viewed >= completedAt else {
             return false
         }
         return now.timeIntervalSince(viewed) >= Self.readHold

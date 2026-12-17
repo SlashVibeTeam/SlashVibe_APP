@@ -80,7 +80,7 @@ public struct DefaultDisplayProjector: DisplayProjector, Sendable {
         let displayState = DisplayState(
             connection: makeConnectionSnapshot(from: input),
             page: DisplayPageSnapshot(active: effectivePage, preferred: preferredPage),
-            selection: DisplaySelectionSnapshot(
+            selection: DisplayPageSelectionSnapshot(
                 selectedTaskCardID: input.taskBoard.selectedCardID,
                 selectedTokenProvider: tokenAudit?.providers.first(where: \.isSelected)?.provider,
                 isGlobalBrowseMode: false

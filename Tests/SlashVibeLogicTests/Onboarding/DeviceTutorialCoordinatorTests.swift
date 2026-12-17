@@ -302,7 +302,7 @@ struct DeviceTutorialCoordinatorTests {
         let subject = subject(.request)
         defer { subject.stop() }
         subject.guidanceHold = .zero
-        // Like DisplayCoordinator, every new board invalidates the device navigation.
+        // Like ScreenCoordinator, every new board invalidates the device navigation.
         subject.boardChanged = { [weak subject] _ in subject?.invalidateDeviceNavigation() }
         subject.navigation(.init(page: .list)) // Priority explanation: the waiting card turns WAITING.
         subject.navigation(detail(Self.otherB)) // Opening the waiting card starts the answer.
@@ -681,9 +681,9 @@ struct DeviceTutorialPollPlanTests {
                 choices: choices, operationNumber: 3)
         }
 
-        #expect(DisplayCoordinator.selection(from: action(0x02), rendered: rendered) == [9002])
-        #expect(DisplayCoordinator.selection(from: action(0x03), rendered: rendered) == [9001, 9002])
-        #expect(DisplayCoordinator.selection(from: action(0x04), rendered: rendered) == nil) // No third option.
-        #expect(DisplayCoordinator.selection(from: action(0), rendered: rendered) == nil)
+        #expect(ScreenCoordinator.selection(from: action(0x02), rendered: rendered) == [9002])
+        #expect(ScreenCoordinator.selection(from: action(0x03), rendered: rendered) == [9001, 9002])
+        #expect(ScreenCoordinator.selection(from: action(0x04), rendered: rendered) == nil) // No third option.
+        #expect(ScreenCoordinator.selection(from: action(0), rendered: rendered) == nil)
     }
 }

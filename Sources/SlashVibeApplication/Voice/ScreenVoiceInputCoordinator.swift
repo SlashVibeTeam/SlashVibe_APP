@@ -3,9 +3,9 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-/// Screen's Other inline dictation: recording ownership stays with this coordinator, and the display coordinator handles only the candidate and the backfill.
+/// Screen's Other inline dictation: recording ownership stays with this coordinator, and the Screen coordinator handles only the candidate and the backfill.
 @MainActor
-public protocol DisplayOtherDictationPort: AnyObject {
+public protocol ScreenOtherDictationPort: AnyObject {
     /// Opens one recording round as `.screenOther`. When `.started` is returned the recording is accepted and `completion` is called back at the terminal state;
     /// when `.stoppedPrevious` is returned this press only stopped the old recording and the new candidate is not confirmed; a failed acceptance throws.
     func beginScreenOtherDictation(
@@ -20,7 +20,7 @@ public enum ScreenOtherStart: Sendable, Equatable {
 
 /// The Screen holds only recording ownership; context capture, paste and completion status are all handled by the shared dictation flow.
 @MainActor
-public final class ScreenVoiceInputCoordinator: DisplayVoiceStateSource, DisplayOtherDictationPort {
+public final class ScreenVoiceInputCoordinator: DisplayVoiceStateSource, ScreenOtherDictationPort {
     public private(set) var activeCaptureID: UUID?
 
     private let capture: any VoiceCapturePort

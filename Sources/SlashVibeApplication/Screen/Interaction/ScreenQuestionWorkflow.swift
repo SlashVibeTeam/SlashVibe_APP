@@ -79,7 +79,7 @@ final class ScreenQuestionWorkflow {
         snapshot: AgentMonitorSnapshot,
         previousOrder: [String]
     ) -> TaskCardInteractionSnapshot? {
-        let board = AgentMonitorDisplayProjection().makeTaskBoard(
+        let board = AgentTaskBoardProjection().makeTaskBoard(
             from: snapshot,
             previousOrder: previousOrder,
             questionProgressByCardID: progressByCardID
@@ -118,7 +118,7 @@ final class ScreenQuestionWorkflow {
         }
         guard renderedInteraction.kind == .waiting,
               renderedInteraction.waitingID == waitingID,
-              let current = AgentMonitorDisplayProjection.answerableQuestion(
+              let current = AgentTaskBoardProjection.answerableQuestion(
                   in: target.request,
                   inbox: target.presence.inputInbox,
                   progress: existing, cardID: target.cardID),
@@ -209,7 +209,7 @@ final class ScreenQuestionWorkflow {
             request: target.request, cursor: 0, stagedAnswers: [:], draftShown: nil)
         guard progress.request == target.request,
               !progress.submissionInFlight,
-              let current = AgentMonitorDisplayProjection.answerableQuestion(
+              let current = AgentTaskBoardProjection.answerableQuestion(
                   in: target.request, inbox: target.presence.inputInbox,
                   progress: progress, cardID: target.cardID),
               let next = current.nextUnansweredIndex,
@@ -285,7 +285,7 @@ final class ScreenQuestionWorkflow {
         snapshot: AgentMonitorSnapshot
     ) -> Bool {
         guard let target = presenceTarget(forTaskID: taskID, in: snapshot),
-              let current = AgentMonitorDisplayProjection.answerableQuestion(
+              let current = AgentTaskBoardProjection.answerableQuestion(
                   in: target.request,
                   inbox: target.presence.inputInbox,
                   progress: progressByCardID[target.cardID], cardID: target.cardID),
@@ -326,7 +326,7 @@ final class ScreenQuestionWorkflow {
     private func presenceTarget(forTaskID taskID: UInt64, in snapshot: AgentMonitorSnapshot) -> Target? {
         let matches = snapshot.presences.values.compactMap { presence -> Target? in
             guard presence.currentMainTurn != nil else { return nil }
-            let cardID = AgentMonitorDisplayProjection.cardID(for: presence.id)
+            let cardID = AgentTaskBoardProjection.cardID(for: presence.id)
             guard TaskCardInteractionIdentifiers.taskID(for: cardID) == taskID,
                   let request = presence.inputInbox.nextQuestion,
                   request.responseCapability == .writeBack else { return nil }
@@ -336,7 +336,7 @@ final class ScreenQuestionWorkflow {
     }
 
     private static func answer(
-        for current: AgentMonitorDisplayProjection.ScreenAnswerableQuestion,
+        for current: AgentTaskBoardProjection.ScreenAnswerableQuestion,
         selectedOptions: [QuestionOption],
         freeformText: String?
     ) -> QuestionAnswer? {
