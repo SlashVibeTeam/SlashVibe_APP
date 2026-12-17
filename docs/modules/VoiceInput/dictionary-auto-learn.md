@@ -12,8 +12,8 @@ Accessibility reads the whole field locally. It never edits it. Log outcomes and
 2. Locate the pasted text at the cursor or by a unique match. Stop after 60 seconds, focus loss, an unreadable value, a blank field or a reading that no longer locates the segment (Return sent it). Keep the last reading that located it, so an edit sent right away is still learned.
 3. Match the surrounding 16 characters on each available side exactly and uniquely. Give up on ambiguous text. Compare only the pasted segment. When the segment starts or ends inside a Latin word, judge the whole word.
 4. Add up to three new terms. Never relearn a rejected one. A term already in the dictionary counts as one use instead.
-5. At capacity, the learned word with the lowest use weight among those unused for the last 200 dictations makes room. Manual words never make room; with none to drop, nothing is added. A dropped word is not rejected and can be learned again.
-6. Learn nothing when the pasted text is mostly dictionary words (at least 3, over 75% of its characters): recognition was likely echoing the hot-word list.
+5. At capacity, the learned word with the lowest use weight among those unused for the last 200 dictations makes room. Manual words never make room, nor does a word learned earlier in the same batch; with none to drop, the remaining words are not added and the notice lists only the words that were. A dropped word is not rejected and can be learned again.
+6. Learn nothing when the pasted text is mostly dictionary words (at least 3, over 75% of its characters, each character counted once so a word inside a longer one does not count twice): recognition was likely echoing the hot-word list.
 
 ## Extraction rules
 
@@ -51,4 +51,4 @@ Each entry keeps a use weight that decays per dictation, not per day. Every deli
 
 ## What the user sees
 
-A five-second notice lists words added, removed or both, with Undo for the batch. Undo deletes the learned words, brings back removed words, and brings back words dropped to make room. A step that fails is logged and the rest still applies. The Dictionary page lists Auto-added words. Deleting one blocks future auto-addition. Manual additions remain possible.
+A five-second notice lists words added, removed or both, with Undo for the batch. Undo deletes the learned words, except one the user has edited on the Dictionary page since, brings back removed words, and brings back words dropped to make room. A step that fails is logged and the rest still applies. The Dictionary page lists Auto-added words. Deleting one blocks future auto-addition. Manual additions remain possible.

@@ -97,7 +97,8 @@ public final class UserDictionaryCoordinator: ObservableObject {
     /// removed the second, recorded as rejected so it is not learned back. New words go to the head of the dictionary; a
     /// word already in it is counted as one use (being misheard again shows it matters); a learned word the user deleted is
     /// not added; when the dictionary is full, a learned word unused for long makes room
-    /// (`UserDictionaryHotWords.evictionCandidate`), and with nothing to make room nothing is added.
+    /// (`UserDictionaryHotWords.evictionCandidate`, never a word this run just added), and with nothing to make room
+    /// the remaining words are not added.
     /// Publishes at most one snapshot, and none when the entries did not change.
     @discardableResult
     public func learn(from correction: DictationCorrection,
@@ -140,12 +141,15 @@ public final class UserDictionaryCoordinator: ObservableObject {
     /// Takes back what one learning run did, as the notice's Undo: words it added are deleted and rejected first, which
     /// frees their places in a full dictionary; then words it removed are restored with their revert count cleared, taken
     /// off the rejected list and counted as one use, like a newly learned word; then words that made room for the added
-    /// ones come back as learned words with no use, as idle as when they left. A word the user already deleted, or added
-    /// again by hand, is left as it is. Every step is tried and one snapshot is published; the first failure is thrown
-    /// afterwards.
+    /// ones come back as learned words with no use, as idle as when they left. A word the user already deleted, edited
+    /// since it was learned, or added again by hand, is left as it is. Every step is tried and one snapshot is published;
+    /// the first failure is thrown afterwards.
     public func undo(_ learning: UserDictionaryLearning) async throws {
         var failure: Error?
+        let current = Dictionary(try await store.fetchEntries().map { ($0.id, $0.word) }, uniquingKeysWith: { first, _ in first })
         for entry in learning.added {
+            // Edited on the dictionary page since: the entry is now the user's word, not what this run learned.
+            guard current[entry.id] == entry.word else { continue }
             do {
                 let deleted = try await store.deleteWord(id: entry.id)
                 try await store.rejectLearnedWord(key: UserDictionaryWord.duplicateKey(for: deleted.word))
@@ -193,7 +197,11 @@ public final class UserDictionaryCoordinator: ObservableObject {
         var learned: [UserDictionaryEntry] = []
         for word in words where existing[UserDictionaryWord.duplicateKey(for: word)] == nil {
             if entries.count >= UserDictionaryLimit.maxWords {
-                guard let candidate = UserDictionaryHotWords.evictionCandidate(in: entries, usage: try await store.fetchUsage())
+                // A word learned earlier in this run has no use recorded yet and would look idle: it never makes room,
+                // or the notice would name a word that is already gone.
+                let learnedIDs = Set(learned.map(\.id))
+                guard let candidate = UserDictionaryHotWords.evictionCandidate(
+                    in: entries.filter { !learnedIDs.contains($0.id) }, usage: try await store.fetchUsage())
                 else { break }
                 // Making room is not a user deletion: the word is not recorded as rejected and can be learned again later.
                 evicted.append(try await store.deleteWord(id: candidate.id))
