@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Menu row (one row of `.db-pop`): the single-choice / multiple-choice options of Agent Island questions also use it.
+/// Menu row (one row of `.db-pop`).
 struct SVMenuRow: View {
     let item: SVMenuItem
     let action: () -> Void

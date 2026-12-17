@@ -7,8 +7,7 @@ import SlashVibeDomain
 /// one probe round, one reduction close-out and one publish).
 ///
 /// Probe cadence belongs to the unified tick engine (Composition registers `codex.liveness` /
-/// `claude.liveness` to drive the evidence owner's `probeOnce()`), and immediate probes (app activation /
-/// Island opening) are likewise carried by the owner; this type only does "subscribe → stamp → deliver", knows nothing of
+/// `claude.liveness` to drive the evidence owner's `probeOnce()`), and immediate probes on app activation are likewise carried by the owner; this type only does "subscribe → stamp → deliver", knows nothing of
 /// probe cadence, and does not interpret judgments — merged judgments, identity and reliability pass through as is, with each piece of evidence yielding exactly
 /// one same-session update.
 ///

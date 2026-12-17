@@ -6,7 +6,7 @@ Feature views use the design system as it is: semantic tokens and one component 
 
 - The only source of visual tokens is `Theme` and `Typography` in `DesignSystem/`.
 - **Type, radius, spacing** use semantic roles only. Type is `Typography.display / pageTitle / chapterTitle / emptyTitle / sectionTitle / body / control / caption / micro / badgeDigit / mono / symbol(_:)`. Corner radius is `Theme.Radius.card / control / small / dialog` (plus `badge` for floating layers), with `Capsule()` for tags. Spacing is `Theme.Spacing.xxs…page`, a 4/8-based scale: a value off the scale rounds down inside a control and up between blocks. `Scripts/checks/check_design_tokens.sh` rejects hard-coded font sizes in `Features`, except onboarding and `PluginDeviceScreen`.
-- The recording capsule and the learned-word toast use `Typography.Compact`; Agent Island and the simulated device window use the main-window `Typography` roles; onboarding uses `Typography.onboarding(size:)`.
+- The recording capsule and the learned-word toast use `Typography.Compact`; the simulated device window uses the main-window `Typography` roles; onboarding uses `Typography.onboarding(size:)`.
 - **Accent.** `Theme.Colors.accent` (`#72FF47` dark / `#111111` light) and `logoAccent` (`#72FF47` dark / `#3CC700` light) are the brand accent roles. An accent button is a green outline with green text at night and a solid `accentFill` (`#72FF47`) with dark text by day (`SVButton` variants).
 - **Text roles** on form surfaces (Settings sheets, the status-bar popover):
 
@@ -42,7 +42,7 @@ Each kind of control has exactly one implementation under `DesignSystem/Componen
 The app defaults to dark; the account menu switches between dark and light (`app.appearance`). Each surface pins the selected scheme at its root instead of following the system.
 
 - **SwiftUI surfaces** (main window, StatusBar, sheets) call `.appLockedAppearance()` once at the root; it resolves the selected scheme to an explicit `preferredColorScheme`.
-- **A floating `NSPanel`** takes the lock only from `SwiftUIFloatingPanelHost` (default `.lockedDark`, `darkAqua`). Agent Island passes `appearance: .followsApp` and is re-synced by `AppAppearance.apply`. A new overlay goes through that host; no appearance modifier on leaf overlay views.
+- **A floating `NSPanel`** takes the lock only from `SwiftUIFloatingPanelHost` (default `.lockedDark`, `darkAqua`). A new overlay goes through that host; no appearance modifier on leaf overlay views.
 
 ## Floating panels
 

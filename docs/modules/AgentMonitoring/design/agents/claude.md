@@ -60,7 +60,7 @@ Claude does not keep transcripts open. Use the registry for presence and hook an
 
 ## What the user can do
 
-Show the prompt unchanged. Use the project directory name for an untitled Island card.
+Show the prompt unchanged.
 
 ### User actions
 
@@ -94,7 +94,7 @@ Follow [shared consent](../mechanisms.md#startup-pause-and-exit). Disabling Clau
 
 ### Side channels
 
-Count only main human prompts as defined [above](#record-reading). Count usage from observed transcript lines. A change to `lastFocusedAt` after the initial Desktop baseline marks the session viewed.
+Count only main human prompts as defined [above](#record-reading). Count usage from observed transcript lines.
 
 #### Quota observation (Claude statusLine)
 
@@ -109,7 +109,7 @@ Preserve the user's original command, streams and exit status. Restore it on uni
 | Recurring source | Purpose |
 |---|---|
 | Claude process and Desktop, `~/.claude/sessions/<pid>.json` | Presence and terminal ownership |
-| `~/Library/Application Support/Claude*/claude-code-sessions/**/local_*.json` | List, viewed state and return target |
+| `~/Library/Application Support/Claude*/claude-code-sessions/**/local_*.json` | List and return target |
 | `~/.claude/projects/**/*.jsonl` | Turns and usage |
 | Settings, `state/claude-code.sock` and `state/claude-quota.sock` | Hook health and separate event and quota channels |
 | `state/claude-quota-cache.json` (0600, 16 KiB), Desktop `Cache/Cache_Data/*_0` and `plan-usage-history.json` | Restore and reconcile quota |

@@ -2,7 +2,7 @@ import Foundation
 
 /// Presence claim of a persisted-discovered session — the type carrier of the "discovered ⇒ actionable" contract.
 ///
-/// First principles: the island shows the user only sessions the user can act on. Actionable = has a precise jump
+/// First principles: Screen shows the user only sessions the user can act on. Actionable = has a precise jump
 /// anchor, or is held by a live process (perceivable but without a precise target, e.g. the VS Code integrated terminal). The provider
 /// must first prove the anchor or live hold with its own discovery predicate, then explicitly construct the claim; a Domain type cannot
 /// prove external process facts on Infrastructure's behalf.

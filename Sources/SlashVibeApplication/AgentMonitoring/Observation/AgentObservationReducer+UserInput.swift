@@ -47,7 +47,7 @@ extension AgentObservationReducer {
             )
 
         case .questionAnswers(let answersObs):
-            // Async questions accumulate per question: answers come from the source's answer message (marker envelope) or from the island's successful submission
+            // Async questions accumulate per question: answers come from the source's answer message (marker envelope) or from a successful local submission
             // optimistic bookkeeping. The request must already exist (rollout order guarantees the question entry precedes the answer message);
             // sync questions do not accept this update (the whole-group submission semantics are carried by resolution).
             guard let existing = turn.activityLog.findUserInput(activityID: activityID) else {

@@ -134,7 +134,6 @@ enum ClaudeComposition {
             persistedIngress: ingress,
             manifestSources: guiOwners.map { $0 as any SessionManifestSourceOwner }
                 + [registrySource as any SessionManifestSourceOwner],
-            viewedSources: guiOwners,
             evidenceOwner: evidence,
             scanner: scanner,
             attachConsumers: { [coordinator = context.coordinator, ingress] in

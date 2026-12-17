@@ -116,15 +116,6 @@ enum AppPreferenceKeys {
         static let accountSkipped = "onboarding.accountSkipped"
     }
 
-    /// AgentIsland panel preferences.
-    enum AgentIsland {
-        /// Debug panel switch, Settings > Developer. Treated as off when never set.
-        static let enabled = "agentIsland.enabled"
-        static let peekSizeWidth = "agentIsland.peekSize.width"
-        static let peekSizeHeight = "agentIsland.peekSize.height"
-        static let showTasks = "agentIsland.showTasks"
-    }
-
     /// Agent hook consent and the Grok Bot read-only source, owned by `HookIntegrationStore`.
     enum HookIntegration {
         static let enabledProviders = "agentIntegration.enabledProviders"

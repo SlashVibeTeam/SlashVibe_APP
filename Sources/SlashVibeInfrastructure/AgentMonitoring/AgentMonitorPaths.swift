@@ -175,14 +175,4 @@ public enum AgentMonitorPaths {
         fileManager.homeDirectoryForCurrentUser
             .appendingPathComponent(".codex/sessions", isDirectory: true)
     }
-
-    /// `~/.codex/.codex-global-state.json` — global state snapshot of Codex desktop (Electron),
-    /// fully rewritten by the GUI. `electron-thread-read-state-v1.unreadByIdentity`
-    /// is the persisted source of truth for GUI unread marks (identity → host → list of unread thread ids).
-    /// The owner is Codex desktop; SlashVibe is read-only.
-    public static func codexGlobalStateFileURL(fileManager: FileManager = .default) -> URL {
-        fileManager.homeDirectoryForCurrentUser
-            .appendingPathComponent(".codex/.codex-global-state.json", isDirectory: false)
-    }
-
 }

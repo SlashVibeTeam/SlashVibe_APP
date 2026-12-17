@@ -392,40 +392,6 @@
         }
       }
     },
-    "notice.island.routeUnavailable" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "You can’t reply to this session here anymore. Answer it in the agent."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这个会话已无法在这里回复，请回到 Agent 里处理。"
-          }
-        }
-      }
-    },
-    "notice.island.sendFailed" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Couldn’t send. Try again."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没能发出，请重试。"
-          }
-        }
-      }
-    },
     "notice.justNow" : {
       "extractionState" : "manual",
       "localizations" : {

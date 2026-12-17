@@ -49,7 +49,7 @@ import Testing
         let snapshot = await harness.coordinator.latestSnapshot()
         #expect(snapshot?.presences[sessionID]?.approvalsAutoDecided == true)
 
-        // Yield = close the connection without writing a response; the card on the island is sourceOnly (no submit entry).
+        // Yield = close the connection without writing a response; the card on Screen is sourceOnly (no submit entry).
         try #require(await eventuallyHolds { await harness.probe.closed == [connection] })
         #expect(await harness.probe.responses.isEmpty)
 

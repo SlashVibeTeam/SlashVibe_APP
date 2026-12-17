@@ -6,7 +6,7 @@ import Testing
 /// The Codex app's ambient suggestion (daily recommendation) background session does not write a rollout,
 /// and its hook frames do not carry `transcript_path` either (all events of a real session always carry it, see
 /// in-loop capture and cross-validation with third-party bridge logs).
-/// The adapter ignores such frames as a whole (empty list, not rejection), to avoid a never-ending ghost card appearing on the island.
+/// The adapter ignores such frames as a whole (empty list, not rejection), to avoid a never-ending ghost card appearing on Screen.
 @Suite struct CodexAmbientSessionFilterTests {
 
     private let baseDate = Date(timeIntervalSince1970: 1_783_000_000)

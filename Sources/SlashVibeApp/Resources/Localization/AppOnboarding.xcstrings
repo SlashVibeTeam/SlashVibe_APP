@@ -41,13 +41,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show Claude Code sessions on the Agent Island."
+            "value" : "Show Claude Code sessions on Screen."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "把 Claude Code 会话接入 Agent 岛。"
+            "value" : "在 Screen 上显示 Claude Code 会话。"
           }
         }
       }
@@ -75,13 +75,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show Codex sessions on the Agent Island; hooks are trusted automatically."
+            "value" : "Show Codex sessions on Screen; hooks are trusted automatically."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "把 Codex 会话接入 Agent 岛；hooks 将自动完成信任。"
+            "value" : "在 Screen 上显示 Codex 会话，hooks 将自动完成信任。"
           }
         }
       }
@@ -194,13 +194,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Optionally route Claude Code and Codex sessions into the Agent Island. You can change this later in Settings."
+            "value" : "Choose whether to show Claude Code and Codex sessions on Screen. You can change this later in Settings."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "可选：把 Claude Code 与 Codex 的会话接入 Agent 岛。之后可在设置中修改。"
+            "value" : "选择是否在 Screen 上显示 Claude Code 和 Codex 会话。之后可在设置中修改。"
           }
         }
       }

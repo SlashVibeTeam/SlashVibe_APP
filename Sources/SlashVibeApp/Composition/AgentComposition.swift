@@ -24,8 +24,7 @@ enum AgentComposition {
         let keymapCoordinator: KeymapCoordinator
         /// The Agent monitoring assembly: the shared runtime objects and one registration per agent.
         let monitor: AgentMonitorComposition.Result
-        /// The monitoring runtime and the Island that reads it.
-        let monitorRuntime: AgentMonitoringRuntimeComposition.Result
+        let monitorRuntime: AgentMonitoringRuntime
     }
 
     static func make(
@@ -118,7 +117,7 @@ enum AgentComposition {
         )
         tutorialDisplay = display.displayCoordinator
         screenDisplay = display.displayCoordinator
-        monitorRuntime.runtime.observeScreen(display.displayCoordinator)
+        monitorRuntime.observeScreen(display.displayCoordinator)
         #if DEBUG
         // Debug builds: the device's debug keys from standard input, when the environment asks for them (the end-to-end run).
         DebugDeviceInputComposition.startIfEnabled(endpoint: display.deviceEndpoint)

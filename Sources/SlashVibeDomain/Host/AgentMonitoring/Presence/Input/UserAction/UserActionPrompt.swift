@@ -3,7 +3,7 @@
 /// The main action is completed outside SlashVibe (filling in a form in the main window, verification in the original app); only the
 /// description needed for the reminder is stored here; the generic title is provided by Presentation.
 public struct UserActionPrompt: Sendable, Equatable, Codable {
-    /// Where the main action goes, which determines the jump method the island card offers.
+    /// Where the main action goes, which determines the jump method the session offers.
     public enum Destination: Sendable, Equatable, Codable {
         /// Jump back to the agent's main window (MCP form / openai-form family).
         case mainWindow

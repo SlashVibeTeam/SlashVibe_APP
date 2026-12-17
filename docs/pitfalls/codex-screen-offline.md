@@ -11,7 +11,7 @@ A blocking permission hook runs before the native prompt. Session ownership and 
 ## Clues
 
 - Check for a live blocking relay while the native prompt is missing.
-- Check whether the device endpoint is ready and supports input return. A monitoring session or an open debug island alone does not establish that.
+- Check whether the device endpoint is ready and supports input return. A monitoring session alone does not establish that.
 
 ## Rules
 

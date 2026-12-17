@@ -14,8 +14,6 @@ struct ProviderDataPlane {
     let product: AgentProduct
     let persistedIngress: any PersistedSessionOwner
     let manifestSources: [any SessionManifestSourceOwner]
-    /// Viewed-signal source (may be the same implementation as the manifest owner; activate is idempotent).
-    let viewedSources: [any SessionViewedSource & MonitoringLifecycle]
     let evidenceOwner: any LivenessEvidenceOwner
     let scanner: SessionLivenessScanner
     let attachConsumers: @Sendable () async -> Void
@@ -52,12 +50,9 @@ final class AgentMonitoringRuntime {
     private let tokenWidgetRuntime: TokenWidgetRuntimeCoordinator
     private let monitorIngress: AgentMonitorBridgeIngress
     private let monitorTransport: HookTransport
-    private let sessionViewedOutlet: SessionViewedFanout
-    private let islandUnreadTracker: IslandUnreadTracker
     private let sessionTokenUsageTracker: SessionTokenUsageTracker
     private let agentQuotaCoordinator: AgentQuotaCoordinator
     private let completionAdapter: CompletionNotificationAdapter
-    private let islandOverlay: any AgentIslandLifecycle
 
     private var screenSubscription: AnyCancellable?
 
@@ -93,12 +88,9 @@ final class AgentMonitoringRuntime {
         planes: [ProviderDataPlane],
         monitorIngress: AgentMonitorBridgeIngress,
         monitorTransport: HookTransport,
-        sessionViewedOutlet: SessionViewedFanout,
-        islandUnreadTracker: IslandUnreadTracker,
         sessionTokenUsageTracker: SessionTokenUsageTracker,
         agentQuotaCoordinator: AgentQuotaCoordinator,
-        completionAdapter: CompletionNotificationAdapter,
-        islandOverlay: any AgentIslandLifecycle
+        completionAdapter: CompletionNotificationAdapter
     ) {
         self.monitorCoordinator = monitorCoordinator
         self.hookInstaller = hookInstaller
@@ -116,12 +108,9 @@ final class AgentMonitoringRuntime {
         self.planes = planes
         self.monitorIngress = monitorIngress
         self.monitorTransport = monitorTransport
-        self.sessionViewedOutlet = sessionViewedOutlet
-        self.islandUnreadTracker = islandUnreadTracker
         self.sessionTokenUsageTracker = sessionTokenUsageTracker
         self.agentQuotaCoordinator = agentQuotaCoordinator
         self.completionAdapter = completionAdapter
-        self.islandOverlay = islandOverlay
 
         startDiagnosticConsumers()
     }
@@ -147,12 +136,6 @@ final class AgentMonitoringRuntime {
 
         guard await continueOrSuspend(generation) else { return }
 
-        // The viewed-signal outlet and the Island debug synthesizer start before all input producers:
-        // the completion notification stream has no buffered replay, and the viewed stream buffers bufferingNewest(64) —
-        // late subscribers drop events either way (consumer first, then producer). The token derivation consumer and the
-        // quota reduction coordinator go first in the same batch: someone must receive the manifest cold-start batch.
-        await sessionViewedOutlet.activate()
-        islandUnreadTracker.activate()
         // Consent lands on the tracker before activate: deviations from switches changed during suspend are
         // aligned here, and later manifest consumption filters by the new set.
         await sessionTokenUsageTracker.applyConsent(consented)
@@ -180,9 +163,7 @@ final class AgentMonitoringRuntime {
         guard await continueOrSuspend(generation) else { return }
         await monitorTransport.activate()
 
-        // Island starts consuming snapshots after the monitor attaches.
         guard await continueOrSuspend(generation) else { return }
-        islandOverlay.activate()
     }
 
     /// Gate deactivation: stop all external activity but keep the reusable event stream and coordinator.
@@ -190,11 +171,6 @@ final class AgentMonitoringRuntime {
         guard isStarted else { return }
         isStarted = false
         lifecycleGeneration &+= 1
-
-        // Island is a read-only presentation; hiding it first does not affect draining the observation pipeline.
-        islandOverlay.deactivate()
-        // The debug unread synthesizer is deactivated in the same phase as Island: stop input consumption and clear unread.
-        islandUnreadTracker.deactivate()
 
         // Reverse shutdown: the per-provider data planes stop as a whole (producer → manifest source → ingress consumption,
         // mirroring startup; planes that were not activated are skipped), then stop the shared engine and transport.
@@ -225,7 +201,6 @@ final class AgentMonitoringRuntime {
         await agentQuotaCoordinator.shutdown()
         await monitorIngress.shutdown()
         await monitorCoordinator.shutdown()
-        await sessionViewedOutlet.shutdown()
         await sessionTokenUsageTracker.shutdown()
     }
 
@@ -283,9 +258,6 @@ final class AgentMonitoringRuntime {
             await source.activate()
         }
         await plane.evidenceOwner.activate()
-        for source in plane.viewedSources {
-            await source.activate()
-        }
         await plane.activateExtras()
     }
 
@@ -293,9 +265,6 @@ final class AgentMonitoringRuntime {
         guard activePlaneIDs.contains(plane.provider) else { return }
         activePlaneIDs.remove(plane.provider)
         await plane.deactivateExtras()
-        for source in plane.viewedSources {
-            await source.deactivate()
-        }
         await plane.evidenceOwner.deactivate()
         for source in plane.manifestSources {
             await source.deactivate()
@@ -306,9 +275,6 @@ final class AgentMonitoringRuntime {
 
     private func shutdownPlane(_ plane: ProviderDataPlane) async {
         await plane.shutdownExtras()
-        for source in plane.viewedSources {
-            await source.shutdown()
-        }
         await plane.evidenceOwner.shutdown()
         for source in plane.manifestSources {
             await source.shutdown()
@@ -319,9 +285,6 @@ final class AgentMonitoringRuntime {
     /// Immediate liveness probe on app activation (without waiting for the engine beat): directly drives the **activated** planes' evidence
     /// owner `probeOnce()` (actor-serialized, mutually exclusive with beat ticks; repeated rounds are backstopped by the reducer's
     /// monotonic checkedAt guard; a disabled provider's owner idles itself via its internal isStarted guard).
-    /// The trigger is written to the debug log with its trigger source — the immediate probe, the beat tick, and the two immediate paths are distinguishable
-    /// in black-box logs. Island peek open is the other direct-drive path (`AgentMonitoringRuntimeComposition`); it asks every registered
-    /// agent and reports how many it asked, this path asks the running planes and reports how many run.
     func probeLivenessNow() async {
         let activePlanes = planes.filter { activePlaneIDs.contains($0.provider) }
         SlashVibeLog.log(
@@ -487,8 +450,6 @@ final class AgentMonitoringRuntime {
             }
         }
 
-        // Writeback chain diagnostics stream: stage results from island submit → writebackPort.
-        // Aligned across three layers with the island entry log and the transport write-out log, to locate the "click does nothing" breakpoint.
         Task { @MainActor [monitorCoordinator] in
             let events = await monitorCoordinator.writebackEvents
             for await event in events {

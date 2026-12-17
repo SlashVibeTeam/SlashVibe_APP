@@ -288,7 +288,6 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
         cliSessionID: String,
         title: String? = "GUI session",
         cwd: String = "/tmp/proj",
-        lastFocusedAt: Date? = nil,
         lastActivityAt: Date? = nil,
         createdAt: Date? = nil,
         isArchived: Bool = false,
@@ -308,9 +307,6 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
         ]
         if let title { entry["title"] = title }
         if !priorCliSessionIDs.isEmpty { entry["priorCliSessionIds"] = priorCliSessionIDs }
-        if let lastFocusedAt {
-            entry["lastFocusedAt"] = lastFocusedAt.timeIntervalSince1970 * 1_000
-        }
         if let lastActivityAt {
             entry["lastActivityAt"] = lastActivityAt.timeIntervalSince1970 * 1_000
         }

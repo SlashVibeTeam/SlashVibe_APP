@@ -44,7 +44,6 @@ enum GrokBotComposition {
             product: .grokBot,
             persistedIngress: ingress,
             manifestSources: [],
-            viewedSources: [],
             evidenceOwner: evidence,
             scanner: scanner,
             attachConsumers: { [coordinator = context.coordinator, ingress] in

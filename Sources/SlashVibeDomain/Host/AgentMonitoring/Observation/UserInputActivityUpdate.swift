@@ -8,6 +8,6 @@ public enum UserInputActivityUpdate: Sendable, Equatable, Codable {
     case resolved(UserInputResolutionObservation)
 
     /// Accumulation of per-question answers for async questions: the source's answer message (marker envelope) or optimistic
-    /// bookkeeping after a successful submission on the island. If only some questions are covered the request stays pending; the card is closed only once every question has an answer.
+    /// bookkeeping after a successful submission on Screen. If only some questions are covered the request stays pending; the card is closed only once every question has an answer.
     case questionAnswers(QuestionAnswersObservation)
 }

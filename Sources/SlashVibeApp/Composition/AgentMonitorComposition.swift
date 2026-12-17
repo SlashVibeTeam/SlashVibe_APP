@@ -46,13 +46,12 @@ enum AgentMonitorComposition {
         let hookIntegration: HookIntegrationStore
         let hookInstaller: HookInstaller
         let quotaCoordinator: AgentQuotaCoordinator
-        let sessionViewedOutlet: SessionViewedFanout
         let readTickEngine: AgentReadTickEngine
         let tokenWidgetRuntime: TokenWidgetRuntimeCoordinator
         let tokenMetrics: AgentQuotaTokenMetricsProjection
         let sessionTokenUsageTracker: SessionTokenUsageTracker
         let registrations: [AgentRegistration]
-        /// Read by the display layer: the Island's jump target and the host conversation scroll.
+        /// Read by the display layer: the session jump target and the host conversation scroll.
         let jumpExecutor: any JumpAnchorExecutionPort
         let claudeGuiSessionID: @Sendable (String) async -> String?
         let claudeScroll: ClaudeConversationScrollAdapter
@@ -193,9 +192,6 @@ enum AgentMonitorComposition {
 
         let agentQuotaCoordinator = AgentQuotaCoordinator(
             sources: registrations.compactMap(\.quotaSource))
-        let sessionViewedOutlet = SessionViewedFanout(
-            viewedSources: registrations.flatMap(\.plane.viewedSources).map { $0 as any SessionViewedSource }
-        )
         let tokenMetrics = AgentQuotaTokenMetricsProjection(
             coordinator: agentQuotaCoordinator,
             apiUsageReader: providerTokenUsageReader,
@@ -214,7 +210,6 @@ enum AgentMonitorComposition {
             hookIntegration: hookIntegration,
             hookInstaller: hookInstaller,
             quotaCoordinator: agentQuotaCoordinator,
-            sessionViewedOutlet: sessionViewedOutlet,
             readTickEngine: agentReadTickEngine,
             tokenWidgetRuntime: tokenWidgetRuntime,
             tokenMetrics: tokenMetrics,

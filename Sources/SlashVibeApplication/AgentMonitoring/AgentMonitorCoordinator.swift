@@ -22,7 +22,7 @@ public actor AgentMonitorCoordinator {
     /// injects the Infrastructure implementation (`ProcessStartTime.query`), consumed by zombie-turn death judgment.
     private let processLaunchTime: @Sendable (Int32) -> ProcessLaunchTimeQuery
 
-    /// Multi-subscriber fan-out: Island / diagnostics each call `makeSnapshotStream()` and do not preempt each other.
+    /// Multi-subscriber fan-out: Screen and diagnostics each call `makeSnapshotStream()` and do not preempt each other.
     private var snapshotContinuations: [UUID: AsyncStream<AgentMonitorSnapshot>.Continuation] = [:]
 
     /// Write-back pipeline diagnostic event stream (Composition consumes it into the agent log; see `AgentWritebackEvent`).

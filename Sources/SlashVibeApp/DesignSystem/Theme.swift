@@ -113,9 +113,6 @@ enum Theme {
         static let popover = Color.adaptive(dark: 0x222222, light: 0xFFFFFF)
         static let popoverBorder = Color.adaptive(dark: 0xFFFFFF, darkAlpha: 0.08, light: 0xE3E3DF)
         static let popoverLine = Color.adaptive(dark: 0xFFFFFF, darkAlpha: 0.08, light: 0xECECE8)
-        /// Agent Island panel background: same as the design spec device window (`V2DeviceWindow` `.dw`), pure black at night;
-        /// by day it takes the main window content area background, with the card (`cardFill` white) lifting hierarchy on top.
-        static let islandSurface = Color.adaptive(dark: 0x000000, light: 0xF8F8F6)
         static let scrim = Color.adaptive(dark: 0x000000, darkAlpha: 0.55, light: 0x111111, lightAlpha: 0.32)
         static let shadow = Color.adaptive(dark: 0x000000, darkAlpha: 0.55, light: 0x000000, lightAlpha: 0.14)
         /// Sidebar status card (`--stcard / --stbd`).

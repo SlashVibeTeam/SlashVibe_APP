@@ -197,6 +197,8 @@ final class RuntimeActivationGate {
         agentMonitoringStartTask = Task { [weak self] in
             guard let self else { return }
             await self.agentMonitoring.start()
+            guard !Task.isCancelled, self.isActive else { return }
+            DeviceWindowPanel.shared.showOnActivation()
         }
 
         syncUpdateRuntime()
@@ -288,6 +290,7 @@ final class RuntimeActivationGate {
         }
         agentMonitoringStartTask = nil
         guard !isVoicePreviewActive else { return }
+        DeviceWindowPanel.shared.hideOnDeactivation()
         await agentMonitoring.suspend()
         // Update check and firmware timer arbitration are deactivated symmetrically with the gate (in-progress device writes are not interrupted; see UpdateRuntime.suspend).
         stopUpdateRuntime()

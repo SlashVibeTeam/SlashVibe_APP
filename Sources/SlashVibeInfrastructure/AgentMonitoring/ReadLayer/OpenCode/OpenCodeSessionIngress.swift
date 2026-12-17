@@ -8,7 +8,7 @@ import SlashVibeDomain
 /// - The jump anchor comes only from holding records and does not read the manifest: when the session database cannot be read (schema drift, no database file) jumping stays available.
 /// - Discovery gate = a live TUI exists (including one parked on the home page): a TUI's session list can scroll to sessions
 ///   of any working directory, the same nature as the Codex GUI list — discover all unarchived sessions
-///   in the manifest's display window; with no TUI the manifest creates no cards (same gate as design/agents/opencode.md "Discovery"), and sessions are brought onto the island by
+///   in the manifest's display window; with no TUI the manifest creates no cards (same gate as design/agents/opencode.md "Discovery"), and sessions are brought onto Screen by
 ///   live frames. Discovery delivers started + descriptor + jump anchor (`AgentPresenceClaim`).
 ///   The same gate holds for over-age eviction: nothing stops being tracked while no TUI is open.
 ///   Turns are not replayed: a turn in progress when SlashVibe restarts waits for the next live frame to fill it in (see design/agents/opencode.md,
@@ -145,7 +145,7 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
     }
 
     /// Anchor host: the TUI showing that session first, otherwise the TUI that most recently switched sessions — the same rule as
-    /// `OpenCodeViewerRegistry.jumpTarget(sessionID:)` (a TUI can switch to any session, and the executor reselects the TUI by sessionID; the host here is only for the island card label). A TUI whose terminal
+    /// `OpenCodeViewerRegistry.jumpTarget(sessionID:)` (a TUI can switch to any session, and the executor reselects the TUI by sessionID; the host here is only for the session label). A TUI whose terminal
     /// is unrecognizable does not take part (no unreliable anchor is constructed).
     /// A TUI whose terminal is unrecognizable does not take part (no unreliable anchor is constructed).
     private nonisolated static func anchorHost(

@@ -5,13 +5,12 @@ import SlashVibeInfrastructure
 import Testing
 @testable import SlashVibeApp
 
-/// A monitoring runtime as the product assembles it (`AgentMonitoringRuntimeComposition.makeRuntime`), with the hook lane
+/// A monitoring runtime as the product assembles it (`AgentMonitoringRuntimeComposition.make`), with the hook lane
 /// live: the lane is `AgentMonitorComposition.make`'s, started in a sandbox of its own, and the lines of a real capture of
 /// Claude Code's hooks (`Tests/Fixtures/AgentMonitor/replay/claude/hook/`) run through the packaged relay.
 ///
 /// A scenario hands in the agent it exercises and the consent that starts its plane (`ClaudeDataPlaneScenario` hands in Claude's).
-/// What no scenario hands in is inert: no hook is checked, no plane runs, and the Island is replaced because the real one opens the
-/// simulated device's window.
+/// Only explicitly configured hooks and provider planes run.
 ///
 /// Entry: the runtime's lifecycle verbs, and the hook stdin Claude Code hands to its hook command. Exit: the published snapshot,
 /// the JSON the relay prints for the agent, and the completion notifications the outside world receives.
@@ -80,11 +79,7 @@ final class HookLaneScenario {
         )
         // Subscribed before anything starts: the streams replay nothing.
         let completions = Arrivals(await lane.completionAdapter.makeEventsStream())
-        // The runtime as the product assembles it, on an Island that opens nothing.
-        let runtime = AgentMonitoringRuntimeComposition.makeRuntime(
-            lane,
-            islandUnreadTracker: AgentMonitoringRuntimeComposition.makeUnreadTracker(lane),
-            islandOverlay: InertIsland())
+        let runtime = AgentMonitoringRuntimeComposition.make(lane)
         // The runtime starts the lane itself: consumers first, then the transport's frames, then the socket listener.
         await runtime.start()
         let scenario = HookLaneScenario(lane: lane, runtime: runtime, completions: completions, root: root)
@@ -209,13 +204,6 @@ final class HookLaneScenario {
         #expect(name == event, "line \(line) of the capture should be \(event)")
         return data
     }
-}
-
-/// The Island as far as the runtime can tell: it is told what the gate does, and opens nothing.
-@MainActor
-private final class InertIsland: AgentIslandLifecycle {
-    func activate() {}
-    func deactivate() {}
 }
 
 /// The provider usage of a machine that is asked for none: the assembly needs a reader, and no scenario of the hook lane reads one.

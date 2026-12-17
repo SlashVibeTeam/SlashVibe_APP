@@ -39,8 +39,6 @@ struct AppDependencies {
     let recordingOverlayController: RecordingOverlayController
     let learnedWordToast: LearnedWordToastController
     let windowSwitchOverlayController: WindowSwitchOverlayController
-    let agentIslandModel: AgentIslandModel
-    let agentIslandOverlayController: AgentIslandOverlayController
     let agentMonitorCoordinator: AgentMonitorCoordinator
     let agentMonitorIngress: AgentMonitorBridgeIngress
     let agentMonitorTransport: HookTransport
@@ -301,10 +299,7 @@ struct AppDependencies {
         // `CodexRolloutIngress` (Codex.app rollout), `HookTransport` and the like are only constructed;
         // attach / start is brought up by RuntimeActivationGate after onboarding completes.
         let monitor = agent.monitor
-        let monitorRuntime = agent.monitorRuntime
 
-        self.agentIslandModel = monitorRuntime.islandModel
-        self.agentIslandOverlayController = monitorRuntime.islandOverlay
         self.agentMonitorCoordinator = monitor.coordinator
         self.agentMonitorIngress = monitor.ingress
         self.agentMonitorTransport = monitor.transport
@@ -346,7 +341,7 @@ struct AppDependencies {
             screenRuntimeLifecycle: screenRuntimeLifecycle,
             screenSettingsCoordinator: agent.screenSettingsCoordinator,
             screenFirmwareUpdateCoordinator: agent.screenFirmwareUpdateCoordinator,
-            agentMonitoring: monitorRuntime.runtime,
+            agentMonitoring: agent.monitorRuntime,
             capabilitiesClient: speech.capabilitiesClient,
             transcriptPublisher: speech.focusedTextTranscriptPublisher,
             updateRuntime: update.runtime

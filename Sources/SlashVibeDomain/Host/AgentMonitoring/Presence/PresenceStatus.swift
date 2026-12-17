@@ -1,4 +1,4 @@
-/// The current primary status of an agent presence that Island shows externally.
+/// The current primary status of an agent presence.
 ///
 /// PresenceStatus is not an independently mutable source of truth; it is derived each time from the most recent Turn.
 public enum PresenceStatus: Sendable, Equatable {

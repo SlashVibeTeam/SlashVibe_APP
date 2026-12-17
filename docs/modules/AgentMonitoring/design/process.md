@@ -21,13 +21,13 @@ Validate a live frame before acting on it. Yield before matching requests. Bind 
 
 ## What the user can do
 
-- **Presentation.** Which parts of the prompt did the user write? Strip agent wrappers only where proven. Island ordering uses the main turn's actual prompt submission time.
+- **Presentation.** Which parts of the prompt did the user write? Strip agent wrappers only where proven.
 - **[User actions](../support-status.md).** What can each surface offer? Establish a [return target](perception.md#returning-to-the-session-jumpanchor) even if SlashVibe starts late, or state why one cannot be found.
 - **[Write-back](reduction.md#how-writeback-works).** Which channel delivers each response? Which source confirms it?
 
 ## What runs while enabled
 
-- **[Side channels](system.md#quota-and-usage-observation-side-channel).** Identify quota windows, usage increments, human prompts and viewed evidence.
+- **[Side channels](system.md#quota-and-usage-observation-side-channel).** Identify quota windows, usage increments and human prompts.
 - **[Start, pause and exit](mechanisms.md#startup-pause-and-exit).** Exercise consent changes, interruption and restart with a real source.
 
 ## How to add an agent

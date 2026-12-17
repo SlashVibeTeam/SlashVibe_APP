@@ -39,7 +39,7 @@ Deleting the standard defaults domain clears preferences and current login token
 
 These keys have no code references and exist only on machines that ran earlier builds:
 `recording.shortcut.keyCode` / `recording.shortcut.modifiers`, `asr.lab.settings.configuration`, `app.previewLocale`,
-`agentInbox.userEnabled`, `agentIsland.autoPresents`,
+`agentInbox.userEnabled`, `agentIsland.autoPresents`, `agentIsland.enabled`, `agentIsland.peekSize.width`, `agentIsland.peekSize.height`, `agentIsland.showTasks`,
 `next.mock.plan` / `next.mock.billing` / `next.mock.creditsOut` (subscription mock state),
 `settings.selectedCategory` (settings-panel memory key; the continuous settings page does not use it),
 `next.dev.mode` (unused developer-mode key; the active key is `developer.mode`). Inspect residue with

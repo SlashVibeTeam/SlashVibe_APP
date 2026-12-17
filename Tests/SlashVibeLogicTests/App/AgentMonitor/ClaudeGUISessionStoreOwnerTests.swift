@@ -4,8 +4,8 @@ import SlashVibeDomain
 @testable import SlashVibeInfrastructure
 import Testing
 
-/// GUI store source (design/read-layer.md section "Unified read layer"): manifest snapshot stream + view signal stream. Cold-start batch, TTL re-projection
-/// (idempotent repeated delivery = the carrier for consumers to re-evaluate gates), `lastFocusedAt` diff view events,
+/// GUI store source (design/read-layer.md section "Unified read layer"): manifest snapshot stream. Cold-start batch, TTL re-projection
+/// (idempotent repeated delivery = the carrier for consumers to re-evaluate gates),
 /// FSEvents file-event driving, transcript path derivation.
 @Suite struct ClaudeGUISessionStoreOwnerTests {
 
@@ -26,7 +26,6 @@ import Testing
     @discardableResult
     private func writeGuiEntry(
         cliSessionID: String,
-        lastFocusedAt: Date? = nil,
         lastActivityAt: Date? = nil,
         isArchived: Bool = false,
         cwd: String = "/tmp/proj"
@@ -42,9 +41,6 @@ import Testing
             "cwd": cwd,
             "isArchived": isArchived,
         ]
-        if let lastFocusedAt {
-            entry["lastFocusedAt"] = lastFocusedAt.timeIntervalSince1970 * 1_000
-        }
         if let lastActivityAt {
             entry["lastActivityAt"] = lastActivityAt.timeIntervalSince1970 * 1_000
         }
@@ -208,37 +204,6 @@ import Testing
     }
 
     @Test
-    func viewedEmittedOnlyOnLastFocusedChange() async throws {
-        // The first observation only builds a baseline; a change → a one-time event; a re-projection without change is not re-sent.
-        let t0 = Date(timeIntervalSince1970: 1_790_000_000)
-        try writeGuiEntry(cliSessionID: "focused-1", lastFocusedAt: t0)
-        let source = ClaudeGUISessionStoreOwner(
-            directoryURL: storeDir, projectsRootURL: projectsRoot)
-        defer { Task { await source.shutdown() } }
-        let viewed = ViewedRecorder()
-        let entries = EntryRecorder()
-        await viewed.start(source: source)
-        await entries.start(source: source)
-
-        await source.activate()
-        await eventuallyHolds { await entries.snapshot().isEmpty == false }
-        #expect(await viewed.snapshot().isEmpty, "No events should be emitted during the baseline phase")
-
-        let t1 = t0.addingTimeInterval(120)
-        try writeGuiEntry(cliSessionID: "focused-1", lastFocusedAt: t1)
-        await source.reconcile()
-
-        await eventuallyHolds { await viewed.snapshot().count == 1 }
-        let event = await viewed.snapshot().first
-        #expect(event?.sessionID == SessionID(product: .claudeCode, productSessionID: "focused-1"))
-        #expect(event?.viewedAt == t1)
-
-        // Re-projection with an unchanged value: not re-sent.
-        await source.reconcile()
-        #expect(await viewed.snapshot().count == 1)
-    }
-
-    @Test
     func ttlReconcileRedeliversUnchangedEntries() async throws {
         // Idempotent repeated delivery is by design: consumers use it to re-evaluate gates (a GUI opened later supplements discovery).
         try writeGuiEntry(cliSessionID: "stable-1")
@@ -315,29 +280,6 @@ import Testing
 
         func reset() {
             values = []
-        }
-    }
-
-    actor ViewedRecorder {
-        private var values: [SessionViewedEvent] = []
-        private var pump: Task<Void, Never>?
-
-        func start(source: ClaudeGUISessionStoreOwner) async {
-            guard pump == nil else { return }
-            let stream = source.viewed
-            pump = Task { [weak self] in
-                for await event in stream {
-                    await self?.record(event)
-                }
-            }
-        }
-
-        private func record(_ event: SessionViewedEvent) {
-            values.append(event)
-        }
-
-        func snapshot() -> [SessionViewedEvent] {
-            values
         }
     }
 

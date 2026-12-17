@@ -124,7 +124,7 @@ public actor HookTransport: HookFrameSource {
         }
         guard let connection = connections[connectionID] else {
             // The write-back target connection no longer exists: one of the break points of the write-back chain (align with the coordinator's
-            // routeUnavailable/transportFailed and the island entry logs when troubleshooting).
+            // routeUnavailable/transportFailed and the Screen input logs when troubleshooting).
             SlashVibeLog.log(
                 "hookTransport.sendResponse connection-missing conn=\(String(connectionID.raw.uuidString.prefix(8)))",
                 category: .agent,

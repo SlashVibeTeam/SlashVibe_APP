@@ -43,7 +43,7 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
         case "session.archived", "session.deleted":
             return sessionEnded(frame)
         case "session.unarchived":
-            // Un-archiving does not restore the card; the session naturally returns to the island on its next turn activity.
+            // Un-archiving does not restore the card; the session naturally returns to Screen on its next turn activity.
             return .success([])
         case "session.execution.started":
             return turnStarted(frame)

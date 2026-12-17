@@ -1,11 +1,6 @@
 import SlashVibeDomain
 
-/// Write-back pipeline diagnostic events: stage results from island submission → `UserInputWritebackPort`.
-///
-/// The Application layer does not depend on logging facilities; Composition consumes `AgentMonitorCoordinator.writebackEvents`
-/// into the agent log. When troubleshooting "island click does nothing" problems (such as a Write approval after rewind
-/// whose write-back never reached the relay, an in-app hang cured by restart), aligning this event stream + the transport write log +
-/// the island entry log across the three layers locates which layer the breakpoint is in.
+/// Composition logs these events alongside transport writes to distinguish a missing route from failed delivery.
 public struct AgentWritebackEvent: Sendable, Equatable {
     public enum Stage: Sendable, Equatable {
         /// writebackPort returned normally: the wire has been handed to the transport layer for writing.

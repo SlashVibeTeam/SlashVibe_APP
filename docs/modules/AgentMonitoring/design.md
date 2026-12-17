@@ -38,7 +38,7 @@ Use these distinctions when reading a session trace. Exact [timing](design/mecha
 | Manifest / tail | The native session list defines what to follow. A tail supplies newly completed lines. Eviction stops reading without declaring an end. |
 | Owner / source | A resource owner performs I/O once. Sources derive observations from shared streams. [Naming rules](../../architecture/naming.md) |
 | Yield / writeback | Yield leaves the decision to the native flow. Writeback sends an explicit answer through a supported route. |
-| Completion / viewed | Finishing a turn can produce a notification. A viewed signal can clear a surface's unread indicator. Neither creates a session. |
+| Completion | Finishing a turn can produce a notification. A notification alone cannot create a session. |
 | Pause / shutdown | A pause can resume. Shutdown drains consumers and ends collection. |
 
 ## Where a new rule belongs

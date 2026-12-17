@@ -13,7 +13,6 @@ struct SettingsContinuousView: View {
     @EnvironmentObject private var appServices: AppServices
     @AppStorage(AppPreferenceKeys.Developer.mode, store: AppPreferenceStore.current) private var developerMode = false
     @ObservedObject private var deviceWindow = DeviceWindowPresence.shared
-    @AppStorage(AppPreferenceKeys.AgentIsland.enabled, store: AppPreferenceStore.current) private var islandDebugEnabled = false
     let initialChapter: SettingsChapter
     let onBack: () -> Void
     @State private var selected = SettingsChapter.landing
@@ -343,8 +342,7 @@ struct SettingsContinuousView: View {
         loginItemStatus = appServices.loginItem.status
     }
 
-    /// Developer (a separate chapter): developer mode, simulated device (no need to connect a device),
-    /// Agent Island (debug).
+    /// The simulator can run without a connected device.
     /// When developer mode is on, the Node path used by plugins and per-app key rules appear additionally (ordinary users use only the mapping in the "Buttons" chapter).
     private var developerContent: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.md) {
@@ -357,14 +355,10 @@ struct SettingsContinuousView: View {
                             SVSwitch(isOn: $developerMode, label: AppCopy.developerMode)
                         }
                         SVSettingsRow(title: AppCopy.deviceWindowDebug, hint: AppCopy.deviceWindowDebugHint, hintBelow: true,
-                                      showsDivider: true) {
+                                      showsDivider: false) {
                             SVSwitch(isOn: Binding(get: { deviceWindow.isEnabled },
                                                    set: { DeviceWindowPanel.shared.setEnabled($0) }),
                                      label: AppCopy.deviceWindowDebug)
-                        }
-                        SVSettingsRow(title: AppCopy.agentIslandDebug, hint: AppCopy.agentIslandDebugHint, hintBelow: true,
-                                      showsDivider: false) {
-                            SVSwitch(isOn: $islandDebugEnabled, label: AppCopy.agentIslandDebug)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Presence aggregate root of one agent session in the Island.
+/// The Presence aggregate root of one agent session.
 ///
 /// The main turn and all active subagent turns live together in the turns map, distinguished by Turn.parentTurnID.
 /// status and inputInbox are always derived from the current main turn and not stored separately.

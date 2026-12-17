@@ -24,7 +24,7 @@ Only the route for the pending request can deliver a decision. The source determ
 
 An unavailable quota must not interrupt monitoring. The account's own windows determine reset times and labels.
 
-Keep the newest observation per account provider. The Island header looks up the matching quota. A failed read leaves observation running.
+Keep the newest observation per account provider. A failed read leaves observation running.
 
 | Source | On missing windows |
 |---|---|

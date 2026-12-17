@@ -22,6 +22,6 @@ public enum TerminalJumpAnchor: Sendable, Equatable, Codable {
     /// Jump to a session in the OpenCode TUI. One TUI can switch between sessions; the executor, by `sessionID`,
     /// picks the TUI that carries it from the TUI's reported records, first locates the terminal that TUI is in, then makes the TUI switch to that session;
     /// when no TUI can be picked it reports `.targetNotFound`. `host` is the terminal carrying the TUI when the anchor was issued,
-    /// used for the island card label and for excluding the target terminal when jumping back for recovery.
+    /// used for the session label and for excluding the target terminal when jumping back for recovery.
     case openCodeSession(host: TerminalHost, sessionID: String)
 }

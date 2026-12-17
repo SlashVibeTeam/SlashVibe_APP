@@ -56,7 +56,7 @@ public struct UserInputActivity: Sendable, Equatable, Identifiable {
         )
     }
 
-    /// Accumulate async-question answers per question (shared by optimistic bookkeeping on the island and the source's answer messages). When all questions have
+    /// Accumulate async-question answers per question (shared by optimistic bookkeeping on Screen and the source's answer messages). When all questions have
     /// answers, the card is automatically closed with `.questionAnswered`. Returns whether this activity changed.
     @discardableResult
     public mutating func recordQuestionAnswers(

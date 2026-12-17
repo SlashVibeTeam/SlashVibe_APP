@@ -755,8 +755,7 @@ public enum CodexRolloutParser {
                          orderingStream: orderingStream)
     }
 
-    /// Main-turn prompt: keeps the original text (including the harness attachment wrapping, interpreted at display time by the App layer's
-    /// `AgentUserPromptDisplay`), applying only a non-empty check.
+    /// Main-turn prompt: keeps the original text (including harness attachment wrappers), applying only a non-empty check.
     private static func sanitizedPrompt(_ value: String?) -> String? {
         guard let value else { return nil }
         return JSONLineParser.nonEmptyString(value)

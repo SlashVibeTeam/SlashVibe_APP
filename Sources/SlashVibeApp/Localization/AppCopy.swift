@@ -28,8 +28,6 @@ enum AppCopy {
     static var addWord: String { L10n.string("addWord", table: "AppUI") }
     static func addedByYouCount(_ a0: Int) -> String { L10n.string("addedByYouCount", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale))]) }
     static func agentConnected(_ a0: Int) -> String { L10n.string("agentConnected", table: "AppUI", arguments: [a0]) }
-    static var agentIslandDebug: String { L10n.string("agentIslandDebug", table: "AppUI") }
-    static var agentIslandDebugHint: String { L10n.string("agentIslandDebugHint", table: "AppUI") }
     static var agentConsentConnect: String { L10n.string("agentConsentConnect", table: "AppUI") }
     static var agentConsentHint: String { L10n.string("agentConsentHint", table: "AppUI") }
     static var agentConsentLater: String { L10n.string("agentConsentLater", table: "AppUI") }
@@ -167,44 +165,6 @@ enum AppCopy {
     static var helpGroup: String { L10n.string("helpGroup", table: "AppUI") }
     static var hold: String { L10n.string("hold", table: "AppUI") }
     static var interfaceGroup: String { L10n.string("interfaceGroup", table: "AppUI") }
-    static var islandAnswerPlaceholder: String { L10n.string("islandAnswerPlaceholder", table: "AppUI") }
-    static func islandAnswered(_ a0: Int, _ a1: Int) -> String { L10n.string("islandAnswered", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale)), a1.formatted(.number.locale(AppLocale.resolutionLocale))]) }
-    static func islandApprovalsNeedYou(_ a0: Int) -> String { L10n.string("islandApprovalsNeedYou", table: "AppUI", arguments: [a0]) }
-    static var islandApprove: String { L10n.string("islandApprove", table: "AppUI") }
-    static var islandApproveAll: String { L10n.string("islandApproveAll", table: "AppUI") }
-    static var islandApproveSession: String { L10n.string("islandApproveSession", table: "AppUI") }
-    static var islandContinueInWindow: String { L10n.string("islandContinueInWindow", table: "AppUI") }
-    static var islandDeny: String { L10n.string("islandDeny", table: "AppUI") }
-    static var islandDone: String { L10n.string("islandDone", table: "AppUI") }
-    static var islandFinishVerification: String { L10n.string("islandFinishVerification", table: "AppUI") }
-    static var islandHandleInHost: String { L10n.string("islandHandleInHost", table: "AppUI") }
-    static var islandJumpFailed: String { L10n.string("islandJumpFailed", table: "AppUI") }
-    static func islandJumpTo(_ a0: String) -> String { L10n.string("islandJumpTo", table: "AppUI", arguments: [a0]) }
-    static var islandJumpUnavailable: String { L10n.string("islandJumpUnavailable", table: "AppUI") }
-    static var islandModeAuto: String { L10n.string("islandModeAuto", table: "AppUI") }
-    static var islandModeAutoAsk: String { L10n.string("islandModeAutoAsk", table: "AppUI") }
-    static var islandNoSessions: String { L10n.string("islandNoSessions", table: "AppUI") }
-    static var islandPlan: String { L10n.string("islandPlan", table: "AppUI") }
-    static var islandPlanUnavailable: String { L10n.string("islandPlanUnavailable", table: "AppUI") }
-    static var islandQuestion: String { L10n.string("islandQuestion", table: "AppUI") }
-    static var islandResize: String { L10n.string("islandResize", table: "AppUI") }
-    static var islandSend: String { L10n.string("islandSend", table: "AppUI") }
-    static var islandSessionGone: String { L10n.string("islandSessionGone", table: "AppUI") }
-    static var islandSkip: String { L10n.string("islandSkip", table: "AppUI") }
-    static var islandStatusAnswer: String { L10n.string("islandStatusAnswer", table: "AppUI") }
-    static var islandStatusFailed: String { L10n.string("islandStatusFailed", table: "AppUI") }
-    static var islandStatusIdle: String { L10n.string("islandStatusIdle", table: "AppUI") }
-    static var islandStatusReady: String { L10n.string("islandStatusReady", table: "AppUI") }
-    static var islandStatusWorking: String { L10n.string("islandStatusWorking", table: "AppUI") }
-    static func islandSubagentsWorking(_ a0: Int) -> String { L10n.string("islandSubagentsWorking", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale))]) }
-    static var islandTasks: String { L10n.string("islandTasks", table: "AppUI") }
-    static func islandToolsActive(_ a0: Int) -> String { L10n.string("islandToolsActive", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale))]) }
-    static var islandTurnFailed: String { L10n.string("islandTurnFailed", table: "AppUI") }
-    static var islandTypeAnswer: String { L10n.string("islandTypeAnswer", table: "AppUI") }
-    static var islandUserAction: String { L10n.string("islandUserAction", table: "AppUI") }
-    static var islandWorking: String { L10n.string("islandWorking", table: "AppUI") }
-    static func islandWorkingTool(_ a0: String) -> String { L10n.string("islandWorkingTool", table: "AppUI", arguments: [a0]) }
-    static func islandYou(_ a0: String) -> String { L10n.string("islandYou", table: "AppUI", arguments: [a0]) }
     static func kmAccessibilityBody(_ a0: String) -> String { L10n.string("kmAccessibilityBody", table: "AppUI", arguments: [a0]) }
     static var kmAccessibilityHead: String { L10n.string("kmAccessibilityHead", table: "AppUI") }
     static func kmAgentGuide(_ a0: String) -> String { L10n.string("kmAgentGuide", table: "AppUI", arguments: [a0]) }

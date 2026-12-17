@@ -33,6 +33,5 @@ Actionable means the card can submit a response while a route exists. Read-only 
 |---|---|---|
 | Screen | Answer supported choices, revisit skipped questions on Screen, allow once or deny a supported tool request, and view quota. | [Waiting V2](../Device/links/controller-input-interface.md#p4-semantic-action-reporting-interface) requires a writable route. Synchronous groups must fit in full. Plans open on Mac. Up to 20 cards with main turns. OpenCode and Grok Bot need [compatible firmware](../Device/links/SV-cdc-display-downlink.md#task-providers). |
 | Simulated device | Stand in for a missing Screen or mirror a connected one read-only. | Same limits. Bundled V6 rendering cannot verify physical firmware. |
-| Agent Island | Use the actions above, jump back and inspect tools, subtasks, plan, approval level and unread state. | All four agents, no list cap. Quota only for Claude and Codex. |
 
-Simulation and Island are developer options, off by default. A local CLI has no viewed signal. Staying in an already open GUI may produce no new signal. See [when an unread dot clears](design/read-layer.md#star-structure).
+Simulation is a developer option, off by default. Screen tracks its own unread state.

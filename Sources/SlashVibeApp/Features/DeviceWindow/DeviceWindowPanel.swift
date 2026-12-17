@@ -275,7 +275,7 @@ private struct DeviceWindowContent: View {
         .foregroundStyle(Theme.Colors.textMuted)
         .padding(.horizontal, Theme.Spacing.md)
         .frame(height: DeviceWindowSize.toolbarHeight)
-        .background { IslandPanelDragHandle(onDragEnded: onDragEnded) }
+        .background { PanelDragHandle(clampsToVisibleScreen: true, onDragEnded: onDragEnded) }
     }
 
     /// What the screen draws: read the display source published by the screen display service — if the slot holds a plugin (live picture or name picture), show its frame;

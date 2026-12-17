@@ -4,7 +4,7 @@ One switch controls a provider's collection, including its files, process eviden
 
 ## Data-plane bundle
 
-Register each product and provider ID exactly once. Duplicate identities break the build-time contract. A read-only integration can have its own switch outside hook consent. The [read layer](read-layer.md) owns shared resources. Start persisted input and the scanner before manifest delivery, then evidence, viewed signals and optional services. Stop in reverse. A single owner serving multiple consumers must tolerate repeated activation.
+Register each product and provider ID exactly once. Duplicate identities break the build-time contract. A read-only integration can have its own switch outside hook consent. The [read layer](read-layer.md) owns shared resources. Start persisted input and the scanner before manifest delivery, then evidence and optional services. Stop in reverse. A single owner serving multiple consumers must tolerate repeated activation.
 
 ### Liveness evidence owner
 

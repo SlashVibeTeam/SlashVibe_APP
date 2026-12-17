@@ -14,8 +14,7 @@ On macOS 13 and 14 the menu bar scene must come first to avoid an empty startup 
 |---|---|
 | Open the main window | The app appears in the Dock and Command-Tab switcher. |
 | Close the main window | Keep services running in menu-bar mode. Reopening from the Dock when no window is visible opens the main window. |
-| Start dictation or show the Agent Island | The panel appears without taking focus or raising the main window. |
-| Click an Island question field | The requested field can take keyboard focus. Further updates cannot reorder or refocus the panel. |
+| Start dictation | The panel appears without taking focus or raising the main window. |
 
 Only the shell changes activation policy. Derive it from main-window visibility. Exclude [floating panels](design-system.md#floating-panels), including the window-switch preview. Changing policy synchronously inside a menu action or hiding the app to mask a focus error can disturb the user's target.
 

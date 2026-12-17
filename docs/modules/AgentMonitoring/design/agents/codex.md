@@ -84,14 +84,13 @@ Follow [shared lifecycle rules](../mechanisms.md#startup-pause-and-exit). A susp
 
 ### Side channels
 
-Count nonempty user messages including async replies. Exclude injected mirrors and start events. Count only observed rollout usage. A thread leaving the persisted unread set after baseline counts as viewed at observation time. A missing file supplies no viewed events.
+Count nonempty user messages including async replies. Exclude injected mirrors and start events. Count only observed rollout usage.
 
 ### Resources
 
 | Recurring source under `~/.codex` unless noted | Purpose |
 |---|---|
 | Desktop and CLI processes, `state_<N>.sqlite`, `sessions/**/rollout-*.jsonl` | Presence, listing, turns and usage |
-| `.codex-global-state.json` → `electron-thread-read-state-v1.unreadByIdentity` | Viewed changes |
 | Hook and trust files, SlashVibe's `state/codex-cli.sock` | Installation health and live events |
 | `app-server-control/app-server-control.sock` | Shared terminal ownership, native approvals and active-turn replies |
 | App-server `account/rateLimits/read` | [Quota](../system.md#quota-and-usage-observation-side-channel) |

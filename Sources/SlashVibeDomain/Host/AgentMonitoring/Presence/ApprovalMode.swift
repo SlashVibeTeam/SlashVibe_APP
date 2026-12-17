@@ -1,6 +1,6 @@
 /// Cross-provider normalized tier of a session's approval policy (Claude Code / Codex).
 ///
-/// Only answers "which tier is this session's approval intent", for consumption by behavior branches such as the island badge, notification noise reduction and CLI reminders;
+/// Only answers "which tier is this session's approval intent", for consumption by behavior branches such as notification noise reduction and CLI reminders;
 /// it does not carry the provider's raw configuration (raw values go in `RawApprovalPolicy` for diagnostic display).
 /// The UI consumes only this enum and does no combinational judgment on raw fields; combinations that cannot be mapped are always `unknown`,
 /// preferring no mode label over a hard guess.

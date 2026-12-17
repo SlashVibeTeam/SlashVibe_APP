@@ -51,12 +51,6 @@ enum CodexComposition {
             }
         )
 
-        // The Codex global-state source is a viewed-signal stream (not a manifest stream), and its TTL reconciliation is registered separately:
-        // fallback diffing when FSEvents drops events; while the gate is disabled, views are replayed as late edges after recovery.
-        let globalStateOwner = CodexGlobalStateOwner()
-        reads.append(AgentResidentRead(id: "codex.global-state.ttl", interval: 10) {
-            await globalStateOwner.reconcile()
-        })
         reads.append(AgentResidentRead(id: "codex.liveness", interval: 3) { await evidence.probeOnce() })
         reads.append(AgentResidentRead(id: "codex.rollout.stale-evict", interval: 10) {
             await ingress.evictStaleSessions(now: Date())
@@ -92,7 +86,6 @@ enum CodexComposition {
             product: .codex,
             persistedIngress: ingress,
             manifestSources: [threadsIndexSource],
-            viewedSources: [globalStateOwner],
             evidenceOwner: evidence,
             scanner: scanner,
             attachConsumers: { [coordinator = context.coordinator, ingress, daemonIngress] in

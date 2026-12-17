@@ -44,7 +44,7 @@ public enum CodexObservationAdapter: HookObservationAdapter {
         // The Codex app's ambient suggestion (daily recommendation) background sessions write no rollout,
         // and their hook frames never carry transcript_path (all events of a real session always carry it; see
         // the cross-validation of in-run capture and third-party bridge logs). Such frames are ignored
-        // as a whole (an empty list, not a rejection, same as PreCompact), preventing the island from showing a ghost card that never ends.
+        // as a whole (an empty list, not a rejection, same as PreCompact), preventing Screen from showing a ghost card that never ends.
         if HookText.sanitized(decoded.transcriptPath) == nil {
             return .success([])
         }
@@ -148,8 +148,7 @@ public enum CodexObservationAdapter: HookObservationAdapter {
         ])
     }
 
-    /// Main-turn prompt: keeps the original text (including the harness attachment wrapping, interpreted at display time by the App layer's
-    /// `AgentUserPromptDisplay`), applying only generic sanitize.
+    /// Main-turn prompt: keeps the original text (including harness attachment wrappers), applying only generic sanitize.
     private static func sanitizedPrompt(_ value: String?) -> String? {
         HookText.sanitized(value)
     }

@@ -11,9 +11,6 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
     public let cliSessionID: String
     public let title: String?
     public let cwd: String?
-    /// GUI store `lastFocusedAt` (epoch ms): the session interaction stamp, written only on navigation entry
-    /// (calibrated against the yellow-dot recording). The GUI store source delivers the viewed signal based on it.
-    public let lastFocusedAt: Date?
     /// GUI store `lastActivityAt` (epoch ms): the provider's native most-recent activity time.
     public let lastActivityAt: Date?
     /// GUI store `createdAt` (epoch ms): session creation time — the fact source of the GUI-only discovery claim's
@@ -35,7 +32,6 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
         cliSessionID: String,
         title: String?,
         cwd: String?,
-        lastFocusedAt: Date? = nil,
         lastActivityAt: Date? = nil,
         createdAt: Date? = nil,
         isArchived: Bool,
@@ -46,7 +42,6 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
         self.cliSessionID = cliSessionID
         self.title = title
         self.cwd = cwd
-        self.lastFocusedAt = lastFocusedAt
         self.lastActivityAt = lastActivityAt
         self.createdAt = createdAt
         self.isArchived = isArchived
@@ -160,7 +155,6 @@ public struct ClaudeCodeGUISessionStoreReader: @unchecked Sendable {
             cliSessionID: cliSessionID,
             title: (object["title"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             cwd: (object["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-            lastFocusedAt: Self.epochMilliseconds(object["lastFocusedAt"]),
             lastActivityAt: Self.epochMilliseconds(object["lastActivityAt"]),
             createdAt: Self.epochMilliseconds(object["createdAt"]),
             isArchived: object["isArchived"] as? Bool ?? false,

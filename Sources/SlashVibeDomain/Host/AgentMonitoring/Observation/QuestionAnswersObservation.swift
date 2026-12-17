@@ -1,6 +1,6 @@
 import Foundation
 
-/// A batch of per-question answers reported by a source (or by optimistic bookkeeping on the island) for async questions.
+/// A batch of per-question answers reported by a source (or by optimistic bookkeeping on Screen) for async questions.
 ///
 /// The keys of `answers` are the async question's per-question keys (== the
 /// `questionItemId` string in the desktop marker envelope), and the values are that question's answer text; for the same question, the last submission wins.

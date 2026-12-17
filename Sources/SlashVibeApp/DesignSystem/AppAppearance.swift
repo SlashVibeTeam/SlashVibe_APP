@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Day/night appearance for the main window, menu-bar popover, and Agent Island is resolved uniformly from here. Day colors come from the main-window design spec Page v2;
-/// Agent Island has no separate day design, so it takes tokens from the main window's day-mode counterparts (overlay, card, text, button).
+/// Shared appearance for the main window and menu-bar popover.
 /// The other floating `NSPanel`s (recording capsule, etc.) have only a night design and always use `lockedOverlayAppearance`.
 @MainActor
 enum AppAppearance {

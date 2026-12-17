@@ -37,15 +37,11 @@ Use real turn activity for discovery, continued reading and [freshness](percepti
 
 ## What a reader can learn from an update
 
-A rename, a viewed signal and a usage increment all come from the same sources. Each has a different lifetime.
+A rename and a usage increment can come from the same source. Each has a different lifetime.
 
 ### Title rules
 
 A manual rename reaches an existing card on the next file change or periodic reconciliation. Refresh the tracked entry even after the agent exits. Otherwise its final rename can be lost.
-
-### Viewed state
-
-A change in native viewed state can clear the Island's unread dot. Fan out the one-time signal from a single subscription. Neither cache nor replay it. If lost, the dot may persist until another signal, a jump or removal of the card. A local CLI without viewed evidence relies on a jump. The physical device tracks read state independently.
 
 ### Unified Tick Engine and Read Scope
 

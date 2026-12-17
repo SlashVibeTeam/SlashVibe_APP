@@ -100,11 +100,6 @@ extension L10n {
             static var serviceDownBody: String { L10n.string("notice.device.serviceDown.body", table: "Errors") }
         }
 
-        enum Island {
-            static var routeUnavailable: String { L10n.string("notice.island.routeUnavailable", table: "Errors") }
-            static var sendFailed: String { L10n.string("notice.island.sendFailed", table: "Errors") }
-        }
-
         enum Keymap {
             static var readFailedHead: String { L10n.string("notice.keymap.readFailed.head", table: "Errors") }
             static var readFailedBody: String { L10n.string("notice.keymap.readFailed.body", table: "Errors") }

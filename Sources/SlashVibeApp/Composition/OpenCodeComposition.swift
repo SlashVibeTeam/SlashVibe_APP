@@ -40,7 +40,6 @@ enum OpenCodeComposition {
             product: .openCode,
             persistedIngress: ingress,
             manifestSources: [index],
-            viewedSources: [],
             evidenceOwner: evidence,
             scanner: scanner,
             attachConsumers: { [coordinator = context.coordinator, ingress] in

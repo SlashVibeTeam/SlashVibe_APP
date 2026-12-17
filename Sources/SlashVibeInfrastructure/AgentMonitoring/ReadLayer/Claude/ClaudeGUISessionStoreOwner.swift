@@ -4,8 +4,7 @@ import SlashVibeDomain
 
 /// Claude GUI store source (design/read-layer.md "Unified read layer"):
 /// the sole read owner of `~/Library/Application Support/Claude-3p/claude-code-sessions`,
-/// conforming to the manifest snapshot stream (`SessionManifestSource`) + viewed signal stream
-/// (`SessionViewedSource`) — the landing point of one physical read, many derivations.
+/// publishing a manifest snapshot for all subscribers.
 ///
 /// **Driving**: FSEvents (file-granularity events, triggered as soon as the GUI writes the store) + TTL snapshot reconciliation (the engine
 /// wakes `reconcile()` every 10s, covering FSEvents dropped events, rediscovery when the GUI opens later, and archive-bit
@@ -28,29 +27,19 @@ import SlashVibeDomain
 /// TTL reconciliation redelivers unchanged entries — consumers handle it idempotently and use it to re-evaluate the gate (the GUI
 /// opened-later scenario).
 ///
-/// **Viewed signal**: `lastFocusedAt` = the session interaction stamp, written only on navigation entry (finalized by yellow-dot recording
-/// calibration); viewed = any change (isomorphic to the GUI, zero over-clearing), and the first observation only builds the
-/// baseline without emitting an event — viewing before SlashVibe started is meaningless for unread synthesis. Archived / vanished sessions
-/// have their baseline removed. The upper level does not synthesize hasUnread; the lower level subscribes through this port.
-///
 /// **Store missing or unreadable** (`AgentRead`): delivers no entries and keeps watching, so the read recovers once the directory
 /// appears or opens (WatchRoot / TTL). A missing store is the steady state of a desktop app that has opened no Code session; an
 /// unreadable one is logged once per reason. Neither is an error.
-public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner, SessionViewedSource {
+public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
 
     /// Manifest subscribers: one independent stream per consumer, with `onTermination` removing asynchronously (idempotent).
     private var entrySubscribers: [UUID: AsyncStream<SessionManifestEntry>.Continuation] = [:]
-    /// The viewed signal is a low-frequency one-shot event, and the buffer size is aligned with the viewed source family (`bufferingNewest(64)`).
-    /// The sole consumer (`SessionViewedFanout`) is resident and never cancels — keeping the single-stream shape.
-    public nonisolated let viewed: AsyncStream<SessionViewedEvent>
-    private let viewedContinuation: AsyncStream<SessionViewedEvent>.Continuation
 
     private let reader: ClaudeCodeGUISessionStoreReader
     private let projectsRootURL: URL
     private let fileManager: FileManager
     private let watcher: DirectoryEventWatcher
     private var snapshotByCliSessionID: [String: ClaudeCodeGUISessionEntry] = [:]
-    private var lastFocusedBaseline: [String: Date] = [:]
     /// The most recent store read (`AgentRead`), for the snapshot port.
     private var lastRead: AgentRead<[ClaudeCodeGUISessionEntry]> = .notRead
     /// The unreadable reason already in the log (see `AgentRead.logUnreadable`).
@@ -79,12 +68,6 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner, SessionView
             rootURL: directoryURL,
             latency: watcherLatency
         )
-        let (viewedStream, viewedContinuation) = AsyncStream.makeStream(
-            of: SessionViewedEvent.self,
-            bufferingPolicy: .bufferingNewest(64)
-        )
-        self.viewed = viewedStream
-        self.viewedContinuation = viewedContinuation
     }
 
     /// Subscribe to the manifest stream: each call returns an independent new stream and replays the full in-memory snapshot (activity time descending,
@@ -127,7 +110,7 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner, SessionView
         return lhsKey > rhsKey
     }
 
-    /// Start: cold-start batch delivery → build the viewed baseline → start FSEvents consumption.
+    /// Start: cold-start batch delivery → start FSEvents consumption.
     /// Idempotent; cannot be started again after the terminal state. Cold-start reconciliation runs in the consumer task — the full disk read and
     /// transcript existence check do not land on the caller thread. Each activation round resubscribes to the event stream: cancelling the previous
     /// consumer task only terminates its own subscription. Create the consumer task first, then `watcher.activate()`
@@ -154,7 +137,7 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner, SessionView
         await runReconcile()
     }
 
-    /// TTL reconciliation (engine 10s wake): full re-read, deliver entries, diff the viewed signal.
+    /// TTL reconciliation (engine 10s wake): full re-read, deliver entries.
     /// FSEvents dropped events and rediscovery when the GUI opens later are both backstopped by this tick.
     public func reconcile() async {
         guard isStarted, !isStopped else { return }
@@ -169,14 +152,13 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner, SessionView
         await task?.value
     }
 
-    /// Process exit path: permanently end the manifest and viewed streams.
+    /// Process exit path: permanently end the manifest streams.
     public func shutdown() async {
         await deactivate()
         guard !isStopped else { return }
         isStopped = true
         watcher.shutdown()
         finishEntrySubscribers()
-        viewedContinuation.finish()
     }
 
     /// Take the event consumption task and reset the start state. `deactivate()` must take it first and then await —
@@ -276,7 +258,7 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner, SessionView
         applyFullSnapshot(snapshot)
     }
 
-    /// Full re-read + manifest truncation + delivery + baseline maintenance (isolated section, no await in the call chain). Manifest =
+    /// Full re-read + manifest truncation + delivery (isolated section, no await in the call chain). Manifest =
     /// top-N by activity time descending (`AgentMonitorConstants.manifestLimit`):
     /// the full on-disk set passes through only at the instant of reading, and older entries outside the window enter neither the stream nor the snapshot — this provides
     /// the memory bound.
@@ -298,14 +280,11 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner, SessionView
         var seenKeys = Set<String>()
         for entry in manifest {
             seenKeys.insert(entry.cliSessionID)
-            deliverViewedDiff(current: entry)
             snapshotByCliSessionID[entry.cliSessionID] = entry
             deliver(manifestEntry(for: entry))
         }
-        // Entries that vanished from the store or fell out of the manifest: no tombstone can be sent; clear the baseline to prevent stale values from misjudging later viewing.
         for key in snapshotByCliSessionID.keys where !seenKeys.contains(key) {
             snapshotByCliSessionID[key] = nil
-            lastFocusedBaseline[key] = nil
         }
     }
 
@@ -317,11 +296,9 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner, SessionView
             guard let entry else {
                 if let key = snapshotByCliSessionID.first(where: { $0.value.fileURL == url })?.key {
                     snapshotByCliSessionID[key] = nil
-                    lastFocusedBaseline[key] = nil
                 }
                 continue
             }
-            deliverViewedDiff(current: entry)
             snapshotByCliSessionID[entry.cliSessionID] = entry
             deliver(manifestEntry(for: entry))
             trimManifest()
@@ -355,7 +332,6 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner, SessionView
                 .map(\.cliSessionID))
         for key in snapshotByCliSessionID.keys where !keep.contains(key) {
             snapshotByCliSessionID[key] = nil
-            lastFocusedBaseline[key] = nil
         }
     }
 
@@ -372,29 +348,6 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner, SessionView
         } else if !truncated {
             hasLoggedManifestTruncation = false
         }
-    }
-
-    /// `lastFocusedAt` diff: with an old baseline and a changed value → viewed event; otherwise only update the baseline.
-    private func deliverViewedDiff(current: ClaudeCodeGUISessionEntry) {
-        let key = current.cliSessionID
-        defer {
-            if let focused = current.lastFocusedAt {
-                lastFocusedBaseline[key] = focused
-            }
-        }
-        guard let focused = current.lastFocusedAt,
-              let baseline = lastFocusedBaseline[key],
-              focused != baseline else { return }
-        let event = SessionViewedEvent(
-            sessionID: SessionID(product: .claudeCode, productSessionID: key),
-            viewedAt: focused
-        )
-        viewedContinuation.yield(event)
-        SlashVibeLog.log(
-            "viewed session=claudeCode/\(String(key.prefix(12))) source=guiStore",
-            category: .agent,
-            level: .debug
-        )
     }
 
     private func manifestEntry(for entry: ClaudeCodeGUISessionEntry) -> SessionManifestEntry {

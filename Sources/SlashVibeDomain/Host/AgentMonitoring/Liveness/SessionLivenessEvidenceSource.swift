@@ -26,7 +26,7 @@ public struct SessionLivenessEvidence: Sendable, Equatable {
 ///
 /// Push direction (design/read-layer.md section "Unified read layer"): the owner probes on the engine cadence and pushes
 /// **one batch per round** of
-/// per-session evidence onto the stream; immediate probing (App activation / Island open) is carried by the owner's
+/// per-session evidence onto the stream; immediate probing (app activation) is carried by the owner's
 /// concrete-type method and does not enter the port. Lifecycle verdicts (validity, wrap-up, revival, zombie-turn death)
 /// belong to the shared layer (`SessionLivenessScanner` + `LivenessReducer`), and provider-side differences
 /// all converge into channel order and channel declarations. Production rules:
