@@ -176,6 +176,8 @@ enum Theme {
         static let pageTop: CGFloat = mainPageTop
         static let pageBottom: CGFloat = mainPageBottom
         static let settingsContentMaxWidth: CGFloat = night(760)
+        /// Icon in front of a settings row title (`SVSettingsRow` leading slot): a little taller than the body-size title.
+        static let settingsRowIconSize: CGFloat = night(20)
         /// Height of the meta-info row above the page title ("39 records", "Last 7 days").
         static let pageMetaHeight: CGFloat = night(27)
         /// Pages without a meta-info row (plugin page, settings sections) leave this much room above the title, so the title sits at the same height as home, records, and vocabulary.
