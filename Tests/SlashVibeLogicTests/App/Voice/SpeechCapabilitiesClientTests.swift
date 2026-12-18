@@ -31,26 +31,21 @@ private final class CapsMockURLProtocol: URLProtocol {
 
 @Suite("SpeechCapabilitiesClient", .serialized)
 struct SpeechCapabilitiesClientTests {
-    @Test
-    func recognitionWithoutSeparatePolishCanStartImmediately() async throws {
-        let caps = try await loadCapabilities(body: """
-            {"asrProviders":[{"name":"asr","models":["model"],"languages":["en","ja"],"maxHotWords":500,
-            "maxHotWordItemChars":30,"maxHotWordChars":10000,"sampleRates":[16000],"maxSessionSeconds":300}],
-            "timeouts":{"handshakeMs":10000,"firstAudioMs":10000,"audioIdleMs":8000,"noSpeechMs":10000,
-            "maxSessionMs":300000,"finalizeSettleMs":15000}}
-            """)
-        #expect(caps.polishProviders.isEmpty)
-        #expect(caps.timeouts.polish == .zero)
-        #expect(caps.asrProviders.first?.languages == ["en", "ja"])
-    }
-
+    /// Synthetic wire-shape response body (pseudonyms, deliberately decoupled from the real backend lineup): regression for the top-level decode once missing
+    /// CodingKeys, which looked up keys in camelCase and so always produced invalidResponse. Assertions only check the shape and do not pin real provider names.
+    /// The server still broadcasts termExtractionProviders (the client does not consume it; decoding ignores it).
     private static let liveQASBody = """
-        {"asrProviders":[{"name":"asr-alpha","models":["alpha-rt"],"languages":["zh","en"],"maxHotWords":500,"maxHotWordItemChars":30,"maxHotWordChars":10000,"sampleRates":[16000,48000,44100],"maxSessionSeconds":300},{"name":"asr-bravo","models":["bravo-rt"],"languages":["zh","en"],"maxHotWords":500,"maxHotWordItemChars":30,"maxHotWordChars":0,"sampleRates":[16000,48000,44100],"maxSessionSeconds":300}],"timeouts":{"handshakeMs":10000,"firstAudioMs":10000,"audioIdleMs":8000,"noSpeechMs":10000,"maxSessionMs":300000,"finalizeSettleMs":15000}}
+        {"asrProviders":[{"name":"asr-alpha","models":["alpha-rt"],"languages":["zh","en"],"maxHotWords":500,"maxHotWordItemChars":30,"maxHotWordChars":10000,"sampleRates":[16000,48000,44100],"maxSessionSeconds":300},{"name":"asr-bravo","models":["bravo-rt"],"languages":["zh","en"],"maxHotWords":500,"maxHotWordItemChars":30,"maxHotWordChars":0,"sampleRates":[16000,48000,44100],"maxSessionSeconds":300}],"polishProviders":[{"name":"polish-beta","models":["beta-1","beta-2"]}],"termExtractionProviders":[{"name":"term-gamma","models":["gamma-lite","gamma-pro"]}],"polishScenes":["ai","email","chat","other"],"timeouts":{"handshakeMs":10000,"firstAudioMs":10000,"audioIdleMs":8000,"noSpeechMs":10000,"maxSessionMs":300000,"finalizeSettleMs":15000,"polishMs":30000}}
+        """
+
+    /// When the server has no scene templates configured, a Go nil slice is sent down as null — decoded as an empty list (= scene polish not supported).
+    private static let nullScenesBody = """
+        {"asrProviders":[{"name":"asr-alpha","models":["alpha-rt"],"languages":["zh","en"],"maxHotWords":500,"maxHotWordItemChars":30,"maxHotWordChars":10000,"sampleRates":[16000],"maxSessionSeconds":300}],"polishProviders":[{"name":"polish-beta","models":["beta-1"]}],"polishScenes":null,"timeouts":{"handshakeMs":10000,"firstAudioMs":10000,"audioIdleMs":8000,"noSpeechMs":10000,"maxSessionMs":300000,"finalizeSettleMs":15000,"polishMs":30000}}
         """
 
     /// Old-shape response body missing the hot-word triple-limit fields: rejected as a contract violation, no silent fallback.
     private static let staleBodyMissingHotWordLimits = """
-        {"asrProviders":[{"name":"asr-alpha","models":["alpha-rt"],"languages":["zh","en"],"maxHotWords":500,"sampleRates":[16000],"maxSessionSeconds":300}],"timeouts":{"handshakeMs":10000,"firstAudioMs":10000,"audioIdleMs":8000,"noSpeechMs":10000,"maxSessionMs":300000,"finalizeSettleMs":15000}}
+        {"asrProviders":[{"name":"asr-alpha","models":["alpha-rt"],"languages":["zh","en"],"maxHotWords":500,"sampleRates":[16000],"maxSessionSeconds":300}],"polishProviders":[{"name":"polish-beta","models":["beta-1"]}],"polishScenes":["ai","email","chat","other"],"timeouts":{"handshakeMs":10000,"firstAudioMs":10000,"audioIdleMs":8000,"noSpeechMs":10000,"maxSessionMs":300000,"finalizeSettleMs":15000,"polishMs":30000}}
         """
 
     @Test
@@ -65,12 +60,42 @@ struct SpeechCapabilitiesClientTests {
         #expect(caps.asrProviders.last?.maxHotWordChars == 0)   // asr-bravo: 0 = unlimited
         #expect(caps.asrProviders.first?.sampleRates == [16_000, 48_000, 44_100])
         #expect(caps.asrProviders.first?.maxSessionSeconds == 300)
+        #expect(caps.polishProviders == [PolishProviderCapability(
+            name: TestFixtures.Fake.polishProviderName,
+            models: [TestFixtures.Fake.polishModelName, TestFixtures.Fake.polishModelNameB]
+        )])
+        #expect(caps.polishScenes == ["ai", "email", "chat", "other"])
         #expect(caps.timeouts.handshake == .seconds(10))
         #expect(caps.timeouts.audioIdle == .seconds(8))
         #expect(caps.timeouts.maxSession == .seconds(300))
         #expect(caps.timeouts.finalizeSettle == .seconds(15))
+        #expect(caps.timeouts.polish == .seconds(30))
     }
 
+    @Test
+    func nullPolishScenesDecodesAsUnsupported() async throws {
+        let caps = try await loadCapabilities(body: Self.nullScenesBody)
+        #expect(caps.polishScenes.isEmpty)
+    }
+
+    /// Style level matrix decoding: rawValue → StyleLevel; structured level (all four non-ai scenes enabled);
+    /// unknown level values are filtered (forward compatible); a missing key = not broadcast (nil, treated as formal level only).
+    @Test
+    func decodesPolishStyleLevelsMatrix() async throws {
+        let body = """
+        {"asrProviders":[{"name":"asr-alpha","models":["alpha-rt"],"languages":["zh"],"maxHotWords":0,"maxHotWordItemChars":30,"maxHotWordChars":0,"sampleRates":[16000],"maxSessionSeconds":300}],"polishProviders":[{"name":"polish-beta","models":["beta-1"]}],"polishScenes":["ai","email"],"polishStyleLevels":{"ai":["formal"],"email":["formal","casual","excited","structured","future-style"]},"timeouts":{"handshakeMs":10000,"firstAudioMs":10000,"audioIdleMs":8000,"noSpeechMs":10000,"maxSessionMs":300000,"finalizeSettleMs":15000,"polishMs":30000}}
+        """
+        let caps = try await loadCapabilities(body: body)
+        let levels = try #require(caps.polishStyleLevels)
+        #expect(levels["ai"] == [.formal])
+        #expect(levels["email"] == [.formal, .casual, .excited, .structured])  // unknown future-style is filtered
+
+        let absent = try await loadCapabilities(body: Self.nullScenesBody)
+        #expect(absent.polishStyleLevels == nil)
+    }
+
+    /// The settings page and the system-language default resolve against the ASR language list; a body without one
+    /// cannot offer any language and is rejected rather than read as "no languages".
     @Test
     func emptyProviderOrLanguageListCannotResolveACloudDefault() async throws {
         for body in [

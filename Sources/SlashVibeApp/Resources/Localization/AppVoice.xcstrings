@@ -7,13 +7,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Share text from the focused app with the selected plugin when allowed. Requires Accessibility access."
+            "value": "Reads the focused app's accessibility tree for recognition boosting (second-pass context) and polish. Requires Accessibility permission."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "允许时，将焦点应用的文字提供给所选插件。需要辅助功能权限。"
+            "value": "读取焦点 App 的辅助功能树：用于识别增强（屏幕上下文喂二遍识别）与润色。需要辅助功能权限。"
           }
         }
       }
@@ -41,13 +41,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "If Accessibility finds no text, read the focused window for the plugin. Requires Screen Recording access and an app restart."
+            "value": "Reads text off a frozen capture of the focused window for polish context, and to boost recognition when the accessibility tree has nothing. Requires Screen Recording permission; takes effect after app restart."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "辅助功能未读到文字时，从焦点窗口截图中识别文字供插件使用。需要屏幕录制权限，授权后重启应用生效。"
+            "value": "从焦点窗口的冻结截图中识别文字：用于润色上下文，并在辅助功能树读不到内容时兜底增强识别。需要屏幕录制权限，授权后重启 App 生效。"
           }
         }
       }
@@ -211,13 +211,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Languages unavailable"
+            "value": "Languages unavailable right now"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "语种暂不可用"
+            "value": "暂时无法获取语言"
           }
         }
       }
@@ -235,23 +235,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "自动识别（不使用热词）"
-          }
-        }
-      }
-    },
-    "voice.languagesUnavailable": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Languages unavailable"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "语种暂不可用"
           }
         }
       }
@@ -296,13 +279,30 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reduce filler words and repetitions during recognition"
+            "value": "Rewrites the transcript with AI before pasting"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "识别时减少语气词和重复表达"
+            "value": "粘贴前使用 AI 润色转写文本"
+          }
+        }
+      }
+    },
+    "voice.polishModelTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Polish Model"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "润色模型"
           }
         }
       }
@@ -313,13 +313,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clean up speech"
+            "value": "Polish"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "文字整理"
+            "value": "润色"
           }
         }
       }
@@ -337,6 +337,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "采样率"
+          }
+        }
+      }
+    },
+    "voice.sceneHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adapts polish style to the frontmost app and sends nearby textbox text; turning off stops scene context for polish, while the App Structure (AX) switch still sends screen text on its own for second-pass recognition"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按前台应用调整润色风格，并上送输入框邻近文本；关闭后润色不上送场景上下文，屏幕文本仍会由应用结构（AX）开关独立上送用于二遍识别"
+          }
+        }
+      }
+    },
+    "voice.sceneTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scene Awareness"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "场景感知"
           }
         }
       }
@@ -585,13 +619,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clean up speech"
+            "value": "Polish"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "文字整理"
+            "value": "润色"
           }
         }
       }
@@ -840,13 +874,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The plugin supplies the transcript. Cloud speech cleanup is off."
+            "value": "Polish and Scene Awareness are SlashVibe Cloud features and aren’t available with a recognition plugin yet."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "由插件提供转写结果，不使用云端文字整理。"
+            "value": "润色和场景感知是 SlashVibe 云端的功能，用识别插件时暂不可用。"
           }
         }
       }

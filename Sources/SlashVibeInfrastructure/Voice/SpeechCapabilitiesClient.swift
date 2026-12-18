@@ -70,14 +70,34 @@ private extension Date {
 
 private struct CapabilitiesResponseBody: Decodable {
     let asrProviders: [ASRProviderBody]
+    let polishProviders: [PolishProviderBody]
+    /// Optional: when the server has no scene templates configured, Go's nil slice is delivered as null (valid encoding = scene polish not supported)
+    let polishScenes: [String]?
+    /// Scene → array of style level rawValues; optional = the server has no style levels configured (the client treats it as the formal level only).
+    /// Unknown level values are skipped (forward compatible with levels the server adds); when all values of a scene are unknown, that scene is formal only.
+    let polishStyleLevels: [String: [String]]?
     let timeouts: TimeoutsBody
 
     func toDomain() -> SpeechCapabilities {
         SpeechCapabilities(
             asrProviders: asrProviders.map(\.toDomain),
-            polishProviders: [],
+            polishProviders: polishProviders.map(\.toDomain),
+            polishScenes: polishScenes ?? [],
+            polishStyleLevels: Self.decodeStyleLevels(polishStyleLevels),
             timeouts: timeouts.toDomain
         )
+    }
+
+    /// wire `[scene: [rawValue]]` → Domain `[scene: [StyleLevel]]`; unknown values are filtered and an empty matrix becomes nil
+    /// (nil has the same semantics as "not broadcast by the server", so an empty dictionary is not taken as a valid capability surface).
+    private static func decodeStyleLevels(_ raw: [String: [String]]?) -> [String: [StyleLevel]]? {
+        guard let raw, !raw.isEmpty else { return nil }
+        var out: [String: [StyleLevel]] = [:]
+        for (scene, values) in raw {
+            let levels = values.compactMap(StyleLevel.init(rawValue:))
+            if !levels.isEmpty { out[scene] = levels }
+        }
+        return out.isEmpty ? nil : out
     }
 }
 
@@ -105,6 +125,15 @@ private struct ASRProviderBody: Decodable {
     }
 }
 
+private struct PolishProviderBody: Decodable {
+    let name: String
+    let models: [String]
+
+    var toDomain: PolishProviderCapability {
+        PolishProviderCapability(name: name, models: models)
+    }
+}
+
 private struct TimeoutsBody: Decodable {
     let handshakeMs: Int
     let firstAudioMs: Int
@@ -112,6 +141,7 @@ private struct TimeoutsBody: Decodable {
     let noSpeechMs: Int
     let maxSessionMs: Int
     let finalizeSettleMs: Int
+    let polishMs: Int
 
     var toDomain: SpeechTimeouts {
         SpeechTimeouts(
@@ -121,7 +151,7 @@ private struct TimeoutsBody: Decodable {
             noSpeech: .milliseconds(noSpeechMs),
             maxSession: .milliseconds(maxSessionMs),
             finalizeSettle: .milliseconds(finalizeSettleMs),
-            polish: .zero
+            polish: .milliseconds(polishMs)
         )
     }
 }

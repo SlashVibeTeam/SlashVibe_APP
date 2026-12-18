@@ -104,12 +104,24 @@ extension L10n {
             String(localized: LocalizedStringResource("voice.polishHint", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
+        static var voicePolishModelTitle: String {
+            String(localized: LocalizedStringResource("voice.polishModelTitle", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
         static var voicePolishTitle: String {
             String(localized: LocalizedStringResource("voice.polishTitle", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
         static var voiceSampleRateTitle: String {
             String(localized: LocalizedStringResource("voice.sampleRateTitle", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
+        static var voiceSceneHint: String {
+            String(localized: LocalizedStringResource("voice.sceneHint", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
+        static var voiceSceneTitle: String {
+            String(localized: LocalizedStringResource("voice.sceneTitle", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
         static var voiceSceneNameAi: String {

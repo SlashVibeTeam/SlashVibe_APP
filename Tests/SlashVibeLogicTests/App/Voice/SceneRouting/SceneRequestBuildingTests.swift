@@ -64,21 +64,62 @@ struct SceneRequestBuildingTests {
     }
 
     @Test
-    func cloudNeverUploadsScreenTextOrSceneConfiguration() throws {
+    func startFrameEncodesSceneContextInsidePolish() throws {
         let request = try SpeechSessionRequestBuilder.makeRequest(
+            caps: TestFixtures.speechCapabilities(),
+            settings: polishSettings,
+            hotWords: [],
+            sceneContext: sceneContext
+        )
+        let frame = try CloudSpeechSessionStarter.startFrame(for: request)
+        let data = try #require(frame.data(using: .utf8))
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        // sceneContext is nested inside the polish object; appearing at the top level is the old protocol shape
+        let polish = try #require(object["polish"] as? [String: Any])
+        let sceneObject = try #require(polish["sceneContext"] as? [String: Any])
+        #expect(sceneObject["scene"] as? String == "email")
+        #expect(sceneObject["appName"] as? String == "Gmail")
+        // screenLines is the only on-the-wire screen field; axContentText is used only locally on the client,
+        // the protocol has no textbox field
+        #expect(sceneObject["screenLines"] as? [String] == ["Nearby"])
+        #expect(sceneObject["axContentText"] == nil)
+        #expect(sceneObject["textbox"] == nil)
+        #expect(object["sceneContext"] == nil)
+    }
+
+    // MARK: - second-pass resource negotiation (asrContextPlanned) and sample rate clamping
+
+    /// start frame shape: asrContextPlanned=true sends a top-level boolean; when false the whole key is omitted
+    /// (= the server default "do not wait for lines, do not accumulate audio"). The termExtraction selection key
+    /// is not sent (the server falls back to the first term-extraction entry per caps), and no build may contain that key.
+    @Test
+    func startFrameEncodesAsrContextPlannedAndOmitsTermExtraction() throws {
+        let declared = try SpeechSessionRequestBuilder.makeRequest(
             caps: TestFixtures.speechCapabilities(),
             settings: polishSettings,
             hotWords: [],
             sceneContext: sceneContext,
             asrContextPlanned: true
         )
-        #expect(request.sceneContext == sceneContext)
-        let frame = try CloudSpeechSessionStarter.startFrame(for: request)
-        let object = try #require(JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any])
-        #expect(object["polish"] == nil)
-        #expect(object["asrContextPlanned"] == nil)
-        #expect(object["sceneContext"] == nil)
-        #expect(!frame.contains("Nearby"))
+        let frame = try CloudSpeechSessionStarter.startFrame(for: declared)
+        let data = try #require(frame.data(using: .utf8))
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["asrContextPlanned"] as? Bool == true)
+        let polish = try #require(object["polish"] as? [String: Any])
+        #expect(polish["termExtraction"] == nil)
+        #expect(polish["contextTrace"] == nil)
+        #expect(object["termExtraction"] == nil)
+
+        let undeclared = try SpeechSessionRequestBuilder.makeRequest(
+            caps: TestFixtures.speechCapabilities(),
+            settings: polishSettings,
+            hotWords: []
+        )
+        let plainFrame = try CloudSpeechSessionStarter.startFrame(for: undeclared)
+        let plainData = try #require(plainFrame.data(using: .utf8))
+        let plainObject = try #require(JSONSerialization.jsonObject(with: plainData) as? [String: Any])
+        #expect(plainObject["asrContextPlanned"] == nil)
     }
 
     /// Sample rate zero preset: when the locally persisted value is not in caps sampleRates (e.g. a stored 44100 after the backend converged to [16000])

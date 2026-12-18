@@ -67,6 +67,20 @@ struct SpeechSettingsSnapshotTests {
         #expect(snapshot.sendsHotWords == true)
     }
 
+    /// Cloud dictation reads window text under the user's AX/OCR switches and sends it as context.asr and polish.sceneContext
+    /// (docs/modules/VoiceInput/scene-routing.md); choosing the cloud engine must not switch any of them off.
+    @Test(.bug(id: "cloud-dictation-drops-window-context",
+               "Cloud dictation stopped reading window text and dropped scene polish, contrary to the privacy policy and the backend contract"))
+    func cloudEngineKeepsUserContextAndPolishSwitches() {
+        let snapshot = SpeechSettingsSnapshot.default
+        #expect(snapshot.speechEngine == .slashVibeCloud)
+        let settings = snapshot.effectiveVoiceInputSettings
+        #expect(settings.useAXApplicationContext)
+        #expect(settings.useScreenOCRContext)
+        #expect(settings.polishEnabled)
+        #expect(settings.scenePolishEnabled)
+    }
+
     @Test
     @MainActor
     func explicitlyDisabledContextSurvivesReload() throws {
@@ -90,9 +104,6 @@ struct SpeechSettingsSnapshotTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = SpeechSettingsStore(defaults: defaults)
         #expect(store.voiceInputSettings.systemLanguage == Locale.preferredLanguages.first)
-        #expect(!store.snapshot.effectiveVoiceInputSettings.useAXApplicationContext)
-        #expect(!store.snapshot.effectiveVoiceInputSettings.useScreenOCRContext)
-        #expect(!store.snapshot.effectiveVoiceInputSettings.scenePolishEnabled)
         store.setSpeechLanguage("")
         let auto = SpeechSettingsStore(defaults: defaults)
         #expect(auto.voiceInputSettings.systemLanguage == nil)

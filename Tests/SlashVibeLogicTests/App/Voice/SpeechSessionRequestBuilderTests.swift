@@ -57,7 +57,7 @@ struct SpeechSessionRequestBuilderTests {
             try SpeechSessionRequestBuilder.makeRequest(caps: caps, settings: settings, hotWords: ["SlashVibe"])
         }
         #expect(try request().language == "ja")
-        #expect(try request().smartCleanup == false)
+        #expect(try request().polish == nil)
         settings.systemLanguage = "zh-Hant-TW"
         #expect(try request().language == "zh")
         settings.systemLanguage = "sv-SE"

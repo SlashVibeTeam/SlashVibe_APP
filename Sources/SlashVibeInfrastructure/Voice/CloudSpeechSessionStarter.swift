@@ -142,7 +142,15 @@ public struct CloudSpeechSessionStarter: SpeechSessionStarter {
             sampleRate: request.sampleRate,
             language: request.language,
             hotWords: request.hotWords,
-            smartCleanup: request.smartCleanup
+            asrContextPlanned: request.asrContextPlanned ? true : nil,
+            polish: request.polish.map {
+                PolishFramePayload(
+                    provider: $0.provider,
+                    model: $0.model,
+                    styleLevel: $0.styleLevel.map(\.rawValue),
+                    sceneContext: request.sceneContext.map(SceneContextFramePayload.init)
+                )
+            }
         )
         let data = try JSONEncoder().encode(payload)
         guard let string = String(data: data, encoding: .utf8) else {
@@ -158,5 +166,37 @@ private struct StartFramePayload: Encodable {
     let sampleRate: Int
     let language: String?
     let hotWords: [String]
-    let smartCleanup: Bool
+    /// Second-pass resource negotiation: when nil (= false) the whole key is omitted, which means the server default "do not wait for lines, do not accumulate audio".
+    let asrContextPlanned: Bool?
+    /// When nil the whole key is omitted -- on the wire polish is an object (not a boolean), and `"polish":false` would be rejected by server decoding.
+    let polish: PolishFramePayload?
+}
+
+/// The on-wire `polish` object (corresponds one-to-one with polishMsg in server ws/protocol.go):
+/// the object's presence = polish on; sceneContext is nested here, so there is no expressible state of "scene polish on but polish off".
+/// The word-extraction choice is not sent up: the server falls back to the first item of the caps word-extraction list.
+/// `contextTrace` is not expressed in the request -- diagnostic return is decided by a server environment switch (Diagnostics.
+/// ContextTrace).
+/// `styleLevel` is session-level configuration of the polish layer (frozen by the server at handshake; nil = the formal key is omitted).
+private struct PolishFramePayload: Encodable {
+    let provider: String
+    let model: String
+    let styleLevel: String?
+    let sceneContext: SceneContextFramePayload?
+}
+
+/// The on-wire `polish.sceneContext` field (corresponds one-to-one with sceneContextMsg in server ws/protocol.go, all optional).
+/// screenLines is the only on-wire screen field (complete screen lines with decoration stripped, the index is the line number),
+/// candidate terms are derived by the server; the protocol has no textbox field, and axContentText is used only locally by the client and not sent up.
+/// Pure capture data -- styleLevel is in the polish layer (session-level configuration), and a context.polish snapshot replacement cannot touch the level.
+struct SceneContextFramePayload: Encodable {
+    let scene: String
+    let appName: String?
+    let screenLines: [String]?
+
+    init(_ payload: SceneContextPayload) {
+        scene = payload.scene.rawValue
+        appName = payload.appName
+        screenLines = payload.screenLines
+    }
 }
