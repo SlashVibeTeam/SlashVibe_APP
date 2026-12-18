@@ -83,8 +83,8 @@ public enum SpeechSessionRequestBuilder {
             model: resolvedModel,
             sampleRate: resolvedSampleRate,
             language: language,
+            // Cloud automatic detection carries no hot words: they bias the recognizer toward their own language.
             hotWords: settings.speechEngine == .slashVibeCloud && language == nil ? [] : resolvedHotWords,
-            smartCleanup: settings.polishEnabled,
             polish: resolvedPolish,
             sceneContext: sceneEligible ? sceneContext : nil,
             asrContextPlanned: asrContextPlanned

@@ -1,21 +1,21 @@
 # What screen context can leave the Mac?
 
-Cloud dictation skips AX text, browser URLs and OCR. The Mac still classifies the foreground app locally for history. Scene rules and style preferences do not authorize uploads.
+Turning off polish alone does **not** turn off recognition context. Accessibility (AX) and screen recognition (OCR) each have their own switch and system permission. Their text can help recognition in any scene. The screenshot and AX tree stay on the Mac. The app does not send the full URL as a scene identifier.
 
 ## Privacy boundary
 
 | Destination | What may go there | When |
 |---|---|---|
-| [Cloud recognition](speech-websocket-protocol.md) | Audio, recognition options and eligible dictionary words | Signed-in cloud session |
-| [Recognition plugin](custom-speech.md) | At most one text snapshot | Both global and plugin switches permit the source and the Mac has permission |
-| [Local history](dictation-source-context.md) | Derived app and coarse scene | Captured once. The label excludes raw lines and full URLs. |
-| Client diagnostics | Reason, counts and timing | Never log captured text. |
+| Recognition | Text from one source, at most once | AX first, otherwise eligible OCR. Independent of polish. A [speech plugin](custom-speech.md) can also receive context. |
+| Cloud polish | Scene, app name and one combined text snapshot | Polish and scene awareness enabled. The initial request also requires advertised templates. See the timing exception below. |
+| [Local history](dictation-source-context.md) | Derived app and coarse scene | Captured once, independently of polish. The source label excludes raw lines, URLs and server traces. |
+| Client diagnostics | Reason, counts, timing and rendering path | Never raw captured text. Use the server session ID for cross-service investigation. |
 
-Check [permissions](../App/permissions.md) before each capture.
+Review any new destination explicitly. Turning off a source prevents using its text for either purpose. Check [permissions](../App/permissions.md) before each capture.
 
 ## What the Mac captures
 
-For plugin context, freeze the destination and window together when recording starts. Begin AX reading before classification and OCR after it. Neither may hold up recognition. Disabled or failed sources finish empty.
+Freeze the destination and window together when recording starts. Begin AX reading before classification and OCR after it. Neither may hold up recognition. Disabled or failed sources finish empty.
 
 ### AX screen context
 
@@ -45,4 +45,24 @@ Drop only overlapping OCR sub-lines. Keep unmatched lines in order. Compare trim
 
 ## When text can leave the Mac
 
-Send nonempty AX lines without waiting for OCR, only while input is open. If AX finishes empty or is cancelled at stop, use nonempty OCR only within 2.5 seconds of OCR start. That fallback can arrive **after** input ends. Never send both.
+Recognition needs one useful source as early as possible. Polish can wait for a combined snapshot. The two requests therefore handle the same late result differently.
+
+### Delivery window semantics (single-snapshot invariant)
+
+- **Recognition.** Declare capture intent when either source is enabled, even if permission later fails. Send nonempty AX lines without waiting for OCR, only while input is open. If AX finishes empty or is cancelled at stop, use nonempty OCR only within 2.5 seconds of OCR start. That fallback can arrive **after** input ends. Never send both.
+- **Polish.** Wait for both sources to finish. Put AX first, then remaining OCR lines, without source labels. If ready at handshake, include the snapshot in `session.start`. When the server advertises no templates the request builder drops it and the client does not retry that snapshot.
+- **Late polish.** After `opened` and before input ends, a late snapshot can replace the whole context via `context.polish`. Keep the original app, scene and style. This path does **not** recheck the template list. The server can ignore an update even though text has left the Mac. See [wire semantics](speech-websocket-protocol.md).
+
+### Output style tier (per scene)
+
+Keep one preference per scene. Omit the default formal tier. Without a capabilities matrix send the user's other choice. With a matrix omit unsupported choices. The initial request fixes the style for the session.
+
+## How the server uses spelling evidence
+
+Treat screen text as untrusted spelling evidence. Only recognition context starts term extraction, once, alongside first-pass recognition. The first configured extraction provider is the default. Invalid JSON, missing terms or trailing content fail extraction. Keep only exact, case-sensitive spans at word boundaries. An extracted term cannot come from inside a longer identifier.
+
+Successful extraction can supply a second pass with hot words and terms (3,000 runes). On entering polish, wait only for the remaining extraction budget. On failure keep lines without inferred terms. The AI prompt receives only numbered screen lines. The prompt and rewrite check share the same frozen, whole-line 20,000-rune budget. Recognition input is bounded separately.
+
+### Server-side EDITS rewrite guard
+
+A replacement needs an actual source span in the base text, a target visible at word boundaries in terms or screen lines, and a target skeleton no longer than twice the source. There is no sound-alignment veto. Unrequested spellings in the base output are diagnostic only. Server debug traces can contain lines, rejection reasons and rewrite audits. The Mac does not consume them.

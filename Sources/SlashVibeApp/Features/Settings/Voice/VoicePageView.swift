@@ -49,7 +49,8 @@ struct VoicePageView: View {
                             #endif
                             SVSettingsRow(title: L10n.AppVoice.voiceLanguageTitle) {
                                 if speechSettings.speechEngine == .slashVibeCloud && model.uiState.caps == nil {
-                                    Text(L10n.AppVoice.voiceLanguagesUnavailable).foregroundStyle(.secondary)
+                                    Text(L10n.AppVoice.voiceLanguagesUnavailable)
+                                        .font(Typography.body()).foregroundStyle(Theme.Colors.textSecondary)
                                 } else {
                                     SVSelect(options: languageOptions, selection: Binding(
                                         get: { selectedLanguage }, set: speechSettings.setSpeechLanguage))
@@ -65,22 +66,22 @@ struct VoicePageView: View {
                 }
             }
 
-            if speechSettings.usesSpeechPluginEngine {
-                VStack(alignment: .leading, spacing: Theme.Spacing.md) {
-                    SVSettingsGroupLabel(L10n.AppVoice.voiceScreenContextSection)
-                    SVSettingsCard {
-                        Group {
-                            VStack(spacing: 0) {
-                                toggleRow(L10n.AppVoice.voiceAppContextAXTitle, hint: L10n.AppVoice.voiceAppContextAXHint,
-                                    selection: setting(\.useAXApplicationContext, update: model.setUseAXContext))
-                                toggleRow(L10n.AppVoice.voiceAppContextOCRTitle, hint: L10n.AppVoice.voiceAppContextOCRHint,
-                                    selection: setting(\.useScreenOCRContext, update: model.setUseOCRContext))
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
+            VStack(alignment: .leading, spacing: Theme.Spacing.md) {
+                SVSettingsGroupLabel(L10n.AppVoice.voiceScreenContextSection)
+                SVSettingsCard {
+                    Group {
+                        VStack(spacing: 0) {
+                            // Speech recognition plugins can also use it: the Screen row hands off to the adapter via the protocol's `context` message.
+                            toggleRow(L10n.AppVoice.voiceAppContextAXTitle, hint: L10n.AppVoice.voiceAppContextAXHint,
+                                selection: setting(\.useAXApplicationContext, update: model.setUseAXContext))
+                            toggleRow(L10n.AppVoice.voiceAppContextOCRTitle, hint: L10n.AppVoice.voiceAppContextOCRHint,
+                                selection: setting(\.useScreenOCRContext, update: model.setUseOCRContext))
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
 
+            // Final v133: writing group — polish (including scenario polish), auto-add corrected words, keep out of clipboard history.
             VStack(alignment: .leading, spacing: Theme.Spacing.md) {
                 SVSettingsGroupLabel(AppCopy.voiceWritingGroup)
                 SVSettingsCard {
@@ -89,6 +90,16 @@ struct VoicePageView: View {
                             toggleRow(L10n.AppVoice.voicePolishTitle, hint: L10n.AppVoice.voicePolishHint,
                                 selection: setting(\.polishEnabled, update: speechSettings.setPolishEnabled),
                                 disabled: speechSettings.usesSpeechPluginEngine)
+                            if speechSettings.polishEnabled, !speechSettings.usesSpeechPluginEngine {
+                                #if DEBUG
+                                pickerRow(L10n.AppVoice.voicePolishModelTitle,
+                                    selection: setting(\.polishModel, update: speechSettings.setPolishModel),
+                                    options: modelOptions(model.uiState.caps?.polishProviders.flatMap(\.models) ?? [], stored: speechSettings.polishModel))
+                                #endif
+                                toggleRow(L10n.AppVoice.voiceSceneTitle, hint: L10n.AppVoice.voiceSceneHint,
+                                    selection: setting(\.scenePolishEnabled, update: speechSettings.setScenePolishEnabled))
+                            }
+                            // Output-style selection was explicitly removed; preserve saved settings.
                             toggleRow(AppCopy.voiceAutoLearn, hint: AppCopy.voiceAutoLearnHint, selection: $autoLearnEnabled)
                             toggleRow(L10n.AppVoice.voiceClipboardHistoryTitle, hint: L10n.AppVoice.voiceClipboardHistoryHint,
                                 selection: setting(\.keepsTranscriptInClipboardHistory, update: speechSettings.setKeepsTranscriptInClipboardHistory))

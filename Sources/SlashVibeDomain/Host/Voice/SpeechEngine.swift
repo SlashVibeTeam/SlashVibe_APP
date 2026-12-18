@@ -1,6 +1,6 @@
 import Foundation
 
-/// Which recognition chain dictation uses: SlashVibe Cloud (`/app/v1/speech/ws`, with built-in cleanup, login required),
+/// Which recognition chain dictation uses: SlashVibe Cloud (`/app/v1/speech/ws`, with polish and scene context, login required),
 /// or a speech recognition plugin (recognition only; docs/modules/VoiceInput/custom-speech.md).
 public enum SpeechEngine: Sendable, Equatable {
     case slashVibeCloud

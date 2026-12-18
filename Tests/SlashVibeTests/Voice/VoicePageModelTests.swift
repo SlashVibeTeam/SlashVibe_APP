@@ -28,6 +28,24 @@ struct VoicePageModelTests {
         #expect(model.uiState.caps?.polishProviders.first?.models == caps.polishProviders.first?.models)
     }
 
+    /// The cloud language row shows this line in place of the picker when the language list cannot be read; it must say
+    /// so rather than repeat the row title.
+    @Test(.bug(id: "languages-unavailable-shows-row-title",
+               "With no cloud language list the language row read \"Recognition language\" twice instead of saying the list is unavailable"))
+    func languagesUnavailableLineSaysTheListIsUnavailable() {
+        let saved = UserDefaults.standard.object(forKey: AppLocale.preferenceKey)
+        defer { UserDefaults.standard.set(saved, forKey: AppLocale.preferenceKey) }
+        // Chinese (Simplified) expected copy: "Languages unavailable right now".
+        for (language, expected) in [
+            ("en", "Languages unavailable right now"),
+            ("zh-Hans", "\u{6682}\u{65F6}\u{65E0}\u{6CD5}\u{83B7}\u{53D6}\u{8BED}\u{8A00}")
+        ] {
+            UserDefaults.standard.set(language, forKey: AppLocale.preferenceKey)
+            #expect(L10n.AppVoice.voiceLanguagesUnavailable == expected)
+            #expect(L10n.AppVoice.voiceLanguagesUnavailable != L10n.AppVoice.voiceLanguageTitle)
+        }
+    }
+
     @Test
     @MainActor
     func failedRefreshMarksLanguagesUnavailableAndPreservesTheUserChoice() async {

@@ -31,7 +31,7 @@ For a normal close, apply these checks in order.
 
 1. Discard takes shorter than 500 ms without a prompt. Measure capture start to stop intent, falling back to elapsed session time only if the capture duration is missing.
 2. Require a letter or digit in the **original** transcript. Treat punctuation or noise symbols alone as empty, offer a microphone hint and keep available audio for playback.
-3. [Deliver](text-delivery.md) the final transcript. Cloud cleanup is part of recognition. The Screen's Other row receives the original directly without a paste.
+3. [Deliver](text-delivery.md) polished text, falling back to the original when polish fails. The Screen's Other row receives the original directly without a paste.
 
 ## Failure classification
 
@@ -40,7 +40,7 @@ For a normal close, apply these checks in order.
 
 ### Timeout budget
 
-Keep [server limits](speech-websocket-protocol.md) distinct from client deadlines. Cloud recognition has no separate polish budget. A client deadline aborts the attempt.
+Keep [server limits](speech-websocket-protocol.md) distinct from client deadlines. Server settlement can return text so far or fall back to the original. A client deadline aborts the attempt.
 
 | Boundary | Consequence |
 |---|---|
