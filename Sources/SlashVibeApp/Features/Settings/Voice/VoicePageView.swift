@@ -94,7 +94,7 @@ struct VoicePageView: View {
                                 #if DEBUG
                                 pickerRow(L10n.AppVoice.voicePolishModelTitle,
                                     selection: setting(\.polishModel, update: speechSettings.setPolishModel),
-                                    options: modelOptions(model.uiState.caps?.polishProviders.flatMap(\.models) ?? [], stored: speechSettings.polishModel))
+                                    options: modelOptions(model.uiState.caps?.polishProviders.first?.models ?? [], stored: speechSettings.polishModel))
                                 #endif
                                 toggleRow(L10n.AppVoice.voiceSceneTitle, hint: L10n.AppVoice.voiceSceneHint,
                                     selection: setting(\.scenePolishEnabled, update: speechSettings.setScenePolishEnabled))

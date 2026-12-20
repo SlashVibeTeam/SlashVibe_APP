@@ -92,6 +92,29 @@ struct VoicePageModelTests {
         #expect(store.polishModel == validPolishModel)
     }
 
+    /// Dictation polishes only with the first polish provider, so a stored model of any later provider would never take
+    /// effect; refresh clears it back to the backend default.
+    @Test(.bug(id: "polish-model-of-unused-provider",
+               "The debug polish model list offered models of a second provider that dictation never uses"))
+    @MainActor
+    func refreshClearsAPolishModelOfAProviderDictationDoesNotUse() async {
+        let store = makeIsolatedSpeechSettingsStore()
+        var caps = TestFixtures.speechCapabilities()
+        caps.polishProviders.append(PolishProviderCapability(name: "polish-second", models: ["second-model"]))
+        store.setPolishModel("second-model")
+        let model = VoicePageModel(
+            usageStatsStore: TestUsageStatsStore(monthly: MonthlyUsageStats(voiceTotalDuration: 0)),
+            capabilitiesProvider: MockCapabilitiesProvider(capabilities: caps),
+            speechSettings: store,
+            calendar: .current,
+            clock: { Date() }
+        )
+
+        await model.refresh()
+
+        #expect(store.polishModel == "")
+    }
+
     @Test(arguments: [true, false])
     @MainActor
     func refreshingCapabilitiesPreservesContextPreferences(enabled: Bool) async {

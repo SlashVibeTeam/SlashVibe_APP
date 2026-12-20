@@ -111,11 +111,12 @@ final class VoicePageModel: ObservableObject {
     }
 
     /// After caps load, reconcile the persisted selected values: clear asrModel/polishModel if they are not in caps.
+    /// A session polishes only with the first polish provider (SpeechSessionRequestBuilder), so only its models count.
     /// Executed only when caps loaded successfully; when caps are missing the stored values are kept as a fallback (it is unknown what is valid).
     /// The context switches save the user's preference; system permissions are checked by the capture adapter, and refresh does not write them back to off.
     private func reconcileStoredSelection(against caps: SpeechCapabilities) {
         let knownAsrModels = caps.asrProviders.flatMap(\.models)
-        let knownPolishModels = caps.polishProviders.flatMap(\.models)
+        let knownPolishModels = caps.polishProviders.first?.models ?? []
         let storedAsr = speechSettings.asrModel.trimmingCharacters(in: .whitespacesAndNewlines)
         if !storedAsr.isEmpty, !knownAsrModels.contains(storedAsr) {
             speechSettings.setAsrModel("")
