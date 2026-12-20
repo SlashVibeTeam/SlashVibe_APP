@@ -73,7 +73,7 @@ actor CloudSpeechSessionClient: SpeechSessionClient {
                 case .data:
                     continue
                 case .string(let text):
-                    if let event = Self.decode(text) {
+                    if let event = Self.decode(text, sessionID: openedSessionID) {
                         if case .opened(let sessionID) = event {
                             openedSessionID = sessionID
                         }
@@ -100,7 +100,8 @@ actor CloudSpeechSessionClient: SpeechSessionClient {
         continuation.finish()
     }
 
-    static func decode(_ text: String) -> SpeechEvent? {
+    /// `sessionID` only labels the log line of a polish result that breaks the contract.
+    static func decode(_ text: String, sessionID: String? = nil) -> SpeechEvent? {
         guard let data = text.data(using: .utf8),
               let frame = try? JSONDecoder().decode(WSFrame.self, from: data)
         else {
@@ -125,9 +126,20 @@ actor CloudSpeechSessionClient: SpeechSessionClient {
             guard let status = frame.status.flatMap(VoicePolishStatus.init) else {
                 return .error(code: "internal", message: "polishDone missing or unknown status", fatal: true)
             }
+            // The server sends changed in every polishDone. Without it this result cannot be trusted: the polish degrades
+            // to the original text, and the rest of the session goes on.
+            guard let changed = frame.changed else {
+                SlashVibeLog.log(
+                    "polishDone without changed sessionId=\(sessionID ?? "-"); delivering the original text",
+                    category: .voice,
+                    level: .error
+                )
+                return .polishDone(polished: nil, changed: false, status: .failed, errorCode: nil)
+            }
+            // The server omits polished only when the original text is empty; nil leaves the original text in place.
             return .polishDone(
-                polished: frame.polished ?? "",
-                changed: frame.changed ?? false,
+                polished: frame.polished,
+                changed: changed,
                 status: status,
                 errorCode: frame.errorCode
             )

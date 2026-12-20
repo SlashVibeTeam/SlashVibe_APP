@@ -40,7 +40,7 @@ enum VoiceCaptureSessionEvent {
     case audioPumpEnded
 
     case serverFinal(text: String)
-    case serverPolishDone(polished: String, changed: Bool, status: VoicePolishStatus, errorCode: String?)
+    case serverPolishDone(polished: String?, changed: Bool, status: VoicePolishStatus, errorCode: String?)
     case serverError(code: String, message: String, fatal: Bool)
     case serverClosed
     case serverStreamEnded
@@ -1504,7 +1504,7 @@ final class VoiceCaptureSessionRunner {
         finalText = finalText.isEmpty ? text : finalText + " " + text
     }
 
-    private func transitionServerPolishDone(_ polished: String, changed: Bool, status: VoicePolishStatus, errorCode: String?) {
+    private func transitionServerPolishDone(_ polished: String?, changed: Bool, status: VoicePolishStatus, errorCode: String?) {
         guard let session, session.state == .recording || session.state == .finalizing else { return }
         polishedText = polished
         polishChanged = changed

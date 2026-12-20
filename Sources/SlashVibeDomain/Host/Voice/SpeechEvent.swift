@@ -18,7 +18,7 @@ public enum SpeechEvent: Sendable, Equatable {
     /// internal/metrics); nil = second pass not triggered, entering dictation records for trigger frequency and conclusion distribution statistics.
     case final(text: String, secondPass: String?)
     case utteranceEnded                               // upstream stream ended, final delivered
-    case polishDone(polished: String, changed: Bool, status: VoicePolishStatus, errorCode: String?)  // polish complete (changed=false still sends the original text; status explicitly marks success/failure fallback; errorCode is non-nil only when status=failed — timeout/upstream/no_choices/finalize_fallback (server vocabulary internal/metrics))
+    case polishDone(polished: String?, changed: Bool, status: VoicePolishStatus, errorCode: String?)  // polish complete (changed=false still sends the original text; status explicitly marks success/failure fallback; errorCode is non-nil only when status=failed — timeout/upstream/no_choices/finalize_fallback (server vocabulary internal/metrics))
     case closed                                       // server wrap-up, client closes WS
     case error(code: String, message: String, fatal: Bool)
 }

@@ -433,6 +433,33 @@ struct VoiceCaptureSessionRunnerTests {
         await runner.cancel()
     }
 
+    /// A polish result without polished text (the wire decodes a missing key, or a result it cannot trust, to nil) must
+    /// leave the original text in place rather than paste nothing.
+    @Test(.bug(id: "polish-done-missing-polished", "A polish result without polished text pasted an empty string"))
+    func polishResultWithoutTextDeliversTheOriginal() async throws {
+        let starter = MockSpeechSessionStarter()
+        let publisher = MockTranscriptPublisher()
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let runner = makeTestVoiceRunner(
+            starter: starter,
+            publisher: publisher,
+            minimumRecordingDuration: .zero,
+            delegate: delegate
+        )
+
+        await runner.handleKeyDown(source: .onScreenButton)
+        try await eventually { delegate.lastSnapshot?.state == .recording }
+        await runner.handleKeyUp()
+        starter.client.emit(.final(text: "raw text", secondPass: nil))
+        starter.client.emit(.polishDone(polished: nil, changed: false, status: .failed, errorCode: nil))
+        starter.client.emit(.closed)
+        try await eventually { delegate.lastSnapshot?.state == .idle }
+
+        #expect(await publisher.snapshot() == ["raw text"])
+        #expect(delegate.completions.last?.result?.polished == "raw text")
+        #expect(delegate.completions.last?.result?.polishStatus == .failed)
+    }
+
     @Test
     func polishFailureDeliversRawTextAndEmptyStateMessage() async throws {
         let starter = MockSpeechSessionStarter()

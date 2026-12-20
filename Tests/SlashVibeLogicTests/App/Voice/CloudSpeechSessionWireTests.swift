@@ -117,6 +117,17 @@ struct CloudSpeechSessionWireTests {
         #expect(CloudSpeechSessionClient.decode(#"{"type":"closed"}"#) == .closed)
     }
 
+    /// The server omits polished only when the original text is empty, and always sends changed. A missing polished leaves
+    /// the original text; a missing changed degrades this polish result to a failure instead of ending the session.
+    @Test(.bug(id: "polish-done-missing-fields",
+               "A polishDone without polished or changed was read as an empty polished text or an unchanged success"))
+    func polishDoneWithMissingFieldsKeepsTheOriginalText() {
+        #expect(CloudSpeechSessionClient.decode(#"{"type":"polishDone","changed":false,"status":"ok"}"#)
+            == .polishDone(polished: nil, changed: false, status: .ok, errorCode: nil))
+        #expect(CloudSpeechSessionClient.decode(#"{"type":"polishDone","polished":"Hello there","status":"ok"}"#, sessionID: "s-1")
+            == .polishDone(polished: nil, changed: false, status: .failed, errorCode: nil))
+    }
+
     /// DEBUG trace (final.secondPassTrace / polishDone.contextTrace)
     /// not decoded: silently ignored when the server sends it, the event still decodes to the production payload; deep observation goes through the server-side
     /// sessionId log chain. Locked: the client event shape must not change because a trace key appears.

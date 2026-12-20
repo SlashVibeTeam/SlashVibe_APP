@@ -208,8 +208,8 @@ Square brackets mean the condition exists, and `*` means zero to many times; `fi
 
 | Field | Required | Meaning |
 |---|---|---|
-| `polished` | Always present when the result is non-empty | The final deliverable text. When polish fails it equals the concatenated original text of all `final.text` in this session; when the original text is empty the server may omit this key, and the Mac decodes it as an empty string. |
-| `changed` | Required | Whether it changed relative to the ASR original text; sent explicitly even when `false`. Failure fallback is always `false`. |
+| `polished` | Always present when the result is non-empty | The final deliverable text. When polish fails it equals the concatenated original text of all `final.text` in this session; when the original text is empty the server may omit this key, and the Mac then keeps the original text. |
+| `changed` | Required | Whether it changed relative to the ASR original text; sent explicitly even when `false`. Failure fallback is always `false`. Without it the Mac treats this result as a failed polish: it delivers the original text, logs an error with `sessionId` and keeps the session. |
 | `status` | Required | `ok`: polish executed successfully, and whether it changed is per `changed`; `failed`: the LLM request or result parsing failed, and it fell back to the original text. A missing or unknown value is a protocol violation. |
 | `errorCode` | Always present when status=failed | Failure reason code: `timeout` (polish ctx expired) / `upstream` (upstream network or non-2xx) / `no_choices` (response has no choices) / `finalize_fallback` (envelope parsing failed and fell back). The vocabulary has a single source in the server `internal/metrics`, from the same source as the `speech_polish_failed_total{reason}` metric; absent when `ok`. |
 | `contextTrace` | Optional | Returned only when the server diagnostic environment switch (`Diagnostics.ContextTrace`, on for dev/test, off for prod) is on and the execution path produces diagnostics. **The client does not decode it** (the server-side delivery is kept unchanged, and offline replay evaluation is its active consumer). |
