@@ -197,11 +197,10 @@ public final class UserDictionaryCoordinator: ObservableObject {
         var learned: [UserDictionaryEntry] = []
         for word in words where existing[UserDictionaryWord.duplicateKey(for: word)] == nil {
             if entries.count >= UserDictionaryLimit.maxWords {
-                // A word learned earlier in this run has no use recorded yet and would look idle: it never makes room,
-                // or the notice would name a word that is already gone.
-                let learnedIDs = Set(learned.map(\.id))
+                // A word this correction used or learned has no use recorded yet and would look idle: it never makes
+                // room, or the use recorded below would miss it and the notice could name a word that is already gone.
                 guard let candidate = UserDictionaryHotWords.evictionCandidate(
-                    in: entries.filter { !learnedIDs.contains($0.id) }, usage: try await store.fetchUsage())
+                    in: entries.filter { !usedIDs.contains($0.id) }, usage: try await store.fetchUsage())
                 else { break }
                 // Making room is not a user deletion: the word is not recorded as rejected and can be learned again later.
                 evicted.append(try await store.deleteWord(id: candidate.id))

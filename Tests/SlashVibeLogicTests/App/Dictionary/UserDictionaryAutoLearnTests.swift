@@ -85,6 +85,25 @@ struct UserDictionaryAutoLearnTests {
         #expect(words.count == UserDictionaryLimit.maxWords)
     }
 
+    @Test(.bug(id: "auto-learn-evicts-used-word", "In a full dictionary, a correction that used an idle dictionary word and taught a new one could push out the word it had just used"))
+    func aWordTheCorrectionUsesIsCountedAndNotEvicted() async throws {
+        let store = LearningStore()
+        let vercel = try await store.addLearnedWord("Vercel")
+        let grafanna = try await store.addLearnedWord("Grafanna")
+        // Both idle; Vercel has the lower weight, so it would be the first to make room.
+        try await store.recordUsage(entryIDs: [grafanna.id], advancingClock: false)
+        for index in 2..<UserDictionaryLimit.maxWords { _ = try await store.addWord("word\(index)") }
+        await store.setTick(UserDictionaryHotWords.evictionIdleTicks)
+        let coordinator = UserDictionaryCoordinator(store: store)
+        let correction = DictationCorrection(original: "ask Shunade to deploy on vercell", corrected: "ask Sinead to deploy on Vercel")
+        let learning = try await coordinator.learn(from: correction, language: language)
+        #expect(learning.added.map(\.word) == ["Sinead"])
+        #expect(learning.evicted.map(\.id) == [grafanna.id])
+        #expect(coordinator.snapshot.entries.contains { $0.id == vercel.id })
+        #expect(try await store.fetchUsage().byEntryID[vercel.id]
+            == UserDictionaryUsage(weight: 1, lastUsedTick: UserDictionaryHotWords.evictionIdleTicks))
+    }
+
     @Test func aFullDictionaryOfManualWordsLearnsNothing() async throws {
         let store = LearningStore()
         for index in 0..<UserDictionaryLimit.maxWords { _ = try await store.addWord("word\(index)") }

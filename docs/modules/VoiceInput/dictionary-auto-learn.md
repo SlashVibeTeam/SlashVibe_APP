@@ -12,7 +12,7 @@ Accessibility reads the whole field locally. It never edits it. Log outcomes and
 2. Locate the pasted text at the cursor or by a unique match. Stop after 60 seconds, focus loss, an unreadable value, a blank field or a reading that no longer locates the segment (Return sent it). Keep the last reading that located it, so an edit sent right away is still learned.
 3. Match the surrounding 16 characters on each available side exactly and uniquely. Give up on ambiguous text. Compare only the pasted segment. When the segment starts or ends inside a Latin word, judge the whole word.
 4. Add up to three new terms. Never relearn a rejected one. A term already in the dictionary counts as one use instead.
-5. At capacity, the learned word with the lowest use weight among those unused for the last 200 dictations makes room. Manual words never make room, nor does a word learned earlier in the same batch; with none to drop, the remaining words are not added and the notice lists only the words that were. A dropped word is not rejected and can be learned again.
+5. At capacity, the learned word with the lowest use weight among those unused for the last 200 dictations makes room. Manual words never make room, nor does a word the same correction used or learned, whose use it counts; with none to drop, the remaining words are not added and the notice lists only the words that were. A dropped word is not rejected and can be learned again.
 6. Learn nothing when the pasted text is mostly dictionary words (at least 3, over 75% of its characters, each character counted once so a word inside a longer one does not count twice): recognition was likely echoing the hot-word list.
 
 ## Extraction rules
