@@ -222,23 +222,6 @@
         }
       }
     },
-    "voice.cloudAuto": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto (no hot words)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动识别（不使用热词）"
-          }
-        }
-      }
-    },
     "voice.languageTitle": {
       "extractionState": "manual",
       "localizations": {

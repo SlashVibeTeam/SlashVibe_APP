@@ -96,21 +96,32 @@ struct SpeechSettingsSnapshotTests {
         #expect(!reloaded.useScreenOCRContext)
     }
 
+    /// Factory language is automatic (not sent up); a stored language, the old default en included, is not rewritten.
     @Test
     @MainActor
-    func systemDefaultAndExplicitAutoRemainDistinctAcrossLaunches() throws {
+    func factoryLanguageIsAutoAndStoredLanguageIsKept() throws {
         let suite = "SpeechSettingsSnapshotTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = SpeechSettingsStore(defaults: defaults)
-        #expect(store.voiceInputSettings.systemLanguage == Locale.preferredLanguages.first)
-        store.setSpeechLanguage("")
-        let auto = SpeechSettingsStore(defaults: defaults)
-        #expect(auto.voiceInputSettings.systemLanguage == nil)
-        #expect(auto.voiceInputSettings.language == nil)
-        #expect(!auto.snapshot.sendsHotWords)
-        store.setSpeechLanguage("en")
+        #expect(SpeechSettingsStore(defaults: defaults).voiceInputSettings.language == nil)
+
+        let legacy = #"{"polishEnabled":true,"speechLanguage":"en","sampleRate":16000}"#
+        defaults.set(Data(legacy.utf8), forKey: AppPreferenceKeys.SpeechSettings.configuration)
         #expect(SpeechSettingsStore(defaults: defaults).voiceInputSettings.language == "en")
+    }
+
+    /// A build that followed the system language stored no speechLanguage key for "not chosen". Reading it back must keep
+    /// the user's other settings and dictate with automatic detection, personal hot words included.
+    @Test(.bug(id: "missing-speech-language-key",
+               "Settings saved by a build that followed the system language would fail to decode and reset every voice setting"))
+    func missingLanguageKeyReadsAsAutoDetectionWithHotWords() throws {
+        let json = #"{"polishEnabled":false,"sampleRate":48000}"#
+        let snapshot = try JSONDecoder().decode(SpeechSettingsSnapshot.self, from: Data(json.utf8))
+        #expect(snapshot.speechLanguage == "")
+        #expect(snapshot.polishEnabled == false)
+        #expect(snapshot.sampleRate == 48_000)
+        #expect(snapshot.voiceInputSettings.language == nil)
+        #expect(snapshot.sendsHotWords)
     }
 
     @Test

@@ -16,7 +16,7 @@ Choose [one microphone](audio-capture.md#which-microphone) for this recording an
 
 ### Recognize the words
 
-Cloud dictation follows the first system language when supported and falls back to English. A user selection takes precedence, including explicit automatic detection. Automatic detection disables [dictionary](dictionary.md) hints for cloud sessions. A missing capability response leaves the language unavailable.
+Cloud dictation detects the language automatically unless the user chooses one; a stored choice is kept as is. A chosen language the cloud does not offer fails before connecting. A missing capability response leaves the language unavailable.
 
 The [dictionary](dictionary.md) supplies preferred spellings. With the user's permission, [screen text](scene-routing.md#privacy-boundary) can also help recognition even if polish is off. Cloud polish uses contextual input only with scene awareness enabled. The initial request and later updates have different limits.
 

@@ -6,8 +6,8 @@ import SlashVibeDomain
 struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
     /// Whether polish is enabled.
     var polishEnabled: Bool
-    /// nil follows the system for cloud dictation. The empty string explicitly requests automatic detection. Values must align with the languages of the caps provider.
-    var speechLanguage: String?
+    /// Recognition language; empty string = auto-detect. Values must align with the languages of the caps provider.
+    var speechLanguage: String
     /// Capture sample rate (aligned with caps sampleRates).
     var sampleRate: Int
     /// ASR model; empty string = not sent up, and the server falls back to the first item of its configuration (consistent with the first item of that capability list in caps).
@@ -42,7 +42,7 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
 
     init(
         polishEnabled: Bool,
-        speechLanguage: String?,
+        speechLanguage: String,
         sampleRate: Int,
         asrModel: String = "",
         polishModel: String = "",
@@ -70,9 +70,12 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
 
     /// Factory default: model fields left empty = not sent up, and the server falls back to the first item of its configuration (consistent with the first item of the capabilities list).
     /// Do not hard-code a model ID here — when the backend changes its recommendation it only changes the YAML order, with no need to ship a client version.
+    /// Language left empty = automatic detection: Soniox treats an explicit language as a recognition hint, so a default of
+    /// en would bias Chinese speakers toward English. A persisted language is kept as is (a stored value cannot tell a
+    /// user's choice from the old default).
     static let `default` = SpeechSettingsSnapshot(
         polishEnabled: true,
-        speechLanguage: nil,
+        speechLanguage: "",
         sampleRate: 16_000,
         scenePolishEnabled: true,
         useAXApplicationContext: true,
@@ -84,7 +87,8 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         polishEnabled = try container.decode(Bool.self, forKey: .polishEnabled)
-        speechLanguage = try container.decodeIfPresent(String.self, forKey: .speechLanguage)
+        // A build that followed the system language left this key out to mean "not chosen"; read that as automatic detection.
+        speechLanguage = try container.decodeIfPresent(String.self, forKey: .speechLanguage) ?? ""
         sampleRate = try container.decode(Int.self, forKey: .sampleRate)
         asrModel = try container.decodeIfPresent(String.self, forKey: .asrModel) ?? ""
         polishModel = try container.decodeIfPresent(String.self, forKey: .polishModel) ?? ""
@@ -106,7 +110,7 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(polishEnabled, forKey: .polishEnabled)
-        try container.encodeIfPresent(speechLanguage, forKey: .speechLanguage)
+        try container.encode(speechLanguage, forKey: .speechLanguage)
         try container.encode(sampleRate, forKey: .sampleRate)
         try container.encode(asrModel, forKey: .asrModel)
         try container.encode(polishModel, forKey: .polishModel)
@@ -152,19 +156,19 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
         return settings.applying(contextSwitches(pluginID: id))
     }
 
-    /// Automatic cloud language detection excludes hot words. Plugins opt out independently.
+    /// When a recognition plugin is selected and it has turned hot words off, the personal dictionary is not sent.
     var sendsHotWords: Bool {
-        guard case .plugin(let id) = speechEngine else { return speechLanguage != "" }
+        guard case .plugin(let id) = speechEngine else { return true }
         return contextSwitches(pluginID: id).hotwords
     }
 
     /// Settings consumed by the runner. Empty language → nil (auto-detect); empty model → nil (backend default).
     var voiceInputSettings: VoiceInputSettings {
-        let followsSystem = speechLanguage == nil && speechEngine == .slashVibeCloud
-        return VoiceInputSettings(
+        VoiceInputSettings(
             polishEnabled: polishEnabled,
-            language: speechLanguage == "" ? nil : speechLanguage,
-            systemLanguage: followsSystem ? (Locale.preferredLanguages.first ?? "en") : nil,
+            language: speechLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil
+                : speechLanguage,
             sampleRate: sampleRate,
             asrModel: asrModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? nil
@@ -209,6 +213,10 @@ final class SpeechSettingsStore: ObservableObject {
 
     var polishEnabled: Bool {
         snapshot.polishEnabled
+    }
+
+    var speechLanguage: String {
+        snapshot.speechLanguage
     }
 
     var sampleRate: Int {

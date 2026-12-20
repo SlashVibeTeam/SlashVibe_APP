@@ -6,17 +6,8 @@ import Foundation
 public struct VoiceInputSettings: Sendable, Equatable {
     /// Whether polish is enabled.
     public var polishEnabled: Bool
-    /// Explicit selection wins. With neither field set the user requests automatic detection.
+    /// Recognition language; nil = auto-detect.
     public var language: String?
-    public var systemLanguage: String?
-
-    public func recognitionLanguage(using caps: SpeechCapabilities?) -> String? {
-        guard language == nil, let systemLanguage, speechEngine == .slashVibeCloud else { return language }
-        let primary = Locale(identifier: systemLanguage).language.languageCode?.identifier ?? "en"
-        guard let caps else { return primary }
-        return caps.acceptsLanguage(primary, model: asrModel) ? primary : "en"
-    }
-
     /// Capture sample rate (aligned with caps sampleRates, e.g. 16000).
     public var sampleRate: Int
     /// ASR model; nil = not uploaded, and the server falls back to the first item of its own configuration (consistent with the first item of the caps list for that capability).
@@ -43,7 +34,6 @@ public struct VoiceInputSettings: Sendable, Equatable {
     public init(
         polishEnabled: Bool,
         language: String?,
-        systemLanguage: String? = nil,
         sampleRate: Int,
         asrModel: String? = nil,
         polishModel: String? = nil,
@@ -55,7 +45,6 @@ public struct VoiceInputSettings: Sendable, Equatable {
     ) {
         self.polishEnabled = polishEnabled
         self.language = language
-        self.systemLanguage = systemLanguage
         self.sampleRate = sampleRate
         self.asrModel = asrModel
         self.polishModel = polishModel

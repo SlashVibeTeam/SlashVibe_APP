@@ -52,8 +52,8 @@ struct VoicePageView: View {
                                     Text(L10n.AppVoice.voiceLanguagesUnavailable)
                                         .font(Typography.body()).foregroundStyle(Theme.Colors.textSecondary)
                                 } else {
-                                    SVSelect(options: languageOptions, selection: Binding(
-                                        get: { selectedLanguage }, set: speechSettings.setSpeechLanguage))
+                                    SVSelect(options: languageOptions,
+                                        selection: setting(\.speechLanguage, update: speechSettings.setSpeechLanguage))
                                 }
                             }
                             #if DEBUG
@@ -217,10 +217,6 @@ struct VoicePageView: View {
         }
     }
 
-    private var selectedLanguage: String {
-        speechSettings.voiceInputSettings.recognitionLanguage(using: model.uiState.caps) ?? ""
-    }
-
     /// A stored language missing from the cloud caps is still listed and marked "currently unavailable" (dictation fails
     /// and sends the user here to change it); the app never picks another language for the user.
     /// The caps on this page are the cloud's; a recognition plugin accepts any language, so nothing is marked for it.
@@ -228,9 +224,9 @@ struct VoicePageView: View {
     private var languageOptions: [SVSelect.Option] {
         let caps = model.uiState.caps
         let checksCloudLanguages = speechSettings.speechEngine == .slashVibeCloud
-        let stored = selectedLanguage
+        let stored = speechSettings.speechLanguage
         let languages = unique((caps?.asrProviders.flatMap(\.languages) ?? []) + [stored])
-        return [SVSelect.Option(id: "", title: checksCloudLanguages ? L10n.AppVoice.voiceCloudAuto : L10n.AppVoice.voiceLanguageAuto)]
+        return [SVSelect.Option(id: "", title: L10n.AppVoice.voiceLanguageAuto)]
             + RecognitionLanguageName.ordered(languages.filter { !$0.isEmpty }, interfaceLocale: interfaceLocale).map { name in
                 let unavailable = checksCloudLanguages && name.code == stored
                     && caps.map { !$0.acceptsLanguage(name.code, model: speechSettings.asrModel) } == true

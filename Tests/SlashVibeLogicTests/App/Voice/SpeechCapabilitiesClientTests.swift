@@ -94,10 +94,10 @@ struct SpeechCapabilitiesClientTests {
         #expect(absent.polishStyleLevels == nil)
     }
 
-    /// The settings page and the system-language default resolve against the ASR language list; a body without one
+    /// The settings page and the pre-connect language check resolve against the ASR language list; a body without one
     /// cannot offer any language and is rejected rather than read as "no languages".
     @Test
-    func emptyProviderOrLanguageListCannotResolveACloudDefault() async throws {
+    func emptyProviderOrLanguageListIsRejected() async throws {
         for body in [
             Self.liveQASBody.replacingOccurrences(of: #"["zh","en"]"#, with: "[]"),
             Self.liveQASBody.replacingOccurrences(of: #""asrProviders":[{"#, with: #""asrProviders":[],"ignored":[{"#)

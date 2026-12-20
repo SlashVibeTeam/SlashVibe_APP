@@ -25,8 +25,7 @@ public enum SpeechSessionRequestBuilder {
             resolvedModel = defaultModel
         }
 
-        let language = settings.recognitionLanguage(using: caps)
-        if let language, !caps.acceptsLanguage(language, model: resolvedModel) {
+        if let language = settings.language, !caps.acceptsLanguage(language, model: resolvedModel) {
             throw .languageUnsupported(language: language)
         }
 
@@ -82,9 +81,8 @@ public enum SpeechSessionRequestBuilder {
         return SpeechSessionRequest(
             model: resolvedModel,
             sampleRate: resolvedSampleRate,
-            language: language,
-            // Cloud automatic detection carries no hot words: they bias the recognizer toward their own language.
-            hotWords: settings.speechEngine == .slashVibeCloud && language == nil ? [] : resolvedHotWords,
+            language: settings.language,
+            hotWords: resolvedHotWords,
             polish: resolvedPolish,
             sceneContext: sceneEligible ? sceneContext : nil,
             asrContextPlanned: asrContextPlanned
