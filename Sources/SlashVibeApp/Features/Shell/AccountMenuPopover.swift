@@ -144,22 +144,29 @@ struct StatusPanelPopover: View {
                     }
                     SVPopoverMenuSeparator()
                 }
-                sectionHeader(AppCopy.credits)
+                sectionHeader(AppCopy.monthlyBalance)
                 row(icon: "V2Gauge", alignTop: true) {
                     if let credits = account.credits {
                         VStack(alignment: .leading, spacing: nightScaled(0)) {
-                            Text(AppCopy.creditsFraction(credits.remaining, credits.total)).monospacedDigit()
-                            GeometryReader { proxy in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(Theme.Colors.popoverLine)
-                                    Capsule().fill(Theme.Colors.logoAccent)
-                                        .frame(width: proxy.size.width * account.creditsFraction)
-                                }
+                            if account.freeDictation {
+                                Text(AppCopy.entitlementDictationFree).foregroundStyle(Theme.Colors.logoAccent)
                             }
-                            .frame(height: nightScaled(4))
-                            .padding(.top, nightScaled(5)).padding(.bottom, nightScaled(4))
+                            Text(AppCopy.creditsFraction(credits.planRemaining, credits.total)).monospacedDigit()
+                            if let fraction = credits.planFraction {
+                                GeometryReader { proxy in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(Theme.Colors.popoverLine)
+                                        Capsule().fill(Theme.Colors.logoAccent)
+                                            .frame(width: proxy.size.width * fraction)
+                                    }
+                                }
+                                .frame(height: nightScaled(4))
+                                .padding(.top, nightScaled(5)).padding(.bottom, nightScaled(4))
+                            }
                             Text(AppCopy.resets(AppFormat.monthDayTime(credits.nextResetAt)))
                                 .font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted)
+                            Text(AppCopy.extraBalance(credits.extraRemaining.formatted()))
+                                .monospacedDigit().padding(.top, Theme.Spacing.sm)
                         }
                     } else {
                         Text(account.creditsLabel).foregroundStyle(Theme.Colors.textMuted)

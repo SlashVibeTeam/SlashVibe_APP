@@ -10,7 +10,10 @@ public protocol AccountClient: Sendable {
     func checkoutStatus(sessionId: String) async throws -> AccountCheckoutStatus
     func cancelSubscription() async throws
     func resumeSubscription() async throws
-    func upgradeSubscription(sku: String) async throws -> AccountUpgradeResult
+    func upgradeSubscription(price: AccountCatalog.Price) async throws -> AccountUpgradeResult
+    func startGiftPurchase(sku: String) async throws -> AccountCardSetup
+    func confirmGiftPurchase(setupIntentId: String) async throws -> AccountSummary.GiftPurchase
+    func cancelGiftPurchase() async throws
     func startCardSetup() async throws -> AccountCardSetup
     func confirmCardSetup(setupIntentId: String) async throws -> AccountInvoiceRetry
     /// Retries unpaid invoices with the current default card
@@ -53,7 +56,8 @@ public enum AccountClientError: Error, Sendable, Equatable, LocalizedError {
     public var invalidatesAccountState: Bool {
         guard let code = serverCode else { return false }
         return ["ALREADY_SUBSCRIBED", "SKU_UNAVAILABLE", "UPGRADE_PENDING", "SUBSCRIPTION_PAST_DUE",
-                "UPGRADE_NOT_ALLOWED", "SKU_NOT_FOUND", "INVALID_REQUEST"].contains(code)
+                "UPGRADE_NOT_ALLOWED", "SKU_NOT_FOUND", "INVALID_REQUEST", "PRICE_CHANGED",
+                "GIFT_RESERVATION_CONFLICT", "GIFT_SETUP_INCOMPLETE"].contains(code)
     }
 
     public var errorDescription: String? {

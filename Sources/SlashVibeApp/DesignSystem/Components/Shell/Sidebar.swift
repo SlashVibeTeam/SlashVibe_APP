@@ -190,15 +190,14 @@ struct PlanBadge: View {
 
 /// Credits ring: 18pt, a track ring plus brand-color progress; when credits run out only a warning-color ring remains.
 struct CreditsRing: View {
-    let fraction: Double
+    let fraction: Double?
     var exhausted = false
-    var unknown = false
     var track: Color = Theme.Colors.statusCardBorder
 
     var body: some View {
         ZStack {
             Circle().stroke(exhausted ? Theme.Colors.warning : track, lineWidth: Theme.Layout.night(2.2))
-            if !exhausted && !unknown {
+            if !exhausted, let fraction {
                 Circle().trim(from: 0, to: max(0, min(1, fraction)))
                     .stroke(Theme.Colors.logoAccent, style: StrokeStyle(lineWidth: Theme.Layout.night(2.2), lineCap: .round))
                     .rotationEffect(.degrees(-90))
@@ -235,8 +234,7 @@ struct SidebarStatusRow: View {
         HStack {
             iconButton(label: account.creditsLabel) {
                 // With credits unknown draw only the track, no progress: unreadable is not 0.
-                CreditsRing(fraction: account.creditsFraction, exhausted: account.credits?.exhausted == true,
-                            unknown: account.credits == nil)
+                CreditsRing(fraction: account.credits?.planFraction, exhausted: account.creditsOut != nil)
             }
             Spacer()
             iconButton(label: updateLabel) {

@@ -49,6 +49,9 @@ struct AccountCheckoutPage: View {
         case .checkout:
             AccountStripeFormView.Copy(title: AppCopy.checkoutFormTitle, addressTitle: AppCopy.billingAddress,
                                        submitLabel: AppCopy.checkoutSubmit, footnote: checkoutFootnote)
+        case .gift:
+            AccountStripeFormView.Copy(title: AppCopy.cardNewTitle, submitLabel: AppCopy.giftAuthorize,
+                                       footnote: AppCopy.giftTerms)
         case .cardSetup(_, _, let recovering):
             AccountStripeFormView.Copy(
                 title: AppCopy.cardNewTitle,
@@ -67,6 +70,7 @@ struct AccountCheckoutPage: View {
     }
 
     private func handle(_ event: AccountStripeFormView.Event) {
+        guard !phase.locksForm else { return }
         switch event {
         case .ready:
             if phase == .loading { phase = .ready }
@@ -96,6 +100,12 @@ struct AccountCheckoutPage: View {
                 }
                 guard activated else { return .pending(AppCopy.paymentActivationDelayed) }
                 onFinished(AppCopy.paymentSucceeded)
+            case .gift(_, let price, let startsAt, let setup):
+                let purchase = try await account.confirmGiftPurchase(setupIntentId: setup.setupIntentId)
+                guard purchase.status == .scheduled, purchase.sku == price.sku, purchase.startsAt == startsAt else {
+                    return .pending(AppCopy.giftCheckBilling)
+                }
+                onFinished(AppCopy.giftScheduled(AppFormat.shortDateTime(purchase.startsAt)))
             case .cardSetup(let setupIntentId, let form, _):
                 let outcome: AccountInvoiceRetryOutcome
                 do {
@@ -116,6 +126,9 @@ struct AccountCheckoutPage: View {
             }
             return .finishing
         } catch {
+            if case .gift = request {
+                return .pending(error == .resultUnknown ? AppCopy.giftCheckBilling : AccountActionError.message(error))
+            }
             return .failed(AccountActionError.message(error))
         }
     }
@@ -127,6 +140,7 @@ struct AccountCheckoutPage: View {
     /// names for a re-charge).
     private var finishingMessage: String {
         switch request {
+        case .gift: AppCopy.giftConfirming
         case .checkout: AppCopy.paymentActivating
         case .cardSetup(_, _, let recovering): recovering ? AppCopy.paymentConfirming : AppCopy.cardSaving
         }
@@ -140,11 +154,12 @@ struct AccountCheckoutPage: View {
     }
 
     private var backTitle: String {
-        request.isCheckout ? AppCopy.checkoutBackToPlans : AppCopy.checkoutBackToBilling
+        request.returnsToPlans ? AppCopy.checkoutBackToPlans : AppCopy.checkoutBackToBilling
     }
 
     private var headline: String {
         switch request {
+        case .gift(let name, _, _, _): AppCopy.reservePlan(name)
         case .checkout:
             AppCopy.checkoutSubscribeTo(checkoutPrice?.plan.name ?? AppCopy.planUnknown)
         case .cardSetup(_, _, let recovering):
@@ -154,6 +169,8 @@ struct AccountCheckoutPage: View {
 
     private var bigValue: String {
         switch request {
+        case .gift(_, let price, _, _):
+            return AccountDisplay.listPrice(price)
         case .checkout:
             guard let price = checkoutPrice?.price else { return AppCopy.accountUnavailable }
             return AppFormat.money(price.unitAmount, currency: price.currency)
@@ -168,6 +185,8 @@ struct AccountCheckoutPage: View {
 
     private var bigSuffix: String? {
         switch request {
+        case .gift(_, let price, _, _):
+            return price.isYearly ? AppCopy.checkoutPerYear : AppCopy.checkoutPerMonth
         case .checkout:
             guard let price = checkoutPrice?.price else { return nil }
             return price.isYearly ? AppCopy.checkoutPerYear : AppCopy.checkoutPerMonth
@@ -180,6 +199,13 @@ struct AccountCheckoutPage: View {
 
     private var rows: [Row] {
         switch request {
+        case .gift(_, let price, let startsAt, _):
+            [
+                Row(title: AppCopy.firstCharge, value: AppFormat.shortDateTime(startsAt)),
+                Row(title: AppCopy.checkoutTax, value: AppCopy.checkoutTaxPending, muted: true),
+                Row(title: AppCopy.cardNoChargeToday, value: AppFormat.money(0, currency: price.currency),
+                    emphasized: true),
+            ]
         case .checkout: checkoutRows
         case .cardSetup(_, _, let recovering): recovering ? recoverRows : replaceRows
         }
@@ -234,18 +260,25 @@ struct AccountCheckoutPage: View {
     }
 }
 
-/// A full-window payment page: first purchase or card change (amount on the left, card form on the right).
+/// The originating request determines which endpoint receives Stripe’s completion.
 enum AccountPaymentPageRequest: Equatable {
     /// First purchase (Checkout Elements).
     case checkout(sku: String, sessionId: String, form: AccountStripeForm)
+    case gift(name: String, price: AccountCatalog.Price, startsAt: Date, setup: AccountCardSetup)
     /// Card change. `recovering` is a card change after a failed charge; once it is saved the backend charges again
     /// right away.
     case cardSetup(setupIntentId: String, form: AccountStripeForm, recovering: Bool)
 
     var form: AccountStripeForm {
         switch self {
+        case .gift(_, _, _, let setup): setup.form
         case .checkout(_, _, let form), .cardSetup(_, let form, _): form
         }
+    }
+
+    var returnsToPlans: Bool {
+        if case .cardSetup = self { return false }
+        return true
     }
 
     var isCheckout: Bool {

@@ -4663,6 +4663,380 @@
         }
       }
     },
+    "extraBalance" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Extra · no expiry · %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "长期额外余额 %@"
+          }
+        }
+      }
+    },
+    "extraCredits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Extra credits · no expiry"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "额外余额 · 长期有效"
+          }
+        }
+      }
+    },
+    "monthlyBalance" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Monthly plan"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每月套餐"
+          }
+        }
+      }
+    },
+    "offeredCredits" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Monthly credits by offer"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在售套餐月额度"
+          }
+        }
+      }
+    },
+    "currentAllowance" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current %@ · %@ credits/month"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前 %@ · 每月 %@ 额度"
+          }
+        }
+      }
+    },
+    "reservePlan" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reserve %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预订 %@"
+          }
+        }
+      }
+    },
+    "giftOffer" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep your gift through %@. Authorize a card today. No charge until the gift ends."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原赠期和档位保留至 %@。今天只授权银行卡，到期才首扣。"
+          }
+        }
+      }
+    },
+    "giftAuthorize" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Authorize and reserve"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授权并预订"
+          }
+        }
+      }
+    },
+    "giftTerms" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep your current gift until it ends. You authorize automatic payment then and each billing period thereafter, plus applicable tax. The paid plan starts only after successful payment. Cancel before the first charge in Billing."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原赠期和档位不变。授权后将在赠期结束时及之后每个账期自动扣款，另计适用税费。首扣成功后才开通付费套餐。首扣前可在账单中取消预订。"
+          }
+        }
+      }
+    },
+    "firstCharge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "First charge"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "首次扣款"
+          }
+        }
+      }
+    },
+    "giftListPrice" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current list price %@ before tax"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前税前标价 %@"
+          }
+        }
+      }
+    },
+    "giftScheduled" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reserved · first charge %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已预订 · 首扣时间 %@"
+          }
+        }
+      }
+    },
+    "giftUnknown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reservation unverified · expected first charge %@. Refresh Billing before trying again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预订结果待核实 · 预计首扣时间 %@。请先刷新账单。"
+          }
+        }
+      }
+    },
+    "giftPending" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "First payment pending since %@. Refresh Billing to check."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 首扣结果待确认，请刷新账单核对。"
+          }
+        }
+      }
+    },
+    "giftRefresh" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新"
+          }
+        }
+      }
+    },
+    "giftCancel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel reservation"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消预订"
+          }
+        }
+      }
+    },
+    "giftCancelled" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reservation cancelled. Your gift is unchanged."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已取消预订，原赠期不变。"
+          }
+        }
+      }
+    },
+    "giftCheckBilling" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reservation status unclear. Check Billing before trying again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预订结果暂不确定，请先在账单中核对。"
+          }
+        }
+      }
+    },
+    "giftConfirming" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirming reservation…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在确认预订…"
+          }
+        }
+      }
+    },
+    "giftConflict" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The gift or reservation changed. Review Billing before continuing."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "赠期或预订已变更，请先核对账单。"
+          }
+        }
+      }
+    },
+    "giftIncomplete" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Card authorization incomplete. Return to plans to authorize again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "银行卡授权未完成，请返回套餐页重新授权。"
+          }
+        }
+      }
+    },
+    "priceChanged" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The price changed. Review the latest price and confirm again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标价已变更，请核对最新价格后重新确认。"
+          }
+        }
+      }
+    },
     "credits" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4686,7 +5060,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ of %@ left"
+            "value" : "%@ / %@ left"
           }
         },
         "zh-Hans" : {
@@ -4703,30 +5077,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ of %@ credits left"
+            "value" : "Monthly plan, %@ of %@ left"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "剩余额度 %@ / %@"
-          }
-        }
-      }
-    },
-    "creditsUsedOf" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Used %@ of %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已用 %@ / %@"
+            "value" : "每月套餐剩余 %@ / %@"
           }
         }
       }
@@ -4778,23 +5135,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "连接设备后更新"
-          }
-        }
-      }
-    },
-    "noCreditsLeft" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No credits left"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "额度已用完"
           }
         }
       }
@@ -6318,13 +6658,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Credits used this period"
+            "value" : "Monthly plan credits"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "本期已用额度"
+            "value" : "每月套餐额度"
           }
         }
       }
@@ -6539,13 +6879,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This plan has changed. The list is refreshed."
+            "value" : "Plan options changed. Review them before continuing."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "套餐已变化，列表已刷新"
+            "value" : "套餐选项已变化，请重新核对。"
           }
         }
       }
@@ -7015,7 +7355,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Voice dictation without using credits"
+            "value" : "Dictation uses no credits"
           }
         },
         "zh-Hans" : {
@@ -8256,13 +8596,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Future renewals are taxed based on this address."
+            "value" : "Enter your billing address so we can calculate tax."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "之后的续费按这个地址算税。"
+            "value" : "请填写账单地址，以便计算税费。"
           }
         }
       }
@@ -8630,13 +8970,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Extended by support · ends %@, then Free. No automatic charge."
+            "value" : "Gift ends %@. No automatic charge without a reservation."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "客服延长 · %@ 到期，之后转为 Free，不会自动扣费"
+            "value" : "赠期于 %@ 结束，未预订不会自动扣费。"
           }
         }
       }
@@ -8664,13 +9004,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Extended by support · end date unavailable right now"
+            "value" : "Gift end date unavailable"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "客服延长 · 到期时间暂时无法获取"
+            "value" : "赠期结束时间暂时无法获取"
           }
         }
       }

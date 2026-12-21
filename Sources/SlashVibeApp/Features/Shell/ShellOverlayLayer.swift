@@ -68,7 +68,7 @@ struct ShellOverlayLayer: View {
                     .transition(.opacity)
             case .paymentPage(let request):
                 AccountCheckoutPage(request: request, account: account,
-                                    onBack: { request.isCheckout ? router.present(.plans) : router.dismiss() },
+                                    onBack: { request.returnsToPlans ? router.present(.plans) : router.dismiss() },
                                     onVerify: { router.present(.paymentVerification($0)) },
                                     onFinished: finishPayment(from: .paymentPage(request)))
                     .id(request.form.clientSecret.hashValue)

@@ -3,6 +3,9 @@ import Testing
 @testable import SlashVibeInfrastructure
 import SlashVibeDomain
 
+private let upgradePrice = AccountCatalog.Price(sku: "pro_monthly", interval: "month", currency: "usd",
+                                                unitAmount: 2_400, compareAtAmount: nil)
+
 private final class AccountMockURLProtocol: URLProtocol {
     nonisolated(unsafe) static var handler: ((URLRequest) throws -> (Int, String))?
     nonisolated(unsafe) static var requests: [URLRequest] = []
@@ -51,11 +54,11 @@ struct BackendAccountClientTests {
     /// A summary response (account-api.md "Conventions and optional fields").
     static let summaryBody = """
         {"plan":{"key":"lite","name":"Lite","source":"paid"},
-         "credits":{"total":2000,"used":340,"remaining":1660,"exhausted":false,"periodStart":1764633600,"nextResetAt":1767312000},
+         "credits":{"total":2000,"used":340,"planRemaining":1660,"extraRemaining":0,"remaining":1660,"exhausted":false,"periodStart":1764633600,"nextResetAt":1767312000},
          "features":{"cloud_sync":true,"work_brief":true,"pro_dictation_free":false,"oauth_usable":true},
          "limits":{"mac_limit":3},
          "subscription":{"status":"active","sku":"lite_monthly","interval":"month","cancelAtPeriodEnd":false,
-           "currentPeriodStart":1764633600,"currentPeriodEnd":1767312000,"upgradeOptions":["lite_yearly","pro_monthly"],
+           "currentPeriodStart":1764633600,"currentPeriodEnd":1767312000,"upgradeOptions":["pro_monthly"],
            "pendingUpgrade":false,"paymentMethod":{"brand":"visa","last4":"4242","expMonth":12,"expYear":2028}}}
         """
 
@@ -87,16 +90,26 @@ struct BackendAccountClientTests {
         AccountMockURLProtocol.handler = { _ in (status, body) }
     }
 
-    @Test("summary decodes into plan, period credits and subscription; times are Unix seconds")
+    @Test("Summary preserves the plan, subscription and Unix dates, and extra credits never fill monthly progress",
+          .bug(id: "account-extra-balance-progress", "Combined balance was divided by the monthly allocation"))
     func decodesSummary() async throws {
-        respond(200, Self.summaryBody)
+        respond(200, Self.summaryBody.replacingOccurrences(of: #""extraRemaining":0,"remaining":1660"#,
+                                                           with: #""extraRemaining":3000,"remaining":4660"#))
         defer { AccountMockURLProtocol.handler = nil }
         let summary = try await makeClient().fetchSummary()
         #expect(summary.plan == AccountSummary.Plan(key: "lite", name: "Lite", source: "paid"))
         #expect(summary.credits.used == 340)
         #expect(summary.credits.total == 2000)
+        let credits = summary.credits
+        #expect(credits.extraRemaining == 3_000)
+        #expect(credits.planRemaining == 1_660)
+        #expect(credits.planFraction == 0.83)
+        let zero = AccountSummary.Credits(total: 0, used: 0, planRemaining: 0, extraRemaining: 500,
+                                          remaining: 500, exhausted: false, periodStart: credits.periodStart,
+                                          nextResetAt: credits.nextResetAt)
+        #expect(zero.planFraction == nil)
         #expect(summary.credits.nextResetAt == Date(timeIntervalSince1970: 1_767_312_000))
-        #expect(summary.subscription?.upgradeOptions == ["lite_yearly", "pro_monthly"])
+        #expect(summary.subscription?.upgradeOptions == ["pro_monthly"])
         #expect(summary.subscription?.paymentMethod.card?.last4 == "4242")
         #expect(summary.entitlements.feature(.cloudSync) == .known(true))
         #expect(summary.entitlements.feature(.proDictationFree) == .known(false), "false is not enabled, not unknown")
@@ -110,7 +123,7 @@ struct BackendAccountClientTests {
     func decodesNullSubscriptionAndCardStates() async throws {
         let noSubscription = """
             {"plan":{"key":"free","name":"Free","source":"free"},
-             "credits":{"total":200,"used":0,"remaining":200,"exhausted":false,"periodStart":1764633600,"nextResetAt":1767312000},
+             "credits":{"total":200,"used":0,"planRemaining":200,"extraRemaining":0,"remaining":200,"exhausted":false,"periodStart":1764633600,"nextResetAt":1767312000},
              "features":{"cloud_sync":false},"limits":{"mac_limit":1},"subscription":null}
             """
         respond(200, noSubscription)
@@ -142,6 +155,12 @@ struct BackendAccountClientTests {
         #expect(catalog.plans[1].yearly?.compareAtAmount == 12_000)
         #expect(catalog.plans[1].highlights[1].included == false)
         #expect(catalog.price(sku: "lite_monthly")?.price.unitAmount == 1_000)
+
+        respond(200, #"{"plans":[{"key":"pro","name":"Pro","tagline":null,"badge":null,"cta":null,"credits":5000,"highlights":[{"text":"Cloud sync","included":true,"key":"cloud_sync"},{"text":"Work Brief","included":true}],"prices":[]}]}"#)
+        let plan = try #require(try await makeClient().fetchCatalog().plans.first)
+        #expect(plan.credits == 5_000)
+        #expect(plan.highlight(key: "cloud_sync")?.text == "Cloud sync")
+        #expect(plan.highlights[1].key == nil)
     }
 
     @Test("503 ACCOUNT_UNAVAILABLE maps to unavailable on reads and on checkout, with no default values")
@@ -160,6 +179,14 @@ struct BackendAccountClientTests {
                                                         message: "already subscribed")) {
             try await makeClient().startCheckout(sku: "lite_monthly")
         }
+        respond(400, #"{"code":"INVALID_REQUEST","message":"invalid request"}"#)
+        do {
+            _ = try await makeClient().startCheckout(sku: "lite_monthly")
+            Issue.record("expected server error")
+        } catch let error as AccountClientError {
+            #expect(error == .server(status: 400, code: "INVALID_REQUEST", message: "invalid request"))
+            #expect(error.invalidatesAccountState)
+        }
     }
 
     @Test("checkout sends only the sku and returns the session, clientSecret and publishable key")
@@ -176,15 +203,70 @@ struct BackendAccountClientTests {
         #expect(body == ["sku": "lite_monthly"])
     }
 
-    @Test("an upgrade needing bank authentication carries the form; other statuses stay distinct")
+    @Test("Upgrade sends the displayed price and distinguishes verification, success, decline and invalid status")
     func upgradeOutcomes() async throws {
         respond(200, #"{"status":"requires_action","clientSecret":"pi_secret","publishableKey":"pk_test_1"}"#)
         defer { AccountMockURLProtocol.handler = nil }
-        let action = try await makeClient().upgradeSubscription(sku: "pro_monthly")
+        let action = try await makeClient().upgradeSubscription(price: upgradePrice)
+        let request = try #require(AccountMockURLProtocol.requests.first)
+        #expect(request.url?.path == "/app/v1/account/subscription/upgrade")
+        let quote = try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? [String: Any]
+        #expect(quote?.count == 3)
+        #expect(quote?["sku"] as? String == "pro_monthly")
+        #expect(quote?["unitAmount"] as? Int == 2_400)
+        #expect(quote?["currency"] as? String == "usd")
         #expect(action == .requiresAction(AccountStripeForm(clientSecret: "pi_secret", publishableKey: "pk_test_1")))
 
         respond(200, #"{"status":"upgraded","clientSecret":null,"publishableKey":null}"#)
-        #expect(try await makeClient().upgradeSubscription(sku: "pro_monthly") == .upgraded)
+        #expect(try await makeClient().upgradeSubscription(price: upgradePrice) == .upgraded)
+        respond(200, #"{"status":"failed","clientSecret":null,"publishableKey":null}"#)
+        #expect(try await makeClient().upgradeSubscription(price: upgradePrice) == .failed)
+        respond(200, #"{"status":"processing","clientSecret":null,"publishableKey":null}"#)
+        do {
+            _ = try await makeClient().upgradeSubscription(price: upgradePrice)
+            Issue.record("expected malformedResponse")
+        } catch let error as AccountClientError {
+            guard case .malformedResponse = error else { Issue.record("got \(error)"); return }
+        }
+    }
+
+    @Test("Gift authorization and cancellation use only reservation endpoints and preserve the first charge date")
+    func giftRequests() async throws {
+        defer { AccountMockURLProtocol.handler = nil }
+        let client = makeClient()
+        func check(_ operation: String, _ fields: [String: String]) throws {
+            let request = try #require(AccountMockURLProtocol.requests.first)
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.path == "/app/v1/account/gift-purchase/\(operation)")
+            let body = try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? [String: String]
+            #expect(body == fields)
+        }
+        respond(200, #"{"setupIntentId":"seti_g","clientSecret":"test_secret","publishableKey":"pk_test"}"#)
+        let setup = try await client.startGiftPurchase(sku: "lite_yearly")
+        try check("setup", ["sku": "lite_yearly"])
+        respond(200, #"{"sku":"lite_yearly","status":"scheduled","startsAt":1900000000}"#)
+        let purchase = try await client.confirmGiftPurchase(setupIntentId: setup.setupIntentId)
+        try check("confirm", ["setupIntentId": "seti_g"])
+        #expect(purchase == .init(sku: "lite_yearly", startsAt: Date(timeIntervalSince1970: 1_900_000_000),
+                                  status: .scheduled))
+        respond(200, #"{"cancelled":true}"#)
+        try await client.cancelGiftPurchase()
+        try check("cancel", [:])
+    }
+
+    @Test("An unverified reservation and a pending first payment block another purchase")
+    func unresolvedGift() async throws {
+        defer { AccountMockURLProtocol.handler = nil }
+        for status in [AccountSummary.GiftPurchase.Status.unknown, .paymentPending] {
+            let gift = #""giftPurchase":{"sku":"pro_monthly","status":"\#(status.rawValue)","startsAt":1900000000},"plan":"#
+            respond(200, Self.summaryBody.replacingOccurrences(of: #""plan":"#, with: gift))
+            let summary = try await makeClient().fetchSummary()
+            let purchase = try #require(summary.giftPurchase)
+            #expect(purchase.status == status)
+            #expect(purchase.canCancel(at: .distantPast) == (status == .unknown))
+            #expect(!purchase.canCancel(at: purchase.startsAt))
+            #expect(summary.purchase(planKey: "pro", sku: "pro_monthly") == nil)
+        }
     }
 
     @Test("card confirmation returns retried invoices; an empty invoice PDF counts as none")
@@ -217,7 +299,7 @@ struct BackendAccountClientTests {
     func decodesNullDisplayFields() async throws {
         let body = """
             {"plan":{"key":"lite","name":null,"source":null},
-             "credits":{"total":2000,"used":340,"remaining":1660,"exhausted":false,"periodStart":1764633600,"nextResetAt":1767312000},
+             "credits":{"total":2000,"used":340,"planRemaining":1660,"extraRemaining":0,"remaining":1660,"exhausted":false,"periodStart":1764633600,"nextResetAt":1767312000},
              "features":null,"limits":{"mac_limit":"3"},
              "subscription":{"status":"active","sku":null,"interval":null,"cancelAtPeriodEnd":false,
                "currentPeriodStart":null,"currentPeriodEnd":null,"upgradeOptions":[],"pendingUpgrade":false,
@@ -260,7 +342,7 @@ struct BackendAccountClientTests {
         }
     }
 
-    @Test("checkout / setup without a publishable key is payment unavailable, not corrupt")
+    @Test("Checkout, setup and verification forms without a publishable key are unavailable")
     func missingPublishableKeyIsPaymentFormUnavailable() async throws {
         defer { AccountMockURLProtocol.handler = nil }
         respond(200, #"{"uiMode":"elements","sessionId":"cs_test_1","clientSecret":"cs_test_1_secret","publishableKey":null,"expiresAt":1767312000}"#)
@@ -269,27 +351,12 @@ struct BackendAccountClientTests {
         }
         respond(200, #"{"setupIntentId":"seti_1","clientSecret":"seti_1_secret","publishableKey":null}"#)
         await #expect(throws: AccountClientError.paymentFormUnavailable) { try await makeClient().startCardSetup() }
-    }
-
-    @Test("requires_action must carry a publishable key; without one it is payment unavailable")
-    func upgradeRequiresActionWithoutKey() async throws {
-        respond(200, #"{"status":"requires_action","clientSecret":"pi_secret","publishableKey":null}"#)
-        defer { AccountMockURLProtocol.handler = nil }
         await #expect(throws: AccountClientError.paymentFormUnavailable) {
-            try await makeClient().upgradeSubscription(sku: "pro_monthly")
+            try await makeClient().startGiftPurchase(sku: "lite_monthly")
         }
-    }
-
-    @Test("INVALID_REQUEST comes back as is and is marked as needing a catalog and summary reload")
-    func invalidRequestInvalidatesState() async throws {
-        respond(400, #"{"code":"INVALID_REQUEST","message":"invalid request"}"#)
-        defer { AccountMockURLProtocol.handler = nil }
-        do {
-            _ = try await makeClient().startCheckout(sku: "lite_monthly")
-            Issue.record("expected server error")
-        } catch let error as AccountClientError {
-            #expect(error == .server(status: 400, code: "INVALID_REQUEST", message: "invalid request"))
-            #expect(error.invalidatesAccountState)
+        respond(200, #"{"status":"requires_action","clientSecret":"pi_secret","publishableKey":null}"#)
+        await #expect(throws: AccountClientError.paymentFormUnavailable) {
+            try await makeClient().upgradeSubscription(price: upgradePrice)
         }
     }
 
@@ -315,20 +382,6 @@ struct BackendAccountClientTests {
         try await makeClient().resumeSubscription()
         request = try #require(AccountMockURLProtocol.requests.first)
         #expect(request.url?.path == "/app/v1/account/subscription/resume")
-    }
-
-    @Test("an upgrade failed status comes back as is; an unknown status is a corrupt response")
-    func upgradeFailedAndUnknown() async throws {
-        defer { AccountMockURLProtocol.handler = nil }
-        respond(200, #"{"status":"failed","clientSecret":null,"publishableKey":null}"#)
-        #expect(try await makeClient().upgradeSubscription(sku: "pro_monthly") == .failed)
-        respond(200, #"{"status":"processing","clientSecret":null,"publishableKey":null}"#)
-        do {
-            _ = try await makeClient().upgradeSubscription(sku: "pro_monthly")
-            Issue.record("expected malformedResponse")
-        } catch let error as AccountClientError {
-            guard case .malformedResponse = error else { Issue.record("got \(error)"); return }
-        }
     }
 
     @Test("confirm without retriedInvoices is a corrupt response, not no unpaid invoices")
@@ -358,6 +411,9 @@ struct BackendAccountClientTests {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         #expect(query.contains(URLQueryItem(name: "limit", value: "20")))
         #expect(query.contains(URLQueryItem(name: "startingAfter", value: "in_20")))
+
+        respond(200, #"{"items":[{"id":"in_1","number":null,"status":"paid","billingReason":"subscription_cycle","currency":"usd","amountDue":2613,"amountPaid":2613,"created":1764633600,"invoicePdf":null,"planKey":"pro"}],"hasMore":false}"#)
+        #expect(try await makeClient().fetchInvoices(startingAfter: nil).items.first?.planKey == "pro")
     }
 
     @Test("a 401 after the token refresh and retry maps to not signed in")
@@ -461,18 +517,5 @@ struct BackendAccountClientTests {
             of: #""plan":{"key":"lite","name":"Lite","source":"paid"}"#,
             with: #""plan":{"key":"pro","name":"Pro","source":"gift","expiresAt":1767312000}"#))
         #expect(try await makeClient().fetchSummary().plan.expiresAt == Date(timeIntervalSince1970: 1_767_312_000))
-    }
-
-    @Test("invoices carry planKey; catalog carries tier credits and row keys, nil when absent")
-    func invoicePlanKeyAndCatalogKeys() async throws {
-        defer { AccountMockURLProtocol.handler = nil }
-        respond(200, #"{"items":[{"id":"in_1","number":null,"status":"paid","billingReason":"subscription_cycle","currency":"usd","amountDue":2613,"amountPaid":2613,"created":1764633600,"invoicePdf":null,"planKey":"pro"}],"hasMore":false}"#)
-        #expect(try await makeClient().fetchInvoices(startingAfter: nil).items.first?.planKey == "pro")
-
-        respond(200, #"{"plans":[{"key":"pro","name":"Pro","tagline":null,"badge":null,"cta":null,"credits":5000,"highlights":[{"text":"Cloud sync","included":true,"key":"cloud_sync"},{"text":"Work Brief","included":true}],"prices":[]}]}"#)
-        let plan = try #require(try await makeClient().fetchCatalog().plans.first)
-        #expect(plan.credits == 5_000)
-        #expect(plan.highlight(key: "cloud_sync")?.text == "Cloud sync")
-        #expect(plan.highlights[1].key == nil)
     }
 }

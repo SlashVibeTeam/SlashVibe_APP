@@ -15,6 +15,7 @@ struct PlansDialog: View {
     @State private var interval = "month"
     @State private var busySku: String?
     @State private var actionError: String?
+    @State private var addressFor: Action?
     @State private var appeared = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.overlayPresentation) private var presentation
@@ -23,14 +24,41 @@ struct PlansDialog: View {
 
     private struct Action: Equatable {
         let title: String
-        let sku: String
-        let upgrade: Bool
+        let plan: AccountCatalog.Plan
+        let price: AccountCatalog.Price
+        let purchase: AccountSummary.Purchase
+
+        var sku: String { price.sku }
     }
 
     private var progress: Double { presentation ?? (appeared || reduceMotion ? 1 : 0) }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Theme.Radius.dialog, style: .continuous) }
 
     var body: some View {
+        content.task {
+            async let summary: Void = account.refreshSummary()
+            async let catalog: Void = account.refreshCatalog()
+            _ = await (summary, catalog)
+            let prices = account.snapshot.catalog.value?.plans.flatMap(\.prices) ?? []
+            let preferred = account.snapshot.summary.value?.subscription?.interval ?? interval
+            interval = prices.contains(where: { $0.interval == preferred }) ? preferred : prices.first?.interval ?? "month"
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let action = addressFor {
+            BillingAddressDialog(account: account, onClose: { addressFor = nil }) { _ in
+                guard addressFor == action, router.overlay == .plans else { return }
+                addressFor = nil
+                perform(action)
+            }
+        } else {
+            plans
+        }
+    }
+
+    private var plans: some View {
         SVWindowOverlay {
             GeometryReader { geometry in
                 ZStack {
@@ -56,12 +84,6 @@ struct PlansDialog: View {
             guard presentation == nil else { return }
             withAnimation(reduceMotion ? nil : OverlayMotion.dialogIn) { appeared = true }
         }
-        .task {
-            async let summary: Void = account.refreshSummary()
-            async let catalog: Void = account.refreshCatalog()
-            _ = await (summary, catalog)
-            if let current = account.snapshot.summary.value?.subscription?.interval { interval = current }
-        }
     }
 
     @ViewBuilder
@@ -76,7 +98,8 @@ struct PlansDialog: View {
                 Rectangle().fill(Theme.Colors.popoverLine).frame(width: 1)
                 VStack(alignment: .leading, spacing: Theme.Spacing.xl) {
                     HStack(alignment: .top) {
-                        if catalog.plans.contains(where: { $0.yearly != nil }) {
+                        if catalog.plans.contains(where: { $0.yearly != nil }),
+                           catalog.plans.contains(where: { $0.monthly != nil }) {
                             SVSegmented(options: [("month", AppCopy.plansMonthly), ("year", AppCopy.plansYearlyToggle)],
                                         selection: $interval, fillsWidth: true,
                                         accents: AccountDisplay.yearlyMonthsSaved(catalog)
@@ -87,7 +110,7 @@ struct PlansDialog: View {
                         SVIconButton.close(label: CreatorCopy.close, action: onClose)
                             .padding(.trailing, -6).padding(.top, -6)
                     }
-                    ForEach(Array(others), id: \.key) { plan in sideCard(plan, catalog: catalog, summary: summary) }
+                    ForEach(Array(others), id: \.key) { plan in sideCard(plan, summary: summary) }
                     Spacer(minLength: 0)
                     notes(snapshot.summary)
                 }
@@ -108,8 +131,6 @@ struct PlansDialog: View {
 
     private func heroColumn(_ plan: AccountCatalog.Plan, catalog: AccountCatalog, summary: AccountSummary?) -> some View {
         let price = plan.prices.first { $0.interval == interval }
-        let current = currentPlan(catalog, summary: summary)
-        let compareTo = current?.key == plan.key ? nil : current
         return VStack(alignment: .leading, spacing: n(28)) {
             HStack(spacing: Theme.Spacing.sm) {
                 PlanBadge(badge: AccountDisplay.badge(name: plan.name, planKey: plan.key), size: 20)
@@ -120,14 +141,19 @@ struct PlansDialog: View {
                 }
             }
             priceLine(price, large: true)
-            if catalog.plans.allSatisfy({ $0.credits != nil }) {
-                creditsBars(catalog, hero: plan, summary: summary)
+            if let summary {
+                Text(AccountDisplay.currentBenefits(summary))
+                    .font(Typography.caption(.medium)).foregroundStyle(Theme.Colors.logoAccent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if catalog.plans.allSatisfy({ $0.includesFreeDictation || $0.credits != nil }) {
+                creditsBars(catalog, hero: plan)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.Spacing.xl, alignment: .topLeading),
                                      count: 3),
                       alignment: .leading, spacing: Theme.Spacing.lg) {
                 ForEach(Array(plan.highlights.enumerated()), id: \.offset) { _, highlight in
-                    heroHighlight(highlight, compareTo: compareTo)
+                    heroHighlight(highlight, compareTo: summary)
                 }
             }
             actionButton(action(for: plan, price: price, summary: summary), primary: true,
@@ -161,15 +187,16 @@ struct PlansDialog: View {
     }
 
 
-    private func heroHighlight(_ highlight: AccountCatalog.Highlight, compareTo: AccountCatalog.Plan?) -> some View {
+    private func heroHighlight(_ highlight: AccountCatalog.Highlight, compareTo: AccountSummary?) -> some View {
         VStack(alignment: .leading, spacing: n(4)) {
-            Text(highlight.text).font(Typography.body(.semibold))
+            Text(highlight.key == AccountFeature.proDictationFree.rawValue ? AppCopy.entitlementDictationFree : highlight.text)
+                .font(Typography.body(.semibold))
                 .foregroundStyle(highlight.included ? Theme.Colors.textPrimary : Theme.Colors.textMuted)
                 .strikethrough(!highlight.included)
                 .fixedSize(horizontal: false, vertical: true)
             if let compareTo, let key = highlight.key {
-                Text(AppCopy.plansCompareTo(compareTo.name, compareTo.highlight(key: key).map(compareText)
-                                            ?? AppCopy.accountUnavailable))
+                Text(AppCopy.plansCompareTo(compareTo.plan.name ?? AppCopy.planUnknown,
+                                            AccountDisplay.currentValue(compareTo, key: key)))
                     .font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -179,37 +206,32 @@ struct PlansDialog: View {
         .overlay(alignment: .top) { Rectangle().fill(Theme.Colors.popoverLine).frame(height: 1) }
     }
 
-    /// Shows "—" when the current tier lacks this row, otherwise its highlight text as is.
-    private func compareText(_ highlight: AccountCatalog.Highlight) -> String {
-        // l10n-exempt: the dash means "not included"
-        highlight.included ? highlight.text : "—"
-    }
-
-    private func creditsBars(_ catalog: AccountCatalog, hero: AccountCatalog.Plan, summary: AccountSummary?) -> some View {
-        let maximum = max(catalog.plans.compactMap(\.credits).max() ?? 1, 1)
+    private func creditsBars(_ catalog: AccountCatalog, hero: AccountCatalog.Plan) -> some View {
+        let metered = catalog.plans.filter { !$0.includesFreeDictation }
+        let maximum = max(metered.compactMap(\.credits).max() ?? 1, 1)
         return VStack(alignment: .leading, spacing: n(8)) {
-            Text(AppCopy.plansMonthlyCredits).font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted)
+            Text(AppCopy.offeredCredits).font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted)
             ForEach(catalog.plans, id: \.key) { plan in
-                let credits = plan.credits ?? 0
                 HStack(spacing: Theme.Spacing.md) {
-                    HStack(spacing: n(6)) {
-                        Text(plan.name).font(Typography.caption(.medium))
-                        if isCurrent(plan, summary: summary) {
-                            Text(AppCopy.plansCurrent).font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted)
+                    Text(plan.name).font(Typography.caption(.medium))
+                        .frame(width: n(76), alignment: .leading)
+                    if plan.includesFreeDictation {
+                        Spacer()
+                        Text(AppCopy.entitlementDictationFree).font(Typography.caption(.medium))
+                            .foregroundStyle(Theme.Colors.logoAccent)
+                    } else if let credits = plan.credits {
+                        GeometryReader { geometry in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Theme.Colors.surfaceTint)
+                                Capsule().fill(plan.key == hero.key ? Theme.Colors.logoAccent : Theme.Colors.controlTint)
+                                    .frame(width: geometry.size.width * CGFloat(credits) / CGFloat(maximum))
+                            }
                         }
+                        .frame(height: n(5))
+                        Text(credits.formatted(.number.locale(AppLocale.resolutionLocale)))
+                            .font(Typography.caption(.medium)).monospacedDigit()
+                            .frame(width: n(52), alignment: .trailing)
                     }
-                    .frame(width: n(76), alignment: .leading)
-                    GeometryReader { geometry in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Theme.Colors.surfaceTint)
-                            Capsule().fill(plan.key == hero.key ? Theme.Colors.logoAccent : Theme.Colors.controlTint)
-                                .frame(width: geometry.size.width * CGFloat(credits) / CGFloat(maximum))
-                        }
-                    }
-                    .frame(height: n(5))
-                    Text(credits.formatted(.number.locale(AppLocale.resolutionLocale)))
-                        .font(Typography.caption(.medium)).monospacedDigit()
-                        .frame(width: n(52), alignment: .trailing)
                 }
             }
         }
@@ -217,7 +239,7 @@ struct PlansDialog: View {
 
     // MARK: - Side column
 
-    private func sideCard(_ plan: AccountCatalog.Plan, catalog: AccountCatalog, summary: AccountSummary?) -> some View {
+    private func sideCard(_ plan: AccountCatalog.Plan, summary: AccountSummary?) -> some View {
         let price = plan.prices.first { $0.interval == interval }
         let current = isCurrent(plan, summary: summary)
         return VStack(alignment: .leading, spacing: Theme.Spacing.md) {
@@ -232,7 +254,7 @@ struct PlansDialog: View {
             }
             priceLine(price, large: false)
             VStack(spacing: 0) {
-                if let credits = plan.credits {
+                if !plan.includesFreeDictation, let credits = plan.credits {
                     sideRow(AppCopy.plansMonthlyCredits, credits.formatted(.number.locale(AppLocale.resolutionLocale)))
                 }
                 ForEach(Array(plan.highlights.enumerated()), id: \.offset) { _, highlight in
@@ -255,7 +277,8 @@ struct PlansDialog: View {
     }
 
     private func sideHighlight(_ highlight: AccountCatalog.Highlight) -> some View {
-        Text(highlight.text).font(Typography.control())
+        Text(highlight.key == AccountFeature.proDictationFree.rawValue ? AppCopy.entitlementDictationFree : highlight.text)
+                .font(Typography.control())
             .foregroundStyle(highlight.included ? Theme.Colors.textPrimary : Theme.Colors.textMuted)
             .strikethrough(!highlight.included)
             .fixedSize(horizontal: false, vertical: true)
@@ -342,41 +365,35 @@ struct PlansDialog: View {
         .frame(maxWidth: .infinity, minHeight: n(240))
     }
 
-    private func currentPlan(_ catalog: AccountCatalog, summary: AccountSummary?) -> AccountCatalog.Plan? {
-        summary.flatMap { catalog.plan(key: $0.plan.key) }
-    }
-
-    /// Current tier: the same plan and the same interval (Free and gift periods have no interval; only the plan
-    /// counts).
     private func isCurrent(_ plan: AccountCatalog.Plan, summary: AccountSummary?) -> Bool {
-        guard let summary, summary.plan.key == plan.key else { return false }
-        guard let subscription = summary.subscription, !plan.prices.isEmpty else { return true }
-        return subscription.interval == interval
+        guard let summary, summary.plan.key == plan.key, summary.plan.source != "manual" else { return false }
+        return summary.subscription.map { $0.interval == interval } ?? true
     }
 
     /// The note above the plans: why no purchase button is offered (the summary cannot be read, or renewal payment
     /// has failed), or how to finish an upgrade still waiting for bank verification.
     private func statusNote(_ load: AccountCoordinator.Load<AccountSummary>) -> String? {
         guard let summary = load.value else { return load.error.map(AccountDisplay.reason) ?? AppCopy.accountLoading }
+        if summary.giftPurchase != nil { return AccountDisplay.planHint(summary, catalog: account.snapshot.catalog.value) }
         if let failure = summary.renewalFailure {
             return AppCopy.paymentFailedNote(AppCopy.paymentFailedTitle, AccountDisplay.renewalFailureDetail(failure))
+        }
+        if summary.plan.source == "manual", summary.subscription == nil {
+            return summary.plan.expiresAt.map { AppCopy.giftOffer(AppFormat.shortDateTime($0)) }
+                ?? AppCopy.planManualEndsUnknown
         }
         if summary.subscription?.pendingUpgrade == true { return AppCopy.plansUpgradeAwaitingVerification }
         return nil
     }
 
     private func action(for plan: AccountCatalog.Plan, price: AccountCatalog.Price?, summary: AccountSummary?) -> Action? {
-        guard let summary, let price, !isCurrent(plan, summary: summary) else { return nil }
-        guard let subscription = summary.subscription else {
-            // The button uses the App's own copy, not the catalog's `cta`: catalog copy is English only
-            // (account-api.md "Catalog"), which would mix English into the Chinese UI.
-            return Action(title: AppCopy.plansGet(plan.name), sku: price.sku, upgrade: false)
+        guard let price, let purchase = summary?.purchase(planKey: plan.key, sku: price.sku) else { return nil }
+        let title = switch purchase {
+        case .checkout: AppCopy.plansGet(plan.name)
+        case .reserve: AppCopy.reservePlan(plan.name)
+        case .upgrade: AppCopy.plansUpgradeTo(plan.name)
         }
-        // Upgrade only, never downgrade: only the backend's upgradeOptions are clickable; no button while a renewal
-        // payment has failed. While an upgrade waits for bank verification the buttons stay: upgrading to the same
-        // SKU again returns its verification form, another SKU answers UPGRADE_PENDING (account-api.md "Upgrade").
-        guard !subscription.paymentFailed, subscription.upgradeOptions.contains(price.sku) else { return nil }
-        return Action(title: AppCopy.plansUpgradeTo(plan.name), sku: price.sku, upgrade: true)
+        return Action(title: title, plan: plan, price: price, purchase: purchase)
     }
 
     /// "Update card" after a failed renewal: the full-window card page replaces this dialog and charges again right
@@ -391,23 +408,35 @@ struct PlansDialog: View {
         }
     }
 
-    /// An upgrade opens the full-window upgrade page, which charges only on confirm; a first purchase asks the backend
-    /// for a checkout session, then opens the full-window checkout page.
     private func perform(_ action: Action) {
         guard busySku == nil else { return }
-        if action.upgrade {
-            router.present(.upgradeConfirm(sku: action.sku))
-            return
-        }
         busySku = action.sku
         actionError = nil
         Task {
             defer { busySku = nil }
             do throws(AccountClientError) {
-                let session = try await account.startCheckout(sku: action.sku)
-                router.present(.paymentPage(.checkout(sku: action.sku, sessionId: session.sessionId, form: session.form)))
+                let step = try await account.preparePurchase(planKey: action.plan.key, sku: action.sku,
+                                                             expected: action.purchase)
+                guard router.overlay == .plans else { return }
+                switch step {
+                case .changed: actionError = AppCopy.paymentPlanChanged
+                case .billingAddress: addressFor = action
+                case .upgrade: router.present(.upgradeConfirm(sku: action.sku))
+                case .checkout(let session):
+                    router.present(.paymentPage(.checkout(sku: action.sku, sessionId: session.sessionId, form: session.form)))
+                case .reserve(let setup, let startsAt):
+                    router.present(.paymentPage(.gift(name: action.plan.name, price: action.price,
+                                                      startsAt: startsAt, setup: setup)))
+                }
             } catch {
-                actionError = AccountActionError.message(error)
+                if case .reserve = action.purchase, error == .unavailable,
+                   account.snapshot.summary.value?.billingAddress == .unknown {
+                    actionError = AppCopy.billingAddressUnknown
+                } else if case .reserve = action.purchase, error == .resultUnknown {
+                    actionError = AppCopy.giftCheckBilling
+                } else {
+                    actionError = AccountActionError.message(error)
+                }
             }
         }
     }

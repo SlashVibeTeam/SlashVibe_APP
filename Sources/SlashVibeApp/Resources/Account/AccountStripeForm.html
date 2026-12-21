@@ -14,7 +14,7 @@
      so the whole form scrolls from anywhere in the column.
      checkout: Checkout Elements (session ui_mode=elements; account-api.md "Purchase inside the App",
      row "Checkout Elements"), card form plus billing address; tax is computed by Stripe Tax from the address.
-     setup: card replacement, Payment Element + confirmSetup; action: bank verification (3DS), handleNextAction.
+     setup: card replacement or future gift purchase, Payment Element + confirmSetup; action: bank verification (3DS), handleNextAction.
      The Stripe.js version must match the API version the backend creates sessions with
      (account-api.md "Purchase inside the App", row "Checkout Elements").
      The checkout page's right column is white in both light and dark mode, so the appearance is fixed to light. -->
@@ -184,8 +184,7 @@
         button.disabled = true;
         show("");
         stripe.confirmSetup({ elements: elements, redirect: "if_required" }).then(function (result) {
-          button.disabled = false;
-          if (result.error) { show(result.error); return; }
+          if (result.error) { button.disabled = false; show(result.error); return; }
           post({ type: "complete" });
         }, function (error) { button.disabled = false; show(error); });
       };

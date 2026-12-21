@@ -174,6 +174,9 @@ enum AccountActionError {
             switch code {
             case "ALREADY_SUBSCRIBED": AppCopy.paymentAlreadySubscribed
             case "SKU_UNAVAILABLE", "SKU_NOT_FOUND", "UPGRADE_NOT_ALLOWED": AppCopy.paymentPlanChanged
+            case "PRICE_CHANGED": AppCopy.priceChanged
+            case "GIFT_RESERVATION_CONFLICT": AppCopy.giftConflict
+            case "GIFT_SETUP_INCOMPLETE": AppCopy.giftIncomplete
             case "INVALID_REQUEST": AppCopy.paymentRequestRejected
             case "UPGRADE_PENDING": AppCopy.paymentUpgradePending
             case "SUBSCRIPTION_PAST_DUE": AppCopy.paymentPastDue

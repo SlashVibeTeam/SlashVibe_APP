@@ -20,11 +20,13 @@ The plan summary, catalog and invoices load independently. Missing data in one m
 
 Read capabilities and limits from the returned entitlements. Never infer access from a plan name. A missing key, unreadable summary or wrong type leaves the value unknown. Neither disabled nor zero is a safe substitute.
 
-Settings › Account › Features lists every feature and limit the backend sends, unknown keys under their raw name; an unreadable row says "unavailable". Each row shows the value the backend sent, in the normal style.
+Settings lists features and limits under their localized labels or raw keys. A missing value reads as unavailable. When `pro_dictation_free` is true, Settings and the status menu highlight credit-free dictation. The reserved credits do not limit dictation.
+
+The summary separates monthly `planRemaining` from long-lived `extraRemaining`. Only monthly credits reset at `nextResetAt`. Bars and the sidebar ring show `planRemaining / total` when the monthly total is positive. The combined `remaining` can exceed `total`. Both balances are required, including explicit zeroes.
 
 ### Speech quota gate
 
-When a session starts with no credits left, the backend's speech service ends it with `QUOTA_EXHAUSTED` ([ASR and polish WebSocket protocol](../VoiceInput/speech-websocket-protocol.md#errors-and-timeouts)). The voice capsule says the credits are used up and promises no upgrade, the App re-reads the summary, and no notification is posted: the sidebar shows a credits card at the bottom left (Free: trial credits used up with Upgrade; paid: the reset time, with Upgrade when the summary's `upgradeOptions` is not empty, monthly to yearly included).
+The [speech service](../VoiceInput/speech-websocket-protocol.md#errors-and-timeouts) decides admission. On `QUOTA_EXHAUSTED` the capsule reports the rejection and the App refreshes the summary. The sidebar warns when the server reports `exhausted`, except for credit-free dictation. A pending reservation suppresses further purchase offers. A paid account sees the reset time and an upgrade only when the summary offers one.
 
 ## Buying or changing a plan
 
@@ -32,7 +34,18 @@ First identify the choices the user is allowed to make. A checkout, an upgrade a
 
 ### Catalog
 
-Plans keep their tier order and carry strike-through prices. The plan badge draws one slash for `lite` and two for `pro`; any other paid key draws none, so a new tier needs the App updated too. The plans dialog makes the top paid tier (Pro) the hero and puts the other paid tiers (Lite) in the right column, with the Monthly / Yearly switch at the top right; Free is not a column and appears only in the credits comparison and in "Current: …". Each hero row shows the current plan's value for the same highlight `key`; the per-tier credits bars need `credits` on every tier and are not drawn if any tier lacks it.
+The catalog describes offers for sale. The active monthly allowance, dictation switch and limits come from the summary even if the tier has changed or disappeared from the catalog. Each keyed comparison uses that snapshot. The credit bars compare monthly allowances when every metered offer supplies one. Credit-free offers show their dictation benefit in place of a bar. When only yearly prices exist, the dialog selects yearly.
+
+The App refreshes the summary before opening a payment flow. A change in the kind of purchase or gift deadline stops the flow for another selection.
+
+### Manual gifts and reservations
+
+With `plan.source == manual`, no subscription and a known end date, every paid offer can be reserved, including the same tier or Lite during Pro. A device gift (`gift`) keeps its checkout rules. Without a reservation a manual gift expires naturally without a charge.
+
+1. A missing billing address opens the existing address editor. Saving creates the customer if necessary and asks the server to validate the tax location. An unreadable address blocks authorization until it can be checked. Stripe automatic tax requires a valid customer location.
+2. Gift setup authorizes a card for later use. Only after Stripe.js completes setup does the App confirm that SetupIntent through the gift endpoint. Ordinary card replacement can retry invoices immediately and must never handle this authorization.
+3. The gift keeps its original tier and deadline. The first successful charge at expiry grants paid access through the server. Only the summary changes the active benefits.
+4. A non-null `giftPurchase` blocks a second purchase. Billing shows the selected SKU or matching offer, its current catalog price before tax when known, and the first charge time. The API supplies no reserved amount. A `scheduled` reservation or an `unknown` creation result can be cancelled before that time. Cancellation preserves the gift. At `payment_pending`, refresh to check the first charge. An uncertain response triggers a read without resubmitting the write.
 
 ### Checkout and activation
 
@@ -40,7 +53,9 @@ After the form reports completion the App checks the checkout result, then re-re
 
 ### Upgrade
 
-Upgradeable SKUs come only from the summary's `upgradeOptions`; the App never compares prices itself, and never offers a downgrade. While a subscription is past due (`past_due` / `unpaid`) the plans dialog shows no purchase button. While an upgrade waits for bank verification (`pendingUpgrade`; the sandbox showed `upgradeOptions` unchanged meanwhile), the buttons stay and the dialog says to choose the same plan and billing period again, since the summary does not say which SKU is pending: the backend answers `upgrade` to the pending SKU with `requires_action` and a new verification form, and another SKU with 409 `UPGRADE_PENDING`. The backend's error table lists only `UPGRADE_PENDING` for a pending upgrade; the re-sent form is its measured behaviour (sandbox, 2026-12-10). Stripe drops an unverified upgrade after about 23 hours. An upgrade, monthly to yearly included, opens the same full-window payment page as a first purchase, `AccountUpgradePage`: the left column shows the new plan price, credits, the renewal after it and the proration; the right column takes no card entry and shows the bound card instead (brand, last four and expiry from the summary's `subscription.paymentMethod`; an unreadable card says the card details are temporarily unavailable). `upgrade` is called only on "Confirm upgrade"; to use another card the user changes it in Billing first. The backend offers no preview of the prorated charge ([Backend rules](#backend-rules)), so the page states the rule instead of an amount: the new plan's full price minus the unused part of the current plan, charged at once, plus tax. The renewal row shows the new price per period and no date, because the backend restarts the billing cycle on the day of the upgrade (confirmed, [Backend rules](#backend-rules)). No new backend endpoint is needed.
+Only `subscription.upgradeOptions` authorizes an upgrade. A failed renewal blocks purchase. For `pendingUpgrade`, choose the same SKU again to continue bank verification. A different choice may return `UPGRADE_PENDING`.
+
+The confirmation page shows the saved card and the new list price. Confirm sends the displayed `sku`, integer `unitAmount` and lowercase `currency`. On `PRICE_CHANGED`, refresh both catalog and summary and require another explicit confirmation. The list price excludes tax and proration. The page explains the immediate charge and new renewal cycle without estimating the difference ([Backend rules](#backend-rules)).
 
 ### Change card and failed renewals
 
@@ -57,13 +72,13 @@ Whether the account is past due is `renewalFailure` alone, never the receipts: a
 
 ### Receipts and billing address
 
-A receipt row is "date · description · amount · download". The description is built from `billingReason` and `planKey`; the status reads unpaid, void, pending or unknown, never Stripe's raw code; the amount is what was paid, or what is due (tax included) when unpaid. An invoice with an empty PDF has no download. Under the payment method sits "Billing address · Edit"; an unreadable address says "unavailable", not "none". A gift period or support extension shows its end date and that it then turns into Free with no automatic charge.
+A receipt row is "date · description · amount · download". The description is built from `billingReason` and `planKey`; the status reads unpaid, void, pending or unknown, never Stripe's raw code; the amount is what was paid, or what is due (tax included) when unpaid. An invoice with an empty PDF has no download. Under the payment method sits "Billing address · Edit"; an unreadable address says "unavailable", not "none". For reservations see [manual gifts](#manual-gifts-and-reservations).
 
 ## Errors and refresh
 
 - **Unknown is not a value.** When the summary fails (503 `ACCOUNT_UNAVAILABLE`, offline, signed out) the credits read "unavailable", "offline" or "sign in to view", the plan badge is not drawn and Upgrade is hidden; never 0 or Free. A failed refresh drops the previous data instead of showing it; a refresh cancelled because the screen that started it closed is not a failure and leaves what was shown.
 - **401** is retried once by `AuthenticatedURLSession` after a token refresh; a second 401 shows "sign in to view".
-- **Stale catalog or subscription.** A payment action that returns `ALREADY_SUBSCRIBED`, `SKU_UNAVAILABLE`, `UPGRADE_PENDING`, `SUBSCRIPTION_PAST_DUE`, `UPGRADE_NOT_ALLOWED`, `SKU_NOT_FOUND` or `INVALID_REQUEST` makes `AccountCoordinator` re-read the summary and catalog before the error reaches the UI.
+- **Stale catalog or subscription.** A payment action that returns `ALREADY_SUBSCRIBED`, `SKU_UNAVAILABLE`, `UPGRADE_PENDING`, `SUBSCRIPTION_PAST_DUE`, `UPGRADE_NOT_ALLOWED`, `SKU_NOT_FOUND`, `PRICE_CHANGED`, `GIFT_SETUP_INCOMPLETE`, `GIFT_RESERVATION_CONFLICT` or `INVALID_REQUEST` makes `AccountCoordinator` re-read the summary and catalog before the error reaches the UI.
 - **Result unknown.** A 5xx, a transport failure, or a 2xx whose body cannot be read from `upgrade`, `confirm` or retry is `resultUnknown`, and so is any failure to read the checkout result after the form completes, or a session the backend does not report `complete`: the coordinator re-reads the summary and invoices and the UI says the result is not known yet, check Billing later — neither success nor failure. 503 `ACCOUNT_UNAVAILABLE` from `upgrade`, `confirm` or retry is still a definite failure, and so is a 5xx from `checkout`, which only creates a session. A response from them that lacks the publishable key is a definite failure too (`paymentFormUnavailable`), after which the summary is re-read.
 - **Cancel and resume** read only the status code. The summary, the state shown, follows the backend's webhook a few seconds later, so the coordinator re-reads it every 2 seconds for up to 30 seconds until it shows the change, with the buttons locked and the page saying it is updating; when the wait runs out the page says the change is made but not shown yet.
 - **When to refresh:** after sign-in, after each voice usage record is stored (2-second debounce), when the plans dialog or Settings opens, and on `QUOTA_EXHAUSTED`, the device tutorial included. Signing out clears all account data.
@@ -77,6 +92,9 @@ A receipt row is "date · description · amount · download". The description is
 | `POST /app/v1/account/checkout` `{sku}` | First purchase; returns `uiMode`, `sessionId`, `clientSecret`, `publishableKey` |
 | `GET /app/v1/account/checkout/{sessionId}` | Checks `status` after the form completes |
 | `POST /app/v1/account/subscription/{cancel,resume,upgrade}` | Cancel at period end, resume, upgrade (a form comes back with `requires_action`) |
+| `POST /app/v1/account/gift-purchase/setup` | `{sku}` returns `{setupIntentId, clientSecret, publishableKey}` |
+| `POST /app/v1/account/gift-purchase/confirm` | `{setupIntentId}` returns `{sku, startsAt, status}` as in summary `giftPurchase` |
+| `POST /app/v1/account/gift-purchase/cancel` | Empty object returns `{cancelled: true}` |
 | `POST /app/v1/account/payment-method/{setup,confirm}` | Change card; `confirm` returns the past-due invoices the backend retried |
 | `GET /app/v1/account/invoices?limit=20&startingAfter=<id>` | Billing's receipts; with `hasMore`, "Load more" pages from the id of the last loaded invoice |
 | `POST /app/v1/account/invoices/retry` | "Retry" after a failed renewal: charge the current card again |
@@ -114,7 +132,7 @@ Payment happens inside the app. The client supports the following additions. Bac
 | Plan end date | summary `plan.expiresAt` | End of a gift period or support extension; `null` for paid and Free | "End date unavailable"; no default |
 | Invoice plan | invoice `planKey` | The plan the invoice charged, or `null` | Description without the plan name |
 | Tier credits and row keys | catalog plan `credits`, highlight `key` | Monthly credits per tier (Free included); a stable row key shared across tiers, equal to the entitlement key when the row is one | No credits bars; no "Current: …" comparison |
-| Payment action timeout | `upgrade`, `confirm`, invoice retry | Payment actions get at least 20 seconds; a timeout answers 504 `ACCOUNT_RESULT_UNKNOWN` | 5xx from `upgrade`, `confirm`, retry is "result unknown" ([Errors and refresh](#errors-and-refresh)) |
+| Payment action timeout | `upgrade`, `confirm`, invoice retry | The client allows 30 seconds for writes, beyond the server’s 25-second paid write wait; a timeout answers 504 `ACCOUNT_RESULT_UNKNOWN` | 5xx from `upgrade`, `confirm`, retry is "result unknown" ([Errors and refresh](#errors-and-refresh)) |
 
 ### Backend rules
 
@@ -130,12 +148,12 @@ What the App relies on beyond the contract, checked against the backend's code a
 
 ## Stripe form
 
-`AccountStripeFormView` loads the bundled `Resources/Account/AccountStripeForm.html` in a `WKWebView`, rendered by Stripe.js on the same API version the backend uses ("Checkout Elements" under [Purchase inside the App](#purchase-inside-the-app)). First purchase and card change are the full-window `AccountCheckoutPage`: the App draws the amount summary on the left (dark in both appearances), the Stripe form sits on white on the right, styled with the Appearance API, card payments only. The skeleton, `AccountPaymentPageLayout`, is shared with the upgrade page. The web page fills the whole right column and places the form by `inset`, so the form scrolls from anywhere in the column. The page draws no scroll bar; while more of the form lies below, its bottom edge fades to the page's white over `Theme.Layout.scrollEdgeFade`, passed in by `AccountStripeFormView`, and the fade follows the form as Stripe's fields grow.
+`AccountStripeFormView` loads the bundled `Resources/Account/AccountStripeForm.html` in a `WKWebView`, rendered by Stripe.js on the same API version the backend uses ("Checkout Elements" under [Purchase inside the App](#purchase-inside-the-app)). First purchase, gift authorization and card change are the full-window `AccountCheckoutPage`: the App draws the amount summary on the left (dark in both appearances), the Stripe form sits on white on the right, styled with the Appearance API, card payments only. The skeleton, `AccountPaymentPageLayout`, is shared with the upgrade page. The web page fills the whole right column and places the form by `inset`, so the form scrolls from anywhere in the column. The page draws no scroll bar; while more of the form lies below, its bottom edge fades to the page's white over `Theme.Layout.scrollEdgeFade`, passed in by `AccountStripeFormView`, and the fade follows the form as Stripe's fields grow.
 
 | Mode | Used for | Stripe.js |
 |---|---|---|
 | `checkout` | First purchase | Checkout Elements with Payment and Billing Address Elements, `confirm({redirect: "if_required"})`; the session's `change` event sends subtotal, tax and total to the summary column (tax reads "calculated from billing address" while the address is pending; without automatic tax the total shows directly) |
-| `setup` | Change card | Payment Element and `confirmSetup({redirect: "if_required"})` |
+| `setup` | Change card or authorize a reservation | Payment Element and `confirmSetup({redirect: "if_required"})` |
 | `action` | Bank verification for an upgrade or retried charge (dialog) | `handleNextAction` |
 
 - The Stripe sandbox adds a test-assistant badge in the bottom-right corner (production has none); `developerTools.assistant.enabled: false` at initialization turns it off so sandbox acceptance matches production. Card brand icons and Link (one-click checkout) inside the form are rendered by Stripe; whether Link appears is set in the payment-method configuration the backend uses to create the session, not in the App.

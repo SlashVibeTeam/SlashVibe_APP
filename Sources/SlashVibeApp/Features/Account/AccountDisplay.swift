@@ -77,6 +77,10 @@ struct AccountDisplay: Equatable {
         subscription?.paymentMethod.card.map { AppCopy.expires(String(format: "%02d/%02d", $0.expMonth, $0.expYear % 100)) }
     }
 
+    static func listPrice(_ price: AccountCatalog.Price) -> String {
+        [AppFormat.money(price.unitAmount, currency: price.currency), price.currency.uppercased()].joined(separator: " ")
+    }
+
     /// Tax rate (a percentage from Stripe, such as 8.875).
     static func percent(_ value: Double) -> String {
         (value / 100).formatted(.percent.precision(.fractionLength(0...3)).locale(AppLocale.resolutionLocale))
@@ -139,6 +143,20 @@ struct AccountDisplay: Equatable {
     /// The hint line under the plan card on the billing page (renewal, expiry, gift period, paused after a failed
     /// charge).
     static func planHint(_ summary: AccountSummary, catalog: AccountCatalog?) -> String {
+        if let purchase = summary.giftPurchase {
+            let date = AppFormat.shortDateTime(purchase.startsAt)
+            let status = switch purchase.status {
+            case .scheduled: AppCopy.giftScheduled(date)
+            case .unknown: AppCopy.giftUnknown(date)
+            case .paymentPending: AppCopy.giftPending(date)
+            }
+            guard let offer = catalog?.price(sku: purchase.sku) else {
+                return [purchase.sku, AppCopy.accountUnavailable, status].joined(separator: " · ")
+            }
+            let amount = listPrice(offer.price)
+            let rate = offer.price.isYearly ? AppCopy.priceYearly(amount) : AppCopy.priceMonthly(amount)
+            return [offer.plan.name, AppCopy.giftListPrice(rate), status].joined(separator: " · ")
+        }
         guard let subscription = summary.subscription else {
             // Gift period / support extension: show the end time and that the plan then becomes Free
             // (account-api.md "Purchase inside the App", row "Plan end date"); when the backend gives no end
@@ -186,7 +204,29 @@ struct AccountDisplay: Equatable {
     var badge: Badge? { summary.map { Self.badge(for: $0.plan) } }
 
     /// Show Upgrade only when the plan is confirmed Free; hide it when unknown so a paying user is not misled.
-    var showsUpgrade: Bool { summary?.plan.isFree == true }
+    var showsUpgrade: Bool { summary?.plan.isFree == true && summary?.giftPurchase == nil }
+
+    var freeDictation: Bool { summary?.entitlements.feature(.proDictationFree) == .known(true) }
+
+    static func currentBenefits(_ summary: AccountSummary) -> String {
+        let name = summary.plan.name ?? AppCopy.planUnknown
+        let credits = AppCopy.currentAllowance(name, summary.credits.total.formatted())
+        var values = [credits]
+        if summary.entitlements.feature(.proDictationFree) == .known(true) {
+            values.insert(AppCopy.entitlementDictationFree, at: 0)
+        }
+        return values.joined(separator: " · ")
+    }
+
+    static func currentValue(_ summary: AccountSummary, key: String) -> String {
+        if let enabled = summary.entitlements.features[key] {
+            return enabled ? AppCopy.entitlementOn : AppCopy.entitlementOff
+        }
+        if let limit = summary.entitlements.limits[key] {
+            return key == AccountLimit.macLimit.rawValue ? AppCopy.entitlementMacLimitValue(limit) : limit.formatted()
+        }
+        return AppCopy.accountUnavailable
+    }
 
     /// The sidebar card shown when the credits run out.
     enum CreditsOut: Equatable {
@@ -198,7 +238,10 @@ struct AccountDisplay: Equatable {
     }
 
     var creditsOut: CreditsOut? {
-        guard let summary, summary.credits.exhausted else { return nil }
+        guard let summary, !freeDictation, summary.credits.exhausted else { return nil }
+        if summary.giftPurchase != nil {
+            return .paid(resetsAt: summary.credits.nextResetAt, canUpgrade: false)
+        }
         if summary.plan.isFree { return .trial }
         return .paid(resetsAt: summary.credits.nextResetAt,
                      canUpgrade: summary.subscription?.upgradeOptions.isEmpty == false)
@@ -206,12 +249,10 @@ struct AccountDisplay: Equatable {
 
     var creditsLabel: String {
         guard let credits else { return unknownReason ?? AppCopy.accountUnavailable }
-        return credits.exhausted ? AppCopy.noCreditsLeft : AppCopy.creditsLeft(credits.remaining, credits.total)
-    }
-
-    var creditsFraction: Double {
-        guard let credits, credits.total > 0 else { return 0 }
-        return Double(credits.remaining) / Double(credits.total)
+        var lines = [AppCopy.creditsLeft(credits.planRemaining, credits.total),
+                     AppCopy.extraBalance(credits.extraRemaining.formatted())]
+        if freeDictation { lines.insert(AppCopy.entitlementDictationFree, at: 0) }
+        return lines.joined(separator: ", ")
     }
 }
 

@@ -30,13 +30,14 @@ struct PreviewAccountClient: AccountClient {
         let subscription: AccountSummary.Subscription? = planKey == "free" ? nil : AccountSummary.Subscription(
             status: failed ? "past_due" : "active", sku: "\(planKey)_monthly", interval: "month",
             cancelAtPeriodEnd: false, currentPeriodStart: periodStart, currentPeriodEnd: nextReset,
-            upgradeOptions: planKey == "lite" ? ["lite_yearly", "pro_monthly", "pro_yearly"] : ["pro_yearly"],
+            upgradeOptions: planKey == "lite" ? ["pro_monthly"] : [],
             pendingUpgrade: false,
             paymentMethod: .known(AccountSummary.PaymentCard(brand: "visa", last4: "4242", expMonth: 8, expYear: 2028)))
         return AccountSummary(
             plan: AccountSummary.Plan(key: planKey, name: plan?.name ?? planKey,
                                       source: planKey == "free" ? "free" : "paid"),
-            credits: AccountSummary.Credits(total: total, used: used, remaining: total - used, exhausted: exhausted,
+            credits: AccountSummary.Credits(total: total, used: used, planRemaining: total - used, extraRemaining: 0,
+                                            remaining: total - used, exhausted: exhausted,
                                             periodStart: periodStart, nextResetAt: nextReset),
             subscription: subscription,
             entitlements: AccountEntitlements(
@@ -54,7 +55,10 @@ struct PreviewAccountClient: AccountClient {
     func checkoutStatus(sessionId: String) async throws -> AccountCheckoutStatus { throw AccountClientError.unavailable }
     func cancelSubscription() async throws { throw AccountClientError.unavailable }
     func resumeSubscription() async throws { throw AccountClientError.unavailable }
-    func upgradeSubscription(sku: String) async throws -> AccountUpgradeResult { throw AccountClientError.unavailable }
+    func upgradeSubscription(price: AccountCatalog.Price) async throws -> AccountUpgradeResult { throw AccountClientError.unavailable }
+    func startGiftPurchase(sku: String) async throws -> AccountCardSetup { throw AccountClientError.unavailable }
+    func confirmGiftPurchase(setupIntentId: String) async throws -> AccountSummary.GiftPurchase { throw AccountClientError.unavailable }
+    func cancelGiftPurchase() async throws { throw AccountClientError.unavailable }
     func startCardSetup() async throws -> AccountCardSetup { throw AccountClientError.unavailable }
     func confirmCardSetup(setupIntentId: String) async throws -> AccountInvoiceRetry {
         throw AccountClientError.unavailable
@@ -79,14 +83,14 @@ struct PreviewAccountClient: AccountClient {
     static let catalog = AccountCatalog(plans: [
         AccountCatalog.Plan(key: "free", name: "Free", badge: nil, highlights: [
             .init(text: "About 2 hours", included: true, key: "meeting"),
-            .init(text: "3,200 words", included: true, key: "pro_dictation_free"),
+            .init(text: "Dictation uses credits", included: true),
             .init(text: "50 handoffs", included: true, key: "agent"),
             .init(text: "Cloud sync", included: false, key: "cloud_sync"),
             .init(text: "Work Brief", included: false, key: "work_brief"),
         ], prices: [], credits: 200),
         AccountCatalog.Plan(key: "lite", name: "Lite", badge: nil, highlights: [
             .init(text: "About 20 hours of meetings", included: true, key: "meeting"),
-            .init(text: "32,000 words of dictation", included: true, key: "pro_dictation_free"),
+            .init(text: "Dictation uses credits", included: true),
             .init(text: "1,000 agent handoffs", included: true, key: "agent"),
             .init(text: "Cloud sync", included: true, key: "cloud_sync"),
             .init(text: "Work Brief", included: true, key: "work_brief"),

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import SlashVibeDomain
+import SlashVibeApplication
 @testable import SlashVibeApp
 
 /// Source: docs/modules/Account/account-api.md, section "Upgrade", and rows "Invoice plan" and "Tier credits and row
@@ -12,6 +13,27 @@ struct AccountPurchaseDisplayTests {
         AccountInvoice(id: "in_1", status: status, billingReason: reason, currency: "usd",
                        amountDue: 2_613, amountPaid: status == "paid" ? 2_613 : 0,
                        created: Date(timeIntervalSince1970: 1_764_633_600), invoicePdf: nil, planKey: planKey)
+    }
+
+    @Test("Credit-free dictation stays available at zero and comparisons use the active limits",
+          .bug(id: "dictation-free-empty-balance", "The sidebar warned of exhausted dictation credits"))
+    func freeDictationAtZero() {
+        let summary = AccountSummary(
+            plan: .init(key: "lite", name: "Lite", source: "paid"),
+            credits: .init(total: 75, used: 75, planRemaining: 0, extraRemaining: 0, remaining: 0,
+                           exhausted: true, periodStart: .distantPast, nextResetAt: .distantFuture),
+            subscription: nil,
+            entitlements: .init(features: ["pro_dictation_free": true], limits: ["mac_limit": 7]))
+        var snapshot = AccountCoordinator.Snapshot()
+        snapshot.summary = .loaded(summary)
+        let display = AccountDisplay(snapshot)
+        #expect(display.creditsOut == nil)
+        #expect(display.creditsLabel.contains(AppCopy.entitlementDictationFree))
+        #expect(AccountDisplay.currentBenefits(summary).contains(AppCopy.currentAllowance("Lite", "75")))
+        #expect(AccountDisplay.currentValue(summary, key: "mac_limit") == AppCopy.entitlementMacLimitValue(7))
+        #expect(AccountDisplay.currentValue(summary, key: "cloud_sync") == AppCopy.accountUnavailable)
+        #expect(PreviewAccountClient.catalog.plan(key: "pro")?.includesFreeDictation == true)
+        #expect(PreviewAccountClient.catalog.plan(key: "lite")?.includesFreeDictation == false)
     }
 
     @Test("A receipt reads billing reason plus plan, hides Stripe's raw status, and guesses no plan without planKey")
@@ -78,7 +100,8 @@ struct AccountPurchaseDisplayTests {
             upgradeOptions: ["pro_yearly"], pendingUpgrade: false, paymentMethod: .none)
         let summary = AccountSummary(
             plan: .init(key: "free", name: "Free", source: "free"),
-            credits: .init(total: 200, used: 0, remaining: 200, exhausted: false, periodStart: now, nextResetAt: now),
+            credits: .init(total: 200, used: 0, planRemaining: 200, extraRemaining: 0,
+                          remaining: 200, exhausted: false, periodStart: now, nextResetAt: now),
             subscription: subscription, entitlements: AccountEntitlements(features: [:], limits: [:]))
         #expect(AccountDisplay.planHint(summary, catalog: PreviewAccountClient.catalog)
                 == AppCopy.planPausedUntilCharged("Pro"))

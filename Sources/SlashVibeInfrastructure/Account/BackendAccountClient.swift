@@ -59,22 +59,44 @@ public struct BackendAccountClient: AccountClient, Sendable {
 
     /// Only the status counts: the coordinator rereads the summary afterwards, so the response body is not read.
     public func cancelSubscription() async throws {
-        _ = try await perform(postRequest(BackendEndpointConfiguration.Account.cancelPath, body: [:]))
+        _ = try await perform(postRequest(BackendEndpointConfiguration.Account.cancelPath, body: [String: String]()))
     }
 
     public func resumeSubscription() async throws {
-        _ = try await perform(postRequest(BackendEndpointConfiguration.Account.resumePath, body: [:]))
+        _ = try await perform(postRequest(BackendEndpointConfiguration.Account.resumePath, body: [String: String]()))
     }
 
-    public func upgradeSubscription(sku: String) async throws -> AccountUpgradeResult {
-        let body = try await send(post: BackendEndpointConfiguration.Account.upgradePath, body: ["sku": sku],
-                                  as: AccountWire.Upgrade.self)
-        return try body.domain()
+    public func upgradeSubscription(price: AccountCatalog.Price) async throws -> AccountUpgradeResult {
+        let quote = AccountWire.UpgradeQuote(sku: price.sku, unitAmount: price.unitAmount,
+                                             currency: price.currency.lowercased())
+        let request = try postRequest(BackendEndpointConfiguration.Account.upgradePath, body: quote)
+        return try await perform(request, as: AccountWire.Upgrade.self).domain()
+    }
+
+    public func startGiftPurchase(sku: String) async throws -> AccountCardSetup {
+        try await setup(path: BackendEndpointConfiguration.Account.giftSetupPath, body: ["sku": sku])
+    }
+
+    public func confirmGiftPurchase(setupIntentId: String) async throws -> AccountSummary.GiftPurchase {
+        try await send(post: BackendEndpointConfiguration.Account.giftConfirmPath,
+                       body: ["setupIntentId": setupIntentId], as: AccountSummary.GiftPurchase.self)
+    }
+
+    public func cancelGiftPurchase() async throws {
+        let result = try await send(post: BackendEndpointConfiguration.Account.giftCancelPath, body: [:],
+                                    as: AccountWire.GiftCancellation.self)
+        guard result.cancelled else {
+            SlashVibeLog.log("gift cancellation not confirmed", category: .auth, level: .warning)
+            throw AccountClientError.malformedResponse("cancelled")
+        }
     }
 
     public func startCardSetup() async throws -> AccountCardSetup {
-        let body = try await send(post: BackendEndpointConfiguration.Account.cardSetupPath, body: [:],
-                                  as: AccountWire.CardSetup.self)
+        try await setup(path: BackendEndpointConfiguration.Account.cardSetupPath, body: [:])
+    }
+
+    private func setup(path: String, body fields: [String: String]) async throws -> AccountCardSetup {
+        let body = try await send(post: path, body: fields, as: AccountWire.CardSetup.self)
         return AccountCardSetup(
             setupIntentId: body.setupIntentId,
             form: try AccountWire.form(clientSecret: body.clientSecret, publishableKey: body.publishableKey))
@@ -92,11 +114,7 @@ public struct BackendAccountClient: AccountClient, Sendable {
 
     public func updateBillingAddress(_ address: AccountSummary.BillingAddress) async throws
         -> AccountSummary.BillingAddress {
-        var request = URLRequest(url: BackendEndpointConfiguration.Account.url(
-            from: origin, path: BackendEndpointConfiguration.Account.billingAddressPath))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(address)
+        let request = try postRequest(BackendEndpointConfiguration.Account.billingAddressPath, body: address)
         return try await perform(request, as: AccountWire.BillingAddressEnvelope.self).billingAddress
     }
 
@@ -129,7 +147,7 @@ public struct BackendAccountClient: AccountClient, Sendable {
         try await perform(postRequest(path, body: body), as: type)
     }
 
-    private func postRequest(_ path: String, body: [String: String]) throws -> URLRequest {
+    private func postRequest(_ path: String, body: some Encodable) throws -> URLRequest {
         var request = URLRequest(url: BackendEndpointConfiguration.Account.url(from: origin, path: path))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -145,7 +163,7 @@ public struct BackendAccountClient: AccountClient, Sendable {
     /// Sends the request and returns the body of a 2xx response; anything else throws ``AccountClientError``.
     private func perform(_ request: URLRequest) async throws -> Data {
         var request = request
-        request.timeoutInterval = 20
+        request.timeoutInterval = request.httpMethod == "POST" ? 30 : 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let path = request.url?.path ?? "?"
         let data: Data

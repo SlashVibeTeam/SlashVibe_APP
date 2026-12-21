@@ -72,9 +72,23 @@ struct SettingsBillingChapter: View {
                     PlanBadge(badge: AccountDisplay.badge(for: summary.plan), size: 16)
                     Text(AccountDisplay.planHint(summary, catalog: catalog))
                         .font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                if let subscription {
+                if let purchase = summary.giftPurchase {
+                    if purchase.canCancel(at: Date()) {
+                        SVSmallButton(title: AppCopy.giftCancel, disabled: busy != nil) {
+                            run("gift", spot: .plan) { () async throws(AccountClientError) in
+                                let cancelled = try await account.cancelGiftPurchase(purchase)
+                                let message = cancelled ? AppCopy.giftCancelled : AppCopy.giftConflict
+                                feedback = (.plan, AccountCardUpdate.Feedback(message: message, isError: !cancelled))
+                            }
+                        }
+                    }
+                    SVSmallButton(title: AppCopy.giftRefresh, disabled: busy != nil) {
+                        run("refresh", spot: .plan) { () async throws(AccountClientError) in await reload() }
+                    }
+                } else if let subscription {
                     if subscription.cancelAtPeriodEnd {
                         SVSmallButton(title: AppCopy.resumeRenewal, disabled: busy != nil) {
                             changeRenewal("resume", account.resumeSubscription)
@@ -99,17 +113,19 @@ struct SettingsBillingChapter: View {
             .svSettingsStackRow()
         }
         feedbackLine(.plan)
-        if let subscription {
+        if subscription != nil || summary.plan.source == "manual" || summary.giftPurchase != nil {
             SVSettingsGroupLabel(AppCopy.payment)
             SVSettingsCard {
-                SVSettingsRow(title: AccountDisplay.cardTitle(subscription),
-                              hint: AccountDisplay.cardExpiry(subscription), hintBelow: true) {
-                    rowIcon(asset: "V2Card")
-                } trailing: {
-                    SVSmallButton(title: subscription.paymentMethod == .none ? AppCopy.paymentAddCard
-                                                                             : AppCopy.paymentChangeCard,
-                                  disabled: busy != nil) {
-                        updateCard(recovering: subscription.paymentFailed, spot: .payment)
+                if let subscription {
+                    SVSettingsRow(title: AccountDisplay.cardTitle(subscription),
+                                  hint: AccountDisplay.cardExpiry(subscription), hintBelow: true) {
+                        rowIcon(asset: "V2Card")
+                    } trailing: {
+                        SVSmallButton(title: subscription.paymentMethod == .none ? AppCopy.paymentAddCard
+                                                                                 : AppCopy.paymentChangeCard,
+                                      disabled: busy != nil) {
+                            updateCard(recovering: subscription.paymentFailed, spot: .payment)
+                        }
                     }
                 }
                 SVSettingsRow(title: AppCopy.billingAddress, hint: addressHint(summary.billingAddress), hintBelow: true) {
@@ -260,7 +276,8 @@ struct SettingsBillingChapter: View {
             do throws(AccountClientError) {
                 try await operation()
             } catch {
-                feedback = (spot, AccountCardUpdate.Feedback(message: AccountActionError.message(error), isError: true))
+                let message = key == "gift" && error == .resultUnknown ? AppCopy.giftCheckBilling : AccountActionError.message(error)
+                feedback = (spot, AccountCardUpdate.Feedback(message: message, isError: error != .resultUnknown))
             }
         }
     }

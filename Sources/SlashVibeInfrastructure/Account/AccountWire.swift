@@ -63,6 +63,16 @@ enum AccountWire {
         }
     }
 
+    struct UpgradeQuote: Encodable {
+        let sku: String
+        let unitAmount: Int
+        let currency: String
+    }
+
+    struct GiftCancellation: Decodable {
+        let cancelled: Bool
+    }
+
     struct CardSetup: Decodable {
         let setupIntentId: String
         let clientSecret: String

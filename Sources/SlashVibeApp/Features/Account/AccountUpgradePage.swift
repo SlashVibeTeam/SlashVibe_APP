@@ -2,7 +2,7 @@ import SlashVibeApplication
 import SlashVibeDomain
 import SwiftUI
 
-/// Upgrade, monthly-to-yearly included: the same full-window payment page as a first purchase, but the right column
+/// The upgrade page shares the first purchase layout. The right column
 /// takes no card entry. It shows the bound card (brand, last four, expiry), and the card is charged the difference
 /// only after "Confirm upgrade". Card details come from the summary's `subscription.paymentMethod`
 /// (docs/modules/Account/account-api.md "Upgrade"); the app stores no card number.
@@ -29,7 +29,7 @@ struct AccountUpgradePage: View {
     var body: some View {
         AccountPaymentPageLayout(backTitle: AppCopy.checkoutBackToPlans, onBack: onBack,
                                  headline: AppCopy.plansUpgradeTo(target?.plan.name ?? AppCopy.planUnknown),
-                                 bigValue: target.map { AppFormat.money($0.price.unitAmount, currency: $0.price.currency) }
+                                 bigValue: target.map { AccountDisplay.listPrice($0.price) }
                                      ?? AppCopy.accountUnavailable,
                                  bigSuffix: target.map { $0.price.isYearly ? AppCopy.checkoutPerYear : AppCopy.checkoutPerMonth },
                                  rows: rows, phase: .ready, finishingMessage: AppCopy.paymentActivating,
@@ -42,12 +42,16 @@ struct AccountUpgradePage: View {
 
     private var cardColumn: some View {
         let inset = AccountStripeFormView.Inset.paymentPage
+        let price = target?.price
+        let eligible = target.flatMap { offer in
+            account.snapshot.summary.value?.purchase(planKey: offer.plan.key, sku: sku)
+        } == .upgrade
         return VStack(alignment: .leading, spacing: 0) {
             Text(AppCopy.upgradeFormTitle).font(Typography.sectionTitle(.semibold))
                 .foregroundStyle(Theme.Colors.checkoutFormText)
             savedCard.padding(.top, Theme.Spacing.lg)
             SVButton(title: AppCopy.upgradeConfirm, variant: .primary, height: 44, fillsWidth: true, isBusy: busy,
-                     disabled: target == nil) { confirm() }
+                     disabled: price == nil || !eligible) { if let price { confirm(price) } }
                 .padding(.top, Theme.Spacing.xl)
             if let actionError {
                 Text(actionError).font(Typography.control()).foregroundStyle(Theme.Colors.error)
@@ -103,6 +107,9 @@ struct AccountUpgradePage: View {
     }
 
     private func creditsValue(_ plan: AccountCatalog.Plan) -> String {
+        if plan.includesFreeDictation {
+            return AppCopy.entitlementDictationFree
+        }
         guard let credits = plan.credits else { return AppCopy.upgradeCreditsByPlan(plan.name) }
         return AppCopy.upgradeCreditsValue(plan.name, credits.formatted(.number.locale(AppLocale.resolutionLocale)))
     }
@@ -114,14 +121,14 @@ struct AccountUpgradePage: View {
         return AppCopy.pricePlusTax(price.isYearly ? AppCopy.priceYearly(amount) : AppCopy.priceMonthly(amount))
     }
 
-    private func confirm() {
+    private func confirm(_ price: AccountCatalog.Price) {
         guard !busy else { return }
         busy = true
         actionError = nil
         Task {
             defer { busy = false }
             do throws(AccountClientError) {
-                switch try await account.upgradeSubscription(sku: sku) {
+                switch try await account.upgradeSubscription(price: price) {
                 case .upgraded: onFinished(AppCopy.paymentSucceeded)
                 case .requiresAction(let form): onVerify(.upgrade(sku: sku, form: form))
                 case .failed: actionError = AppCopy.paymentUpgradeFailed

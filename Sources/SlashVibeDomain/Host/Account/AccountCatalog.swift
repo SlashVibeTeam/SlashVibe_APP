@@ -67,6 +67,10 @@ public struct AccountCatalog: Sendable, Equatable, Codable {
         public var isFree: Bool { key == "free" }
 
         public func highlight(key: String) -> Highlight? { highlights.first { $0.key == key } }
+        public var includesFreeDictation: Bool {
+            highlight(key: AccountFeature.proDictationFree.rawValue)?.included == true
+        }
+
         public var monthly: Price? { prices.first { $0.interval == "month" } }
         public var yearly: Price? { prices.first(where: \.isYearly) }
     }

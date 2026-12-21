@@ -14,7 +14,7 @@ public struct AccountSummary: Sendable, Equatable, Decodable {
         /// Where the tier comes from: `paid` subscription, `gift` automatic grant period, `manual` extension by
         /// support, `free` no entitlement; unknown values are kept as is.
         public let source: String?
-        /// When the gift period or support extension ends; the plan becomes Free afterwards. nil for paid and Free;
+        /// When the gift period or support extension ends. nil for paid and Free;
         /// for `gift` / `manual`, nil means it could not be read.
         public let expiresAt: Date?
 
@@ -31,14 +31,24 @@ public struct AccountSummary: Sendable, Equatable, Decodable {
     public struct Credits: Sendable, Equatable, Codable {
         public let total: Int
         public let used: Int
+        public let planRemaining: Int
+        public let extraRemaining: Int
+        public var planFraction: Double? {
+            guard total > 0 else { return nil }
+            return min(1, max(0, Double(planRemaining) / Double(total)))
+        }
+
         public let remaining: Int
         public let exhausted: Bool
         public let periodStart: Date
         public let nextResetAt: Date
 
-        public init(total: Int, used: Int, remaining: Int, exhausted: Bool, periodStart: Date, nextResetAt: Date) {
+        public init(total: Int, used: Int, planRemaining: Int, extraRemaining: Int,
+                    remaining: Int, exhausted: Bool, periodStart: Date, nextResetAt: Date) {
             self.total = total
             self.used = used
+            self.planRemaining = planRemaining
+            self.extraRemaining = extraRemaining
             self.remaining = remaining
             self.exhausted = exhausted
             self.periodStart = periodStart
@@ -165,6 +175,52 @@ public struct AccountSummary: Sendable, Equatable, Decodable {
         case unknown
     }
 
+    public struct GiftPurchase: Sendable, Equatable, Decodable {
+        public enum Status: String, Sendable, Decodable {
+            case scheduled, unknown
+            case paymentPending = "payment_pending"
+        }
+
+        public let sku: String
+        public let startsAt: Date
+        public let status: Status
+
+        public init(sku: String, startsAt: Date, status: Status) {
+            self.sku = sku
+            self.startsAt = startsAt
+            self.status = status
+        }
+
+        public func canCancel(at date: Date) -> Bool {
+            status != .paymentPending && startsAt > date
+        }
+    }
+
+    public enum Purchase: Equatable, Sendable {
+        case checkout
+        case reserve(startsAt: Date)
+        case upgrade
+    }
+
+    /// A reservation blocks any second purchase even after the gift ends while payment is pending.
+    public func purchase(planKey: String, sku: String) -> Purchase? {
+        guard giftPurchase == nil, planKey != "free" else { return nil }
+        if let subscription {
+            guard plan.source != "manual", !subscription.paymentFailed,
+                  subscription.upgradeOptions.contains(sku) else { return nil }
+            return .upgrade
+        }
+        switch plan.source {
+        case "manual":
+            guard let end = plan.expiresAt else { return nil }
+            return .reserve(startsAt: end)
+        case "gift", "free":
+            return planKey == plan.key ? nil : .checkout
+        default: return nil
+        }
+    }
+
+    public let giftPurchase: GiftPurchase?
     public let plan: Plan
     public let credits: Credits
     public let subscription: Subscription?
@@ -189,7 +245,8 @@ public struct AccountSummary: Sendable, Equatable, Decodable {
     }
 
     public init(plan: Plan, credits: Credits, subscription: Subscription?, entitlements: AccountEntitlements,
-                billingAddress: BillingAddressState = .unknown) {
+                billingAddress: BillingAddressState = .unknown, giftPurchase: GiftPurchase? = nil) {
+        self.giftPurchase = giftPurchase
         self.plan = plan
         self.credits = credits
         self.subscription = subscription
@@ -198,11 +255,12 @@ public struct AccountSummary: Sendable, Equatable, Decodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case plan, credits, subscription, features, limits, billingAddress, billingAddressStatus
+        case plan, credits, subscription, giftPurchase, features, limits, billingAddress, billingAddressStatus
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        giftPurchase = try container.decodeIfPresent(GiftPurchase.self, forKey: .giftPurchase)
         plan = try container.decode(Plan.self, forKey: .plan)
         credits = try container.decode(Credits.self, forKey: .credits)
         subscription = try container.decodeIfPresent(Subscription.self, forKey: .subscription)

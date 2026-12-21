@@ -5,7 +5,7 @@ import SwiftUI
 // Chapter of the settings page, design spec Page v2. Account name and email come from the sign-in profile; quota
 // comes from `/app/v1/account/summary`.
 
-/// Account: profile + quota for this period (used, total, reset date; no ledger) + sign in / sign out.
+/// Account profile, monthly and extra balances, entitlements and sign-in controls.
 struct SettingsAccountChapter: View {
     @EnvironmentObject private var appServices: AppServices
     @EnvironmentObject private var router: ShellRouter
@@ -64,14 +64,22 @@ struct SettingsAccountChapter: View {
             SVSettingsGroupLabel(AppCopy.credits)
             SVSettingsCard {
                 if let credits = display.credits {
+                    if display.freeDictation {
+                        SVSettingsRow(title: AppCopy.entitlementDictationFree) {
+                            Text(AppCopy.entitlementOn).foregroundStyle(Theme.Colors.logoAccent)
+                        }
+                    }
                     SVSettingsRow(title: AppCopy.creditsThisPeriod, hint: AppCopy.resets(AppFormat.monthDayTime(credits.nextResetAt)),
                                   hintBelow: true) {
-                        (Text(credits.used.formatted()).foregroundColor(Theme.Colors.textPrimary)
-                         + Text(" / \(credits.total.formatted())").foregroundColor(Theme.Colors.textMuted))
-                            .monospacedDigit()
-                            .accessibilityLabel(AppCopy.creditsUsedOf(credits.used, credits.total))
+                        Text(AppCopy.creditsFraction(credits.planRemaining, credits.total)).monospacedDigit()
                     }
-                    CreditsUsageBar(credits: credits).padding(.top, Theme.Spacing.xxs).padding(.bottom, Theme.Spacing.md)
+                    if let fraction = credits.planFraction {
+                        CreditsUsageBar(fraction: fraction, exhausted: display.creditsOut != nil)
+                            .padding(.top, Theme.Spacing.xxs).padding(.bottom, Theme.Spacing.md)
+                    }
+                    SVSettingsRow(title: AppCopy.extraCredits) {
+                        Text(credits.extraRemaining.formatted()).monospacedDigit()
+                    }
                 } else {
                     SVSettingsRow(title: AppCopy.creditsThisPeriod) {
                         Text(display.unknownReason ?? AppCopy.accountUnavailable).foregroundStyle(Theme.Colors.textMuted)
@@ -84,7 +92,7 @@ struct SettingsAccountChapter: View {
             if let entitlements = display.summary?.entitlements {
                 SVSettingsGroupLabel(AppCopy.entitlementsGroup)
                 SVSettingsCard {
-                    ForEach(AccountFeature.allCases, id: \.self) { feature in
+                    ForEach(AccountFeature.allCases.filter { !display.freeDictation || $0 != .proDictationFree }, id: \.self) { feature in
                         entitlementRow(Self.title(feature),
                                        value: entitlements.feature(feature).value.map(Self.featureValue))
                     }
@@ -144,15 +152,16 @@ struct SettingsAccountChapter: View {
     }
 }
 
-/// Usage bar for this period: draws only the used share of the total.
+/// Only the monthly allocation resets.
 struct CreditsUsageBar: View {
-    let credits: AccountSummary.Credits
+    let fraction: Double
+    let exhausted: Bool
 
     var body: some View {
         GeometryReader { proxy in
             HStack(spacing: nightScaled(0)) {
-                (credits.exhausted ? Theme.Colors.warning : Theme.Colors.textPrimary)
-                    .frame(width: proxy.size.width * min(1, Double(credits.used) / Double(max(credits.total, 1))))
+                (exhausted ? Theme.Colors.warning : Theme.Colors.textPrimary)
+                    .frame(width: proxy.size.width * fraction)
                 Spacer(minLength: 0)
             }
             .background(Theme.Colors.nightControl)

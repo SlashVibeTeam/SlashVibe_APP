@@ -63,16 +63,21 @@ public final class AccountCoordinator: ObservableObject {
 
     /// Fetches the summary; existing data stays on screen during the refresh and the result is committed once.
     public func refreshSummary() async {
+        _ = await reloadSummary()
+    }
+
+    private func reloadSummary() async -> AccountSummary? {
         summaryGeneration += 1
         let generation = summaryGeneration
         guard let result = await reload(\.summary, isCurrent: { generation == self.summaryGeneration },
-                                        { try await self.client.fetchSummary() }) else { return }
+                                        { try await self.client.fetchSummary() }) else { return nil }
         let signedOut = result.error == .notSignedIn
         if signedOut { invoicesGeneration += 1 }
         commit {
             $0.summary = result
             if signedOut { $0.invoices = .notLoaded }
         }
+        return result.value
     }
 
     public func refreshCatalog() async {
@@ -114,8 +119,48 @@ public final class AccountCoordinator: ObservableObject {
         }
     }
 
-    public func startCheckout(sku: String) async throws(AccountClientError) -> AccountCheckoutSession {
-        try await action { try await self.client.startCheckout(sku: sku) }
+    public enum PurchaseStep: Sendable, Equatable {
+        case checkout(AccountCheckoutSession)
+        case billingAddress
+        case reserve(AccountCardSetup, startsAt: Date)
+        case upgrade
+        case changed
+    }
+
+    /// Never switch a deferred authorization to an immediate charge if the gift ended since selection.
+    public func preparePurchase(planKey: String, sku: String, expected: AccountSummary.Purchase)
+        async throws(AccountClientError) -> PurchaseStep {
+        guard let summary = await reloadSummary() else { throw snapshot.summary.error ?? .unavailable }
+        guard !Task.isCancelled, summary.purchase(planKey: planKey, sku: sku) == expected else { return .changed }
+        switch expected {
+        case .upgrade: return .upgrade
+        case .checkout:
+            return .checkout(try await action { try await self.client.startCheckout(sku: sku) })
+        case .reserve(let startsAt):
+            switch summary.billingAddress {
+            case .unknown: throw .unavailable
+            case .none: return .billingAddress
+            case .known(let address):
+                guard address.country?.count == 2 else { return .billingAddress }
+            }
+            let setup = try await chargeAction { try await self.client.startGiftPurchase(sku: sku) }
+            return .reserve(setup, startsAt: startsAt)
+        }
+    }
+
+    public func confirmGiftPurchase(setupIntentId: String) async throws(AccountClientError) -> AccountSummary.GiftPurchase {
+        let purchase = try await chargeAction { try await self.client.confirmGiftPurchase(setupIntentId: setupIntentId) }
+        await refreshSummary()
+        return purchase
+    }
+
+    /// False means the reservation changed or the first charge is already due. No write was sent.
+    public func cancelGiftPurchase(_ purchase: AccountSummary.GiftPurchase) async throws(AccountClientError) -> Bool {
+        guard let summary = await reloadSummary() else { throw snapshot.summary.error ?? .unavailable }
+        guard summary.giftPurchase == purchase, purchase.canCancel(at: Date()) else { return false }
+        try await chargeAction { try await self.client.cancelGiftPurchase() }
+        await refreshSummary()
+        return true
     }
 
     /// Called when the Stripe form reports completion: checks the checkout result. The backend webhook grants
@@ -151,8 +196,8 @@ public final class AccountCoordinator: ObservableObject {
 
     /// Upgrade. With `requiresAction` the user still has to finish bank authentication in the Stripe form, then
     /// call ``completeUpgrade(sku:)``.
-    public func upgradeSubscription(sku: String) async throws(AccountClientError) -> AccountUpgradeResult {
-        let result = try await chargeAction { try await self.client.upgradeSubscription(sku: sku) }
+    public func upgradeSubscription(price: AccountCatalog.Price) async throws(AccountClientError) -> AccountUpgradeResult {
+        let result = try await chargeAction { try await self.client.upgradeSubscription(price: price) }
         if result == .upgraded { await refreshSummary() }
         return result
     }
@@ -298,7 +343,7 @@ public final class AccountCoordinator: ObservableObject {
             let unknown: Bool
             switch error {
             case .server(let status, _, _): unknown = status >= 500
-            case .requestFailed, .malformedResponse: unknown = true
+            case .requestFailed, .malformedResponse, .resultUnknown: unknown = true
             case .paymentFormUnavailable:
                 await refreshSummary()
                 unknown = false

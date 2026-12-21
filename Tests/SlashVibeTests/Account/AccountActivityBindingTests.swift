@@ -19,7 +19,10 @@ private actor SummaryCountingClient: AccountClient {
     func checkoutStatus(sessionId: String) async throws -> AccountCheckoutStatus { throw AccountClientError.unavailable }
     func cancelSubscription() async throws { throw AccountClientError.unavailable }
     func resumeSubscription() async throws { throw AccountClientError.unavailable }
-    func upgradeSubscription(sku: String) async throws -> AccountUpgradeResult { throw AccountClientError.unavailable }
+    func upgradeSubscription(price: AccountCatalog.Price) async throws -> AccountUpgradeResult { throw AccountClientError.unavailable }
+    func startGiftPurchase(sku: String) async throws -> AccountCardSetup { throw AccountClientError.unavailable }
+    func confirmGiftPurchase(setupIntentId: String) async throws -> AccountSummary.GiftPurchase { throw AccountClientError.unavailable }
+    func cancelGiftPurchase() async throws { throw AccountClientError.unavailable }
     func startCardSetup() async throws -> AccountCardSetup { throw AccountClientError.unavailable }
     func confirmCardSetup(setupIntentId: String) async throws -> AccountInvoiceRetry {
         throw AccountClientError.unavailable

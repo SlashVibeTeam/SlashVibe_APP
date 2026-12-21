@@ -3,11 +3,16 @@ import Testing
 @testable import SlashVibeApplication
 import SlashVibeDomain
 
+private let upgradePrice = AccountCatalog.Price(sku: "pro_monthly", interval: "month", currency: "usd",
+                                                unitAmount: 2_400, compareAtAmount: nil)
+
 private actor StubAccountClient: AccountClient {
     var summaries: [Result<AccountSummary, AccountClientError>]
     var checkout: Result<AccountCheckoutStatus, AccountClientError> = .success(AccountCheckoutStatus(status: "complete"))
     var checkoutError: AccountClientError?
     var invoicePages: [String?: AccountInvoicePage] = [:]
+    private(set) var upgrades: [AccountCatalog.Price] = []
+    private(set) var reservations: [String] = []
     var upgradeError: AccountClientError?
     var retried = AccountInvoiceRetry(invoices: [], publishableKey: nil)
     /// Reads of summary and catalog wait until their task is cancelled, as URLSession does for a closed screen.
@@ -47,10 +52,21 @@ private actor StubAccountClient: AccountClient {
     func checkoutStatus(sessionId: String) async throws -> AccountCheckoutStatus { try checkout.get() }
     func cancelSubscription() async throws {}
     func resumeSubscription() async throws {}
-    func upgradeSubscription(sku: String) async throws -> AccountUpgradeResult {
+    func upgradeSubscription(price: AccountCatalog.Price) async throws -> AccountUpgradeResult {
+        upgrades.append(price)
         if let upgradeError { throw upgradeError }
         return .upgraded
     }
+    func startGiftPurchase(sku: String) async throws -> AccountCardSetup {
+        reservations.append(sku)
+        return AccountCardSetup(setupIntentId: "seti_g", form: .init(clientSecret: "test", publishableKey: "test"))
+    }
+    private(set) var giftWrites: [String] = []
+    func confirmGiftPurchase(setupIntentId: String) async throws -> AccountSummary.GiftPurchase {
+        giftWrites.append(setupIntentId)
+        throw AccountClientError.server(status: 504, code: "ACCOUNT_RESULT_UNKNOWN", message: "timeout")
+    }
+    func cancelGiftPurchase() async throws { giftWrites.append("cancel") }
     func startCardSetup() async throws -> AccountCardSetup { throw AccountClientError.unavailable }
     func confirmCardSetup(setupIntentId: String) async throws -> AccountInvoiceRetry { retried }
     func retryOpenInvoices() async throws -> AccountInvoiceRetry { retried }
@@ -68,7 +84,8 @@ private func summary(plan: String, subscribed: Bool, status: String = "active",
     let date = Date(timeIntervalSince1970: 1_767_312_000)
     return AccountSummary(
         plan: AccountSummary.Plan(key: plan, name: plan.capitalized, source: subscribed ? "paid" : "free"),
-        credits: AccountSummary.Credits(total: 200, used: 20, remaining: 180, exhausted: false,
+        credits: AccountSummary.Credits(total: 200, used: 20, planRemaining: 180, extraRemaining: 0,
+                                        remaining: 180, exhausted: false,
                                         periodStart: date, nextResetAt: date),
         subscription: subscribed ? AccountSummary.Subscription(
             status: status, sku: "\(plan)_monthly", interval: "month", cancelAtPeriodEnd: cancelAtPeriodEnd,
@@ -89,6 +106,60 @@ private func invoice(_ id: String, status: String = "paid") -> AccountInvoice {
 @MainActor
 @Suite("AccountCoordinator")
 struct AccountCoordinatorTests {
+    @Test("A manual Pro gift allows Pro and Lite reservations only after collecting a tax address")
+    func giftAuthorization() async throws {
+        let end = Date.distantFuture
+        func gift(_ address: AccountSummary.BillingAddressState, source: String = "manual") -> AccountSummary {
+            let base = summary(plan: "pro", subscribed: false)
+            return AccountSummary(plan: .init(key: "pro", name: "Pro", source: source, expiresAt: end),
+                                  credits: base.credits, subscription: nil, entitlements: base.entitlements,
+                                  billingAddress: address)
+        }
+        let saved = gift(.known(.init(line1: nil, line2: nil, city: nil, state: nil, postalCode: nil, country: "FR")))
+        let device = gift(.none, source: "gift")
+        #expect(device.purchase(planKey: "pro", sku: "pro_yearly") == nil)
+        #expect(device.purchase(planKey: "lite", sku: "lite_yearly") == .checkout)
+        for key in ["pro", "lite"] {
+            let sku = key + "_yearly"
+            let client = StubAccountClient(summaries: [.success(gift(.none)), .success(saved), .success(device)])
+            let coordinator = AccountCoordinator(client: client)
+            let intent = try #require(saved.purchase(planKey: key, sku: sku))
+            #expect(intent == .reserve(startsAt: end))
+            let first = try await coordinator.preparePurchase(planKey: key, sku: sku, expected: intent)
+            #expect(first == .billingAddress)
+            #expect(await client.reservations.isEmpty)
+            let second = try await coordinator.preparePurchase(planKey: key, sku: sku, expected: intent)
+            guard case .reserve(_, let startsAt) = second else { Issue.record("Expected authorization"); return }
+            #expect(startsAt == end)
+            #expect(coordinator.snapshot.summary.value?.plan.key == "pro")
+            let expired = try await coordinator.preparePurchase(planKey: key, sku: sku, expected: intent)
+            #expect(expired == .changed)
+            #expect(await client.reservations == [sku])
+        }
+    }
+
+    @Test("An uncertain gift confirmation is reconciled once and cancelling keeps the original gift")
+    func giftReconciliation() async throws {
+        let end = Date.distantFuture
+        let purchase = AccountSummary.GiftPurchase(sku: "lite_monthly", startsAt: end, status: .unknown)
+        func gift(_ reservation: AccountSummary.GiftPurchase?) -> AccountSummary {
+            let base = summary(plan: "pro", subscribed: false)
+            return AccountSummary(plan: .init(key: "pro", name: "Pro", source: "manual", expiresAt: end),
+                                  credits: base.credits, subscription: nil, entitlements: base.entitlements,
+                                  giftPurchase: reservation)
+        }
+        let client = StubAccountClient(summaries: [.success(gift(purchase)), .success(gift(purchase)), .success(gift(nil))])
+        let coordinator = AccountCoordinator(client: client)
+        await #expect(throws: AccountClientError.resultUnknown) {
+            try await coordinator.confirmGiftPurchase(setupIntentId: "seti_g")
+        }
+        #expect(coordinator.snapshot.summary.value == gift(purchase))
+        #expect(try await coordinator.cancelGiftPurchase(purchase))
+        #expect(coordinator.snapshot.summary.value == gift(nil))
+        #expect(try await coordinator.cancelGiftPurchase(purchase) == false)
+        #expect(await client.giftWrites == ["seti_g", "cancel"])
+    }
+
     @Test("an unreachable backend drops the previous credits instead of showing the stale value")
     func failureReplacesStaleSummary() async {
         let client = StubAccountClient(summaries: [.success(summary(plan: "free", subscribed: false)),
@@ -182,23 +253,23 @@ struct AccountCoordinatorTests {
         await client.setUpgradeError(error)
         let coordinator = AccountCoordinator(client: client)
         await #expect(throws: AccountClientError.resultUnknown) {
-            try await coordinator.upgradeSubscription(sku: "pro_monthly")
+            try await coordinator.upgradeSubscription(price: upgradePrice)
         }
         #expect(await client.summaryCalls == 1)
         #expect(await client.invoiceCursors == [nil])
         #expect(coordinator.snapshot.summary.value?.plan.key == "lite")
     }
 
-    @Test("503 ACCOUNT_UNAVAILABLE comes before any Stripe call: a definite failure that rereads nothing, on checkout and on upgrade")
+    @Test("An unavailable checkout or upgrade only reads the pre-purchase summary")
     func unavailableStaysDefiniteWithoutReload() async throws {
-        let client = StubAccountClient(summaries: [.success(summary(plan: "lite", subscribed: true))])
+        let client = StubAccountClient(summaries: [.success(summary(plan: "free", subscribed: false))])
         await client.setUpgradeError(.unavailable)
         let coordinator = AccountCoordinator(client: client)
-        await #expect(throws: AccountClientError.unavailable) { try await coordinator.startCheckout(sku: "lite_monthly") }
+        await #expect(throws: AccountClientError.unavailable) { try await coordinator.preparePurchase(planKey: "lite", sku: "lite_monthly", expected: .checkout) }
         await #expect(throws: AccountClientError.unavailable) {
-            try await coordinator.upgradeSubscription(sku: "pro_monthly")
+            try await coordinator.upgradeSubscription(price: upgradePrice)
         }
-        #expect(await client.summaryCalls == 0)
+        #expect(await client.summaryCalls == 1)
         #expect(await client.invoiceCursors.isEmpty)
     }
 
@@ -289,15 +360,24 @@ struct AccountCoordinatorTests {
         #expect(await client.invoiceCursors == [nil, "in_1"], "no request once there is no next page")
     }
 
-    @Test("a stale catalog or subscription error reloads summary and catalog, then rethrows")
-    func staleStateErrorRefreshesSummaryAndCatalog() async {
-        let client = StubAccountClient(summaries: [.success(summary(plan: "free", subscribed: false))])
-        await client.setCheckoutError(.server(status: 409, code: "SKU_UNAVAILABLE", message: "sku archived"))
+    @Test("Changed prices and unavailable SKUs refresh the offer and wait for another user action",
+          arguments: ["PRICE_CHANGED", "SKU_UNAVAILABLE"])
+    func staleStateErrorRefreshesSummaryAndCatalog(code: String) async {
+        let upgrade = code == "PRICE_CHANGED"
+        let client = StubAccountClient(summaries: [.success(summary(plan: upgrade ? "lite" : "free", subscribed: upgrade))])
+        let changed = AccountClientError.server(status: 409, code: code, message: "changed")
         let coordinator = AccountCoordinator(client: client)
-        await #expect(throws: AccountClientError.server(status: 409, code: "SKU_UNAVAILABLE", message: "sku archived")) {
-            try await coordinator.startCheckout(sku: "lite_monthly")
+        if upgrade {
+            await client.setUpgradeError(changed)
+            await #expect(throws: changed) { try await coordinator.upgradeSubscription(price: upgradePrice) }
+            #expect(await client.upgrades == [upgradePrice])
+        } else {
+            await client.setCheckoutError(changed)
+            await #expect(throws: changed) {
+                try await coordinator.preparePurchase(planKey: "lite", sku: "lite_monthly", expected: .checkout)
+            }
         }
-        #expect(await client.summaryCalls == 1)
+        #expect(await client.summaryCalls == (upgrade ? 1 : 2))
         #expect(await client.catalogCalls == 1)
     }
 
