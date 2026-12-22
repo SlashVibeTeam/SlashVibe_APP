@@ -330,13 +330,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Adapts polish style to the frontmost app and sends nearby textbox text; turning off stops scene context for polish, while the App Structure (AX) switch still sends screen text on its own for second-pass recognition"
+            "value": "Adapts polish style to the frontmost app, and sends the app name and the window's screen text to the cloud for polish. When off, polish no longer uses them; while App Structure (AX) or Screen Text (OCR) is on, screen text is still sent to the cloud for recognition."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "按前台应用调整润色风格，并上送输入框邻近文本；关闭后润色不上送场景上下文，屏幕文本仍会由应用结构（AX）开关独立上送用于二遍识别"
+            "value": "按前台应用调整润色风格，并把应用名和窗口里的屏幕文字发到云端用于润色。关闭后润色不再使用这些内容；应用结构（AX）或屏幕文字（OCR）开关打开时，屏幕文字仍会发到云端用于识别。"
           }
         }
       }

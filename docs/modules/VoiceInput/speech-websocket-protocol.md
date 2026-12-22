@@ -227,6 +227,8 @@ Both are DEBUG observation surfaces controlled by the server environment switch 
 | `WS_HANDSHAKE_TIMEOUT` | true | `session.start` was not received within the handshake timeout after connecting. |
 | `WS_ORDER` | true | A binary frame or another text command was received before `session.start`. |
 | `WS_CONFIG_INVALID` | true | `session.start` JSON/required fields/model/language/sample rate/hot words/polish/scene/term-extraction selection is invalid. A malformed `context.polish` does not go through this error but is silently ignored. |
+| `WS_SESSION_BUSY` | true | The account already has a session in progress when `session.start` arrives; sent before `opened`. Stop this attempt and do not reconnect immediately. |
+| `WS_RATE_LIMITED` | true | The account started too many sessions within a minute; sent before `opened`. Stop this attempt and do not reconnect immediately. |
 | `WS_FIRST_AUDIO_TIMEOUT` | true | No first audio frame for a long time after `opened`. |
 | `WS_AUDIO_IDLE` | **false** | Audio frame interval timeout. The server first warns, then automatically finalizes, after which `final`, `utteranceEnded`, `polishDone`, `closed` can still be sent. |
 | `WS_NO_SPEECH` | true | Audio has been continuously received but there has never been evidence of human voice; there is nothing to settle, so it terminates directly. |
