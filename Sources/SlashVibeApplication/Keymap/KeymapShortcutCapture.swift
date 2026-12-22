@@ -3,7 +3,8 @@ import Foundation
 /// What the shortcut recorder makes of the keys pressed while it is open.
 /// A key with or without held modifiers is captured on its key down. A modifier key pressed and released on its own,
 /// with no other key in between, is captured as that side's lone modifier (`left_cmd`).
-/// Two modifiers pressed together and released without a key, Caps Lock and fn are reported unsupported rather than ignored.
+/// Two modifiers pressed together and released without a key (fn counting as one), Caps Lock and fn are reported
+/// unsupported rather than ignored.
 public struct KeymapShortcutCapture: Sendable {
     public enum Input: Sendable {
         /// A non-modifier key went down with these modifiers held.
@@ -42,19 +43,32 @@ public struct KeymapShortcutCapture: Sendable {
         case .modifiersChanged(let keyCode, let now, let fnDown):
             let before = held
             held = now
-            guard let key = KeymapShortcut.modifierKeys[keyCode] else { return flagOnlyKey(keyCode, fnDown: fnDown) }
-            // The other side of a held modifier, or a second modifier: no longer a lone press.
+            guard let key = KeymapShortcut.modifierKeys[keyCode] else {
+                // fn joining a held modifier: no longer a lone press.
+                if fnDown, loneCandidate != nil {
+                    loneCandidate = nil
+                    chordWithoutKey = true
+                }
+                return flagOnlyKey(keyCode, fnDown: fnDown)
+            }
+            // Only a press starts a chord: releasing the modifiers of a captured shortcut one by one is part of that shortcut.
+            let pressed = now.count > before.count
+            // The other side of a held modifier, a second modifier, or a modifier with fn held: no longer a lone press.
             if let candidate = loneCandidate, candidate != keyCode {
                 loneCandidate = nil
                 chordWithoutKey = true
             }
-            if before.isEmpty, now == [key.modifier] {
+            if fnDown, pressed {
+                loneCandidate = nil
+                chordWithoutKey = true
+            }
+            if before.isEmpty, now == [key.modifier], !fnDown {
                 loneCandidate = keyCode
                 return .pending
             }
             if now.count > 1 {
                 loneCandidate = nil
-                chordWithoutKey = true
+                if pressed { chordWithoutKey = true }
                 return .pending
             }
             guard now.isEmpty else { return .pending }

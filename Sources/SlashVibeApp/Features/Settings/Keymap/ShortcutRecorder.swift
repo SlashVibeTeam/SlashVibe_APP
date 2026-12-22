@@ -152,8 +152,8 @@ struct ShortcutRecorder: View {
             cancel()
         case .systemKey:
             note = .systemKey
-        case .shieldLost:
-            mode = .unavailable
+        case .shieldLost(let reason):
+            mode = reason
         case .tapResumed:
             capture = KeymapShortcutCapture()
         }
