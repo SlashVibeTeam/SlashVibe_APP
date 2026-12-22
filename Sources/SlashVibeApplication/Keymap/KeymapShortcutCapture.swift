@@ -51,12 +51,14 @@ public struct KeymapShortcutCapture: Sendable {
                 }
                 return flagOnlyKey(keyCode, fnDown: fnDown)
             }
+            // Only a press starts a chord: releasing the modifiers of a captured shortcut one by one is part of that shortcut.
+            let pressed = now.count > before.count
             // The other side of a held modifier, a second modifier, or a modifier with fn held: no longer a lone press.
             if let candidate = loneCandidate, candidate != keyCode {
                 loneCandidate = nil
                 chordWithoutKey = true
             }
-            if fnDown {
+            if fnDown, pressed {
                 loneCandidate = nil
                 chordWithoutKey = true
             }
@@ -66,7 +68,7 @@ public struct KeymapShortcutCapture: Sendable {
             }
             if now.count > 1 {
                 loneCandidate = nil
-                chordWithoutKey = true
+                if pressed { chordWithoutKey = true }
                 return .pending
             }
             guard now.isEmpty else { return .pending }

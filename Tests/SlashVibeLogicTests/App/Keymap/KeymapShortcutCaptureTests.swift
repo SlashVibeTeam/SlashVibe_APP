@@ -72,6 +72,25 @@ struct KeymapShortcutCaptureTests {
         #expect(outcomes.last(where: { $0 != .pending }) == .captured(KeymapShortcut("f6")!))
     }
 
+    @Test(.bug(id: "keymap-modifiers-released-one-by-one", "A shortcut was captured, then letting go of its modifiers said the key is not supported"),
+          arguments: [
+        ("fn, Shift and Command for F6, fn released last",
+         [Input.modifiersChanged(keyCode: 63, held: [], fnDown: true), .modifiersChanged(keyCode: 56, held: [.shift], fnDown: true),
+          .modifiersChanged(keyCode: 55, held: [.shift, .command], fnDown: true), .keyDown(keyCode: 97, modifiers: [.shift, .command]),
+          .modifiersChanged(keyCode: 56, held: [.command], fnDown: true), .modifiersChanged(keyCode: 55, held: [], fnDown: true),
+          .modifiersChanged(keyCode: 63, held: [], fnDown: false)], "shift+cmd+f6"),
+        ("Control, Shift and Command for K",
+         [.modifiersChanged(keyCode: 59, held: [.control]), .modifiersChanged(keyCode: 56, held: [.control, .shift]),
+          .modifiersChanged(keyCode: 55, held: [.control, .shift, .command]), .keyDown(keyCode: 40, modifiers: [.control, .shift, .command]),
+          .modifiersChanged(keyCode: 59, held: [.shift, .command]), .modifiersChanged(keyCode: 56, held: [.command]),
+          .modifiersChanged(keyCode: 55, held: [])], "ctrl+shift+cmd+k"),
+    ])
+    func releasingACapturedShortcutsModifiersOneByOneShowsNoWarning(_ name: String, inputs: [Input], expected: String) {
+        var capture = KeymapShortcutCapture()
+        let shown = inputs.map { capture.handle($0) }.filter { $0 != .pending }
+        #expect(shown == [.captured(KeymapShortcut(expected)!)], "\(name)")
+    }
+
     @Test
     func aModifierStillHeldShowsNothingYet() {
         #expect(record([.modifiersChanged(keyCode: 55, held: [.command])]) == .pending)
