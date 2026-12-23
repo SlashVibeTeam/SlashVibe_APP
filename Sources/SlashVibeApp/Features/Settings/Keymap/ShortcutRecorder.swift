@@ -151,6 +151,7 @@ struct ShortcutRecorder: View {
         case .cancel:
             cancel()
         case .systemKey:
+            record(.otherKey)
             note = .systemKey
         case .shieldLost(let reason):
             mode = reason

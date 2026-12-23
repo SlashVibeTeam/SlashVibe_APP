@@ -25,7 +25,7 @@ The single-window image stays in memory. Only extracted text can go to the autho
 
 - While the Buttons recorder is open, SlashVibe is in front and Accessibility is granted, take keys ahead of other apps' hotkeys and macOS shortcuts. Remove the interception the moment the recorder closes, SlashVibe leaves the front, or the window is minimized or changes Space.
 - Never intercept while VoiceOver or secure input is on, and remove the interception the moment VoiceOver comes on during recording. When keys cannot be held back, say why, keep recording the keys that still arrive, and offer Open System Settings when access is missing.
-- Let macOS default Accessibility shortcuts (zoom, invert colors, contrast, VoiceOver, the Accessibility Shortcuts panel) through; they are not recorded.
+- Let macOS default Accessibility shortcuts (zoom, invert colors, contrast, VoiceOver, the Accessibility Shortcuts panel) through. One that is on in System Settings is not recorded: the recorder says macOS handles it, as it does for volume, brightness and media keys, and does not record the modifiers held for it. One the user switched off reaches SlashVibe and is recorded like any other key.
 
 ## Recovery and onboarding
 
