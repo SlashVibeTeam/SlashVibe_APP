@@ -75,30 +75,19 @@ struct PluginMoreFace: View {
     }
 }
 
-/// The "Output" tab: the most recent output lines, with the full content in the log dialog.
+/// The "Output" tab: the plugin's output in a log box that takes the height the tab leaves and opens at the newest line,
+/// above the button to the log dialog with copy, clear and a larger view. Only the log box scrolls; the button stays in
+/// view.
 struct PluginOutputTail: View {
     @ObservedObject var model: PluginLogModel
     let onOpenFull: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
-            Group {
-                if model.lines.isEmpty {
-                    Text(CreatorCopy.pluginsLogEmpty).font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted)
-                        .frame(maxWidth: .infinity, minHeight: nightScaled(160))
-                } else {
-                    VStack(alignment: .leading, spacing: nightScaled(2)) {
-                        ForEach(Array(model.lines.suffix(40).enumerated()), id: \.offset) { _, line in
-                            Text(line.text).lineLimit(2).textSelection(.enabled)
-                                .foregroundStyle(line.isError ? Theme.Colors.error : Theme.Colors.textSecondary)
-                        }
-                    }
-                    .font(Typography.mono())
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .padding(Theme.Spacing.md)
-            .background(Theme.Colors.mainBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
+            // The whole buffer, not its last lines: a line is dropped only at the buffer's cap, so below it the text under
+            // a reader who has scrolled back does not move when a line arrives.
+            PluginLogLines(lines: model.lines)
+                .frame(maxHeight: .infinity)
             SVSmallButton(title: AppCopy.pluginsViewFullLog, action: onOpenFull)
         }
     }
