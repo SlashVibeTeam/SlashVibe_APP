@@ -161,3 +161,4 @@ What the App relies on beyond the contract, checked against the backend's code a
 - Card numbers are typed only into Stripe's iframe and never pass through the page, the App or the backend. `clientSecret` reaches the page only through a JavaScript call; it is never stored or logged.
 - The page loads with `https://app.slashvibe.ai/account-form/` as its document origin (the `baseURL` of `loadHTMLString`) and sends no request to it; postMessage between Stripe.js and its iframes needs a non-empty origin.
 - The main frame may navigate only to the page itself and `stripe.com` / `stripe.network` / `stripecdn.com`; subframes may load any https page (3-D Secure pages are hosted by the card issuer). Other links open in the default browser. Website data uses a non-persistent store.
+- The App accepts form messages only from the main frame; a message from a subframe is dropped and logged.
