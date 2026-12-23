@@ -88,7 +88,7 @@ public final class FocusedTextTranscriptPublisher: TranscriptPublishPort, @unche
         deliverySuppressed.withLock { $0 = suppressed }
     }
 
-    private func isDeliverySuppressed() -> Bool {
+    public func isDeliverySuppressed() -> Bool {
         deliverySuppressed.withLock { $0 }
     }
 

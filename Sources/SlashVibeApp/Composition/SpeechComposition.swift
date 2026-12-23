@@ -130,6 +130,7 @@ enum SpeechComposition {
             isEnabled: {
                 AppPreferenceStore.current.object(forKey: AppPreferenceKeys.Dictionary.autoLearnEnabled) as? Bool ?? true
             },
+            isDeliverySuppressed: { focusedTextTranscriptPublisher.isDeliverySuppressed() },
             recordUse: recordDictionaryUse,
             learn: learnFromCorrection)
         let coordinator = VoiceSessionCoordinator(
