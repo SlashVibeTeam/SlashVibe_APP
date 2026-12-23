@@ -72,8 +72,8 @@ clicking "Restart plugin" again recovers it, with no need to re-import at any po
 - **Same-id replacement = upgrade path**: when the manifest `id` is already installed, replacement is done by directory swap — the old directory is first
   moved to a hidden side location, and if the new directory fails to land it is rolled back as it was; the original directory name is kept (an upgrade does not change the drop path);
   the managed config file is not touched by replacement, and stored values converge by merging per plugin-link-v1 "Config injection and effect" at
-  manifest upgrade. Replacement proceeds silently by default with no confirmation overlay; the host does not compare versions,
-  and importing a lower-version package also replaces silently. A plugin that was enabled before replacement
+  manifest upgrade. The app asks the user to confirm every import that replaces an installed plugin and shows both versions; a lower
+  version gets its own downgrade wording. Declining keeps the installed version. A plugin that was enabled before replacement
   is not interrupted by the upgrade: on commit success the new version continues running immediately (if the engine is not ready it lands "start failed" at that moment
   with a diagnosis, so environment problems surface with the upgrade); on commit failure the old directory is rolled back and the old version is pulled back up.
   A new install is enabled by default: it is launched on successful import, and a directory dropped by pasting is launched at the next host startup
@@ -149,8 +149,8 @@ Each plugin's enablement state persists across host restarts, and new installs a
   [plugin-process-lifecycle](plugin-process-lifecycle.md) "Removal and upgrade".
 - The server is always up (including runs with zero plugins): runtime import is the normal install path, so the access point must be able to
   host at any time; a removed plugin's token is invalidated and active connections are dropped in place.
-- Replacement does not change the crash backoff count: when commit fails the old registration is kept as is, and a plugin that was enabled before replacement
-  is pulled back to the old version.
+- Replacement resets the crash backoff count of an enabled plugin, both when the new version is placed and when the old one is rolled back.
+  When commit fails the old registration is kept as is, and a plugin that was enabled before replacement is pulled back to the old version.
 - A directory dropped by pasting is scanned at the next host startup. A bad manifest and a duplicate id enter the snapshot's failure surface,
   and the plugin page presents them by directory name: the paste path has no import gate, and the snapshot is its only error surface.
 - **Export** (per-plugin entry on the plugin page): the install directory is zipped with ditto `--keepParent`, matching the import side's

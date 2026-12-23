@@ -32,7 +32,7 @@ Steps:
 
 Writing an adapter is plugin development, so it is documented with the plugin SDK: [speech-recognition.md](../../../sdk/docs/speech-recognition.md) under `sdk/docs/` (the folder and the manifest, the three reserved config keys, one dictation as one process, the messages, the timeouts, and a minimal adapter). The complete contract is the [Speech recognition adapter protocol v1](../Plugins/speech-adapter-protocol-v1.md).
 
-After writing one, select its folder with "Import plugin" to install; after changing code, import again, and the same id is replaced directly with config kept.
+After writing one, select its folder with "Import plugin" to install; after changing code, import again and confirm the replacement; the config is kept.
 
 ## What you see on errors
 
