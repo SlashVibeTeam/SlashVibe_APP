@@ -6,7 +6,9 @@
 # docs/modules/App/persistent-state.md:
 #   1. UserDefaults domain `ai.slashvibe.desktop`
 #      (onboarding gates, cached profile, TCC prompt flag, all settings keys),
-#      plus the legacy `com.slashvibe.desktop.local` domain from the
+#      plus the development copy's profile-cache domain
+#      `ai.slashvibe.desktop.isolated-credentials` (CredentialStoreScope),
+#      and the legacy `com.slashvibe.desktop.local` domain from the
 #      self-signing era (deleted, never migrated).
 #   2. Application Support dirs: `SlashVibe/` (sqlite, dictation WAVs,
 #      hook relay + manifest, sockets, runtime locks) and legacy `StartUpSpeechBar/`;
@@ -22,9 +24,12 @@
 #      HookConfigInstaller.uninstallConfig. `~/.codex/config.toml` is left
 #      untouched (`hooks = true` and stale trust entries are inert without
 #      hook entries; the app's per-provider toggle is the authoritative uninstall).
-#   5. Keychain: session items and speech API keys left by older versions (the custom speech
-#      adapter and removed speech protocols; generic passwords, service
-#      `com.slashvibe.desktop`, account `speech.custom.<protocol>.apiKey`).
+#   5. Keychain: the session items of the installed copy (service
+#      `ai.slashvibe.desktop.session`) and of a development copy
+#      (`ai.slashvibe.desktop.session.development`), and speech API keys left by
+#      older versions (the custom speech adapter and removed speech protocols;
+#      generic passwords, service `com.slashvibe.desktop`,
+#      account `speech.custom.<protocol>.apiKey`).
 #      Speech recognition plugins keep their keys in plugin-configs instead.
 #   6. Optional: TCC permission resets via `tccutil` (--tcc).
 #
@@ -216,7 +221,8 @@ PY
 
 # --- 3. defaults domains ------------------------------------------------------
 
-for domain in "${ALL_BUNDLE_IDS[@]}"; do
+# The profile cache of a development copy (CredentialStoreScope) lives in a domain of its own.
+for domain in "${ALL_BUNDLE_IDS[@]}" "${BUNDLE_ID}.isolated-credentials"; do
     if (( DRY_RUN )); then
         info "would run: defaults delete $domain"
     else
@@ -235,11 +241,14 @@ done
 if (( DRY_RUN )); then
     info "would delete SlashVibe session items from the login keychain"
 else
-    while security find-generic-password -s "${BUNDLE_ID}.session" >/dev/null 2>&1; do
-        security delete-generic-password -s "${BUNDLE_ID}.session" >/dev/null || {
-            warn "could not delete SlashVibe session item"
-            break
-        }
+    # The installed copy's service, then the one a development copy keeps its own pair under (CredentialStoreScope).
+    for session_service in "${BUNDLE_ID}.session" "${BUNDLE_ID}.session.development"; do
+        while security find-generic-password -s "$session_service" >/dev/null 2>&1; do
+            security delete-generic-password -s "$session_service" >/dev/null || {
+                warn "could not delete SlashVibe session item ($session_service)"
+                break
+            }
+        done
     done
 fi
 

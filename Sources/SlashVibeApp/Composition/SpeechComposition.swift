@@ -35,9 +35,9 @@ enum SpeechComposition {
 
         let authSession = SlashVibeAuthSession(
             credentials: LocalCredentialStore(
-                defaults: AppPreferenceStore.current,
-                origin: AppPreferenceStore.isIsolated
-                    ? nil : BackendEndpointConfiguration.defaultAuthOrigin),
+                defaults: AppPreferenceStore.credentials,
+                origin: BackendEndpointConfiguration.defaultAuthOrigin,
+                keychainService: AppPreferenceStore.credentialScope.keychainService),
             makeAuthClient: { SlashVibeAuthClient() }
         )
 

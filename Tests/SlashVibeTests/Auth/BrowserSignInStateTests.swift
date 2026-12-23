@@ -194,7 +194,7 @@ struct BrowserSignInStateTests {
         init() throws {
             let suite = "BrowserSignInStateTests.\(UUID().uuidString)"
             let defaults = try #require(UserDefaults(suiteName: suite))
-            let credentials = LocalCredentialStore(defaults: defaults, origin: nil)
+            let credentials = LocalCredentialStore(defaults: defaults, origin: nil, keychainService: nil)
             saveTokens = {
                 do {
                     try credentials.save(AuthTokenPair(accessToken: "access-token", refreshToken: "refresh-token"))

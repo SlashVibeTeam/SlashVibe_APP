@@ -12,7 +12,19 @@ Cloud speech, scene rules, profile, update manifests and [billing](../Account/ac
 
 ### How the app recognizes a session
 
-All clients share a session and transport. The [login Keychain](../App/persistent-state.md#userdefaults-and-keychain) stores the pair in one item per auth origin. Isolated Debug suites use memory. Sign-out clears the local pair and profile and sends the latest refresh token to the revocation endpoint. A network failure leaves the app signed out locally and reports the failed revocation.
+All clients share a session and transport. The [login Keychain](../App/persistent-state.md#userdefaults-and-keychain) stores the pair in one item per auth origin and [copy of the app](#separate-copies-of-the-app). Isolated Debug suites use memory. Sign-out clears the local pair and profile and sends the latest refresh token to the revocation endpoint. A network failure leaves the app signed out locally and reports the failed revocation.
+
+## Separate copies of the app
+
+Every build carries the same bundle identifier, and every refresh, sign-in and sign-out replaces the stored credentials. Copies that share one stored pair therefore change each other's session. `CredentialStoreScope` decides once per process which copy runs and keeps their credentials apart.
+
+| Copy | Keychain service | Profile cache |
+|---|---|---|
+| Installed: a Release build outside a build products directory (`/Applications`, Downloads, the repository's `dist/`) | `ai.slashvibe.desktop.session` | The standard domain |
+| Development: a Debug build anywhere, `/Applications` included, or any build run from `Build/Products` | `ai.slashvibe.desktop.session.development` | `ai.slashvibe.desktop.isolated-credentials` |
+| A Debug launch that names a preferences domain (the end-to-end run) | None: the pair stays in memory | That domain |
+
+Only credentials are separate. Onboarding, consent and every other preference stay shared, so a development build needs its own sign-in but keeps the machine's setup. All development builds on a Mac share one pair per auth origin.
 
 ## Refresh strategy
 

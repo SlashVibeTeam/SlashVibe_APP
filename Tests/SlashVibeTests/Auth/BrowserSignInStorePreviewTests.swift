@@ -35,7 +35,7 @@ struct BrowserSignInStorePreviewTests {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CredentialPreviewURLProtocol.self]
         let session = URLSession(configuration: configuration)
-        let credentials = LocalCredentialStore(defaults: defaults, origin: nil)
+        let credentials = LocalCredentialStore(defaults: defaults, origin: nil, keychainService: nil)
         try credentials.save(AuthTokenPair(accessToken: "fixture-token-without-expiration", refreshToken: "fixture-refresh"))
         defaults.set("Cached preview name", forKey: InfrastructureStorageKeys.AuthProfile.displayName)
         let authURL = try #require(URL(string: "https://\(host)/app/v1/auth"))

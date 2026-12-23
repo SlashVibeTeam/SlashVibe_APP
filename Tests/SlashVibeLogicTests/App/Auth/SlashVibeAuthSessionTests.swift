@@ -162,7 +162,7 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil, keychainService: nil)
         try credentials.save(AuthTokenPair(accessToken: "access-stale", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
@@ -194,7 +194,7 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil, keychainService: nil)
         try credentials.save(AuthTokenPair(accessToken: "access-stale", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
@@ -232,7 +232,7 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil, keychainService: nil)
         try credentials.save(AuthTokenPair(accessToken: "access-stale", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
@@ -273,7 +273,7 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil, keychainService: nil)
         try credentials.save(AuthTokenPair(accessToken: "access-token", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
@@ -294,7 +294,7 @@ struct SlashVibeAuthSessionTests {
         ephemeral.defaults.set("admin@test.dev", forKey: InfrastructureStorageKeys.AuthProfile.username)
         ephemeral.defaults.set("Alex", forKey: InfrastructureStorageKeys.AuthProfile.displayName)
 
-        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil, keychainService: nil)
         try credentials.save(AuthTokenPair(accessToken: "access-token", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
