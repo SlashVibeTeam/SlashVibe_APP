@@ -7,6 +7,17 @@ import Testing
 
 @Suite("AudioPCMProcessor")
 struct AudioPCMProcessingTests {
+    @Test(.bug(id: "voice-meter-clipping", "Loud speech flattened the recording waveform"))
+    func loudBuffersKeepTheirRMSAboveTheDeviceMeterLimit() {
+        func sample(_ value: Int16) -> AudioLevelSample {
+            var pcm = value
+            return AudioPCMProcessor.makeAudioLevelSample(samples: &pcm, count: 1)
+        }
+        let soft = sample(4_096), loud = sample(8_192)
+        #expect(soft.level == 1 && loud.level == 1)
+        #expect(loud.rms == 2 * soft.rms)
+    }
+
     @Test
     func downmixAveragesMultiChannelFloatBufferToMono() throws {
         let format = try #require(

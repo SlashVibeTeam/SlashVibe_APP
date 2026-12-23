@@ -5,6 +5,19 @@ import SlashVibeDomain
 
 @Suite("RecordingOverlayMotion")
 struct RecordingOverlayMotionTests {
+    @Test(.bug(id: "voice-meter-clipping", "Loud speech flattened the recording waveform"))
+    @MainActor func beamsRespondToChangesAboveTheDeviceMeterLimit() {
+        func height(_ rms: Double) -> CGFloat {
+            let samples = (0..<5).map {
+                AudioLevelSample(rms: rms, peak: 0.8, capturedAt: Date(timeIntervalSince1970: Double($0) / 10))
+            }
+            return RecordingOverlayMotion.beamLength(index: 4, samples: samples)
+        }
+        #expect(height(0.2) > height(0.12))
+        #expect(height(0.35) > height(0.2))
+    }
+
+
     @Test @MainActor func outcomesSelectCompletionWithoutHidingPolishFailure() {
         for key in ["voice.outcome.pasted", "voice.outcome.pastedPolishFailed"] {
             #expect(VoiceCapsulePresentation.mode(state: .idle, message: UserFacingMessage(key: key)) == .delivered)

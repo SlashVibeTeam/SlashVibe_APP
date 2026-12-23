@@ -37,11 +37,21 @@ public struct AudioChunk: Sendable, Equatable {
 }
 
 public struct AudioLevelSample: Sendable, Equatable {
+    /// Unit-scale RMS retains dynamics above the device display's full-scale level.
+    public let rms: Double
     public let level: Double
     public let peak: Double
     public let capturedAt: Date
 
+    public init(rms: Double, peak: Double, capturedAt: Date = Date()) {
+        self.rms = min(1, max(0, rms))
+        self.level = min(1, self.rms * 10)
+        self.peak = peak
+        self.capturedAt = capturedAt
+    }
+
     public init(level: Double, peak: Double, capturedAt: Date = Date()) {
+        self.rms = level / 10
         self.level = level
         self.peak = peak
         self.capturedAt = capturedAt

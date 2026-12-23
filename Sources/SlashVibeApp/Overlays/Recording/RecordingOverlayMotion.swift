@@ -60,13 +60,13 @@ enum RecordingOverlayMotion {
         }
     }
 
-    /// Same normalized dB envelope as the HTML at its default sensitivity 1.25.
+    /// Map speech through 0 dBFS so loud phrases still move the beams.
     /// Only presentation gain changes; capture/ASR input remains untouched.
     static func speechDrive(_ sample: AudioLevelSample) -> Double {
-        let rms = max(0, min(1, sample.level / 10))
+        let rms = sample.rms
         guard rms > 0 else { return 0 }
-        let db = 20 * log10(max(0.00001, rms)) + 20 * log10(1.25)
-        let level = max(0, min(1, (db + 60) / 42))
+        let db = 20 * log10(rms)
+        let level = max(0, min(1, (db + 60) / 60))
         return pow(max(0, min(1, (level - 0.11) / 0.89)), 1.08)
     }
 

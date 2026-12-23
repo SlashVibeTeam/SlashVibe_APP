@@ -189,8 +189,7 @@ enum AudioPCMProcessor {
         }
 
         let rms = sqrt(squareSum / Double(count))
-        let uiLevel = min(1.0, max(0.0, rms * 10.0))
-        return AudioLevelSample(level: uiLevel, peak: min(1.0, peak))
+        return AudioLevelSample(rms: rms, peak: min(1.0, peak))
     }
 }
 
