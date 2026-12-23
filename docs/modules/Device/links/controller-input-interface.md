@@ -30,7 +30,7 @@ Validate each [action](SV-cdc-display-downlink.md#user-actions-and-results) agai
 - Opening a session records the previous foreground app. Only a successful takeover gives the host scroll control. Match a return by task and original operation number. Remember an early return until the jump completes. A stale return must never undo a different handoff.
 - For blocking question groups, stage answers individually and submit together when the last gap is filled. Keep drafts on failure. Successful answers and previous-question navigation appear in the next snapshot. A stale Other round leaves the question on screen.
 
-For Waiting V2, KEY2 confirms a single choice or toggles multiple choices until Done. Back restores the previous draft. Supported tool approvals offer Allow once or Deny, and plan or read-only approvals open on Mac. Asynchronous answers can be sent individually.
+For Waiting V2, KEY2 confirms a single choice or toggles multiple choices until Done. Back restores the previous draft. Supported tool approvals offer Allow once or Deny. Plans, read-only approvals and MCP prompts open on Mac. Asynchronous answers can be sent individually.
 
 KEY3 skips the current question when another question remains unanswered. With no other gap, KEY3 leaves the detail page and keeps the request pending. At the end of a group, Screen returns to the first gap and keeps the other confirmed answers. Right opens the original conversation on Mac. After a handoff, Left returns control to the current Screen question and keeps its selections.
 

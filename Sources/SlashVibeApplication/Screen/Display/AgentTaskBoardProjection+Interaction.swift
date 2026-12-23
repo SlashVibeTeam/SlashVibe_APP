@@ -32,6 +32,14 @@ extension AgentTaskBoardProjection {
                 question: approval.prompt.reason ?? "Review this approval on Mac."
             )
         }
+        // A user action (an MCP form, sign-in or verification) is completed in the agent's own window, so the card hands off.
+        if let action = presence.inputInbox.pendingUserActions.first {
+            return hostInteraction(
+                cardID: cardID,
+                requestID: action.id.requestKey,
+                question: action.prompt.message
+            )
+        }
         if let request = presence.inputInbox.nextQuestion,
            let question = firstUnansweredQuestion(in: request, inbox: presence.inputInbox) {
             let progress = questionProgress?.request == request ? questionProgress : nil
