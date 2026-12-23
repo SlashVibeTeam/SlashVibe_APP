@@ -63,6 +63,19 @@ struct VoiceFailureNoticeTests {
         await runner.cancel()
     }
 
+    @Test(.bug(id: "voice-ended-session-no-sign-in", "A session the backend ended for another sign-in or a disabled account showed the generic recognition failure"),
+          arguments: ["AUTH_SIGNED_IN_ELSEWHERE", "AUTH_ACCOUNT_DISABLED", "AUTH_ACCOUNT_NOT_ALLOWED"])
+    func aSessionTheBackendEndedAsksToSignInAgain(code: String) async throws {
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let runner = makeTestVoiceRunner(capabilitiesError: AuthTokenError.sessionInvalidated(code: code), delegate: delegate)
+        await runner.handleKeyDown(source: .onScreenButton)
+        try await wait { delegate.lastSnapshot?.state == .preparing }
+        await runner.handleKeyUp()
+        try await wait { delegate.lastSnapshot?.state == .failed }
+        #expect(delegate.lastSnapshot?.userMessage?.key == "voice.error.requiresLogin")
+        await runner.cancel()
+    }
+
     private func wait(_ predicate: @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(2)
         while !predicate() {
