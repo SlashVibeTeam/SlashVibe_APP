@@ -5,8 +5,8 @@ import Foundation
 /// share the same logic, ensuring a retry behaves the same as the live chain at the time.
 public enum SpeechSessionRequestBuilder {
     /// - Throws: `SpeechFailure.languageUnsupported` when the recognition language in Settings is not offered by the
-    ///   provider that would take the session (`SpeechCapabilities.acceptsLanguage`). The server would answer only an
-    ///   unclassified `WS_CONFIG_INVALID`; failing here lets the user see that the language must change.
+    ///   provider that would take the session (`SpeechCapabilities.acceptsLanguage`). The server would answer only a
+    ///   code that does not name the language; failing here lets the user see that the language must change.
     public static func makeRequest(
         caps: SpeechCapabilities,
         settings: VoiceInputSettings,

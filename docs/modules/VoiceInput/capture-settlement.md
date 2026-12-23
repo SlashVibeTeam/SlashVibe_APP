@@ -50,6 +50,8 @@ Keep [server limits](speech-websocket-protocol.md) distinct from client deadline
 | Finalizing exceeds `finalizeSettle + polish + 5 s` | Include draining, sending and waiting. Report connection failure before finalize delivery and recognition timeout afterwards. Use 8 s and 12 s until capabilities arrive. [Plugin budget](custom-speech.md#failures-and-error-codes) |
 | Two consecutive one-second offline checks during finalization | Report offline early. A healthy local path cannot exclude an upstream outage, so keep the deadlines. |
 
+Cloud capabilities are cached for 15 minutes. When the server rejects a session start with `WS_REFRESH_CAPABILITIES` or `WS_CONFIG_INVALID`, drop the cache so the next dictation or retry reads them again. Do not reconnect on the user's behalf.
+
 ## Related
 
 - [Microphone choice](audio-capture.md) and [text delivery](text-delivery.md)

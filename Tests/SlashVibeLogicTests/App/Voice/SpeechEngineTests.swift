@@ -40,6 +40,29 @@ struct SpeechEngineTests {
         #expect(routedPluginIDs.values == ["example.asr"])
     }
 
+    @Test(.bug(id: "speech-stale-capabilities", "A request the backend rejected for outdated capabilities was built from the same cached copy until it expired"),
+          arguments: [("WS_REFRESH_CAPABILITIES", 2), ("WS_CONFIG_INVALID", 2), ("WS_ASR_UPSTREAM", 1)], [false, true])
+    func aRejectedConfigurationMakesTheNextAttemptReadCapabilitiesAgain(
+        rejected: (code: String, expectedReads: Int), resolvesWindowText: Bool
+    ) async throws {
+        let rejection = SpeechSessionStartError.server(code: rejected.code, message: "")
+        let capabilities = CachingCapabilitiesSource()
+        let route = SpeechEngineRoute(starter: MockSpeechSessionStarter(startError: rejection), capabilities: capabilities)
+        let router = SpeechEngineRouter(cloud: route, plugin: { _ in route }, engine: { .slashVibeCloud })
+
+        _ = try await router.load()
+        await #expect(throws: rejection) {
+            let request = SpeechSessionRequest(model: "", sampleRate: 16_000)
+            _ = resolvesWindowText
+                ? try await router.start(request, handshakeTimeout: .seconds(1),
+                                         context: SpeechStartContext(transportReady: {}, resolve: { nil }))
+                : try await router.start(request, handshakeTimeout: .seconds(1))
+        }
+        _ = try await router.load()
+
+        #expect(await capabilities.backendReads == rejected.expectedReads)
+    }
+
     /// The plugin switch can only turn off a context that is globally on, not turn on one that is globally off.
     @Test(arguments: [
         (true, true, SpeechPluginContextSwitches.unrestricted, true, true),
@@ -119,6 +142,20 @@ struct SpeechEngineTests {
         try await eventually { delegate.lastSnapshot?.state == .failed }
         #expect(delegate.lastSnapshot?.userMessage?.key == messageKey)
     }
+}
+
+/// Caches like the cloud client: the backend is read again only after `invalidate`.
+private actor CachingCapabilitiesSource: SpeechCapabilitiesSource {
+    private(set) var backendReads = 0
+    private var isCached = false
+
+    func load() async throws -> SpeechCapabilities {
+        if !isCached { backendReads += 1 }
+        isCached = true
+        return TestFixtures.speechCapabilities()
+    }
+
+    func invalidate() async { isCached = false }
 }
 
 private final class LockedStrings: @unchecked Sendable {
