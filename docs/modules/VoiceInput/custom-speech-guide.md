@@ -41,7 +41,7 @@ After writing one, select its folder with "Import plugin" to install; after chan
 | The selected recognition plugin is disabled | The selected plugin was turned off or uninstalled in Plugins. SlashVibe does not switch to another recognition service automatically | Re-enable it in Plugins, or pick another recognition service in Settings |
 | Recognition service isn't set up yet | The adapter reported `not-configured`, for example the Key is not filled in or the route is wrong | Go back to Settings and complete it; check the `message` in the plugin log |
 | Couldn't read the recognition plugin's settings | The plugin's config file is corrupted or its permissions were changed | Fill in the config again in Settings or Plugins (the config file is rewritten) |
-| Can't run the recognition plugin | No suitable Python / Node is found, or the entry file does not exist or lacks execute permission | See the reason in Plugins |
+| Can't run the recognition plugin | No suitable Python / Node is found, or the entry file does not exist or lacks execute permission | See the reason in Plugins. After installing Python / Node, turn the plugin off and on there, then dictate again |
 | Your recognition service rejected the API key | The Key is wrong, expired or lacks permission | Check in the provider's console |
 | Can't reach your recognition service | The adapter did not reply `ready` within 10 seconds, or it reported it cannot reach the service | Check the service address; for a local service confirm it is running first |
 | Network unavailable | This machine is offline | After reconnecting, you can retry in Records |

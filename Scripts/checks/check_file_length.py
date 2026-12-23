@@ -56,7 +56,7 @@ FILE_BUDGETS: dict[str, int] = {
     "Sources/SlashVibeApp/Features/Records/RecordsPageView.swift": 534,
     "Sources/SlashVibeApp/Features/Settings/Keymap/SettingsButtonsChapter.swift": 697,
     "Sources/SlashVibeApp/Features/Settings/SettingsContinuousView.swift": 441,
-    "Sources/SlashVibeApplication/DevicePlugins/DevicePluginCoordinator.swift": 546,
+    "Sources/SlashVibeApplication/DevicePlugins/DevicePluginCoordinator.swift": 551,
     "Sources/SlashVibeApplication/DevicePlugins/DevicePluginDisplayCoordinator.swift": 1257,
     "Sources/SlashVibeApplication/DevicePlugins/DevicePluginProcessCoordinator.swift": 677,
     "Sources/SlashVibeApplication/Screen/ScreenCoordinator.swift": 1115,

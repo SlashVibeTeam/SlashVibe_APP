@@ -450,7 +450,7 @@ struct PluginsPageView: View {
                 StatusLabel(text: AppCopy.pluginsStatusCantStart, tone: .error)
             }
         case .onDemand:
-            // The engine could not be resolved on the speech recognition plugin's most recent key press: honestly write the reason; once the environment is fixed the next dictation recovers.
+            // The engine could not be resolved on the speech recognition plugin's most recent key press: honestly write the reason; it stays until a dictation finds the engine.
             if let issue = store.status(id)?.engineIssue {
                 StatusLabel(text: "\(AppCopy.pluginsStatusCantStart) · \(PluginFailureCopy.reason(.engineNotReady(issue)))", tone: .error)
             } else {

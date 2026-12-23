@@ -152,6 +152,17 @@ actor StubEngineResolver: DevicePluginEngineResolverPort {
         return resolution
     }
 
+    /// What an engine installed outside the cached PATH resolves to once the PATH is harvested again.
+    private var resolutionOnFreshPath: DevicePluginEngineResolution?
+
+    func setResolutionOnFreshPath(_ resolution: DevicePluginEngineResolution) {
+        resolutionOnFreshPath = resolution
+    }
+
+    func discardPathIfUnresolved(_ requirement: DevicePluginEngineRequirement) async {
+        if let resolutionOnFreshPath { resolution = resolutionOnFreshPath }
+    }
+
     private(set) var pathEnvironmentRequests = 0
 
     func pathEnvironment() async -> String {

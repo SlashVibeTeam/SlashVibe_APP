@@ -92,10 +92,12 @@ A plugin is a self-contained executable (a compiled artifact or a script with a 
 - manifest `engine`: `type` is a closed set (current values `node` / `python`), and `version` is the minimum
   version as a dotted numeric string (`"22"`, `"22.4"`), unlimited by default. Comparison has dedicated semantics: segment-by-segment numbers,
   missing segments padded with zero, and a higher earlier segment is already satisfied (22.11 covers `22.4`).
-- **Candidate order**: the PATH harvested from the user's shell (sentinel-clamped, harvested once per host run and cached)
+- **Candidate order**: the PATH harvested from the user's shell (sentinel-clamped, harvested once and cached for the host run)
   → common install directories (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`).
   Harvesting is the standard practice for aligning with the terminal environment (isomorphic with VS Code): the PATH inherited by a GUI app does not include the
   Homebrew location, and resolving `PATH` directly would miss the engines most users installed.
+  Unless the plugin's engine was found when last looked for, the user turning the plugin on or restarting it drops the cache and
+  starts a new harvest, so the next launch or dictation finds an engine whose installer added a new directory to the rc file (nvm, fnm, volta).
 - **Harvest steps**: `$SHELL -i -l -c` (10 s) → `$SHELL -l -c` (3 s) → the host PATH, each step down logged with its reason.
   The interactive shell comes first because nvm, fnm, volta, conda and the Node tarball's `~/.local/bin` are usually added in
   `~/.zshrc`, which a non-interactive zsh never reads. The shell runs in a new session with stdin and stderr on `/dev/null`:
@@ -161,7 +163,7 @@ Each plugin's enablement state persists across host restarts, and new installs a
 - Engine resolver: `DevicePluginEngineResolverTests` (PATH-ordered candidates, no probing without
   a version declaration, version satisfied/too low, successor after a hung probe times out; with a stand-in shell: an engine
   added only by the interactive rc is found, a broken interactive rc falls back to the login PATH, the harvest shell has no
-  controlling terminal).
+  controlling terminal, an engine in a directory newly added to the rc is found once the user tries again).
 - Enablement state store: `DevicePluginEnablementStoreTests` (a missing file means all enabled, list
   read/write and file form, bad file errors and keeps the original file); runtime truth: `DevicePluginAssetCoordinatorTests`
   (disable/enable lands on disk first, write failure leaves state unchanged, uninstall removes from the list, and when unreadable all are disabled for this run and
