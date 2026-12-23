@@ -2,6 +2,17 @@ import AppKit
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
+/// The scroll container that holds a Claude session's history. Its messages carry editors that are not the composer and,
+/// in a long conversation, more nodes than any search limit; a walk of the session's window does not enter it.
+enum ClaudeConversationHistory {
+    /// The class of the element that holds a session's messages.
+    static let bodyClass = "epitaxy-chat-panel-body"
+
+    static func isScrollContainer(classes: [String], frame: CGRect, body: CGRect) -> Bool {
+        classes.contains("overflow-y-auto") && frame.contains(body) && body.width >= 240 && body.height >= 120
+    }
+}
+
 @MainActor
 struct ClaudeConversationScrollTargetResolver {
     private let attribute: @MainActor (AXUIElement, String) -> CFTypeRef?
@@ -61,14 +72,13 @@ struct ClaudeConversationScrollTargetResolver {
             let classes = attribute(node, "AXDOMClassList") as? [String] ?? []
             let bounds = frame(node)
             var body = parentBody
-            if matches, classes.contains("epitaxy-chat-panel-body"), let bounds {
+            if matches, classes.contains(ClaudeConversationHistory.bodyClass), let bounds {
                 body = bounds.intersection(windowFrame)
             }
             if matches, let frame = bounds, windowFrame.intersects(frame) {
                 if role == kAXTextAreaRole {
                     if valueIsSettable(node) { composers.append(frame) }
-                } else if let body, classes.contains("overflow-y-auto"), frame.contains(body),
-                          body.width >= 240, body.height >= 120 {
+                } else if let body, ClaudeConversationHistory.isScrollContainer(classes: classes, frame: frame, body: body) {
                     areas.append(body)
                     // The body scroll container is determined; history messages and the code editors in them do not take part in target calibration.
                     continue
@@ -112,7 +122,7 @@ struct ClaudeConversationScrollTargetResolver {
             guard ContinuousClock.now < deadline, let current = node else { return false }
             let role = attribute(current, kAXRoleAttribute) as? String
             if role == kAXTextAreaRole || role == kAXTextFieldRole || role == kAXButtonRole { return false }
-            if (attribute(current, "AXDOMClassList") as? [String] ?? []).contains("epitaxy-chat-panel-body") { body = true }
+            if (attribute(current, "AXDOMClassList") as? [String] ?? []).contains(ClaudeConversationHistory.bodyClass) { body = true }
             if role == "AXWebArea" {
                 let raw = attribute(current, kAXURLAttribute)
                 let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:))

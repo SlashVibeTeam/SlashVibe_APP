@@ -82,7 +82,7 @@ struct ConversationScrollTargetResolver {
             relativePoint: CGPoint(x: point.x - windowFrame.minX, y: point.y - windowFrame.minY))
     }
 
-    private static func attribute(_ node: AXUIElement, _ name: String) -> CFTypeRef? {
+    nonisolated private static func attribute(_ node: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(node, name as CFString, &value) == .success else { return nil }
         return value
@@ -93,7 +93,7 @@ struct ConversationScrollTargetResolver {
         return (value as! AXUIElement)
     }
 
-    static func frame(_ node: AXUIElement) -> CGRect? {
+    nonisolated static func frame(_ node: AXUIElement) -> CGRect? {
         guard let p = Self.attribute(node, kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID(),
               let s = Self.attribute(node, kAXSizeAttribute), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero

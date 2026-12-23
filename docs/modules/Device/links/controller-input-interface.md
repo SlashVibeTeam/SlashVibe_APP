@@ -27,7 +27,7 @@ After handoff, scroll only the identified chat area in the foreground window. Ac
 
 Validate each [action](SV-cdc-display-downlink.md#user-actions-and-results) against a unique applied task binding. Recheck the waiting question, options and reply capability. Tutorial actions must also meet the snapshot floor.
 
-- Opening a session records the previous foreground app. Only a successful takeover gives the host scroll control. Match a return by task and original operation number. Remember an early return until the jump completes. A stale return must never undo a different handoff.
+- Opening a session records the previous foreground app. Only a successful takeover gives the host scroll control. For a Claude desktop session, that means an input box of that session has focus. Match a return by task and original operation number. Remember an early return until the jump completes. A stale return must never undo a different handoff.
 - For blocking question groups, stage answers individually and submit together when the last gap is filled. Keep drafts on failure. Successful answers and previous-question navigation appear in the next snapshot. A stale Other round leaves the question on screen.
 
 For Waiting V2, KEY2 confirms a single choice or toggles multiple choices until Done. Back restores the previous draft. Supported tool approvals offer Allow once or Deny. Plans, read-only approvals and MCP prompts open on Mac. Asynchronous answers can be sent individually.
