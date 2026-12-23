@@ -66,6 +66,8 @@ struct ActiveDeviceEndpointTests {
         let states = StreamCollector(endpoint.connectionStates)
 
         real.connections.continuation.yield(readyState(1))
+        // The state stream keeps only its newest element: a second state sent before the first is read replaces it.
+        try await eventually { states.values.count == 1 }
         real.connections.continuation.yield(ScreenConnectionState(
             phase: .disconnected, bindingGeneration: generation(1)))
         // The streams are independent. Generation 2 requires the real disconnect to be observed first.
