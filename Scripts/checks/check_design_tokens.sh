@@ -9,8 +9,6 @@
 # `ScrollView(` / `ScrollView {` (ScrollViewReader and NSScrollView are fine), `showsIndicators:`,
 # `.scrollIndicators(` with anything other than `.never` (a TextEditor hides its scrollers with `.never`), or
 # `scrollerStyle`. Comment lines are skipped.
-# Exception: KeymapMenuPanel keeps its own ScrollView (keyboard navigation and position notes; the one dropdown
-# outside SVMenuPanel). Only that exact line is exempt, not the rest of the file.
 
 set -euo pipefail
 
@@ -32,7 +30,6 @@ fi
 scroll_hits=$(grep -rnE '(^|[^A-Za-z0-9_])ScrollView[[:space:]]*[({]|showsIndicators[[:space:]]*:|\.scrollIndicators\(|scrollerStyle' \
         "$APP" --include='*.swift' \
     | grep -vE '/DesignSystem/Components/Layout/SVScrollView[^/]*\.swift:' \
-    | grep -vE '/Features/Settings/Keymap/KeymapMenuPanel\.swift:[0-9]+:[[:space:]]*ScrollView\(\.vertical, showsIndicators: overflows\) \{$' \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
     | grep -vE '^[^:]+:[0-9]+:.*\.scrollIndicators\([[:space:]]*\.never[^A-Za-z0-9_]' || true)
 
