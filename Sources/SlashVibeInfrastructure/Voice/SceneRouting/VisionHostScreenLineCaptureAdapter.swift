@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 import CoreMedia
 import Foundation
@@ -13,9 +14,10 @@ import Vision
 /// Vision OCR → block assembly (row/column clustering into blocks, per-block crop re-read, filter funnel; see `HostScreenLineBlockAssembly`).
 /// Images live only in memory, are not written to disk and are not uploaded; only OCR text blocks leave this type.
 /// All failures are mapped to `HostScreenLinesUnavailableReason` (explicitly no context), without throwing or silently retrying the window.
-public final class VisionHostScreenLineCaptureAdapter: HostScreenLineSource {
+public final class VisionHostScreenLineCaptureAdapter: CloudWindowOCRSource {
     /// Overall budget for single-frame capture + OCR (no product semantics, merely a hang guard: the key-up deadline is expressed by the caller's cancellation).
     private let captureTimeout: Duration
+    @MainActor private static var cloudOCRBusy = false
     private let windowProvider: any FrozenWindowSource
 
     public init(
@@ -27,6 +29,22 @@ public final class VisionHostScreenLineCaptureAdapter: HostScreenLineSource {
     }
 
     public func captureLines() async -> HostScreenLinesCaptureResult {
+        await capture(region: nil)
+    }
+
+    @MainActor
+    public func captureLines(in region: HostScreenRect) async -> HostScreenLinesCaptureResult {
+        // Vision may still be returning from a cancelled session's synchronous perform().
+        guard !Self.cloudOCRBusy else {
+            SlashVibeLog.log("cloud OCR skipped: previous capture in flight", category: .voice, level: .debug)
+            return .unavailable(.deadlineExceeded)
+        }
+        Self.cloudOCRBusy = true
+        defer { Self.cloudOCRBusy = false }
+        return await capture(region: region)
+    }
+
+    private func capture(region: HostScreenRect?) async -> HostScreenLinesCaptureResult {
         guard ScreenRecordingPermissionManager.preflight() else {
             return .unavailable(.permissionDenied)
         }
@@ -39,13 +57,33 @@ public final class VisionHostScreenLineCaptureAdapter: HostScreenLineSource {
             )
             return .unavailable(.windowBindingFailed)
         }
+        if region != nil {
+            let eligible = await MainActor.run {
+                !IsSecureEventInputEnabled() && AccessibilityPermissionManager.isTrusted()
+                    && frozen.owningPID == NSWorkspace.shared.frontmostApplication?.processIdentifier
+            }
+            guard eligible else { return .unavailable(.permissionDenied) }
+        }
         do {
             let captured = try await withTimeout(self.captureTimeout) {
                 try await Self.captureSingleFrame(of: frozen)
             }
-            let image = captured.image
+            try Task.checkCancellation()
+            let image: CGImage
+            let frame: CGRect
+            if let region {
+                guard captured.windowFrame == frozen.frame,
+                      let crop = Self.cropRect(region, window: captured.windowFrame,
+                                               pixels: CGSize(width: captured.image.width, height: captured.image.height)),
+                      let cropped = captured.image.cropping(to: crop.pixels) else { throw CaptureFailure() }
+                image = cropped
+                frame = crop.screen
+            } else {
+                image = captured.image
+                frame = captured.windowFrame
+            }
             let outputs = try await withTimeout(self.captureTimeout) {
-                try await Self.performRecognition(in: image, languages: Self.recognitionLanguages)
+                try await Self.performRecognition(in: image, detectLanguage: region != nil)
             }
             SlashVibeLog.log(
                 "screen line capture ok blocks=\(outputs.count) chars=\(outputs.map(\.text.count).reduce(0, +)) px=\(image.width)x\(image.height)",
@@ -56,7 +94,7 @@ public final class VisionHostScreenLineCaptureAdapter: HostScreenLineSource {
                 lines: outputs.map(\.text),
                 lineRects: Self.globalLineRects(
                     outputs: outputs,
-                    windowFrame: captured.windowFrame,
+                    windowFrame: frame,
                     imageSize: CGSize(width: image.width, height: image.height)
                 ),
                 capturedAt: frozen.frozenAt
@@ -83,6 +121,20 @@ public final class VisionHostScreenLineCaptureAdapter: HostScreenLineSource {
     }
 
     // MARK: - Single-frame capture
+
+    static func cropRect(
+        _ region: HostScreenRect, window: CGRect, pixels: CGSize
+    ) -> (pixels: CGRect, screen: CGRect)? {
+        guard window.width > 0, window.height > 0, pixels.width > 0, pixels.height > 0 else { return nil }
+        let rect = CGRect(x: region.x, y: region.y, width: region.width, height: region.height).intersection(window)
+        guard !rect.isEmpty else { return nil }
+        let sx = pixels.width / window.width
+        let sy = pixels.height / window.height
+        let crop = CGRect(x: (rect.minX - window.minX) * sx, y: (rect.minY - window.minY) * sy,
+                          width: rect.width * sx, height: rect.height * sy).integral
+        return (crop, CGRect(x: window.minX + crop.minX / sx, y: window.minY + crop.minY / sy,
+                             width: crop.width / sx, height: crop.height / sy))
+    }
 
     private struct CaptureFailure: Error {}
 
@@ -171,15 +223,11 @@ public final class VisionHostScreenLineCaptureAdapter: HostScreenLineSource {
     /// Vision OCR (`.accurate`, revision 3, `usesLanguageCorrection=false`).
     /// `VNImageRequestHandler.perform` is a synchronous blocking call (can take seconds for a large window with `.accurate`),
     /// executed on a serial queue so it does not occupy the cooperative thread pool.
-    private static func performRecognition(in image: CGImage, languages: [String]) async throws -> [HostScreenLineAssemblyOutput] {
+    static func performRecognition(in image: CGImage, detectLanguage: Bool) async throws -> [HostScreenLineAssemblyOutput] {
         let recognitionQueue = DispatchQueue(label: "com.slashvibe.desktop.screen-line-ocr", qos: .userInitiated)
         return try await withCheckedThrowingContinuation { continuation in
             recognitionQueue.async {
-                let request = VNRecognizeTextRequest()
-                request.recognitionLevel = .accurate
-                request.revision = VNRecognizeTextRequestRevision3
-                request.usesLanguageCorrection = false
-                request.recognitionLanguages = languages
+                let request = recognitionRequest(detectLanguage: detectLanguage)
                 do {
                     let handler = VNImageRequestHandler(cgImage: image, options: [:])
                     try handler.perform([request])
@@ -196,7 +244,7 @@ public final class VisionHostScreenLineCaptureAdapter: HostScreenLineSource {
                     let outputs = HostScreenLineBlockAssembly.assembleAnnotatedBlocks(
                         fragments: fragments,
                         imageSize: CGSize(width: image.width, height: image.height),
-                        reread: blockReread(image: image, languages: languages)
+                        reread: blockReread(image: image, detectLanguage: detectLanguage)
                     )
                     continuation.resume(returning: outputs)
                 } catch {
@@ -206,28 +254,30 @@ public final class VisionHostScreenLineCaptureAdapter: HostScreenLineSource {
         }
     }
 
-    /// OCR recognition languages are fixed to zh-Hans first + en-US as fallback, not following the dictation language.
-    /// Basis (measured on rev3 / .accurate): recognitionLanguages is an ordered-priority decoding hint;
-    /// with en-US first, whole blocks of on-screen Chinese are missed (0 observation boxes) and mixed Chinese-English text produces garbage with confidence 1.0 that cannot be detected;
-    /// with zh-Hans first, Simplified / Traditional / mixed text are all correct, with only character-level minor English errors; the confidence of mixed lines
-    /// lands in the measured quantized middle tier 0.5 (the tier is unrelated to language), above the 0.4 filter threshold of `HostScreenLineBlockAssembly`,
-    /// so lines are not dropped.
-    /// The list items must be within Vision's supported set (rev3, see supportedRecognitionLanguages).
-    static let recognitionLanguages = ["zh-Hans", "en-US"]
+    private static func recognitionRequest(detectLanguage: Bool) -> VNRecognizeTextRequest {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.revision = VNRecognizeTextRequestRevision3
+        request.usesLanguageCorrection = false
+        if detectLanguage {
+            // Visible text can use a different script from the selected dictation language.
+            request.automaticallyDetectsLanguage = true
+        } else {
+            // Preserve full-window plugin OCR. English first loses entire Chinese blocks on revision 3.
+            request.recognitionLanguages = ["zh-Hans", "en-US"]
+        }
+        return request
+    }
 
     // MARK: - Per-block crop re-read
 
     /// Re-read closure: run Vision recognition with the same parameters on the cropped image and return the observations in the image (normalized boxes; `cropRect` is a top-left-origin pixel box).
     /// On failure it returns an empty array → that block keeps the first-pass text (the re-read is an enhancement and does not drop a block because of a single block's failure).
-    private static func blockReread(image: CGImage, languages: [String]) -> (CGRect) -> [HostScreenLineFragment] {
+    private static func blockReread(image: CGImage, detectLanguage: Bool) -> (CGRect) -> [HostScreenLineFragment] {
         { cropRect in
             guard !cropRect.isNull, cropRect.width >= 1, cropRect.height >= 1,
                   let crop = image.cropping(to: cropRect) else { return [] }
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.revision = VNRecognizeTextRequestRevision3
-            request.usesLanguageCorrection = false
-            request.recognitionLanguages = languages
+            let request = recognitionRequest(detectLanguage: detectLanguage)
             let handler = VNImageRequestHandler(cgImage: crop, options: [:])
             do {
                 try handler.perform([request])

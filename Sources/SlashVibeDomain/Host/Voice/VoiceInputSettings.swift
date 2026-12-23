@@ -38,6 +38,8 @@ public struct VoiceInputSettings: Sendable, Equatable {
     /// Effective in all scenes; feeds only the polish chain (the OCR lines of sceneContext) and is unrelated to the ASR context.
     public var useScreenOCRContext: Bool
     /// Recognition chain. A custom service does recognition only: no login, no caps fetch, no polish or scene context.
+    public var cloudAXEnabled = false
+    public var cloudOCREnabled = false
     public var speechEngine: SpeechEngine
 
     public init(

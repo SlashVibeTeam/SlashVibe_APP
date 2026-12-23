@@ -10,8 +10,7 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
     var speechLanguage: String?
     /// Capture sample rate (aligned with caps sampleRates).
     var sampleRate: Int
-    /// ASR model; empty string = not sent up, and the server falls back to the first item of its configuration (consistent with the first item of that capability list in caps).
-    /// Hard-coding a model ID at the factory is forbidden — when the backend changes its recommendation it only changes the YAML order, with no need to ship a client version.
+    /// Cloud route IDs are opaque. An empty selection uses the first route advertised by the service.
     var asrModel: String
     /// Polish model; empty string = not sent up, and the server falls back to the first item of its configuration (consistent with the first item of that capability list in caps).
     var polishModel: String
@@ -20,6 +19,8 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
     /// Per-scene output style tier (tone tier + structured tier). A missing key = the formal tier. Takes effect only when scene awareness is on.
     var polishStyleLevelByScene: [Scene: StyleLevel]
     /// Global permission preference for plugin text capture via Accessibility.
+    var cloudAXEnabled = false
+    var cloudOCREnabled = false
     var useAXApplicationContext: Bool
     /// Plugin OCR fallback. Actual capture also requires Screen Recording access.
     var useScreenOCRContext: Bool
@@ -91,6 +92,8 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
                 Scene(rawValue: key).map { ($0, style) }
             }
         )
+        cloudAXEnabled = try container.decodeIfPresent(Bool.self, forKey: .cloudAXEnabled) ?? false
+        cloudOCREnabled = try container.decodeIfPresent(Bool.self, forKey: .cloudOCREnabled) ?? false
         useAXApplicationContext = try container.decodeIfPresent(Bool.self, forKey: .useAXApplicationContext) ?? true
         useScreenOCRContext = try container.decodeIfPresent(Bool.self, forKey: .useScreenOCRContext) ?? true
         keepsTranscriptInClipboardHistory = try container.decodeIfPresent(Bool.self, forKey: .keepsTranscriptInClipboardHistory) ?? false
@@ -111,6 +114,8 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
             Dictionary(uniqueKeysWithValues: polishStyleLevelByScene.map { ($0.key.rawValue, $0.value) }),
             forKey: .polishStyleLevelByScene
         )
+        try container.encode(cloudAXEnabled, forKey: .cloudAXEnabled)
+        try container.encode(cloudOCREnabled, forKey: .cloudOCREnabled)
         try container.encode(useAXApplicationContext, forKey: .useAXApplicationContext)
         try container.encode(useScreenOCRContext, forKey: .useScreenOCRContext)
         try container.encode(keepsTranscriptInClipboardHistory, forKey: .keepsTranscriptInClipboardHistory)
@@ -126,6 +131,7 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
         case polishModel
         case scenePolishEnabled
         case polishStyleLevelByScene
+        case cloudAXEnabled, cloudOCREnabled
         case useAXApplicationContext
         case useScreenOCRContext
         case keepsTranscriptInClipboardHistory
@@ -141,13 +147,19 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
         speechPluginContextSwitches[pluginID] ?? .unrestricted
     }
 
+    var usesCloudAuto: Bool {
+        speechEngine == .slashVibeCloud && speechLanguage == ""
+    }
+
     /// Settings actually used by dictation: when a recognition plugin is selected, merge in its context switches (screen context and OCR take "global AND plugin").
     var effectiveVoiceInputSettings: VoiceInputSettings {
         var settings = voiceInputSettings
         if case .plugin(let id) = settings.speechEngine {
             return settings.applying(contextSwitches(pluginID: id))
         }
-        // Cloud ASR accepts audio and dictionary entries only.
+        // Plugin grants never authorize sharing text with cloud recognition.
+        settings.cloudAXEnabled = !usesCloudAuto && cloudAXEnabled
+        settings.cloudOCREnabled = !usesCloudAuto && cloudOCREnabled
         settings.useAXApplicationContext = false
         settings.useScreenOCRContext = false
         settings.scenePolishEnabled = false
@@ -156,7 +168,7 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
 
     /// Automatic cloud language detection excludes hot words. Plugins opt out independently.
     var sendsHotWords: Bool {
-        guard case .plugin(let id) = speechEngine else { return speechLanguage != "" }
+        guard case .plugin(let id) = speechEngine else { return !usesCloudAuto }
         return contextSwitches(pluginID: id).hotwords
     }
 
@@ -299,6 +311,16 @@ final class SpeechSettingsStore: ObservableObject {
 
     func setPolishModel(_ model: String) {
         snapshot.polishModel = model
+        persist()
+    }
+
+    func setCloudAXEnabled(_ enabled: Bool) {
+        snapshot.cloudAXEnabled = enabled
+        persist()
+    }
+
+    func setCloudOCREnabled(_ enabled: Bool) {
+        snapshot.cloudOCREnabled = enabled
         persist()
     }
 

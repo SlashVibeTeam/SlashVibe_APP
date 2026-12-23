@@ -27,6 +27,7 @@ public protocol SpeechSessionClient: Sendable {
 public struct SpeechSessionRequest: Sendable, Equatable {
     public var model: String               // ASR model (from caps)
     public var sampleRate: Int             // capture sample rate (aligned with AudioInputSource)
+    public var asrContext: String?
     public var smartCleanup: Bool
     public var language: String?           // nil = auto-detect
     public var hotWords: [String]          // hot words (may be empty)
@@ -80,6 +81,28 @@ public protocol SpeechSessionStarter: Sendable {
     /// `handshakeTimeout`: the wait budget before opened, from the same source as caps (delivered by the server),
     /// passed in by the caller after loading caps.
     func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration) async throws -> any SpeechSessionClient
+    func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration, context: SpeechStartContext) async throws -> any SpeechSessionClient
+}
+
+/// One-shot window context. A transport can start connecting before the text is
+/// ready and signal when further collection would delay the first frame.
+public struct SpeechStartContext: Sendable {
+    public let transportReady: @MainActor @Sendable () -> Void
+    public let resolve: @MainActor @Sendable () async throws -> String?
+
+    public init(transportReady: @escaping @MainActor @Sendable () -> Void,
+                resolve: @escaping @MainActor @Sendable () async throws -> String?) {
+        self.transportReady = transportReady
+        self.resolve = resolve
+    }
+}
+
+public extension SpeechSessionStarter {
+    func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration, context: SpeechStartContext) async throws -> any SpeechSessionClient {
+        var frame = request
+        frame.asrContext = try await context.resolve()
+        return try await start(frame, handshakeTimeout: handshakeTimeout)
+    }
 }
 
 /// Session start error (domain shape). The infra adapter translates auth/HTTP/WS/parse errors into this type at the boundary.

@@ -1,10 +1,7 @@
 import Foundation
 
-/// Merge contract: AX-derived lines and OCR lines form a **single** `screenLines` array uploaded together.
-///
-/// The AX block comes first (exact spelling, trusted evidence) and the OCR lines after (covering the whole window, with typos), with no marker lines —
-/// the prompt template is unaware of the source, and the server's term-extraction input, global `term_sources` line numbers and EDITS guard
-/// automatically cover both sources. Extracting from the two sources separately is not done (the line numbers of two independent arrays would collide); this type is the only merge point.
+/// Plugin snapshots and the smaller cloud recognition window have different
+/// geometry and disclosure rules. Both prefer exact spelling from AX.
 public enum HostScreenLineMerger {
     /// Geometry-first merge (scene-routing.md "cross-source dedup"): each OCR line is checked for duplication against the AX lines;
     /// a spatial overlap, an exact whole-line match, or a whitespace-stripped substring match on any one deletes that OCR line; the rest keep their original text and order.
@@ -77,7 +74,7 @@ public enum HostScreenLineMerger {
     ) -> Bool {
         if axTrimmed.contains(line) { return true }
         if let lineRect {
-            for (index, axLine) in axLines.enumerated() {
+            for index in axLines.indices {
                 guard let axRect = axRects[safe: index] ?? nil else { continue }
                 if axRect.intersectionArea(with: lineRect) >= 0.5 * lineRect.width * lineRect.height
                     || axRect.contains(lineRect.midX, lineRect.midY) {
@@ -115,4 +112,59 @@ extension Array {
     subscript(safe index: Int) -> Element? {
         indices.contains(index) ? self[index] : nil
     }
+}
+
+extension HostScreenLineMerger {
+    /// Both inputs are already scoped to the same small region around the insertion point.
+    /// AX containers can span unrelated labels, so geometry alone cannot suppress OCR here.
+    public static func cloudContext(
+        ax: HostScreenTextContext?, ocr: HostScreenLineSnapshot?, limit: Int
+    ) -> String? {
+        var lines: [String] = []
+        var remaining = min(limit, 240)
+        let axLines = ax?.lines ?? []
+        let ocrLines = ocr?.lines ?? []
+        for block in axLines + ocrLines {
+            for raw in block.split(whereSeparator: \.isNewline) {
+                let line = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                let cost = line.unicodeScalars.count + (lines.isEmpty ? 0 : 1)
+                guard cost <= remaining, line.contains(where: \.isLetter),
+                      !sensitive(line), !lines.contains(line) else { continue }
+                let compact = line.filter { !$0.isWhitespace }
+                guard !lines.contains(where: { existing in
+                    let candidate = existing.filter { !$0.isWhitespace }
+                    if candidate == compact { return true }
+                    guard compact.count >= substringMatchMinimum,
+                          let match = candidate.range(of: compact) else { return false }
+                    return hasIdentifierBoundaries(
+                        Array(candidate), start: candidate.distance(from: candidate.startIndex, to: match.lowerBound),
+                        length: compact.count
+                    )
+                }) else { continue }
+                remaining -= cost
+                lines.append(line)
+                if lines.count == 6 { return lines.joined(separator: "\n") }
+            }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    private static func sensitive(_ line: String) -> Bool {
+        let text = line.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+            .filter { !$0.isWhitespace }
+        return sensitiveMarkers.contains { text.contains($0) }
+    }
+
+    // Compare labels in every supported script regardless of the spoken language.
+    private static let sensitiveMarkers = [
+        "://", "www.", "@", "password", "passwd", "secret", "apikey", "api_key",
+        "api-key", "token", "bearer", "sk-", "verificationcode", "securitycode",
+        "验证码", "密码", "密钥", "驗證碼", "密碼", "金鑰",
+        "contraseña", "contrasena", "códigodeverificación", "codigodeverificacion",
+        "motdepasse", "codedevérification", "codedeverification",
+        "passwort", "bestätigungscode", "verifizierungscode",
+        "senha", "códigodeverificação", "codigodeverificacao",
+        "パスワード", "暗証番号", "認証コード", "確認コード", "비밀번호", "인증코드", "인증번호",
+        "codicediverifica", "пароль", "кодподтверждения", "wachtwoord", "verificatiecode"
+    ]
 }

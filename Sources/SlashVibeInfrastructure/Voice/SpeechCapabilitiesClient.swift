@@ -85,6 +85,8 @@ private struct ASRProviderBody: Decodable {
     let name: String
     let models: [String]
     let languages: [String]
+    let contextLanguages: [String]?
+    let maxContextChars: Int?
     let maxHotWords: Int
     let maxHotWordItemChars: Int
     let maxHotWordChars: Int
@@ -92,7 +94,7 @@ private struct ASRProviderBody: Decodable {
     let maxSessionSeconds: Int
 
     var toDomain: ASRProviderCapability {
-        ASRProviderCapability(
+        var provider = ASRProviderCapability(
             name: name,
             models: models,
             languages: languages,
@@ -102,6 +104,9 @@ private struct ASRProviderBody: Decodable {
             sampleRates: sampleRates,
             maxSessionSeconds: maxSessionSeconds
         )
+        provider.contextLanguages = contextLanguages ?? []
+        provider.maxContextChars = maxContextChars ?? 0
+        return provider
     }
 }
 

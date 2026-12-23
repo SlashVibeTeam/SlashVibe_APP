@@ -29,18 +29,25 @@ public struct CloudSpeechSessionStarter: SpeechSessionStarter {
     }
 
     public func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration) async throws -> any SpeechSessionClient {
-        let client = try await openAndSendStart(request)
-        let opened = try await waitForOpened(client, handshakeTimeout: handshakeTimeout)
-        return opened
+        let client = try await openAndSendStart(request, context: nil)
+        return try await waitForOpened(client, handshakeTimeout: handshakeTimeout)
     }
 
-    private func openAndSendStart(_ request: SpeechSessionRequest) async throws -> CloudSpeechSessionClient {
+    public func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration, context: SpeechStartContext) async throws -> any SpeechSessionClient {
+        let client = try await openAndSendStart(request, context: context)
+        return try await waitForOpened(client, handshakeTimeout: handshakeTimeout)
+    }
+
+    private func openAndSendStart(_ request: SpeechSessionRequest, context: SpeechStartContext?) async throws -> CloudSpeechSessionClient {
         let webSocketTask: URLSessionWebSocketTask
         do {
             var captured: URLSessionWebSocketTask?
             try await authenticatedSession.openWebSocketHandshake(
                 url: endpoint,
-                urlSession: urlSession
+                urlSession: urlSession,
+                onOpen: {
+                    if let context { Task { @MainActor in context.transportReady() } }
+                }
             ) { handshakeRequest, handshakeSession in
                 let task = handshakeSession.webSocketTask(with: handshakeRequest)
                 task.resume()
@@ -64,7 +71,10 @@ public struct CloudSpeechSessionStarter: SpeechSessionStarter {
         }
 
         do {
-            let frame = try Self.startFrame(for: request)
+            var first = request
+            if let context { first.asrContext = try await context.resolve() }
+            try Task.checkCancellation()
+            let frame = try Self.startFrame(for: first)
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { try await webSocketTask.send(.string(frame)) }
                 group.addTask {
@@ -142,7 +152,8 @@ public struct CloudSpeechSessionStarter: SpeechSessionStarter {
             sampleRate: request.sampleRate,
             language: request.language,
             hotWords: request.hotWords,
-            smartCleanup: request.smartCleanup
+            smartCleanup: request.smartCleanup,
+            asrContext: request.language == nil ? nil : request.asrContext
         )
         let data = try JSONEncoder().encode(payload)
         guard let string = String(data: data, encoding: .utf8) else {
@@ -159,4 +170,5 @@ private struct StartFramePayload: Encodable {
     let language: String?
     let hotWords: [String]
     let smartCleanup: Bool
+    let asrContext: String?
 }

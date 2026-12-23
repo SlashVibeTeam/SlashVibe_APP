@@ -41,6 +41,15 @@ public struct SpeechEngineRouter: SpeechSessionStarter, SpeechCapabilitiesSource
         try await currentRoute().starter.start(request, handshakeTimeout: handshakeTimeout)
     }
 
+    public func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration, context: SpeechStartContext) async throws -> any SpeechSessionClient {
+        switch engine() {
+        case .slashVibeCloud:
+            try await cloud.starter.start(request, handshakeTimeout: handshakeTimeout, context: context)
+        case .plugin(let id):
+            try await plugin(id).starter.start(request, handshakeTimeout: handshakeTimeout)
+        }
+    }
+
     private func currentRoute() -> SpeechEngineRoute {
         switch engine() {
         case .slashVibeCloud: cloud

@@ -64,7 +64,7 @@ struct SceneRequestBuildingTests {
     }
 
     @Test
-    func cloudNeverUploadsScreenTextOrSceneConfiguration() throws {
+    func cloudNeverTreatsPolishSceneLinesAsRecognitionConsent() throws {
         let request = try SpeechSessionRequestBuilder.makeRequest(
             caps: TestFixtures.speechCapabilities(),
             settings: polishSettings,

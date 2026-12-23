@@ -2,13 +2,20 @@ import Foundation
 import SlashVibeDeviceProtocols
 
 /// Captures the HTTP status code from a failed WebSocket upgrade handshake.
-final class WebSocketHandshakeHTTPStatusCapture: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+final class WebSocketHandshakeHTTPStatusCapture: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private let completionGrace: TimeInterval
     private let lock = NSLock()
     private var httpStatusCode: Int?
     private var completionContinuations: [CheckedContinuation<Void, Never>] = []
 
-    init(completionGrace: TimeInterval = 2) {
+    private let onOpen: @Sendable () -> Void
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+        onOpen()
+    }
+
+    init(completionGrace: TimeInterval = 2, onOpen: @escaping @Sendable () -> Void = {}) {
+        self.onOpen = onOpen
         self.completionGrace = completionGrace
     }
 

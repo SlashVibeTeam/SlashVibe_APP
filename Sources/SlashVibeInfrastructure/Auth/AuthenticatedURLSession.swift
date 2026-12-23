@@ -66,6 +66,7 @@ public struct AuthenticatedURLSession: Sendable {
         urlSession: URLSession,
         timeoutInterval: TimeInterval = 20,
         taskCompletionGrace: TimeInterval = 2,
+        onOpen: @escaping @Sendable () -> Void = {},
         connect: (URLRequest, URLSession) async throws -> Void
     ) async throws {
         try await openWebSocketHandshake(
@@ -73,6 +74,7 @@ public struct AuthenticatedURLSession: Sendable {
             urlSession: urlSession,
             timeoutInterval: timeoutInterval,
             taskCompletionGrace: taskCompletionGrace,
+            onOpen: onOpen,
             didRetryAfterUnauthorized: false,
             connect: connect
         )
@@ -133,10 +135,11 @@ public struct AuthenticatedURLSession: Sendable {
         urlSession: URLSession,
         timeoutInterval: TimeInterval,
         taskCompletionGrace: TimeInterval,
+        onOpen: @escaping @Sendable () -> Void,
         didRetryAfterUnauthorized: Bool,
         connect: (URLRequest, URLSession) async throws -> Void
     ) async throws {
-        let statusCapture = WebSocketHandshakeHTTPStatusCapture(completionGrace: taskCompletionGrace)
+        let statusCapture = WebSocketHandshakeHTTPStatusCapture(completionGrace: taskCompletionGrace, onOpen: onOpen)
         let handshakeConfiguration = URLSessionConfiguration.ephemeral
         handshakeConfiguration.protocolClasses = urlSession.configuration.protocolClasses
         handshakeConfiguration.timeoutIntervalForRequest = max(
@@ -168,6 +171,7 @@ public struct AuthenticatedURLSession: Sendable {
                     urlSession: urlSession,
                     timeoutInterval: timeoutInterval,
                     taskCompletionGrace: taskCompletionGrace,
+                    onOpen: onOpen,
                     didRetryAfterUnauthorized: true,
                     connect: connect
                 )
@@ -188,6 +192,7 @@ public struct AuthenticatedURLSession: Sendable {
                     urlSession: urlSession,
                     timeoutInterval: timeoutInterval,
                     taskCompletionGrace: taskCompletionGrace,
+                    onOpen: onOpen,
                     didRetryAfterUnauthorized: true,
                     connect: connect
                 )

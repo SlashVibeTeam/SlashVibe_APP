@@ -66,6 +66,16 @@ public struct ASRProviderCapability: Sendable, Equatable {
     public var name: String
     public var models: [String]
     public var languages: [String]   // hangs at provider level; empty = unrestricted/auto-detect
+    public var contextLanguages: [String] = []
+    public var maxContextChars: Int = 0
+
+    public func contextLimit(for language: String?) -> Int? {
+        guard let language, maxContextChars > 0, acceptsLanguage(language) else { return nil }
+        let primary = Self.primarySubtag(language)
+        guard !primary.isEmpty, contextLanguages.contains(where: { Self.primarySubtag($0) == primary }) else { return nil }
+        return min(maxContextChars, 240)
+    }
+
     public var maxHotWords: Int      // 0 = hot words unsupported
     public var maxHotWordItemChars: Int   // per-hot-word character cap (counted in runes); strictly validated by the server in session.start
     public var maxHotWordChars: Int       // total hot-word character cap (counted in runes); 0 = unlimited

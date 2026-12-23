@@ -129,12 +129,20 @@ final class VoicePageModel: ObservableObject {
     /// AX context sub-switch: turning it on strongly depends on Accessibility authorization — if not authorized, first show the system authorization window;
     /// it is persisted as on only after authorization succeeds, and on denial/failure it stays off (the UI switch bounces back). Turning off has no authorization semantics and is persisted directly.
     func setUseAXContext(_ enabled: Bool) {
+        setAXContext(enabled, save: speechSettings.setUseAXApplicationContext)
+    }
+
+    func setCloudAX(_ enabled: Bool) {
+        setAXContext(enabled, save: speechSettings.setCloudAXEnabled)
+    }
+
+    private func setAXContext(_ enabled: Bool, save: (Bool) -> Void) {
         guard enabled else {
-            speechSettings.setUseAXApplicationContext(false)
+            save(false)
             return
         }
         if AccessibilityPermissionManager.isTrusted() {
-            speechSettings.setUseAXApplicationContext(true)
+            save(true)
             return
         }
         _ = AccessibilityPermissionManager.requestTrustIfNeeded()
@@ -148,13 +156,25 @@ final class VoicePageModel: ObservableObject {
     private var requestingScreenRecordingPermission = false
 
     func setUseOCRContext(_ enabled: Bool) {
+        setOCRContext(enabled, save: speechSettings.setUseScreenOCRContext)
+    }
+
+    func setCloudOCR(_ enabled: Bool) {
+        guard !enabled || AccessibilityPermissionManager.isTrusted() else {
+            _ = AccessibilityPermissionManager.requestTrustIfNeeded()
+            return
+        }
+        setOCRContext(enabled, save: speechSettings.setCloudOCREnabled)
+    }
+
+    private func setOCRContext(_ enabled: Bool, save: @escaping (Bool) -> Void) {
         guard enabled else {
-            speechSettings.setUseScreenOCRContext(false)
+            save(false)
             return
         }
         guard !requestingScreenRecordingPermission else { return }
         if ScreenRecordingPermissionManager.preflight() {
-            speechSettings.setUseScreenOCRContext(true)
+            save(true)
             return
         }
         requestingScreenRecordingPermission = true
@@ -165,7 +185,7 @@ final class VoicePageModel: ObservableObject {
             }.value
             self.requestingScreenRecordingPermission = false
             if granted {
-                self.speechSettings.setUseScreenOCRContext(true)
+                save(true)
             }
         }
     }

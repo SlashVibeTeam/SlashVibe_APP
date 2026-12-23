@@ -28,6 +28,8 @@ Official repo automation. Keep this directory small and documented. Pass `--help
 
 ### `build/`
 
+For repeated QAS dictation checks with a real account, run `./Scripts/build/build_app.sh --config debug --env qas` with the default Apple Development identity and reuse the same install location. Compare `codesign -dr-` on the installed and rebuilt apps before replacing one. Ad-hoc smoke builds can trigger fresh [permission and Keychain prompts](../docs/pitfalls/local-signing-and-permissions.md) on every rebuild. If SSH signing fails with `errSecInternalComponent`, retry the build in the signed-in Mac user's Terminal.
+
 | Script | Purpose |
 |--------|---------|
 | `build/build_app.sh` | Builds and signs `dist/SlashVibe.app` (`dev`/`qas`, `--env`, `--config`, `--local-signing`, `--firmware-screen`, `--oss`, `SIGNING_IDENTITY`, `SLASHVIBE_VERSION`). `--local-signing` adds a library-validation exception and is never for notarized releases; omitting `--firmware-screen` omits `libSlashVibeFirmwareScreen.dylib` (Settings hides preview, simulated device shows "Preview unavailable"). |

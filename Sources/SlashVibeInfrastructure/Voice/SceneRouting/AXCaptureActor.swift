@@ -51,6 +51,54 @@ actor AXCaptureActor {
         )
     }
 
+    /// A large editor's frame cannot locate the cursor. Prefer its selection bounds
+    /// and only use a compact input field as a fallback.
+    func inputRegion(target: CapturedSourceApplication, focus: CapturedFocusedElement) -> HostScreenRect? {
+        let app = makeApplicationElement(pid: target.processIdentifier)
+        guard let frozen = target.window, let window = focusedWindow(of: app), CFEqual(window, frozen),
+              let bounds = geometry(of: window) else { return nil }
+        let element = applyingMessagingTimeout(focus.element)
+        var current: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &current) == .success,
+              let current, CFEqual(current, element) else { return nil }
+        var subrole: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+        guard status == .success || status == .attributeUnsupported || status == .noValue,
+              subrole as? String != (kAXSecureTextFieldSubrole as String) else { return nil }
+
+        var selection: CFTypeRef?
+        var value: CFTypeRef?
+        let anchor: HostScreenRect
+        if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &selection) == .success,
+           let selection,
+           AXUIElementCopyParameterizedAttributeValue(element, kAXBoundsForRangeParameterizedAttribute as CFString,
+                                                      selection, &value) == .success,
+           let rect = Self.screenRect(frame: value, position: nil, size: nil), rect.height > 0, rect.height <= 100 {
+            anchor = rect
+        } else {
+            guard let role = stringAttribute(kAXRoleAttribute as CFString, from: element),
+                  ["AXTextArea", "AXTextField", "AXComboBox"].contains(role),
+                  let field = geometry(of: element), field.height > 0, field.height <= 140 else { return nil }
+            anchor = field
+        }
+        guard bounds.contains(anchor.midX, anchor.midY) else { return nil }
+        let width = min(680, bounds.width)
+        let x = max(bounds.minX, min(anchor.midX - width / 2, bounds.maxX - width))
+        let y = max(bounds.minY, anchor.minY - 120)
+        let bottom = min(bounds.maxY, anchor.minY + min(anchor.height, 32))
+        guard bottom > y, width > 0 else { return nil }
+        return HostScreenRect(x: x, y: y, width: width, height: bottom - y)
+    }
+
+    // OCR consent permits locating the input, but not reading its AX value.
+    private func geometry(of element: AXUIElement) -> HostScreenRect? {
+        let names = ["AXFrame", kAXPositionAttribute as String, kAXSizeAttribute as String]
+        var results: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &results) == .success,
+              let values = results as? [AnyObject], values.count == names.count else { return nil }
+        return Self.screenRect(frame: values[0], position: values[1], size: values[2])
+    }
+
     // MARK: - AX screen context (geometry edition: batch attribute reads → Domain selector)
 
     /// Screen-text context capture (scene-routing.md "AX screen context"): a batch-attribute DFS produces
@@ -62,7 +110,9 @@ actor AXCaptureActor {
     func captureScreenContext(
         pid: pid_t,
         rules: SceneRules,
-        focus: CapturedFocusedElement?
+        focus: CapturedFocusedElement?,
+        cloudTarget: CapturedSourceApplication? = nil,
+        region: HostScreenRect? = nil
     ) -> HostScreenTextContext? {
         let startedAt = ContinuousClock.now
         var windowStatus = AXError.success
@@ -71,6 +121,9 @@ actor AXCaptureActor {
             SlashVibeLog.log("ax:capture_done pid=\(pid) reason=window_unavailable axStatus=\(windowStatus.rawValue) elapsedMs=\(Self.elapsedMs(since: startedAt))", category: .voice)
             return nil
         }
+        if let cloudTarget {
+            guard let frozen = cloudTarget.window, CFEqual(window, frozen) else { return nil }
+        }
         let windowRect = readCandidateAttributes(from: window).frame
 
         let focusElement = focus?.element
@@ -78,7 +131,7 @@ actor AXCaptureActor {
         var diagnostics = AXCaptureDiagnostics()
         let collector = AXTextFragmentCollector<AXUIElement>(
             nodeBudget: Self.aiNodeBudget,
-            deadline: Date().addingTimeInterval(Self.aiDeadline),
+            deadline: Date().addingTimeInterval(region == nil ? Self.aiDeadline : 0.2),
             readChildren: { [weak self] in
                 self?.children(
                     of: $0,
@@ -98,6 +151,14 @@ actor AXCaptureActor {
             }
         )
         collector.walk(window)
+        if let region {
+            let nearby = collector.fragments.compactMap { fragment -> (text: String, rect: HostScreenRect)? in
+                guard fragment.isStaticText, let rect = fragment.rect, rect.width > 0, rect.height > 0,
+                      region.contains(rect.minX, rect.minY), region.contains(rect.maxX, rect.maxY) else { return nil }
+                return (fragment.text, rect)
+            }.sorted { $0.rect.midY > $1.rect.midY }
+            return HostScreenTextContext(lines: nearby.map { $0.text }, lineRects: nearby.map { $0.rect })
+        }
         let fragments = collector.fragments
         let tier = VisualContextSelector.usesGeometry(
             fragments: fragments, composerAnchor: collector.composerAnchor, windowRect: windowRect

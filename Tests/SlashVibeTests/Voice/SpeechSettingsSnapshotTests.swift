@@ -6,6 +6,39 @@ import SlashVibeDomain
 
 @Suite("SpeechSettingsSnapshot")
 struct SpeechSettingsSnapshotTests {
+    @Test(arguments: [true, false])
+    func cloudAutoPausesHintsWithoutChangingCleanupOrConsent(cleanup: Bool) {
+        var snapshot = SpeechSettingsSnapshot.default
+        snapshot.cloudAXEnabled = true
+        snapshot.cloudOCREnabled = true
+        snapshot.polishEnabled = cleanup
+        snapshot.speechLanguage = ""
+        let auto = snapshot.effectiveVoiceInputSettings
+        #expect(!snapshot.sendsHotWords)
+        #expect(!auto.cloudAXEnabled)
+        #expect(!auto.cloudOCREnabled)
+        #expect(auto.polishEnabled == cleanup)
+
+        snapshot.speechLanguage = "en"
+        #expect(snapshot.sendsHotWords)
+        #expect(snapshot.effectiveVoiceInputSettings.cloudAXEnabled)
+        #expect(snapshot.effectiveVoiceInputSettings.cloudOCREnabled)
+        #expect(snapshot.effectiveVoiceInputSettings.polishEnabled == cleanup)
+    }
+
+    @Test
+    func cloudConsentSurvivesRelaunchAndIsIndependentOfPluginGrants() throws {
+        var settings = SpeechSettingsSnapshot.default
+        settings.cloudAXEnabled = true
+        settings.useAXApplicationContext = false
+        let saved = try JSONEncoder().encode(settings)
+        let restored = try JSONDecoder().decode(SpeechSettingsSnapshot.self, from: saved)
+        #expect(restored.effectiveVoiceInputSettings.cloudAXEnabled)
+        #expect(!restored.effectiveVoiceInputSettings.cloudOCREnabled)
+        #expect(!restored.useAXApplicationContext)
+        #expect(restored.useScreenOCRContext)
+    }
+
     /// Persisted data lacking the context sub-switches / scenePolishEnabled keys: must decode with each default
     /// (on / on), instead of the whole decode failing and falling back to defaults (which would swallow the user's other settings).
     @Test
@@ -14,6 +47,8 @@ struct SpeechSettingsSnapshotTests {
         {"polishEnabled":false,"speechLanguage":"en","sampleRate":48000,"asrModel":"","polishModel":""}
         """
         let snapshot = try JSONDecoder().decode(SpeechSettingsSnapshot.self, from: Data(legacyJSON.utf8))
+        #expect(!snapshot.effectiveVoiceInputSettings.cloudAXEnabled)
+        #expect(!snapshot.effectiveVoiceInputSettings.cloudOCREnabled)
         #expect(snapshot.polishEnabled == false)
         #expect(snapshot.speechLanguage == "en")
         #expect(snapshot.sampleRate == 48_000)

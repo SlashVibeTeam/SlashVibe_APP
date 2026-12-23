@@ -34,14 +34,28 @@ struct SpeechCapabilitiesClientTests {
     @Test
     func recognitionWithoutSeparatePolishCanStartImmediately() async throws {
         let caps = try await loadCapabilities(body: """
-            {"asrProviders":[{"name":"asr","models":["model"],"languages":["en","ja"],"maxHotWords":500,
+            {"asrProviders":[{"name":"slashvibe-cloud","models":["default"],"languages":["en","ja","ko"],"maxHotWords":500,
+            "contextLanguages":["en","JA-JP","fr"],"maxContextChars":120,
             "maxHotWordItemChars":30,"maxHotWordChars":10000,"sampleRates":[16000],"maxSessionSeconds":300}],
             "timeouts":{"handshakeMs":10000,"firstAudioMs":10000,"audioIdleMs":8000,"noSpeechMs":10000,
             "maxSessionMs":300000,"finalizeSettleMs":15000}}
             """)
+        var settings = VoiceInputSettings(polishEnabled: true, language: "ja", sampleRate: 16_000)
+        settings.asrModel = "retired-route"
+        let request = try SpeechSessionRequestBuilder.makeRequest(
+            caps: caps, settings: settings, hotWords: [], sceneContext: nil
+        )
+        let data = Data(try CloudSpeechSessionStarter.startFrame(for: request).utf8)
+        let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(frame["model"] as? String == "default")
+        #expect(caps.asrProviders.first?.contextLimit(for: "en-US") == 120)
+        #expect(caps.asrProviders.first?.contextLimit(for: "ja") == 120)
+        #expect(caps.asrProviders.first?.contextLimit(for: "ko-KR") == nil)
+        #expect(caps.asrProviders.first?.contextLimit(for: "fr") == nil)
+        #expect(caps.asrProviders.first?.contextLimit(for: nil) == nil)
         #expect(caps.polishProviders.isEmpty)
         #expect(caps.timeouts.polish == .zero)
-        #expect(caps.asrProviders.first?.languages == ["en", "ja"])
+        #expect(caps.asrProviders.first?.languages == ["en", "ja", "ko"])
     }
 
     private static let liveQASBody = """
@@ -59,6 +73,7 @@ struct SpeechCapabilitiesClientTests {
 
         #expect(caps.asrProviders.map(\.name) == [TestFixtures.Fake.asrProviderName, TestFixtures.Fake.asrProviderNameB])
         #expect(caps.asrProviders.first?.models == [TestFixtures.Fake.asrModelName])
+        #expect(caps.asrProviders.first?.contextLimit(for: "zh") == nil)
         #expect(caps.asrProviders.first?.maxHotWords == 500)
         #expect(caps.asrProviders.first?.maxHotWordItemChars == 30)
         #expect(caps.asrProviders.first?.maxHotWordChars == 10_000)

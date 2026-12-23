@@ -75,6 +75,7 @@ final class DictationCaptureLine {
         source: PhysicalControlSourceKind,
         recordAudio: Bool,
         sampleRate: Int,
+        willStart: @MainActor () -> Void = {},
         shouldContinue: @MainActor () -> Bool
     ) async -> CaptureLineStartOutcome {
         self.sampleRate = sampleRate
@@ -96,6 +97,7 @@ final class DictationCaptureLine {
         }
         guard shouldContinue() else { return .superseded }
 
+        willStart()
         do {
             stream = try await audioInputSource.startCapture()
         } catch {

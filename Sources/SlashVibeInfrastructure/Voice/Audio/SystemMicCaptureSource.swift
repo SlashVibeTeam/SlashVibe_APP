@@ -140,7 +140,9 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
     public func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
         stopActiveCapture()
 
+        let started = ContinuousClock.now
         let device = try resolveDesiredDevice()
+        let resolved = ContinuousClock.now
 
         var capturedContinuation: AsyncThrowingStream<AudioChunk, Error>.Continuation?
         let stream = AsyncThrowingStream<AudioChunk, Error> { continuation in
@@ -151,10 +153,12 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
         }
 
         let inputNode = engine.inputNode
+        let nodeReady = ContinuousClock.now
 
         try deviceBinding.align(
             audioUnit: inputNode.audioUnit, to: device.deviceID, uid: device.uid)
 
+        let bound = ContinuousClock.now
         let tapFormat = inputNode.inputFormat(forBus: 0)
         guard tapFormat.channelCount > 0, tapFormat.sampleRate > 0 else {
             throw AudioInputResolutionError.nativeFormatUnavailable
@@ -202,10 +206,22 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
         )
         isTapInstalled = true
 
+        let installed = ContinuousClock.now
         engine.prepare()
+        let prepared = ContinuousClock.now
         try startEngineWithRetry()
+        let running = ContinuousClock.now
         stateLock.withLock { isEngineStarted = true }
 
+        func ms(_ a: ContinuousClock.Instant, _ b: ContinuousClock.Instant) -> Int64 {
+            let elapsed = a.duration(to: b).components
+            return elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+        }
+        SlashVibeLog.log(
+            "mic startup resolveMs=\(ms(started, resolved)) inputNodeMs=\(ms(resolved, nodeReady)) bindMs=\(ms(nodeReady, bound)) "
+            + "formatTapMs=\(ms(bound, installed)) prepareMs=\(ms(installed, prepared)) startMs=\(ms(prepared, running)) totalMs=\(ms(started, running))",
+            category: .voice
+        )
         SlashVibeLog.log(
             "capture started device=\(device.name) uid=\(device.uid) tap=\(tapFormat) targetRate=\(targetSampleRate)",
             category: .voice

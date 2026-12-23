@@ -1,17 +1,23 @@
 # What screen context can leave the Mac?
 
-Cloud dictation skips AX text, browser URLs and OCR. The Mac still classifies the foreground app locally for history. Scene rules and style preferences do not authorize uploads.
+Cloud dictation shares nearby text only after explicit consent for each source. Plugin preferences, scene rules and style choices do not authorize cloud uploads. The Mac classifies the foreground app locally for history without reading browser URLs for cloud sessions.
 
 ## Privacy boundary
 
 | Destination | What may go there | When |
 |---|---|---|
-| [Cloud recognition](speech-websocket-protocol.md) | Audio, recognition options and eligible dictionary words | Signed-in cloud session |
+| [Cloud recognition](speech-websocket-protocol.md) | Audio, recognition options, eligible dictionary words and optional nearby text | Signed-in cloud session |
 | [Recognition plugin](custom-speech.md) | At most one text snapshot | Both global and plugin switches permit the source and the Mac has permission |
 | [Local history](dictation-source-context.md) | Derived app and coarse scene | Captured once. The label excludes raw lines and full URLs. |
 | Client diagnostics | Reason, counts and timing | Never log captured text. |
 
 Check [permissions](../App/permissions.md) before each capture.
+
+## Cloud window text
+
+Both cloud switches default off, including on upgrade. For supported languages the Mac may provide text from the focused input region to SlashVibe Cloud and its speech recognition provider. Both sources need Accessibility to identify the input. OCR also needs Screen Recording. Skip secure input, unknown targets, tutorials, Screen Other and manual retries. Images and geometry stay on the Mac. Filter common password and verification code labels across the [baseline languages](language-support.md), regardless of the spoken language. This line filter can miss unlabeled values, separate labels and OCR errors. Nearby text can still contain private information.
+
+Allow up to 800 ms from key-down for window text. Start the WebSocket upgrade as soon as the request parameters are ready. Stop waiting for text when the socket opens, input ends or the budget expires, whichever happens first. After microphone permission is granted, start the microphone, freeze the target, load capabilities and fetch dictionary words in parallel. With a selected language and source consent, collect AX and local OCR concurrently for the same region while capabilities are pending. Auto skips both sources. Only attach text to the first frame if the server supports the resolved language and the current settings still permit it. A slow microphone cannot reset the budget or discard an on-time result. Let Vision detect the language of the visible text independently of the dictation language, including on cropped rereads. A cold language model may miss the deadline. Prefer nearby AX text, keep distinct OCR lines and send at most six lines in the [initial request](speech-websocket-protocol.md#sessionstart). Never resend late results or reuse them for another session.
 
 ## What the Mac captures
 
@@ -35,7 +41,7 @@ Start with bundled `scene-rules.json`. A missing or invalid bundle breaks the bu
 
 Use one frame of the original focused window only. Match the same process and frame within two points per edge, then try its center hit within that same process. If binding fails, log the reason and omit visual context. Never substitute another window or the desktop. Keep the image in memory only.
 
-OCR requires Screen Recording. Revocation skips capture while preserving the switch. A new grant requires relaunch. Bound screenshot and recognition separately to eight seconds each. Prioritize Simplified Chinese before US English regardless of dictation language. Reversing the order loses Chinese text.
+OCR requires Screen Recording. Revocation skips capture while preserving the switch. A new grant requires relaunch. Bound screenshot and recognition separately to eight seconds each. For full-window plugin OCR, prioritize Simplified Chinese before US English regardless of dictation language. Reversing the order loses Chinese text.
 
 Group adjacent text by column, read top to bottom then rightward and preserve line order within each block. Keep first-pass text if a cropped reread finds nothing usable. Exclude noise, timestamps and numeric-only lines.
 
@@ -43,6 +49,6 @@ Group adjacent text by column, read top to bottom then rightward and preserve li
 
 Drop only overlapping OCR sub-lines. Keep unmatched lines in order. Compare trimmed text, geometry in shared screen coordinates and long whitespace-insensitive substrings with intact identifier boundaries. Without usable geometry rely on text alone. Never send rectangles or truncation markers.
 
-## When text can leave the Mac
+## Plugin delivery window
 
 Send nonempty AX lines without waiting for OCR, only while input is open. If AX finishes empty or is cancelled at stop, use nonempty OCR only within 2.5 seconds of OCR start. That fallback can arrive **after** input ends. Never send both.

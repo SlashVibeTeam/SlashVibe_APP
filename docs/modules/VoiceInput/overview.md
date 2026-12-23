@@ -4,7 +4,7 @@ A user can start speaking before the recognizer connects and finish speaking bef
 
 ## Responsibilities
 
-The Mac captures speech and chooses where the result goes. The selected recognizer supplies text. [SlashVibe Cloud](../Auth/browser-sign-in.md#what-works-without-signing-in) requires sign-in and can reduce filler words during recognition. A [recognition plugin](custom-speech.md) runs without a SlashVibe account.
+The Mac captures speech and chooses where the result goes. The selected recognizer supplies text. [SlashVibe Cloud](../Auth/browser-sign-in.md#what-works-without-signing-in) requires sign-in and can reduce filler words during Chinese and English recognition. A [recognition plugin](custom-speech.md) runs without a SlashVibe account.
 
 ## Core Contract
 
@@ -16,9 +16,11 @@ Choose [one microphone](audio-capture.md#which-microphone) for this recording an
 
 ### Recognize the words
 
-Cloud dictation follows the first system language when supported and falls back to English. A user selection takes precedence, including explicit automatic detection. Automatic detection disables [dictionary](dictionary.md) hints for cloud sessions. A missing capability response leaves the language unavailable.
+The [eleven-language baseline](language-support.md) defines which languages to check across the full dictation flow. Live preview, window text and correction learning have different coverage.
 
-The recording overlay replaces each preview with the latest text. Only the final transcript can be pasted. [Screen context](scene-routing.md#privacy-boundary) is available to recognition plugins.
+Cloud dictation follows the first system language when supported and falls back to English. A user selection takes precedence, including explicit automatic detection. Automatic detection skips [dictionary](dictionary.md) hints and [window text](scene-routing.md#cloud-window-text) while retaining the cleanup choice. A missing capability response leaves the language unavailable.
+
+The recording overlay replaces each preview with the latest text. Only the final transcript can be pasted. [Screen context](scene-routing.md#privacy-boundary) can assist cloud recognition or plugins under separate consent.
 
 ### Finish the recording
 

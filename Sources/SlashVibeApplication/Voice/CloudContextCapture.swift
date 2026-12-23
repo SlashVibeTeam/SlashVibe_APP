@@ -1,0 +1,111 @@
+import Foundation
+import SlashVibeDomain
+
+/// A blocking AX call or Vision request can outlive the deadline. The session only
+/// awaits this bounded stream, never joins a task running synchronous OS work.
+@MainActor
+final class CloudContextCapture {
+    struct Snapshot: Sendable {
+        var ax: HostScreenTextContext?
+        var ocr: HostScreenLineSnapshot?
+
+        func merged(limit: Int) -> String? {
+            HostScreenLineMerger.cloudContext(ax: ax, ocr: ocr, limit: limit)
+        }
+    }
+
+    private enum Result: Sendable {
+        case ax(HostScreenTextContext?, Duration)
+        case ocr(HostScreenLinesCaptureResult, Duration)
+    }
+
+    private var stop: (() -> Void)?
+    private var stopReason: String?
+    private(set) var summary = "notStarted"
+
+    func finish(transportReady: Bool = false) {
+        if stopReason == nil { stopReason = transportReady ? "transportReady" : "inputEnded" }
+        stop?()
+        stop = nil
+    }
+
+    func collect(
+        source: any CloudWindowSource,
+        ocr: (any CloudWindowOCRSource)?,
+        useAX: Bool,
+        deadline: ContinuousClock.Instant
+    ) async -> Snapshot? {
+        let start = ContinuousClock.now
+        guard stopReason == nil, deadline > start, useAX || ocr != nil, !Task.isCancelled else {
+            summary = stopReason ?? (deadline <= start ? "expired" : "unavailable")
+            return nil
+        }
+        let (stream, sink) = AsyncStream<Result>.makeStream(bufferingPolicy: .bufferingOldest(2))
+        var state = "noRegion"
+        let capture = Task {
+            defer { sink.finish() }
+            guard !Task.isCancelled, let region = await source.cloudInputRegion(),
+                  !Task.isCancelled, .now < deadline else { return }
+            state = "complete"
+            let ready = ContinuousClock.now
+            await withTaskGroup(of: Result.self) { group in
+                if useAX {
+                    group.addTask {
+                        let text = await source.cloudText(in: region)
+                        return .ax(text, ready.duration(to: .now))
+                    }
+                }
+                if let ocr {
+                    group.addTask {
+                        let lines = await ocr.captureLines(in: region)
+                        return .ocr(lines, ready.duration(to: .now))
+                    }
+                }
+                for await result in group {
+                    guard !Task.isCancelled, .now < deadline else { break }
+                    sink.yield(result)
+                }
+            }
+        }
+        let timer = Task {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled else { return }
+            sink.finish()
+        }
+        stop = { sink.finish() }
+        defer {
+            finish()
+            timer.cancel()
+            capture.cancel()
+        }
+        let ms = VoiceCaptureSessionRunner.elapsedMilliseconds(_:)
+        var result = Snapshot()
+        var axStatus = useAX ? "pending" : "off"
+        var ocrStatus = ocr == nil ? "off" : "pending"
+        for await event in stream {
+            switch event {
+            case .ax(let text, let duration):
+                result.ax = text
+                axStatus = text.map { snapshot in
+                    let size = snapshot.lines.reduce(0) { $0 + $1.unicodeScalars.count }
+                    return "\(snapshot.lines.count) axChars=\(size)"
+                } ?? "unavailable"
+                axStatus += " axMs=\(ms(duration))"
+            case .ocr(let outcome, let duration):
+                switch outcome {
+                case .captured(let snapshot):
+                    result.ocr = snapshot
+                    let size = snapshot.lines.reduce(0) { $0 + $1.unicodeScalars.count }
+                    ocrStatus = "\(snapshot.lines.count) ocrChars=\(size)"
+                case .unavailable(let reason):
+                    ocrStatus = reason.rawValue
+                }
+                ocrStatus += " ocrMs=\(ms(duration))"
+            }
+        }
+        let now = ContinuousClock.now
+        if let stopReason { state = stopReason } else if now >= deadline { state = "deadline" }
+        summary = "\(state) ax=\(axStatus) ocr=\(ocrStatus) captureMs=\(ms(start.duration(to: now)))"
+        return Task.isCancelled ? nil : result
+    }
+}

@@ -4,7 +4,7 @@ The cloud service accepts a single recording per connection. [Recognition plugin
 
 ## Full sequence
 
-1. Read `GET /app/v1/speech/capabilities` with [backend authentication](../Auth/backend-auth.md). The response contains `asrProviders` and `timeouts`. Each provider lists its models, languages, sample rates, session duration and hot-word limits. Missing capabilities, empty provider lists and unusable language lists leave recognition unavailable.
+1. Read `GET /app/v1/speech/capabilities` with [backend authentication](../Auth/backend-auth.md). The response contains `asrProviders` and `timeouts`. Each service lists its routes, languages, sample rates, session duration and hot-word limits. Treat `name` and `models` as opaque service and route identifiers. Only the server selects the underlying recognizer. Missing capabilities, empty provider lists and unusable language lists leave recognition unavailable.
 2. Connect to `/app/v1/speech/ws` with a Bearer access token in the upgrade request. The WebSocket transport negotiates `permessage-deflate`. Send `session.start` as the first message.
 3. Wait for `opened`. Keep its `sessionId` for diagnostics. Drain buffered audio and continue streaming mono signed 16-bit little-endian PCM at the selected rate (currently 16 kHz). Leave compression to the transport.
 4. During capture, `speechStarted` indicates voice activity. Each `partial` carries the full current text. Replace the visible preview, allowing revisions and skipped updates. No preview is guaranteed.
@@ -17,7 +17,7 @@ The cloud service accepts a single recording per connection. [Recognition plugin
 ```json
 {
   "type": "session.start",
-  "model": "<model from capabilities>",
+  "model": "<route from capabilities>",
   "language": "zh",
   "sampleRate": 16000,
   "smartCleanup": true,
@@ -33,7 +33,9 @@ The default cloud language follows the primary subtag of the first macOS preferr
 | Another supported language | Request that language. Results can wait for a sentence boundary. | Apply provider limits |
 | Automatic | Omit `language`. The server enables language detection. | Empty list |
 
-`smartCleanup` requests removal of fillers and repetitions during recognition. Punctuation and number formatting remain enabled. The cloud connection carries no separate polish request, [screen context](scene-routing.md), scene information or term extraction request.
+`smartCleanup` requests removal of fillers and repetitions during recognition. [Cloud recognition](language-support.md) currently supports this feature for Chinese and English. Punctuation and number formatting remain enabled. The cloud connection carries no separate polish, scene or term extraction request.
+
+Only send optional `asrContext` text in `session.start` when the provider accepts the resolved language, advertises its primary BCP 47 subtag in `contextLanguages` and returns a positive `maxContextChars`. Real-time preview and context eligibility are independent. Limit text to the smaller of that value and 240 Unicode scalars. Automatic detection, missing capabilities or unavailable [window text](scene-routing.md#cloud-window-text) omit the field. Hot words and cleanup remain independent. A second configuration frame can terminate the session.
 
 ## Errors and timeouts
 

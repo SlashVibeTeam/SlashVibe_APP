@@ -43,11 +43,15 @@ struct VoicePageView: View {
                         VStack(spacing: 0) {
                             engineRows
                             #if DEBUG
-                            pickerRow(L10n.AppVoice.voiceAsrModelTitle,
-                                selection: setting(\.asrModel, update: speechSettings.setAsrModel),
-                                options: modelOptions(model.uiState.caps?.asrProviders.flatMap(\.models) ?? [], stored: speechSettings.asrModel))
+                            if speechSettings.usesSpeechPluginEngine {
+                                pickerRow(L10n.AppVoice.voiceAsrModelTitle,
+                                    selection: setting(\.asrModel, update: speechSettings.setAsrModel),
+                                    options: modelOptions(model.uiState.caps?.asrProviders.flatMap(\.models) ?? [], stored: speechSettings.asrModel))
+                            }
                             #endif
-                            SVSettingsRow(title: L10n.AppVoice.voiceLanguageTitle) {
+                            SVSettingsRow(title: L10n.AppVoice.voiceLanguageTitle,
+                                          hint: speechSettings.snapshot.usesCloudAuto ? L10n.AppVoice.voiceCloudAutoHint : nil,
+                                          hintBelow: true) {
                                 if speechSettings.speechEngine == .slashVibeCloud && model.uiState.caps == nil {
                                     Text(L10n.AppVoice.voiceLanguagesUnavailable).foregroundStyle(.secondary)
                                 } else {
@@ -65,16 +69,27 @@ struct VoicePageView: View {
                 }
             }
 
-            if speechSettings.usesSpeechPluginEngine {
+            if !speechSettings.snapshot.usesCloudAuto,
+               speechSettings.usesSpeechPluginEngine || cloudContextAvailable
+                || speechSettings.snapshot.cloudAXEnabled || speechSettings.snapshot.cloudOCREnabled {
                 VStack(alignment: .leading, spacing: Theme.Spacing.md) {
                     SVSettingsGroupLabel(L10n.AppVoice.voiceScreenContextSection)
                     SVSettingsCard {
                         Group {
                             VStack(spacing: 0) {
-                                toggleRow(L10n.AppVoice.voiceAppContextAXTitle, hint: L10n.AppVoice.voiceAppContextAXHint,
-                                    selection: setting(\.useAXApplicationContext, update: model.setUseAXContext))
-                                toggleRow(L10n.AppVoice.voiceAppContextOCRTitle, hint: L10n.AppVoice.voiceAppContextOCRHint,
-                                    selection: setting(\.useScreenOCRContext, update: model.setUseOCRContext))
+                                if speechSettings.usesSpeechPluginEngine {
+                                    toggleRow(L10n.AppVoice.voiceAppContextAXTitle, hint: L10n.AppVoice.voiceAppContextAXHint,
+                                        selection: setting(\.useAXApplicationContext, update: model.setUseAXContext))
+                                    toggleRow(L10n.AppVoice.voiceAppContextOCRTitle, hint: L10n.AppVoice.voiceAppContextOCRHint,
+                                        selection: setting(\.useScreenOCRContext, update: model.setUseOCRContext))
+                                } else {
+                                    toggleRow(L10n.AppVoice.voiceAppContextAXTitle, hint: L10n.AppVoice.voiceCloudAXHint,
+                                        selection: setting(\.snapshot.cloudAXEnabled, update: model.setCloudAX),
+                                        disabled: !cloudContextAvailable && !speechSettings.snapshot.cloudAXEnabled)
+                                    toggleRow(L10n.AppVoice.voiceAppContextOCRTitle, hint: L10n.AppVoice.voiceCloudOCRHint,
+                                        selection: setting(\.snapshot.cloudOCREnabled, update: model.setCloudOCR),
+                                        disabled: !cloudContextAvailable && !speechSettings.snapshot.cloudOCREnabled)
+                                }
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -108,6 +123,12 @@ struct VoicePageView: View {
             Task { await model.refresh() }
         }
         .debugUIHotReloadable()
+    }
+
+    private var cloudContextAvailable: Bool {
+        guard let caps = model.uiState.caps, speechSettings.speechEngine == .slashVibeCloud else { return false }
+        let settings = speechSettings.voiceInputSettings
+        return caps.asrProvider(forModel: settings.asrModel)?.contextLimit(for: settings.recognitionLanguage(using: caps)) != nil
     }
 
     private func setting<Value>(_ keyPath: KeyPath<SpeechSettingsStore, Value>, update: @escaping (Value) -> Void) -> Binding<Value> {

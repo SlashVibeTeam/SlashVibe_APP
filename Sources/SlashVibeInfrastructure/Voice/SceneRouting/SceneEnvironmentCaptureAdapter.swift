@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
@@ -15,7 +16,7 @@ import SlashVibeDomain
 /// `VisualContextSelector` dual-path rendering, with no per-app branches); for the frozen-window OCR context see
 /// `VisionHostScreenLineCaptureAdapter`.
 @MainActor
-public final class SceneEnvironmentCaptureAdapter: SceneEnvironmentSource {
+public final class SceneEnvironmentCaptureAdapter: CloudWindowSource {
     private let applicationTracker: FrontmostApplicationTracker
     private let rulesProvider: any SceneRulesSource
     private let focusedElementProvider: any CapturedFocusedElementSource
@@ -51,6 +52,25 @@ public final class SceneEnvironmentCaptureAdapter: SceneEnvironmentSource {
 
         let url = await captureActor.readBrowserURL(pid: pid)
         return AppIdentity(bundleId: bundleId, url: url, displayName: displayName)
+    }
+
+    public func cloudInputRegion() async -> HostScreenRect? {
+        guard AccessibilityPermissionManager.isTrusted(), !IsSecureEventInputEnabled(),
+              let target = await focusedElementProvider.capturedSourceApplication(),
+              target.processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let focus = await focusedElementProvider.capturedFocusedElement() else { return nil }
+        return await captureActor.inputRegion(target: target, focus: focus)
+    }
+
+    public func cloudText(in region: HostScreenRect) async -> HostScreenTextContext? {
+        guard AccessibilityPermissionManager.isTrusted(), !IsSecureEventInputEnabled(),
+              let target = await focusedElementProvider.capturedSourceApplication(),
+              target.processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let focus = await focusedElementProvider.capturedFocusedElement() else { return nil }
+        let rules = await rulesProvider.currentRules()
+        return await captureActor.captureScreenContext(
+            pid: target.processIdentifier, rules: rules, focus: focus, cloudTarget: target, region: region
+        )
     }
 
     public func captureScreenContext() async -> HostScreenTextContext? {

@@ -1,6 +1,40 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "voice.cloudAXHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For supported languages, share nearby text from the focused window with SlashVibe Cloud and its speech recognition provider. Requires Accessibility."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持的语言下，将焦点窗口中输入位置附近的文字发送给 SlashVibe 云端及其语音识别服务商。需要辅助功能权限。"
+          }
+        }
+      }
+    },
+    "voice.cloudOCRHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share nearby text recognized on this Mac with SlashVibe Cloud and its speech recognition provider for supported languages. Images stay on this Mac. Requires Accessibility and Screen Recording."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持的语言下，将本机识别的输入位置附近文字发送给 SlashVibe 云端及其语音识别服务商。截图留在本机。需要辅助功能和屏幕录制权限。"
+          }
+        }
+      }
+    },
     "voice.appContextAXHint": {
       "extractionState": "manual",
       "localizations": {
@@ -239,19 +273,19 @@
         }
       }
     },
-    "voice.languagesUnavailable": {
+    "voice.cloudAutoHint": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Languages unavailable"
+            "value": "Auto skips window text. Your cleanup setting still applies."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "语种暂不可用"
+            "value": "自动识别时暂停使用窗口文本，「文字整理」仍按设置生效。"
           }
         }
       }

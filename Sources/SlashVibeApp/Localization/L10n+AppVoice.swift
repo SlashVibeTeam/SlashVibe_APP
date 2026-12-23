@@ -4,6 +4,14 @@ import Foundation
 /// coverage is guarded in both directions by `Scripts/checks/check_localization.sh`.
 extension L10n {
     enum AppVoice {
+        static var voiceCloudAXHint: String {
+            String(localized: LocalizedStringResource("voice.cloudAXHint", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
+        static var voiceCloudOCRHint: String {
+            String(localized: LocalizedStringResource("voice.cloudOCRHint", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
         static var voiceAppContextAXHint: String {
             String(localized: LocalizedStringResource("voice.appContextAXHint", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
         }
@@ -66,6 +74,10 @@ extension L10n {
 
         static var voiceCloudAuto: String {
             String(localized: LocalizedStringResource("voice.cloudAuto", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
+        static var voiceCloudAutoHint: String {
+            String(localized: LocalizedStringResource("voice.cloudAutoHint", table: "AppVoice", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
         static var voiceLanguageTitle: String {

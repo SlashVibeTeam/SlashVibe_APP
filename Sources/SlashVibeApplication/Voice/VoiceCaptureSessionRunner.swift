@@ -2,57 +2,6 @@ import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
-@MainActor
-protocol VoiceCaptureSessionRunnerDelegate: AnyObject {
-    func captureRunnerDidPublish(_ snapshot: VoiceSessionSnapshot)
-    func captureRunnerDidComplete(_ completion: VoiceSessionCompletion)
-    /// True only when Records can retrieve a persisted, nonempty recording.
-    func captureRunnerDidCompleteFailure(_ completion: VoiceSessionCompletion) async -> Bool
-}
-
-extension VoiceCaptureSessionRunnerDelegate {
-    func captureRunnerDidCompleteFailure(_ completion: VoiceSessionCompletion) async -> Bool {
-        captureRunnerDidComplete(completion)
-        return false
-    }
-}
-
-/// Internal events of a single-session state machine (the sole input after transitions are consolidated).
-///
-/// External inputs (keyDown/keyUp/overlayStop/overlayCancel) and internal async receipts
-/// (permission, capture, caps, handshake, audio pump, server events, timeouts) are all normalized into this event set,
-/// and `transition(from:)` uniformly handles state checks, side-effect orchestration, snapshot commit,
-/// completion emission, timer cancel/start and generation advance.
-enum VoiceCaptureSessionEvent {
-    case keyDown(source: PhysicalControlSourceKind)
-    case keyUp
-    case overlayStop
-    case overlayCancel
-
-    case permissionDenied
-    case captureStartFailed
-    case capsLoaded
-    case capsFailed(Error)
-    case sessionStarted(client: any SpeechSessionClient, endRequestedBeforeReady: Bool)
-    case sessionStreamMissing
-    case sessionStartFailed(Error)
-    case latchTimerFired
-    case audioPumpEnded
-
-    case serverFinal(text: String)
-    case serverPolishDone(polished: String, changed: Bool, status: VoicePolishStatus, errorCode: String?)
-    case serverError(code: String, message: String, fatal: Bool)
-    case serverClosed
-    case serverStreamEnded
-
-    case maxSessionDeadline
-    case settleTimeout
-    case recoveryTimeout
-    /// The network path stays unsatisfied during finalizing (confirmed by dead-link probing). A hint signal: only speeds up
-    /// a settlement that is going to fail anyway; takes no part in any transition in the recording phase.
-    case linkUnsatisfied
-}
-
 /// Source of truth of the single-session state machine (new 6 states + tap/hold latch).
 ///
 /// Trigger semantics (capture-settlement.md "Settlement rules"):
@@ -97,6 +46,7 @@ final class VoiceCaptureSessionRunner {
     private var activeClient: (any SpeechSessionClient)?
     /// Capture ownership (route preparation, permission gate, start/stop, recording side-channel, metering) is independent of the session state machine.
     private let captureLine: DictationCaptureLine
+    private var preparation: SpeechSessionPreparation?
     private var finalText = ""
     private var polishedText: String?
     /// polishDone.changed kept as-is: nil = polishDone not received (not requested / backend not enabled).
@@ -371,6 +321,7 @@ final class VoiceCaptureSessionRunner {
         // (see deliverASRContext; the server silently ignores late lines arriving after the engine started). AX capture is cancelled
         // at key-up: the cancellation itself is "AX terminal state empty" (deliverASRContext uses it to release the fallback).
         inputEnded = true
+        preparation?.finishInput()
         axContextTask?.cancel()
         axContextTask = nil
         // After key-up cancels AX its terminal state is empty: the OCR fallback delivery previously blocked by "wait for AX terminal state"
@@ -454,6 +405,7 @@ final class VoiceCaptureSessionRunner {
     // MARK: - Session orchestration
 
     private func begin(source: PhysicalControlSourceKind) async {
+        let pressed = ContinuousClock.now
         generation += 1
         let gen = generation
         let startedAt = Date()
@@ -518,6 +470,7 @@ final class VoiceCaptureSessionRunner {
             }
         }
 
+        guard isCurrent(gen), session != nil else { return }
         // Capture goes first (inside the capture line: route preparation → permission gate → start capture, retry once on failure → recording side-channel).
         // Nobody consumes the stream before the WS handshake completes; it is buffered inside AsyncThrowingStream.
         // The audio pump (non-main actor) starts after opened, so sending is not slowed by main-actor scheduling.
@@ -525,6 +478,15 @@ final class VoiceCaptureSessionRunner {
             source: source,
             recordAudio: !isTutorial,
             sampleRate: settingsProvider().sampleRate,
+            willStart: {
+                let settings = self.settingsProvider()
+                self.preparation = SpeechSessionPreparation(
+                    settings: settings, capabilities: self.capabilitiesProvider, hotWords: self.hotWordsProvider,
+                    target: self.transcriptTargetCapturer, source: self.sceneEnvironmentCapturer, ocr: self.screenLineCapturer,
+                    allowContext: self.delivery == .focusedInput && !self.isTutorial && !self.inputEnded,
+                    deadline: pressed.advanced(by: .milliseconds(800))
+                )
+            },
             shouldContinue: { [weak self] in
                 guard let self else { return false }
                 return self.isCurrent(gen) && self.session != nil
@@ -558,10 +520,10 @@ final class VoiceCaptureSessionRunner {
             }
         }
 
-        // Session orchestration: permission → target capture → caps/settings → create WS → event loop
+        let audioReady = ContinuousClock.now
         sessionTask?.cancel()
         sessionTask = Task { [weak self] in
-            await self?.runSession(gen: gen)
+            await self?.runSession(gen: gen, pressed: pressed, audioReady: audioReady)
         }
     }
 
@@ -749,22 +711,10 @@ final class VoiceCaptureSessionRunner {
         return max(0, Int(clamping: milliseconds))
     }
 
-    private func runSession(gen: Int) async {
-        guard isCurrent(gen), session != nil else { return }
-
-        // Focus target capture (captured at key down, cleared at teardown) — the target window is frozen at the same linearization point
-        // (AX focused window → exact CGWindowID binding), and visual capture takes the frozen snapshot from here.
-        await transcriptTargetCapturer?.captureCurrentTarget()
-        guard isCurrent(gen), session != nil else { return }
-
-        // caps + settings → session.start parameters
-        // Hotwords and capabilities are fetched concurrently: hotwords do not depend on caps, and starting early shortens the serial wait before "start connecting".
-        // AX capture starts first (all scenes): it looks only at the user's AX switch, does not wait for scene determination, and does not depend on the polish chain —
-        // the parse result immediately feeds context.asr (word-extraction input; arrive early, inject the second-pass vocabulary early). Scene determination (millisecond-level
-        // AX read) follows right after; when the OCR sub-switch is on, it starts
-        // frozen-window OCR (decoupled from the polish chain, feeding the polish merged lines + the AX-empty fallback of context.asr), fully in parallel with
-        // caps loading / the WS handshake, so session.start does not block on capture.
-        async let hotWords = hotWordsProvider()
+    private func runSession(gen: Int, pressed: ContinuousClock.Instant, audioReady: ContinuousClock.Instant) async {
+        guard isCurrent(gen), session != nil, let preparation else { return }
+        await preparation.target.value
+        guard isCurrent(gen), session != nil, !Task.isCancelled else { return }
         var settings = settingsProvider()
         if delivery == .screenOther {
             // Dictation in the Other row fills back the original text and requests no polish; the scene polish context is also no longer sent up.
@@ -794,7 +744,7 @@ final class VoiceCaptureSessionRunner {
 
         let caps: SpeechCapabilities
         do {
-            caps = try await capabilitiesProvider.load()
+            caps = try await preparation.capabilities.value
         } catch {
             logHandler("capabilities load failed: \(error)", .error)
             guard isCurrent(gen), session != nil else { return }
@@ -820,7 +770,7 @@ final class VoiceCaptureSessionRunner {
                 initialContext = SceneContextPayload(scene: sceneBase?.scene ?? .other, appName: sceneBase?.appName, screenLines: merged)
             }
         }
-        let sessionHotWords = await hotWords
+        let sessionHotWords = await preparation.hotWords.value
         guard isCurrent(gen), session != nil else { return }
         let request: SpeechSessionRequest
         do {
@@ -836,13 +786,21 @@ final class VoiceCaptureSessionRunner {
             await fail(error)
             return
         }
+        guard isCurrent(gen), session != nil, !Task.isCancelled else { return }
+        let context = SpeechStartContext(transportReady: { preparation.transportReady() }) { [weak self] in
+            guard let self, self.isCurrent(gen) else { throw CancellationError() }
+            let text = await preparation.context(for: request, caps: caps, current: self.settingsProvider)
+            guard self.isCurrent(gen), self.canContinueSessionHandshake else { throw CancellationError() }
+            return text
+        }
+        let connecting = ContinuousClock.now
         await transition(from: .capsLoaded)
         guard isCurrent(gen), canContinueSessionHandshake else { return }
 
         // Create the WS session (opened wait budget = caps handshake, sent down by the server, with the starter as fallback)
         let client: any SpeechSessionClient
         do {
-            client = try await speechSessionStarter.start(request, handshakeTimeout: caps.timeouts.handshake)
+            client = try await speechSessionStarter.start(request, handshakeTimeout: caps.timeouts.handshake, context: context)
         } catch {
             logHandler("speech session start failed: \(error)", .error)
             guard isCurrent(gen), session != nil else { return }
@@ -853,17 +811,26 @@ final class VoiceCaptureSessionRunner {
             await client.close()
             return
         }
+        self.preparation = nil
         // opened (including sessionId) was already consumed by the starter's event loop while it waited for the handshake, and this session's event loop
         // cannot see it — read the session id from the client. The session id goes into the unified log: a release incident can query the server directly by log
         // (CloudWatch/Loki search by sessionId).
-        if let sessionID = await client.serverSessionID() {
-            serverSessionID = sessionID
+        let openedID = await client.serverSessionID()
+        guard isCurrent(gen), canContinueSessionHandshake else {
+            await client.close()
+            return
         }
+        serverSessionID = openedID
         // Flush context.asr as early as possible: AX lines already parsed during the handshake are sent up immediately (early extraction, early
         // injection); AX empty + OCR already landed during the handshake takes the fallback.
         // Later results are delivered by finishAXContextCapture / finishScreenLineCapture.
         deliverASRContext(client: client)
-        logHandler("speech session opened sessionId=\(serverSessionID ?? "-")", .info)
+        let ms = Self.elapsedMilliseconds(_:)
+        logHandler(
+            "speech session opened sessionId=\(serverSessionID ?? "-") audioReadyMs=\(ms(pressed.duration(to: audioReady))) connectAtMs=\(ms(pressed.duration(to: connecting))) openedMs=\(ms(pressed.duration(to: .now)))"
+            + " context=\(preparation.reason) waitMs=\(preparation.waitMs) contextChars=\(preparation.contextChars) hotWords=\(request.hotWords.count) smartCleanup=\(request.smartCleanup)",
+            .info
+        )
 
         // sessionStarted: on the normal path commit recording and start the audio pump; if the handshake phase already asked to end,
         //    the Board path keeps the already-published finalizing, other inputs keep the existing recording → finalizing,
@@ -1399,6 +1366,8 @@ final class VoiceCaptureSessionRunner {
     // MARK: - Cleanup
 
     private func teardown() async {
+        preparation?.cancel()
+        preparation = nil
         sessionTask?.cancel()
         audioTask?.cancel()
         latchTimerTask?.cancel()
