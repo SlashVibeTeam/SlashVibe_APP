@@ -37,6 +37,9 @@ private func makeMockAuthClient(counter: RefreshCallCounter) -> SlashVibeAuthCli
 private final class AuthSessionMockURLProtocol: URLProtocol {
     nonisolated(unsafe) static var refreshCounter: RefreshCallCounter?
     nonisolated(unsafe) static var responseMode: AuthSessionMockResponseMode = .success
+    /// The `refresh_token` of each revocation request, in arrival order.
+    nonisolated(unsafe) static var submittedRevocations: [String] = []
+    nonisolated(unsafe) static var revocationIsOffline = false
 
     override class func canInit(with request: URLRequest) -> Bool {
         true
@@ -51,6 +54,11 @@ private final class AuthSessionMockURLProtocol: URLProtocol {
 
         if path == "/app/v1/auth/revoke" {
             #expect(request.httpMethod == "POST")
+            if let token = submittedToken() { Self.submittedRevocations.append(token) }
+            if Self.revocationIsOffline {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
             respond(statusCode: 200, body: #"{"revoked":true}"#)
             return
         }
@@ -112,6 +120,24 @@ private final class AuthSessionMockURLProtocol: URLProtocol {
         case .profileOnly:
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
         }
+    }
+
+    private func submittedToken() -> String? {
+        guard let body = request.httpBodyStream.map(Self.readAll) ?? request.httpBody else { return nil }
+        return (try? JSONSerialization.jsonObject(with: body) as? [String: String])?["refresh_token"]
+    }
+
+    private static func readAll(_ stream: InputStream) -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        stream.open()
+        defer { stream.close() }
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            data.append(buffer, count: count)
+        }
+        return data
     }
 
     private func respond(statusCode: Int, body: String) {
@@ -381,6 +407,27 @@ struct SlashVibeAuthSessionTests {
         let refreshLines = recorder.snapshot().filter { $0.hasPrefix("auth refresh ") }
         #expect(refreshLines.count == 1)
         #expect(refreshLines.first?.contains("result=AUTH_UNKNOWN(Auth request failed with status 503.) ") == true)
+    }
+
+    /// The failed sign-out's retry arrives after the user signed in again: it revokes the old session only.
+    @Test
+    func retryingAFailedRevocationKeepsASessionSignedInSince() async throws {
+        AuthSessionMockURLProtocol.submittedRevocations = []
+        AuthSessionMockURLProtocol.revocationIsOffline = true
+        defer { AuthSessionMockURLProtocol.revocationIsOffline = false }
+        let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
+        defer { ephemeral.cleanup() }
+        let (session, credentials) = try makeSession(ephemeral.defaults)
+        await #expect(throws: SessionRevocationError.self) { try await session.logout() }
+        #expect(try credentials.load() == nil)
+        let signedInSince = AuthTokenPair(accessToken: "access-since", refreshToken: "refresh-since")
+        try await session.adopt(signedInSince)
+        AuthSessionMockURLProtocol.revocationIsOffline = false
+
+        try await session.revokeSignedOutSession()
+
+        #expect(try credentials.load() == signedInSince)
+        #expect(AuthSessionMockURLProtocol.submittedRevocations == ["refresh-token", "refresh-token"])
     }
 
     private func makeSession(

@@ -12,7 +12,7 @@ Cloud speech, scene rules, profile, update manifests and [billing](../Account/ac
 
 ### How the app recognizes a session
 
-All clients share a session and transport. The [login Keychain](../App/persistent-state.md#userdefaults-and-keychain) stores the pair in one item per auth origin and [copy of the app](#separate-copies-of-the-app). Isolated Debug suites use memory. Sign-out clears the local pair and profile and sends the latest refresh token to the revocation endpoint. A network failure leaves the app signed out locally and reports the failed revocation.
+All clients share a session and transport. The [login Keychain](../App/persistent-state.md#userdefaults-and-keychain) stores the pair in one item per auth origin and [copy of the app](#separate-copies-of-the-app). Isolated Debug suites use memory. Sign-out clears the local pair and profile and sends the latest refresh token to the revocation endpoint. A network failure leaves the app signed out locally and reports the failed revocation; its retry submits only the revocation still owed, that of the latest sign-out, and leaves a session signed in since untouched.
 
 ## Separate copies of the app
 

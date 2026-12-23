@@ -30,6 +30,12 @@ enum JWTPayloadReader {
     }
 }
 
+/// The session is cleared locally but the backend did not confirm its revocation; only
+/// ``SlashVibeAuthSession/revokeSignedOutSession()`` is left to retry.
+public struct SessionRevocationError: Error {
+    public let underlying: any Error
+}
+
 /// JWT access/refresh dual-token session (`AuthTokenSource`).
 /// `currentToken()` refreshes automatically when the token is about to expire (<60s); `refresh()` forces a refresh (the caller retries once after a 401).
 /// A refresh failure (`AUTH_REFRESH_INVALID` and other session-invalid codes) → clear the local session and call back `onSessionInvalidated`.
@@ -123,6 +129,7 @@ public actor SlashVibeAuthSession: AuthTokenSource {
         }
     }
 
+    /// Clears the local session, then revokes it. Throws ``SessionRevocationError`` when only the revocation failed.
     public func logout() async throws {
         let started = generation
         if let ongoingRefresh { _ = await ongoingRefresh.result }
@@ -132,6 +139,12 @@ public actor SlashVibeAuthSession: AuthTokenSource {
             pendingRevocation = pair.refreshToken
             logCredentials("cleared", trigger: "sign_out", pair)
         }
+        try await revokeSignedOutSession()
+    }
+
+    /// Submits the revocation a logout still owes; does nothing when none is owed. Never touches the stored
+    /// credentials: they may belong to a session signed in since.
+    public func revokeSignedOutSession() async throws {
         guard let token = pendingRevocation else { return }
         do {
             try await makeAuthClient().revoke(refreshToken: token)
@@ -140,7 +153,7 @@ public actor SlashVibeAuthSession: AuthTokenSource {
             log(
                 "auth revoke submitted=\(CredentialFingerprint.of(token)) result=\(Self.failureLabel(for: error)) store=\(credentials.storeDescription)",
                 .warning)
-            throw error
+            throw SessionRevocationError(underlying: error)
         }
     }
 

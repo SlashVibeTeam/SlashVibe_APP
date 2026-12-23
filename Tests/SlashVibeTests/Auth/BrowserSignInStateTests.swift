@@ -180,6 +180,21 @@ struct BrowserSignInStateTests {
         #expect(publishes == 3)
     }
 
+    @Test(.bug(id: "sign-out-retry-ends-new-session", "Retrying a sign-out that had failed offline signed the user out of the session they had started since"))
+    func retryingAFailedSignOutKeepsTheUserSignedInAgain() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.saveTokens()
+        // The fixture's backend rejects the revocation, so only the local half of the sign-out succeeds.
+        let failure = await #expect(throws: SessionRevocationError.self) { try await fixture.service.logout() }
+        #expect(!fixture.service.isLoggedIn)
+        fixture.saveTokens()
+
+        _ = try? await fixture.service.signOutRetry(after: try #require(failure))()
+
+        #expect(fixture.service.isLoggedIn)
+    }
+
     @MainActor
     private final class Fixture {
         let service: BrowserSignInStore
@@ -188,7 +203,7 @@ struct BrowserSignInStateTests {
         var copied: [String] { recorder.copied }
         let cleanup: () -> Void
         private let authSession: SlashVibeAuthSession
-        private let saveTokens: @Sendable () -> Void
+        let saveTokens: @Sendable () -> Void
         private let recorder = Recorder()
 
         init() throws {
