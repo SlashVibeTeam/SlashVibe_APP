@@ -32,6 +32,7 @@ Discover from a live registry match or running Desktop membership. Missing activ
 | GUI member with no transcript | Use creation time or discovery time for the start. Age by list activity or discovery time. Archive ends the card. |
 | Tracked transcript | Disappearance ends the session. Archive alone leaves retirement to liveness. |
 | Desktop rewind | End the ID listed in `priorCliSessionIds` immediately. Its old transcript survives and would otherwise leave two cards. |
+| Copied history in a rewound transcript | A human line whose `turnPromptId` differs from its `promptId` starts no turn, and the assistant lines after it belong to no turn until the next turn start. Claude stamps copied lines with the new turn's `promptId`, so the copied `end_turn` would otherwise complete the new turn and every request in it would be refused. A copied line without a `turnPromptId` is not recognized. |
 
 ### Record reading
 
@@ -39,7 +40,7 @@ Replay from the last main prompt or the beginning if absent. Skip sidechains. A 
 
 | Transcript evidence | Meaning |
 |---|---|
-| Human or unspecified origin with `promptId` | Start a turn. Exclude tool results and interruption messages even though they also use the user role. |
+| Human or unspecified origin with `promptId` | Start a turn. Exclude tool results and interruption messages even though they also use the user role. A line copied by a desktop rewind starts no turn ([Follow](#follow)) but still counts as a prompt. |
 | Assistant `tool_use`, then user `tool_result` | Tool start and end. `toolUseResult.answers` resolves a question. |
 | `ai-title` or `custom-title` | Session title |
 | Assistant `end_turn` with reply text | Completion |

@@ -36,7 +36,7 @@ extension AgentTaskBoardProjection {
            let question = firstUnansweredQuestion(in: request, inbox: presence.inputInbox) {
             let progress = questionProgress?.request == request ? questionProgress : nil
             if request.anchor.isBlocking
-                ? screenChoiceQuestions(in: request, inbox: presence.inputInbox) != nil
+                ? screenHandoffReason(for: request, inbox: presence.inputInbox) == nil
                 : request.responseCapability == .writeBack,
                request.prompt.questions.count <= Int(UInt16.max),
                let current = answerableQuestion(
@@ -137,27 +137,24 @@ extension AgentTaskBoardProjection {
         }
     }
 
-    static func screenChoiceQuestions(
-        in request: QuestionRequest,
-        inbox: UserInputInbox
-    ) -> [(QuestionItem, [QuestionOption])]? {
-        guard request.responseCapability == .writeBack else { return nil }
-        // An asynchronous question shows only the next unanswered question and is submitted question by question; a synchronous question is answered and submitted as a whole group.
-        let questions: [QuestionItem]
-        if request.anchor.isBlocking {
-            questions = request.prompt.questions
-        } else {
-            guard let question = firstUnansweredQuestion(in: request, inbox: inbox) else { return nil }
-            questions = [question]
+    /// Why the Screen hands a question request to the Mac; nil when it can take the answer. A synchronous group is submitted
+    /// all at once, so one question the Screen cannot answer hands off the whole group; an asynchronous request is submitted
+    /// question by question, so only its next unanswered question counts.
+    static func screenHandoffReason(for request: QuestionRequest, inbox: UserInputInbox) -> String? {
+        guard request.responseCapability == .writeBack else {
+            return "capability=\(request.responseCapability)"
         }
-        var result: [(QuestionItem, [QuestionOption])] = []
-        result.reserveCapacity(questions.count)
-        for question in questions {
-            // If any question in the group cannot be answered on the Screen, the whole group goes through "Open on Mac": a synchronous group is submitted all at once, and partial answers have no exit.
-            guard let options = answerOptions(for: question) else { return nil }
-            result.append((question, options))
+        let next = firstUnansweredQuestion(in: request, inbox: inbox)
+        for (index, question) in request.prompt.questions.enumerated()
+        where (request.anchor.isBlocking || question.id == next?.id) && answerOptions(for: question) == nil {
+            switch question.answerMode {
+            case .freeText:
+                return "question\(index)=freeText"
+            case .singleChoice(let options), .multipleChoice(let options):
+                return "question\(index)=options\(options.count)"
+            }
         }
-        return result.isEmpty ? nil : result
+        return nil
     }
 
     static func firstUnansweredQuestion(

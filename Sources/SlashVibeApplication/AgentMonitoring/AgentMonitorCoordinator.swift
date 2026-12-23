@@ -29,6 +29,10 @@ public actor AgentMonitorCoordinator {
     private let writebackContinuation: AsyncStream<AgentWritebackEvent>.Continuation
     public let writebackEvents: AsyncStream<AgentWritebackEvent>
 
+    /// User input request diagnostic event stream (Composition consumes it into the agent log; see `AgentUserInputIntakeEvent`).
+    private let intakeContinuation: AsyncStream<AgentUserInputIntakeEvent>.Continuation
+    public let intakeEvents: AsyncStream<AgentUserInputIntakeEvent>
+
     /// The most recently published snapshot. A new subscriber receives the current state immediately on joining,
     /// avoiding losing existing data when the subscription is later than ingest → publishSnapshot.
     private var latestPublishedSnapshot: AgentMonitorSnapshot?
@@ -58,6 +62,9 @@ public actor AgentMonitorCoordinator {
         let (events, continuation) = AsyncStream.makeStream(of: AgentWritebackEvent.self)
         self.writebackEvents = events
         self.writebackContinuation = continuation
+        let (intake, intakeContinuation) = AsyncStream.makeStream(of: AgentUserInputIntakeEvent.self)
+        self.intakeEvents = intake
+        self.intakeContinuation = intakeContinuation
     }
 
     /// Create a new snapshot subscription stream. Each call returns an independent stream that can be consumed in parallel.
@@ -120,6 +127,11 @@ public actor AgentMonitorCoordinator {
             let reduction = AgentObservationReducer.reduce(observation, in: registry)
             registry = reduction.registry
             effects.append(contentsOf: reduction.effects)
+            if let intake = AgentUserInputIntakeEvent(
+                observation: observation, disposition: reduction.disposition, registry: registry
+            ) {
+                intakeContinuation.yield(intake)
+            }
         }
         await executeEffects(effects)
         publishSnapshot()
@@ -390,6 +402,7 @@ public actor AgentMonitorCoordinator {
         }
         snapshotContinuations.removeAll()
         writebackContinuation.finish()
+        intakeContinuation.finish()
     }
 
     // MARK: - Internals

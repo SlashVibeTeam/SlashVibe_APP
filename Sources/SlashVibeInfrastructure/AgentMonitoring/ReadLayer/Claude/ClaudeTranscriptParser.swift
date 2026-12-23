@@ -8,6 +8,7 @@ import SlashVibeDomain
 /// The transcript is the on-disk truth: hooks exist only when SlashVibe is installed and the app is running, while the transcript
 /// is already written to disk when the session happens. Coverage:
 /// - human `user` + `promptId` → turn start (turnKey = promptId).
+/// - A human line whose `turnPromptId` differs from its `promptId` was copied into a rewound conversation: it starts no turn.
 /// - `assistant.message.content[].tool_use` → tool / question start.
 /// - `user.message.content[].tool_result` → tool end; `toolUseResult.answers`
 ///   also proves that AskUserQuestion has been answered on the source side.
@@ -29,6 +30,9 @@ public enum ClaudeTranscriptParser {
         public var titleUpdate: String?
         public var cwdUpdate: String?
         public var turnKeyUpdate: String?
+        /// The line is history copied into a rewound conversation's transcript: it starts no turn, and the assistant lines
+        /// after it belong to no turn until the next turn start (design/agents/claude.md "Follow").
+        public var leavesTurn = false
 
         public init() {}
     }
@@ -119,6 +123,13 @@ public enum ClaudeTranscriptParser {
         // Missing origin is let through (/compact and compression injection have no origin but are real new turns);
         // non-human lines with origin (peer / task-notification) are not user turns.
         if let origin = object["origin"] as? [String: Any], origin["kind"] as? String != "human" {
+            return
+        }
+        // A rewound conversation's transcript opens with the earlier history copied in. Claude stamps the copied human
+        // lines with the new turn's `promptId` and keeps each line's own turn in `turnPromptId`; read as a turn start,
+        // the copied turn's end would complete the new turn before it runs.
+        if let ownTurn = nonEmpty(object["turnPromptId"] as? String), ownTurn != promptID {
+            output.leavesTurn = true
             return
         }
         let promptText = sanitizedPromptText(object["message"])
