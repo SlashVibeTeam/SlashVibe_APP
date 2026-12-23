@@ -105,6 +105,8 @@ public enum AgentObservationReducer {
     ///   presence row can carry the revival contact;
     /// - Inputs that cannot reopen (persisted evidence, direct earlier than the expiry, duplicate end / policy snapshot /
     ///   session shape) are refused merging: during the end-not-flipped period old content is sealed, and neither persisted replay nor late traffic gets in.
+    /// - The session descriptor (title, working directory) outlives the reset: it names the session, not its content, and the
+    ///   sources send it again only when it changes, so a reset that dropped it would leave the card without a title.
     private static func record(
         _ observation: AgentObservation,
         decision: PresenceInput.ContentDecision,
@@ -118,8 +120,9 @@ public enum AgentObservationReducer {
         case .revive:
             var reopened = registry
             reopened.remove(observation.sessionID)
+            let rebuilt = createRecord(observation, in: reopened)
             return ContentFold(
-                reduction: createRecord(observation, in: reopened),
+                reduction: registry[observation.sessionID].map { keepingDescriptor(of: $0, in: rebuilt) } ?? rebuilt,
                 sourceEndAt: nil)
         case .merge:
             guard let existing = registry[observation.sessionID] else {

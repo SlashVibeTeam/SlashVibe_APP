@@ -44,6 +44,8 @@ Replay from the last main prompt or the beginning if absent. Skip sidechains. A 
 | `ai-title` or `custom-title` | Session title |
 | Assistant `end_turn` with reply text | Completion |
 
+A turn's prompt is all text blocks of the line, joined. `ClaudeUserPromptText` removes the context Claude Code and the desktop app inject into the user message (`system-reminder`, `side-sessions-event`, `task-notification`, `artifact-view-context`, `<artifact-content-authored-by-others/>`, `command-message`, local command and shell output, a `<!-- reply` comment) before the 1,200-character cap; the `UserPromptSubmit` hook prompt follows the same rule. Pasted text, a slash command's name and arguments, shell input and another session's message lose only their tags. An unknown tag, or a context tag inside a typed line, stays as text. A prompt with nothing typed left has no prompt.
+
 ### Live events
 
 Reject frames without `session_id`. Subagent start and stop describe child work. Tool and stop failures mark the corresponding activity failed. Pair elicitation and result by form batch. A [start and end alone](../perception.md#bookkeeping) never justify a card.
@@ -60,7 +62,7 @@ Claude does not keep transcripts open. Use the registry for presence and hook an
 
 ## What the user can do
 
-Show the prompt unchanged.
+Show the prompt unchanged: injected context was removed at [intake](#record-reading).
 
 ### User actions
 
