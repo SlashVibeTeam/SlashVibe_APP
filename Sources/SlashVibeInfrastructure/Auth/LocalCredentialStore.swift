@@ -34,6 +34,11 @@ public final class LocalCredentialStore: @unchecked Sendable {
         }
     }
 
+    /// Where the pair is kept, as auth log lines name it.
+    var storeDescription: String {
+        item.map { "keychain(\($0.service),\($0.origin))" } ?? "memory"
+    }
+
     private func query(_ item: (service: String, origin: String)) -> [String: Any] {
         var attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

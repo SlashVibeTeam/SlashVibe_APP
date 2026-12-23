@@ -38,6 +38,28 @@ Clear the session and cached profile on a refresh rejection with `AUTH_UNAUTHORI
 
 A bare 401, a failed business request or an outage preserves the local session.
 
+## Trace a sign-out
+
+Every refresh the app sends and every change to the stored pair leaves one line in the unified log, also in Release builds. A line names a refresh token only by its fingerprint, the first 12 hex digits of its SHA-256. It never carries a token, and it names an error answer by its code without the message.
+
+```text
+auth refresh trigger=proactive submitted=3f9a0c12be47 result=success store=keychain(ai.slashvibe.desktop.session,https://auth.example)
+auth credentials stored trigger=refresh refresh=c07b5e91d2aa store=keychain(ai.slashvibe.desktop.session,https://auth.example)
+```
+
+| Field | Values |
+|---|---|
+| `auth refresh` `trigger` | `proactive` (the access token is about to expire) or `unauthorized_retry` (after a 401) |
+| `auth refresh` `result` | `success`, the error code of the answer, `network(<URLError code>)`, or the kind of error. An answer without an error code, such as a gateway's error page, gets the app's own `AUTH_UNKNOWN(Auth request failed with status <HTTP status>.)` |
+| `auth credentials` | `stored` (`browser_sign_in`, `refresh`) or `cleared` (`sign_out`, `refresh_rejected`) |
+| `store` | The Keychain service and auth origin, or `memory`; the service tells the [copy of the app](#separate-copies-of-the-app) |
+
+A refresh line with neither `stored` nor `cleared` after it left the stored pair as it was. Callers that joined a refresh in flight add no line. A failed revocation leaves an `auth revoke` line. For a forced sign-out, find the `cleared` line, then follow its fingerprint back to the line that stored it.
+
+```bash
+/usr/bin/log show --last 1d --style compact --predicate 'subsystem == "ai.slashvibe.desktop" AND category == "auth"'
+```
+
 ## Backend endpoint configuration
 
 Select one origin per [build environment](../../../Scripts/README.md). Xcode defaults to dev for Debug and QAS for Release. An explicit environment replaces the whole configuration. Invalid or missing origins fail immediately. Enforce the [host allowlist](browser-sign-in.md#host-allowlist) before looking up credentials.

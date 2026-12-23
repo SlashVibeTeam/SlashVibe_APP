@@ -18,6 +18,7 @@ Before adding a page, check [when to write a pitfall](../governance.md#when-to-w
 
 | Symptom | Check |
 |---|---|
+| The app signed out although nobody signed out | [Trace a sign-out](../modules/Auth/backend-auth.md#trace-a-sign-out) |
 | Audio is empty, delayed or changes device after reconnect | [Capture format and device binding](mac-audio-capture.md) |
 | Monitoring or the device link dies after resuming | [Interrupted streams](suspend-resume-silent-death.md) |
 | Returning from a plugin leaves the simulated Screen black | [Missing built-in frame](simulator-builtin-screen-blank-after-source-switch.md) |
