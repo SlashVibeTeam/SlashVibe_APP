@@ -782,8 +782,9 @@ final class VoiceCaptureSessionRunner {
                 asrContextPlanned: settings.useAXApplicationContext || settings.useScreenOCRContext)
         } catch {
             // An unoffered recognition language: nothing can be recognized, so the session settles now, not at key-up.
+            // Capabilities can arrive seconds into the recording: what was already said is kept for a manual retry.
             logHandler("speech request rejected before connecting: \(error)", .error)
-            await fail(error)
+            await fail(error, retainInterruptedCapture: true)
             return
         }
         guard isCurrent(gen), session != nil, !Task.isCancelled else { return }
