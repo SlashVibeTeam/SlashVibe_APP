@@ -119,10 +119,10 @@ The server writes from a dedicated sender task and never blocks the CDC read loo
 
 ## Logging and Troubleshooting
 
-Session lifecycle and restart logs on both sides share subsystem `com.slashvibe.desktop`, category `devicePlugin`:
+Session lifecycle and restart logs on both sides share subsystem `ai.slashvibe.desktop`, category `devicePlugin`:
 
 - Live: `./Scripts/dev/dev_log.sh devicePlugin`
-- Retrospective: `/usr/bin/log show --last 1d --predicate 'subsystem == "com.slashvibe.desktop" AND category == "devicePlugin"'`
+- Retrospective: `/usr/bin/log show --last 1d --predicate 'subsystem == "ai.slashvibe.desktop" AND category == "devicePlugin"'`
 
 Evidence lines use `notice` or above (`notice` persists as the os_log default level; `error` records failure; `info` stays in the in-memory ring buffer and is unavailable to `log show`; see [unified log CLI quirks](../../../pitfalls/unified-log-cli-quirks.md)).
 

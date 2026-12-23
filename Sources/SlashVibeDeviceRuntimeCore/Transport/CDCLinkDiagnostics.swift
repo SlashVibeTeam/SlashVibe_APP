@@ -77,7 +77,7 @@ enum CDCLinkFailureCause: String, Sendable {
 public final class CDCLinkDiagnostics: @unchecked Sendable {
     public static let shared = CDCLinkDiagnostics()
 
-    private static let logger = Logger(subsystem: "com.slashvibe.desktop", category: "screenTransport")
+    private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "screenTransport")
 
     private let lock = NSLock()
     private let watchdogQueue = DispatchQueue(

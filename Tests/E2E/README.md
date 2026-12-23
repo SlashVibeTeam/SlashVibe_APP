@@ -6,7 +6,7 @@ Scenarios that run the packaged Debug app and a real third-party program against
 ./Scripts/testing/run_e2e.sh --list   # what would run; the run itself names anything the machine is missing
 ```
 
-It needs the Debug build with the firmware rendering library, a GUI session, and no SlashVibe device attached. One run at a time per machine: the runs share the preference domain (`com.slashvibe.desktop.e2e`), and each seeds and deletes it, so a second run started while one is in progress leaves neither trustworthy.
+It needs the Debug build with the firmware rendering library, a GUI session, and no SlashVibe device attached. One run at a time per machine: the runs share the preference domain (`ai.slashvibe.desktop.e2e`), and each seeds and deletes it, so a second run started while one is in progress leaves neither trustworthy.
 
 - `runner.py` discovers every harness module under `harness/` that exports `HARNESS` and runs one scenario in a sandbox home; `harness/` holds the mocks and the drivers; `scenarios/` holds one scenario per JSON file.
 - What is covered, and why it drives the real agent: [Agent Monitor end-to-end testing](../../docs/modules/AgentMonitoring/end-to-end-testing.md). Each harness module under `harness/` drives one agent program against its local mock and the packaged Debug app, with the simulated device standing in for the screen.

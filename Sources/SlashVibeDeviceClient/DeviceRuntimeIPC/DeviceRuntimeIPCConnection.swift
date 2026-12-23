@@ -45,7 +45,7 @@ actor DeviceRuntimeIPCConnection {
     /// the bytes of one write land in the middle of another frame's payload, and the peer decodes a garbage length from the frame header and disconnects.
     /// The single-writer semantics of the write side match the helper's `DeviceRuntimeIPCSender`.
     private let writeQueue = DispatchQueue(
-        label: "com.slashvibe.desktop.deviceRuntime.ipcWrite", qos: .userInitiated)
+        label: "ai.slashvibe.desktop.deviceRuntime.ipcWrite", qos: .userInitiated)
 
     init(log: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }) {
         self.log = log

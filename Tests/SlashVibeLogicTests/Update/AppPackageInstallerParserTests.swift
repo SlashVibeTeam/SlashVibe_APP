@@ -24,7 +24,7 @@ struct AppPackageInstallerParserTests {
     @Test
     func teamIDPrefersTeamIdentifierLine() {
         let output = """
-            Identifier=com.slashvibe.desktop
+            Identifier=ai.slashvibe.desktop
             Authority=Developer ID Application: EXAMPLE CO., LTD. (ZZZZZZ1111)
             TeamIdentifier=ABCDE12345
             """
@@ -34,7 +34,7 @@ struct AppPackageInstallerParserTests {
     @Test
     func teamIDFallsBackToAuthorityParenthetical() {
         let output = """
-            Identifier=com.slashvibe.desktop
+            Identifier=ai.slashvibe.desktop
             Authority=Apple Development: dev@example.com (ABCDE12345)
             Authority=Apple Worldwide Developer Relations Certification Authority
             """

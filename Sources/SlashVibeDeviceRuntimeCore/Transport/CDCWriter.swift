@@ -4,7 +4,7 @@ import OSLog
 
 /// All queue advancement is driven by the physical-write-completion callback; the resuming calling coroutine must not take the serial write permission.
 final class CDCWriter: @unchecked Sendable {
-    private static let logger = Logger(subsystem: "com.slashvibe.desktop", category: "screenTransport")
+    private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "screenTransport")
     private let queue = DispatchQueue(label: "com.slashvibe.screen.writer", qos: .userInitiated)
     private let permitLock = NSLock()
     private let maximumPendingWrites = 64

@@ -20,7 +20,7 @@ public final class NetworkPathMonitorStatusSource: NetworkInterfaceStatusSource,
             self.latestStatus = status
             self.lock.unlock()
         }
-        monitor.start(queue: DispatchQueue(label: "com.slashvibe.desktop.network-path"))
+        monitor.start(queue: DispatchQueue(label: "ai.slashvibe.desktop.network-path"))
     }
 
     public func currentStatus() async throws -> NetworkInterfaceStatus {

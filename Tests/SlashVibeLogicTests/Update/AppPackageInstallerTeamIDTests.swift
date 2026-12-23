@@ -9,7 +9,7 @@ struct AppPackageInstallerTeamIDTests {
 
     private let displayOutput = """
         Executable=/Applications/SlashVibe.app/Contents/MacOS/SlashVibe
-        Identifier=com.slashvibe.desktop
+        Identifier=ai.slashvibe.desktop
         Format=app bundle with Mach-O universal (x86_64 arm64)
         CodeDirectory v=2050 size=1234 flags=0x10000(runtime) hashes=20+67
         Authority=Developer ID Application: Example Labs(Shanghai)Technology Co., Ltd. (ABCDE12345)

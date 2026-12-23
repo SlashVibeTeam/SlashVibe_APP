@@ -36,7 +36,7 @@ public actor GrokBotIngress: PersistedSessionOwner {
     private let appRunning: any AgentAppRunStateSource
     private let admission: SessionFreshnessPolicy
     private let clock: @Sendable () -> Date
-    private let logger = Logger(subsystem: "com.slashvibe.desktop", category: "GrokBotIngress")
+    private let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "GrokBotIngress")
 
     private var tracked: [String: Tracked] = [:]
     /// Cache fingerprint and Grok Bot run state at the last successful read; the run state must be included too, otherwise if the cache is read first

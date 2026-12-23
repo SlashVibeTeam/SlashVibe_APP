@@ -224,7 +224,7 @@ public final class VisionHostScreenLineCaptureAdapter: CloudWindowOCRSource {
     /// `VNImageRequestHandler.perform` is a synchronous blocking call (can take seconds for a large window with `.accurate`),
     /// executed on a serial queue so it does not occupy the cooperative thread pool.
     static func performRecognition(in image: CGImage, detectLanguage: Bool) async throws -> [HostScreenLineAssemblyOutput] {
-        let recognitionQueue = DispatchQueue(label: "com.slashvibe.desktop.screen-line-ocr", qos: .userInitiated)
+        let recognitionQueue = DispatchQueue(label: "ai.slashvibe.desktop.screen-line-ocr", qos: .userInitiated)
         return try await withCheckedThrowingContinuation { continuation in
             recognitionQueue.async {
                 let request = recognitionRequest(detectLanguage: detectLanguage)

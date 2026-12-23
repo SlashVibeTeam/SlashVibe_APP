@@ -5,7 +5,7 @@ import OSLog
 import SlashVibeDeviceProtocols
 
 public final class POSIXCDCConnection: CDCConnection, CDCWriteTelemetry, CDCCallbackWriter, @unchecked Sendable {
-    private static let logger = Logger(subsystem: "com.slashvibe.desktop", category: "screenTransport")
+    private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "screenTransport")
     public let bytes: AsyncStream<Data>
     public var ownershipPath: String? { path }
     public var physicalUSBRegistryID: UInt64? {

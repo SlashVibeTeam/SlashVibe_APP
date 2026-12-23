@@ -14,7 +14,7 @@ struct AppSupportPathsTests {
             == "/Users/someone/Library/Application Support/SlashVibe/Runtime")
         #expect(AppSupportPaths.firmwareUpdateDirectory(in: applicationSupport).path
             == "/Users/someone/Library/Application Support/SlashVibe/FirmwareUpdate")
-        #expect(AppBundleIdentity.expectedBundleIdentifier == "com.slashvibe.desktop")
+        #expect(AppBundleIdentity.expectedBundleIdentifier == "ai.slashvibe.desktop")
     }
 
     @Test

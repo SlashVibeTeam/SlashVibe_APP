@@ -24,7 +24,7 @@ codesign -dv --verbose=4 ./dist/SlashVibe.app
 codesign -d -r- ./dist/SlashVibe.app
 ```
 
-- Check microphone attribution and decision for a launch (`AUTHREQ_SUBJECT` should show `com.slashvibe.desktop`; `AUTHREQ_RESULT` with `authValue=2` means granted):
+- Check microphone attribution and decision for a launch (`AUTHREQ_SUBJECT` should show `ai.slashvibe.desktop`; `AUTHREQ_RESULT` with `authValue=2` means granted):
 
 ```bash
 /usr/bin/log show --start "<launch-time>" --style compact \
@@ -40,9 +40,9 @@ codesign -d -r- ./dist/SlashVibe.app
 - When permissions get stuck, reset TCC by bundle ID and relaunch, or run `./Scripts/dev/reset_first_launch.sh --tcc` to simulate a fresh install:
 
 ```bash
-tccutil reset Microphone com.slashvibe.desktop
-tccutil reset Accessibility com.slashvibe.desktop
-tccutil reset ListenEvent com.slashvibe.desktop
+tccutil reset Microphone ai.slashvibe.desktop
+tccutil reset Accessibility ai.slashvibe.desktop
+tccutil reset ListenEvent ai.slashvibe.desktop
 ```
 
 - On machines without a development team, the test runners sign the hosted-test app ad-hoc themselves (the choice is printed at startup); for local self-signed smoke builds pass `--local-signing` explicitly (kept disabled for distribution and notarization). Switching back to Apple team signing requires one re-authorization.

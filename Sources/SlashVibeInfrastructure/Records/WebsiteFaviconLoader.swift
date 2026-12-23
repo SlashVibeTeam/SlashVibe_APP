@@ -18,7 +18,7 @@ public actor WebsiteFaviconLoader {
         configuration.urlCredentialStorage = nil
         session = URLSession(configuration: configuration)
         directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("com.slashvibe.desktop/WebsiteFavicons", isDirectory: true)
+            .appendingPathComponent(AppBundleIdentity.expectedBundleIdentifier + "/WebsiteFavicons", isDirectory: true)
     }
 
     static func iconURL(host: String) -> URL? {

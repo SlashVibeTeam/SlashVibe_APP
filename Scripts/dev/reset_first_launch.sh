@@ -4,7 +4,7 @@
 #
 # Removes every piece of app-persisted state inventoried in
 # docs/modules/App/persistent-state.md:
-#   1. UserDefaults domain `com.slashvibe.desktop`
+#   1. UserDefaults domain `ai.slashvibe.desktop`
 #      (onboarding gates, cached profile, TCC prompt flag, all settings keys),
 #      plus the legacy `com.slashvibe.desktop.local` domain from the
 #      self-signing era (deleted, never migrated).
@@ -36,7 +36,7 @@
 #
 #   --snapshot <path>  Export the current defaults domain to a plist before
 #                      deleting it. Restore later with
-#                      `defaults import com.slashvibe.desktop <path>`
+#                      `defaults import ai.slashvibe.desktop <path>`
 #                      to test the upgrade path (old defaults + new build).
 #   --tcc              Also reset TCC permissions (Accessibility / Microphone /
 #                      ScreenCapture / ListenEvent) via tccutil, scoped to the
@@ -50,7 +50,7 @@
 
 set -euo pipefail
 
-BUNDLE_ID="com.slashvibe.desktop"
+BUNDLE_ID="ai.slashvibe.desktop"
 # Self-signing-era domain (pre Developer ID). No migration exists by design;
 # reset also wipes it so first-launch simulation covers machines that ran
 # old builds.
@@ -235,8 +235,8 @@ done
 if (( DRY_RUN )); then
     info "would delete SlashVibe session items from the login keychain"
 else
-    while security find-generic-password -s com.slashvibe.desktop.session >/dev/null 2>&1; do
-        security delete-generic-password -s com.slashvibe.desktop.session >/dev/null || {
+    while security find-generic-password -s "${BUNDLE_ID}.session" >/dev/null 2>&1; do
+        security delete-generic-password -s "${BUNDLE_ID}.session" >/dev/null || {
             warn "could not delete SlashVibe session item"
             break
         }

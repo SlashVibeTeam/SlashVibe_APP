@@ -1,7 +1,7 @@
 import Foundation
 
 public enum AppBundleIdentity {
-    public static let expectedBundleIdentifier = "com.slashvibe.desktop"
+    public static let expectedBundleIdentifier = "ai.slashvibe.desktop"
     public static let supportDirectoryName = "SlashVibe"
 
     public static var currentBundleIdentifier: String? {

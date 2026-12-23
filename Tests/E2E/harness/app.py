@@ -17,7 +17,7 @@ FIRMWARE_LIBRARY = APP / "Contents" / "Frameworks" / "libSlashVibeFirmwareScreen
 BUILD_COMMAND = "SIGNING_IDENTITY=- ./Scripts/build/build_app.sh --local-signing --firmware-screen"
 # One domain of a fixed name keeps two runs from sharing consent. A second checkout names its own domain instead, so both
 # can run at once; the runner prints which domain a run uses.
-DEFAULT_PREFERENCES_DOMAIN = "com.slashvibe.desktop.e2e"
+DEFAULT_PREFERENCES_DOMAIN = "ai.slashvibe.desktop.e2e"
 PREFERENCES_DOMAIN_ENVIRONMENT_KEY = "SLASHVIBE_E2E_PREFERENCES_DOMAIN"
 PREFERENCES_DOMAIN = os.environ.get(PREFERENCES_DOMAIN_ENVIRONMENT_KEY) or DEFAULT_PREFERENCES_DOMAIN
 DEBUG_INPUT_KEY = "SLASHVIBE_DEBUG_DEVICE_INPUT"

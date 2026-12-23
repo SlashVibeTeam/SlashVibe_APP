@@ -77,7 +77,7 @@ Two places tell you what happened:
 
   ```sh
   /usr/bin/log stream --level debug \
-    --predicate 'subsystem == "com.slashvibe.desktop" AND category == "devicePlugin"'
+    --predicate 'subsystem == "ai.slashvibe.desktop" AND category == "devicePlugin"'
   ```
 
 A changed `manifest.json` is read only when the app starts.

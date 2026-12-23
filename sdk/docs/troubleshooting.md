@@ -9,7 +9,7 @@ Two places hold the evidence. Read both before you change code.
 
    ```sh
    /usr/bin/log stream --level debug \
-     --predicate 'subsystem == "com.slashvibe.desktop" AND category == "devicePlugin"'
+     --predicate 'subsystem == "ai.slashvibe.desktop" AND category == "devicePlugin"'
    ```
 
    Add `AND eventMessage CONTAINS "<your plugin id>"` to see only your plugin.

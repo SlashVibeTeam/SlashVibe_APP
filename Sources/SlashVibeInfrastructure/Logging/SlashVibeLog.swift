@@ -15,7 +15,7 @@ public enum LogCategory: String, Sendable {
 }
 
 public enum SlashVibeLog {
-  private static let subsystem = "com.slashvibe.desktop"
+  private static let subsystem = "ai.slashvibe.desktop"
 
   public static func log(
     _ message: String,

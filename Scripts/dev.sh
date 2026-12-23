@@ -67,9 +67,9 @@ fi
 # The executable build copy is retired to prevent opening the wrong App.
 /bin/mv "$BUILT_APP_DIR" "$APP_TRASH_DIR/SlashVibe-build-copy.app"
 if [[ "${SLASHVIBE_RESET_TCC:-0}" == "1" ]]; then
-    /usr/bin/tccutil reset All com.slashvibe.desktop
-    /usr/bin/defaults write com.slashvibe.desktop onboarding.accessibilityPrompted -bool false
-    /usr/bin/defaults write com.slashvibe.desktop permissions.accessibility.promptRequested -bool false
+    /usr/bin/tccutil reset All ai.slashvibe.desktop
+    /usr/bin/defaults write ai.slashvibe.desktop onboarding.accessibilityPrompted -bool false
+    /usr/bin/defaults write ai.slashvibe.desktop permissions.accessibility.promptRequested -bool false
     print 'Debug build finished, permissions reset as requested; launching. This command ends when the app quits.'
 else
     print 'Debug build finished, permissions and language settings not reset; launching. This command ends when the app quits.'
@@ -81,7 +81,7 @@ fi
 # resetting completion here would silently disable hooks in the normal App.
 # Explicit onboarding reruns retain the saved tutorial checkpoint.
 if [[ "${SLASHVIBE_RERUN_ONBOARDING:-0}" == "1" ]]; then
-    /usr/bin/defaults write com.slashvibe.desktop onboarding.completed -bool false
+    /usr/bin/defaults write ai.slashvibe.desktop onboarding.completed -bool false
 fi
 typeset -a preview_args
 preview_args=()

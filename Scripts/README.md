@@ -84,7 +84,7 @@ For repeated QAS dictation checks with a real account, run `./Scripts/build/buil
 
 | Script | Purpose |
 |--------|---------|
-| `dev/dev_log.sh` | Streams app unified logs (`com.slashvibe.desktop`) with optional category filters. |
+| `dev/dev_log.sh` | Streams app unified logs (`ai.slashvibe.desktop`) with optional category filters. |
 | `dev/plugin_sdk.sh` | Vendors Node/Swift SDK into a plugin directory or syncs a plugin to `~/.slashvibe/plugins/` (real directory copy, never a symlink — the app scans real directories only at startup; see [sdk/README.md](../sdk/README.md)). |
 | `dev/debug-info-collector.sh` | Collects a sanitized diagnostics bundle (`$HOME` and UUIDs masked, metadata only) to Desktop. |
 | `dev/reset_first_launch.sh` | Resets app state for fresh-install testing (`--snapshot`, `--tcc`, `--dry-run`; preserves `~/.slashvibe/plugins/`, refuses to run while the app is alive; inventory in [persistent-state.md](../docs/modules/App/persistent-state.md)). |

@@ -94,7 +94,7 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
         case other
     }
 
-    private static let queue = DispatchQueue(label: "com.slashvibe.desktop.devicePlugin.linkServer")
+    private static let queue = DispatchQueue(label: "ai.slashvibe.desktop.devicePlugin.linkServer")
     /// Interval (in frames) of the evidence line for microphone candidate replacement.
     private static let micConflationLogInterval = 50
 

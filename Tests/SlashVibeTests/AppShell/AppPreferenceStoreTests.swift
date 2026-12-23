@@ -14,11 +14,11 @@ struct AppPreferenceStoreTests {
         // The domain is opened under the name the launch gave; nothing is kept on disk for this test.
         let named = VolatileDefaults(suiteName: nil)!
         var opened: [String] = []
-        let resolved = AppPreferenceStore.resolve(environment: [AppPreferenceStore.environmentKey: "com.slashvibe.desktop.e2e"]) {
+        let resolved = AppPreferenceStore.resolve(environment: [AppPreferenceStore.environmentKey: "ai.slashvibe.desktop.e2e"]) {
             opened.append($0)
             return named
         }
         #expect(resolved === named)
-        #expect(opened == ["com.slashvibe.desktop.e2e"])
+        #expect(opened == ["ai.slashvibe.desktop.e2e"])
     }
 }

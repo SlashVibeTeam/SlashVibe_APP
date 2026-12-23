@@ -1296,7 +1296,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
 				MARKETING_VERSION = 0.3.18;
-				PRODUCT_BUNDLE_IDENTIFIER = com.slashvibe.desktop;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.slashvibe.desktop;
 				PRODUCT_MODULE_NAME = SlashVibeApp;
 				PRODUCT_NAME = SlashVibe;
 				SDKROOT = macosx;
@@ -1493,7 +1493,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
 				MARKETING_VERSION = 0.3.18;
-				PRODUCT_BUNDLE_IDENTIFIER = com.slashvibe.desktop;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.slashvibe.desktop;
 				PRODUCT_MODULE_NAME = SlashVibeApp;
 				PRODUCT_NAME = SlashVibe;
 				SDKROOT = macosx;
@@ -1544,7 +1544,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
 				MARKETING_VERSION = 0.3.18;
-				PRODUCT_BUNDLE_IDENTIFIER = com.slashvibe.desktop.logictests;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.slashvibe.desktop.logictests;
 				PRODUCT_NAME = SlashVibeLogicTests;
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -1568,7 +1568,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
 				MARKETING_VERSION = 0.3.18;
-				PRODUCT_BUNDLE_IDENTIFIER = com.slashvibe.desktop.logictests;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.slashvibe.desktop.logictests;
 				PRODUCT_NAME = SlashVibeLogicTests;
 				SDKROOT = macosx;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
@@ -1619,7 +1619,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
 				MARKETING_VERSION = 0.3.18;
-				PRODUCT_BUNDLE_IDENTIFIER = com.slashvibe.desktop.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.slashvibe.desktop.tests;
 				PRODUCT_NAME = SlashVibeTests;
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -1646,7 +1646,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
 				MARKETING_VERSION = 0.3.18;
-				PRODUCT_BUNDLE_IDENTIFIER = com.slashvibe.desktop.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.slashvibe.desktop.tests;
 				PRODUCT_NAME = SlashVibeTests;
 				SDKROOT = macosx;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";

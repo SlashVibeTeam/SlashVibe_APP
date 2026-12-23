@@ -18,7 +18,7 @@ public final class DeviceRuntimeIPCRecordingStateRelay: DictationRecordingCuePor
         let generation: EndpointBindingGeneration
     }
 
-    private static let logger = Logger(subsystem: "com.slashvibe.desktop", category: "recordingState")
+    private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "recordingState")
     private let connectionStates: AsyncStream<ScreenConnectionState>
     private let send: @MainActor (USBRecordingState, EndpointBindingGeneration) async throws -> Void
     private var connectionTask: Task<Void, Never>?

@@ -48,7 +48,7 @@
     <key>SlashVibeUpdateChannel</key>
     <string>$(SLASHVIBE_UPDATE_CHANNEL)</string>
     <!-- YES = official build checks for app updates; NO = open-source build
-         (build_app.sh --oss), no update check and no update entry. -->
+         (OSS mode in build_app.sh), no update check and no update entry. -->
     <key>SlashVibeSoftwareUpdate</key>
     <string>$(SLASHVIBE_SOFTWARE_UPDATE)</string>
     <!-- slashvibe://open: the "Open SlashVibe" button on the browser sign-in callback page, which brings the app back to the front

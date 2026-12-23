@@ -31,7 +31,7 @@ public final class LocalCredentialStore: @unchecked Sendable {
     private func query(_ origin: String) -> [String: Any] {
         var attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.slashvibe.desktop.session",
+            kSecAttrService as String: AppBundleIdentity.expectedBundleIdentifier + ".session",
             kSecAttrAccount as String: origin,
         ]
         if let keychain { attributes[kSecMatchSearchList as String] = [keychain] }

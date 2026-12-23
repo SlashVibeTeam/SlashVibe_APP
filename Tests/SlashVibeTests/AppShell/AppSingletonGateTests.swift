@@ -21,7 +21,7 @@ struct AppSingletonGateTests {
         )
 
         var runtime: AppOwnedRuntime<String>? = try gate.prepare(
-            bundleIdentifier: "com.slashvibe.desktop",
+            bundleIdentifier: "ai.slashvibe.desktop",
             currentProcessIdentifier: 100
         ) {
             makeRootCount += 1
@@ -50,7 +50,7 @@ struct AppSingletonGateTests {
         )
 
         let runtime: AppOwnedRuntime<String>? = try gate.prepare(
-            bundleIdentifier: "com.slashvibe.desktop",
+            bundleIdentifier: "ai.slashvibe.desktop",
             currentProcessIdentifier: 100
         ) {
             makeRootCount += 1
@@ -77,7 +77,7 @@ struct AppSingletonGateTests {
 
         #expect(throws: POSIXExclusiveFileLeaseError.lockOpenFailed(EACCES)) {
             let _: AppOwnedRuntime<String>? = try gate.prepare(
-                bundleIdentifier: "com.slashvibe.desktop"
+                bundleIdentifier: "ai.slashvibe.desktop"
             ) {
                 makeRootCount += 1
                 return "must-not-build"
@@ -105,7 +105,7 @@ struct AppSingletonGateTests {
 
         let runtime: AppOwnedRuntime<String>? = try gate.prepareForLaunch(
             launchRole: launchRole,
-            bundleIdentifier: "com.slashvibe.desktop",
+            bundleIdentifier: "ai.slashvibe.desktop",
             makeRoot: { "test-root" }
         )
         RuntimeBootstrap.start(
@@ -122,7 +122,7 @@ struct AppSingletonGateTests {
 @MainActor
 private final class MockRunningApplication: RunningApplication {
     let processIdentifier: pid_t
-    let bundleIdentifier: String? = "com.slashvibe.desktop"
+    let bundleIdentifier: String? = "ai.slashvibe.desktop"
     private(set) var activateCallCount = 0
 
     init(processIdentifier: pid_t) {

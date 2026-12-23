@@ -52,8 +52,8 @@ AS="$HOME/Library/Application Support"; STORE="$AS/Claude-3p/claude-code-session
 } > "$OUT/40-slashvibe-state.txt" 2>&1
 
 # 5) Our unified log (48h, info level)
-log show --last 48h --info \
-  --predicate 'subsystem == "com.slashvibe.desktop" AND category IN {"agent","stats"}' \
+/usr/bin/log show --last 48h --info \
+  --predicate 'subsystem == "ai.slashvibe.desktop" AND category IN {"agent","stats"}' \
   > "$OUT/50-slashvibe-unified.log" 2>&1
 
 tar -czf "$OUT.tar.gz" -C "$OUT" . && rm -rf "$OUT"

@@ -31,7 +31,7 @@ capture_runtime_diagnostics() {
         sample "$XCODE_PID" 1 1 -file "$RESULT_DIR/xcodebuild.sample.txt" >/dev/null 2>&1 || true
     fi
     /usr/bin/log show --last 2m --style compact \
-        --predicate 'subsystem == "com.slashvibe.desktop"' \
+        --predicate 'subsystem == "ai.slashvibe.desktop"' \
         > "$RESULT_DIR/slashvibe-unified.log" 2>&1 || true
 }
 

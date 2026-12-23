@@ -82,7 +82,7 @@ the SDK's `display.md`, `page.md` and `swift.md`.
 
    ```sh
    /usr/bin/log stream --level debug \
-     --predicate 'subsystem == "com.slashvibe.desktop" AND category == "devicePlugin"'
+     --predicate 'subsystem == "ai.slashvibe.desktop" AND category == "devicePlugin"'
    ```
 
 ## Verify before you report
