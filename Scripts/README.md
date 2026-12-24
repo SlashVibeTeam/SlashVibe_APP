@@ -21,14 +21,14 @@ Official repo automation. Keep this directory small and documented. Pass `--help
 
 | Script | Purpose |
 |--------|---------|
-| `dev.sh` | Debug build → signature check → install to `/Applications/SlashVibe.app` (moving old installs to Trash) → launch; builds the firmware rendering library on first use (`firmware-screen/build_firmware_screen.sh`) and passes its path to the app, so the simulated device screen renders; keeps TCC/data by default (`SLASHVIBE_RESET_TCC=1`, `SLASHVIBE_RERUN_ONBOARDING=1`). `--hot` enables InjectionIII ([debug-ui-hot-reload.md](../docs/modules/App/debug-ui-hot-reload.md)). |
+| `dev.sh` | Debug build → signature check → install to `/Applications/SlashVibe.app` (moving old installs to Trash) → launch; builds the firmware rendering library on first use (`firmware-screen/build_firmware_screen.sh`) and passes its path to the app, so the simulated device screen renders; keeps TCC/data by default (`SLASHVIBE_RESET_TCC=1`, `SLASHVIBE_RERUN_ONBOARDING=1`); a Debug build signs in apart from an installed Release build ([Backend auth](../docs/modules/Auth/backend-auth.md#separate-copies-of-the-app)). `--hot` enables InjectionIII ([debug-ui-hot-reload.md](../docs/modules/App/debug-ui-hot-reload.md)). |
 | `capture_hot_ui_commands.py` | Internal helper for `dev.sh --hot`: captures Swift frontend compile commands from a Debug build for InjectionIII. |
 | `test_app_signing.zsh` | Signing regression check: rejects local certs for distribution Release, verifies timestamp policy and library validation. |
 | `prepare_agent_transfer.py` | Prepares the three-terminal HTML demo for deterministic video capture (requires Pillow). Ship only the recorded MP4/JPEG, never Base64 assets or the web runtime. |
 
 ### `build/`
 
-For repeated QAS dictation checks with a real account, run `./Scripts/build/build_app.sh --config debug --env qas` with the default Apple Development identity and reuse the same install location. Compare `codesign -dr-` on the installed and rebuilt apps before replacing one. Ad-hoc smoke builds can trigger fresh [permission and Keychain prompts](../docs/pitfalls/local-signing-and-permissions.md) on every rebuild. If SSH signing fails with `errSecInternalComponent`, retry the build in the signed-in Mac user's Terminal.
+For repeated QAS dictation checks with a real account, run `./Scripts/build/build_app.sh --config debug --env qas` with the default Apple Development identity and reuse the same install location. A Debug build keeps its own sign-in, so sign in once in that build. Compare `codesign -dr-` on the installed and rebuilt apps before replacing one. Ad-hoc smoke builds can trigger fresh [permission and Keychain prompts](../docs/pitfalls/local-signing-and-permissions.md) on every rebuild. If SSH signing fails with `errSecInternalComponent`, retry the build in the signed-in Mac user's Terminal.
 
 | Script | Purpose |
 |--------|---------|

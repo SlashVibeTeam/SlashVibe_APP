@@ -175,6 +175,13 @@ final class BrowserSignInStore: ObservableObject {
         try await authSession.logout()
     }
 
+    /// What a retry of a failed sign-out runs. Once the local session is cleared only the revocation is left: the user may
+    /// have signed in again since, and the retry must not end that session.
+    func signOutRetry(after error: any Error) -> @MainActor () async throws -> Void {
+        guard error is SessionRevocationError else { return logout }
+        return { [authSession] in try await authSession.revokeSignedOutSession() }
+    }
+
     /// Backend nickname; nil when signed out or the profile cache is missing. The display text (including fallback) is decided by the caller.
     var displayName: String? {
         guard isLoggedIn else { return nil }

@@ -37,4 +37,4 @@ For example, completing a dictation can change both [history](../VoiceInput/dict
 
 - For window behavior and appearance, follow the [design system](design-system.md) and [Debug hot reload guide](debug-ui-hot-reload.md).
 - For shared state, read [state and data flow](../../architecture/state-and-data-flow.md) and the [composition root rules](../../architecture/layer-guidance.md#7-composition-root-rules). Assemble services once. Production and tests share the monitoring and display assembly.
-- Settings and credentials use the shared preference domain. [End-to-end tests](../AgentMonitoring/end-to-end-testing.md) can isolate preferences and device input.
+- Settings use the shared preference domain. A development build keeps its backend credentials apart from the installed app's ([Separate copies of the app](../Auth/backend-auth.md#separate-copies-of-the-app)). [End-to-end tests](../AgentMonitoring/end-to-end-testing.md) can isolate preferences and device input.

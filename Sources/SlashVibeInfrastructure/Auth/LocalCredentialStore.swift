@@ -3,22 +3,28 @@ import Security
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
-/// One Keychain item per backend. Isolated test domains keep their pair in memory.
+/// Keeps the token pair in one Keychain item per backend, under the service Composition names for the copy of the app that runs.
+/// Without a service the pair stays in memory.
 public final class LocalCredentialStore: @unchecked Sendable {
     let defaults: UserDefaults
-    private let origin: String?
+    /// nil: the pair stays in memory.
+    private let item: (service: String, origin: String)?
     private let keychain: SecKeychain?
     private let lock = NSLock()
     private var transient: AuthTokenPair?
 
-    public convenience init(defaults: UserDefaults, origin: String?) {
-        self.init(defaults: defaults, origin: origin, keychain: nil)
+    public convenience init(defaults: UserDefaults, origin: String?, keychainService: String?) {
+        self.init(defaults: defaults, origin: origin, keychainService: keychainService, keychain: nil)
     }
 
-    init(defaults: UserDefaults, origin: String?, keychain: SecKeychain?) {
+    init(defaults: UserDefaults, origin: String?, keychainService: String?, keychain: SecKeychain?) {
         self.keychain = keychain
         self.defaults = defaults
-        self.origin = origin
+        if let origin, let keychainService {
+            item = (service: keychainService, origin: origin)
+        } else {
+            item = nil
+        }
         if let origin {
             if defaults.string(forKey: InfrastructureStorageKeys.AuthProfile.origin) != origin {
                 defaults.removeObject(forKey: InfrastructureStorageKeys.AuthProfile.username)
@@ -28,19 +34,24 @@ public final class LocalCredentialStore: @unchecked Sendable {
         }
     }
 
-    private func query(_ origin: String) -> [String: Any] {
+    /// Where the pair is kept, as auth log lines name it.
+    var storeDescription: String {
+        item.map { "keychain(\($0.service),\($0.origin))" } ?? "memory"
+    }
+
+    private func query(_ item: (service: String, origin: String)) -> [String: Any] {
         var attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: AppBundleIdentity.expectedBundleIdentifier + ".session",
-            kSecAttrAccount as String: origin,
+            kSecAttrService as String: item.service,
+            kSecAttrAccount as String: item.origin,
         ]
         if let keychain { attributes[kSecMatchSearchList as String] = [keychain] }
         return attributes
     }
 
     public func load() throws -> AuthTokenPair? {
-        guard let origin else { return lock.withLock { transient } }
-        var attributes = query(origin)
+        guard let item else { return lock.withLock { transient } }
+        var attributes = query(item)
         attributes[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(attributes as CFDictionary, &result)
@@ -51,11 +62,11 @@ public final class LocalCredentialStore: @unchecked Sendable {
     }
 
     public func save(_ pair: AuthTokenPair?) throws {
-        guard let origin else {
+        guard let item else {
             lock.withLock { transient = pair }
             return
         }
-        var attributes = query(origin)
+        var attributes = query(item)
         guard let pair else {
             let status = SecItemDelete(attributes as CFDictionary)
             if status != errSecItemNotFound { try check(status) }

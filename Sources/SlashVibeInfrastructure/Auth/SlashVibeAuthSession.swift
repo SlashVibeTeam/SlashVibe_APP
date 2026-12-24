@@ -30,9 +30,16 @@ enum JWTPayloadReader {
     }
 }
 
+/// The session is cleared locally but the backend did not confirm its revocation; only
+/// ``SlashVibeAuthSession/revokeSignedOutSession()`` is left to retry.
+public struct SessionRevocationError: Error {
+    public let underlying: any Error
+}
+
 /// JWT access/refresh dual-token session (`AuthTokenSource`).
 /// `currentToken()` refreshes automatically when the token is about to expire (<60s); `refresh()` forces a refresh (the caller retries once after a 401).
 /// A refresh failure (`AUTH_REFRESH_INVALID` and other session-invalid codes) → clear the local session and call back `onSessionInvalidated`.
+/// Every refresh sent and every change to the stored pair leaves one log line (docs/modules/Auth/backend-auth.md, "Trace a sign-out").
 public actor SlashVibeAuthSession: AuthTokenSource {
     private let credentials: LocalCredentialStore
     private var generation = 0
@@ -41,16 +48,19 @@ public actor SlashVibeAuthSession: AuthTokenSource {
     private let makeAuthClient: @Sendable () -> SlashVibeAuthClient
     private var ongoingRefresh: Task<String, Error>?
     private var onSessionInvalidated: (@Sendable (String) -> Void)?
+    private let log: @Sendable (String, LogLevel) -> Void
 
     public init(
         credentials: LocalCredentialStore,
         makeAuthClient: @escaping @Sendable () -> SlashVibeAuthClient,
-        onSessionInvalidated: (@Sendable (String) -> Void)? = nil
+        onSessionInvalidated: (@Sendable (String) -> Void)? = nil,
+        log: @escaping @Sendable (String, LogLevel) -> Void = { SlashVibeLog.log($0, category: .auth, level: $1) }
     ) {
         self.credentials = credentials
         self.defaults = credentials.defaults
         self.makeAuthClient = makeAuthClient
         self.onSessionInvalidated = onSessionInvalidated
+        self.log = log
     }
 
     public func setOnSessionInvalidated(_ handler: (@Sendable (String) -> Void)?) {
@@ -89,6 +99,7 @@ public actor SlashVibeAuthSession: AuthTokenSource {
         try Task.checkCancellation()
         try credentials.save(tokens)
         resetSessionState()
+        logCredentials("stored", trigger: "browser_sign_in", tokens)
     }
 
     private func resetSessionState() {
@@ -118,6 +129,7 @@ public actor SlashVibeAuthSession: AuthTokenSource {
         }
     }
 
+    /// Clears the local session, then revokes it. Throws ``SessionRevocationError`` when only the revocation failed.
     public func logout() async throws {
         let started = generation
         if let ongoingRefresh { _ = await ongoingRefresh.result }
@@ -125,14 +137,23 @@ public actor SlashVibeAuthSession: AuthTokenSource {
         if let pair = try credentials.load() {
             try clearLocalSession()
             pendingRevocation = pair.refreshToken
+            logCredentials("cleared", trigger: "sign_out", pair)
         }
+        try await revokeSignedOutSession()
+    }
+
+    /// Submits the revocation a logout still owes; does nothing when none is owed. Never touches the stored
+    /// credentials: they may belong to a session signed in since.
+    public func revokeSignedOutSession() async throws {
         guard let token = pendingRevocation else { return }
         do {
             try await makeAuthClient().revoke(refreshToken: token)
             if pendingRevocation == token { pendingRevocation = nil }
         } catch {
-            SlashVibeLog.log("Session revocation failed", category: .auth, level: .warning)
-            throw error
+            log(
+                "auth revoke submitted=\(CredentialFingerprint.of(token)) result=\(Self.failureLabel(for: error)) store=\(credentials.storeDescription)",
+                .warning)
+            throw SessionRevocationError(underlying: error)
         }
     }
 
@@ -163,12 +184,13 @@ public actor SlashVibeAuthSession: AuthTokenSource {
         let task = Task<String, Error> {
             guard let original = try credentials.load() else { throw AuthTokenError.notAuthenticated }
             do {
-                let pair = try await makeAuthClient().refresh(refreshToken: original.refreshToken)
+                let pair = try await submitRefresh(original.refreshToken, forced: forced)
                 guard started == generation, let current = try credentials.load() else {
                     throw AuthTokenError.notAuthenticated
                 }
                 guard current == original else { return current.accessToken }
                 try credentials.save(pair)
+                logCredentials("stored", trigger: "refresh", pair)
                 return pair.accessToken
             } catch let error as SlashVibeAuthError {
                 guard started == generation else { throw AuthTokenError.notAuthenticated }
@@ -177,6 +199,7 @@ public actor SlashVibeAuthSession: AuthTokenSource {
                 }
                 if error.isSessionInvalidating, case .server(let code, _) = error {
                     try clearLocalSession()
+                    logCredentials("cleared", trigger: "refresh_rejected", original)
                     onSessionInvalidated?(code)
                     throw AuthTokenError.sessionInvalidated(code: code)
                 }
@@ -185,11 +208,37 @@ public actor SlashVibeAuthSession: AuthTokenSource {
         }
         ongoingRefresh = task
         defer { if started == generation { ongoingRefresh = nil } }
+        return try await task.value
+    }
+
+    /// Sends one refresh and leaves its log line; callers that joined the refresh in flight add none.
+    private func submitRefresh(_ refreshToken: String, forced: Bool) async throws -> AuthTokenPair {
+        let request = "auth refresh trigger=\(forced ? "unauthorized_retry" : "proactive") submitted=\(CredentialFingerprint.of(refreshToken))"
         do {
-            return try await task.value
+            let pair = try await makeAuthClient().refresh(refreshToken: refreshToken)
+            log("\(request) result=success store=\(credentials.storeDescription)", .notice)
+            return pair
         } catch {
-            SlashVibeLog.log("Session refresh failed (forced: \(forced))", category: .auth, level: .warning)
+            log("\(request) result=\(Self.failureLabel(for: error)) store=\(credentials.storeDescription)", .warning)
             throw error
+        }
+    }
+
+    private func logCredentials(_ change: String, trigger: String, _ pair: AuthTokenPair) {
+        log(
+            "auth credentials \(change) trigger=\(trigger) refresh=\(CredentialFingerprint.of(pair.refreshToken)) store=\(credentials.storeDescription)",
+            .notice)
+    }
+
+    /// Log lines are public, so an error answer is named by its code alone, without its message. The one exception is `AUTH_UNKNOWN`,
+    /// which `SlashVibeAuthClient` gives an answer without an error code: that message is the client's own and holds the HTTP status.
+    private static func failureLabel(for error: Error) -> String {
+        switch error {
+        case SlashVibeAuthError.server("AUTH_UNKNOWN", let message): return "AUTH_UNKNOWN(\(message))"
+        case SlashVibeAuthError.server(let code, _): return code
+        case let error as SlashVibeAuthError: return "\(error)"
+        case let error as URLError: return "network(\(error.code.rawValue))"
+        default: return "\(type(of: error))"
         }
     }
 

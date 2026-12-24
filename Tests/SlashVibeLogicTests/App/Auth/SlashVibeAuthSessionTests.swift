@@ -37,6 +37,9 @@ private func makeMockAuthClient(counter: RefreshCallCounter) -> SlashVibeAuthCli
 private final class AuthSessionMockURLProtocol: URLProtocol {
     nonisolated(unsafe) static var refreshCounter: RefreshCallCounter?
     nonisolated(unsafe) static var responseMode: AuthSessionMockResponseMode = .success
+    /// The `refresh_token` of each revocation request, in arrival order.
+    nonisolated(unsafe) static var submittedRevocations: [String] = []
+    nonisolated(unsafe) static var revocationIsOffline = false
 
     override class func canInit(with request: URLRequest) -> Bool {
         true
@@ -51,13 +54,18 @@ private final class AuthSessionMockURLProtocol: URLProtocol {
 
         if path == "/app/v1/auth/revoke" {
             #expect(request.httpMethod == "POST")
+            if let token = submittedToken() { Self.submittedRevocations.append(token) }
+            if Self.revocationIsOffline {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
             respond(statusCode: 200, body: #"{"revoked":true}"#)
             return
         }
         switch Self.responseMode {
         case .profileOnly:
             handleProfileOnly(path: path)
-        case .success, .refreshInvalid, .serverError, .networkFailure:
+        case .success, .refreshInvalid, .serverError, .gatewayOutage, .networkFailure:
             handleRefresh(path: path)
         }
     }
@@ -105,11 +113,31 @@ private final class AuthSessionMockURLProtocol: URLProtocol {
                 {"code":"INTERNAL","message":"internal error"}
                 """
             )
+        case .gatewayOutage:
+            respond(statusCode: 503, body: "<html><body>Service Unavailable</body></html>")
         case .networkFailure:
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
         case .profileOnly:
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
         }
+    }
+
+    private func submittedToken() -> String? {
+        guard let body = request.httpBodyStream.map(Self.readAll) ?? request.httpBody else { return nil }
+        return (try? JSONSerialization.jsonObject(with: body) as? [String: String])?["refresh_token"]
+    }
+
+    private static func readAll(_ stream: InputStream) -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        stream.open()
+        defer { stream.close() }
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            data.append(buffer, count: count)
+        }
+        return data
     }
 
     private func respond(statusCode: Int, body: String) {
@@ -131,8 +159,27 @@ private enum AuthSessionMockResponseMode {
     case success
     case refreshInvalid
     case serverError
+    /// A gateway in front of the backend answers with its own error page, without an error code.
+    case gatewayOutage
     case networkFailure
     case profileOnly
+}
+
+private final class AuthLogRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func record(_ line: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        lines.append(line)
+    }
+
+    func snapshot() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return lines
+    }
 }
 
 private final class SessionInvalidationCounter: @unchecked Sendable {
@@ -162,7 +209,7 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil, keychainService: nil)
         try credentials.save(AuthTokenPair(accessToken: "access-stale", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
@@ -194,7 +241,7 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil, keychainService: nil)
         try credentials.save(AuthTokenPair(accessToken: "access-stale", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
@@ -232,7 +279,7 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil, keychainService: nil)
         try credentials.save(AuthTokenPair(accessToken: "access-stale", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
@@ -273,7 +320,7 @@ struct SlashVibeAuthSessionTests {
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
 
-        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil, keychainService: nil)
         try credentials.save(AuthTokenPair(accessToken: "access-token", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
@@ -294,7 +341,7 @@ struct SlashVibeAuthSessionTests {
         ephemeral.defaults.set("admin@test.dev", forKey: InfrastructureStorageKeys.AuthProfile.username)
         ephemeral.defaults.set("Alex", forKey: InfrastructureStorageKeys.AuthProfile.displayName)
 
-        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        let credentials = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil, keychainService: nil)
         try credentials.save(AuthTokenPair(accessToken: "access-token", refreshToken: "refresh-token"))
 
         let session = SlashVibeAuthSession(
@@ -306,5 +353,94 @@ struct SlashVibeAuthSessionTests {
 
         #expect(ephemeral.defaults.string(forKey: InfrastructureStorageKeys.AuthProfile.username) == nil)
         #expect(ephemeral.defaults.string(forKey: InfrastructureStorageKeys.AuthProfile.displayName) == nil)
+    }
+
+    /// Auth log lines are public text, so a line names a token only by its fingerprint.
+    @Test
+    func authLogLinesNameTokensOnlyByFingerprint() async throws {
+        AuthSessionMockURLProtocol.responseMode = .success
+        let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
+        defer { ephemeral.cleanup() }
+        let recorder = AuthLogRecorder()
+        let (session, _) = try makeSession(ephemeral.defaults, log: recorder)
+
+        _ = try await session.refresh()
+        try await session.logout()
+
+        let log = recorder.snapshot().joined(separator: "\n")
+        for token in ["refresh-token", "refresh-next"] {
+            #expect(log.contains(CredentialFingerprint.of(token)), "the log names \(token) by its fingerprint")
+        }
+        for token in ["access-stale", "refresh-token", "access-refreshed", "refresh-next"] {
+            #expect(!log.contains(token), "the log carries \(token) itself")
+        }
+    }
+
+    @Test
+    func aForcedSignOutLeavesItsReasonAndTheTokenItSubmittedInTheLog() async throws {
+        AuthSessionMockURLProtocol.responseMode = .refreshInvalid
+        let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
+        defer { ephemeral.cleanup() }
+        let recorder = AuthLogRecorder()
+        let (session, _) = try makeSession(ephemeral.defaults, log: recorder)
+
+        _ = try? await session.refresh()
+
+        let lines = recorder.snapshot()
+        let submitted = CredentialFingerprint.of("refresh-token")
+        #expect(lines.contains { $0.hasPrefix("auth refresh ") && $0.contains("submitted=\(submitted) result=AUTH_REFRESH_INVALID ") })
+        #expect(lines.contains { $0.hasPrefix("auth credentials cleared trigger=refresh_rejected refresh=\(submitted) ") })
+        #expect(!lines.joined().contains("invalid or expired refresh token"), "the log carries a message the backend wrote")
+    }
+
+    /// A gateway's error page has no error code: only its HTTP status tells what answered the refresh.
+    @Test
+    func aRefreshAnswerWithoutAnErrorCodeLogsItsHTTPStatus() async throws {
+        AuthSessionMockURLProtocol.responseMode = .gatewayOutage
+        let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
+        defer { ephemeral.cleanup() }
+        let recorder = AuthLogRecorder()
+        let (session, _) = try makeSession(ephemeral.defaults, log: recorder)
+
+        _ = try? await session.refresh()
+
+        let refreshLines = recorder.snapshot().filter { $0.hasPrefix("auth refresh ") }
+        #expect(refreshLines.count == 1)
+        #expect(refreshLines.first?.contains("result=AUTH_UNKNOWN(Auth request failed with status 503.) ") == true)
+    }
+
+    /// The failed sign-out's retry arrives after the user signed in again: it revokes the old session only.
+    @Test
+    func retryingAFailedRevocationKeepsASessionSignedInSince() async throws {
+        AuthSessionMockURLProtocol.submittedRevocations = []
+        AuthSessionMockURLProtocol.revocationIsOffline = true
+        defer { AuthSessionMockURLProtocol.revocationIsOffline = false }
+        let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
+        defer { ephemeral.cleanup() }
+        let (session, credentials) = try makeSession(ephemeral.defaults)
+        await #expect(throws: SessionRevocationError.self) { try await session.logout() }
+        #expect(try credentials.load() == nil)
+        let signedInSince = AuthTokenPair(accessToken: "access-since", refreshToken: "refresh-since")
+        try await session.adopt(signedInSince)
+        AuthSessionMockURLProtocol.revocationIsOffline = false
+
+        try await session.revokeSignedOutSession()
+
+        #expect(try credentials.load() == signedInSince)
+        #expect(AuthSessionMockURLProtocol.submittedRevocations == ["refresh-token", "refresh-token"])
+    }
+
+    private func makeSession(
+        _ defaults: UserDefaults,
+        log: AuthLogRecorder = AuthLogRecorder()
+    ) throws -> (session: SlashVibeAuthSession, credentials: LocalCredentialStore) {
+        let credentials = LocalCredentialStore(defaults: defaults, origin: nil, keychainService: nil)
+        try credentials.save(AuthTokenPair(accessToken: "access-stale", refreshToken: "refresh-token"))
+        let session = SlashVibeAuthSession(
+            credentials: credentials,
+            makeAuthClient: { makeMockAuthClient(counter: RefreshCallCounter()) },
+            log: { line, _ in log.record(line) }
+        )
+        return (session, credentials)
     }
 }
