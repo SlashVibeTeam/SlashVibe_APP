@@ -14,7 +14,6 @@ public final class GlobalRightCommandPushToTalkSource: PhysicalControlEventSourc
     private let installRetry = CGEventTapInstallRetry()
     private var isRightCommandDown = false
     private var isLeftCommandDown = false
-    private(set) var isRecordingToggledOn = false
     /// While a shortcut is being recorded, a right Command press is the key being recorded, not a dictation toggle.
     private var isPaused = false
 
@@ -57,11 +56,11 @@ public final class GlobalRightCommandPushToTalkSource: PhysicalControlEventSourc
         stateQueue.sync {
             isRightCommandDown = false
             isLeftCommandDown = false
-            isRecordingToggledOn = false
         }
     }
 
     deinit {
+        continuation.finish()
         installRetry.cancel()
 
         if let runLoopSource {
@@ -180,15 +179,7 @@ public final class GlobalRightCommandPushToTalkSource: PhysicalControlEventSourc
                     SlashVibeLog.log("right command press ignored: recording a shortcut", category: .hardware)
                     return
                 }
-                isRecordingToggledOn.toggle()
-                let eventKind: PhysicalControlEventKind = isRecordingToggledOn
-                    ? .pushToTalkPressed
-                    : .pushToTalkReleased
-                SlashVibeLog.log(
-                    "right command toggle -> \(isRecordingToggledOn ? "start" : "stop"), flags=\(event.flags.rawValue)",
-                    category: .hardware
-                )
-                continuation.yield(PhysicalControlEvent(source: .globalRightCommandKey, kind: eventKind))
+                continuation.yield(PhysicalControlEvent(source: .globalRightCommandKey, kind: .toggleDictation))
             } else {
                 isRightCommandDown = false
             }

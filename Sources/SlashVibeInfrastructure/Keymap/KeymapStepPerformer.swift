@@ -154,7 +154,6 @@ public enum KeymapStepPerformer {
         NSWorkspace.shared.open(url) ? .done : .failed("cannot open \(url.absoluteString)")
     }
 
-    @MainActor
     public static func frontmostBundleIdentifier() -> String? {
         NSWorkspace.shared.frontmostApplication?.bundleIdentifier
     }

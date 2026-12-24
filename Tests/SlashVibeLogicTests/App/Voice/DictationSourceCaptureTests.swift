@@ -5,7 +5,7 @@ import SlashVibeDomain
 @testable import SlashVibeApplication
 
 @Suite(.serialized)
-@MainActor
+@VoiceCaptureActor
 struct DictationSourceCaptureTests {
     @Test(arguments: [true, false])
     func sourceIsFrozenAndIndependentOfPolish(polishEnabled: Bool) async throws {
@@ -98,8 +98,8 @@ actor SourceCaptureDouble: SceneEnvironmentSource {
 
 private enum SourceCaptureTestError: Error { case timedOut }
 
-@MainActor
-private func eventually(condition: @MainActor () async -> Bool) async throws {
+@VoiceCaptureActor
+private func eventually(condition: @VoiceCaptureActor () async -> Bool) async throws {
     let deadline = ContinuousClock.now.advanced(by: .seconds(3))
     while ContinuousClock.now < deadline {
         if await condition() { return }

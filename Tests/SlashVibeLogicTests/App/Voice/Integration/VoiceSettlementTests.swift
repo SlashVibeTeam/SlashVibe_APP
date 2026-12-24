@@ -1,0 +1,180 @@
+import Combine
+import Foundation
+import Testing
+@testable import SlashVibeApplication
+import SlashVibeDeviceProtocols
+import SlashVibeDomain
+@testable import SlashVibeInfrastructure
+
+@Suite(.serialized)
+@MainActor
+struct VoiceSettlementTests {
+    @Test(.bug(id: "voice-shortcut-toggle-out-of-sync", "A shortcut pressed during settlement consumed the first press after it"),
+          arguments: [PhysicalControlSourceKind.globalShortcut, .globalRightCommandKey])
+    func firstShortcutAfterSettlementStartsTheNextRecording(source: PhysicalControlSourceKind) async throws {
+        let audio = StopWitness()
+        let speech = TwoTakes()
+        let publisher = MockTranscriptPublisher()
+        let voice = coordinator(MockPhysicalControlEventSource(), audio, speech, publisher)
+        let key = PhysicalControlEvent(source: source, kind: .toggleDictation)
+        voice.start()
+        await voice.control.routePhysicalInput(key)
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        await voice.control.routePhysicalInput(key)
+        try #require(await eventuallyHolds { speech.first.finalizeCallCount == 1 })
+        await voice.control.routePhysicalInput(key)
+        speech.first.emit(.final(text: "first", secondPass: nil))
+        speech.first.emit(.closed)
+        try #require(await eventuallyHolds { await voice.snapshot.state == .idle })
+        #expect(audio.startCallCount == 1)
+        #expect(speech.first.finalizeCallCount == 1)
+
+        await voice.control.routePhysicalInput(key)
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        await voice.control.routePhysicalInput(key)
+        try #require(await eventuallyHolds { speech.second.finalizeCallCount == 1 })
+        speech.second.emit(.final(text: "second", secondPass: nil))
+        speech.second.emit(.closed)
+        try #require(await eventuallyHolds { await voice.snapshot.state == .idle })
+        #expect(await publisher.snapshot() == ["first", "second"])
+        #expect(audio.startCallCount == 2)
+        #expect(audio.stopCallCount == 2)
+    }
+
+    @Test
+    func aDifferentShortcutCannotStopTheOwnerAndOverlayCancellationLeavesBothReady() async throws {
+        let audio = StopWitness()
+        let speech = TwoTakes()
+        let voice = coordinator(MockPhysicalControlEventSource(), audio, speech, MockTranscriptPublisher())
+        let shortcut = PhysicalControlEvent(source: .globalShortcut, kind: .toggleDictation)
+        let command = PhysicalControlEvent(source: .globalRightCommandKey, kind: .toggleDictation)
+        voice.start()
+        voice.routePhysicalControlEvent(shortcut)
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        voice.routePhysicalControlEvent(command)
+        voice.cancelCaptureFromOverlay()
+        await voice.cancelCaptureAndWait()
+        #expect(speech.first.finalizeCallCount == 0)
+        voice.routePhysicalControlEvent(shortcut)
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        voice.routePhysicalControlEvent(command)
+        voice.routePhysicalControlEvent(shortcut)
+        try #require(await eventuallyHolds { speech.second.finalizeCallCount == 1 })
+        #expect(audio.startCallCount == 2)
+        await voice.cancelCaptureAndWait()
+    }
+
+    @Test(.bug(id: "voice-next-take-waits-for-ui", "A completed take could consume the next press while its presentation was queued"))
+    func nextPressOpensTheMicrophoneWhilePresentationIsBusy() async throws {
+        let controls = MockPhysicalControlEventSource()
+        let audio = StopWitness()
+        let speech = TwoTakes()
+        let publisher = MockTranscriptPublisher()
+        let voice = coordinator(controls, audio, speech, publisher)
+        var completions: [String] = []
+        let observation = voice.completionPublisher.sink { completions.append($0.result?.polished ?? "") }
+        defer { observation.cancel() }
+        voice.start()
+        let first = try voice.beginCapture(source: .globalShortcut, delivery: .focusedInput) { _ in }
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        try #require(audio.startedWhilePresentationWasBusy())
+        voice.endCapture(id: first)
+        try #require(await eventuallyHolds { speech.first.finalizeCallCount == 1 })
+        #expect(throws: VoiceCaptureStartError.busy) {
+            try voice.beginCapture(source: .globalShortcut, delivery: .focusedInput) { _ in }
+        }
+
+        speech.first.emit(.final(text: "one", secondPass: nil))
+        speech.first.emit(.closed)
+        let next = Task.detached {
+            guard await eventuallyHolds("first take released", timeout: .seconds(2), {
+                voice.control.active == nil
+            }) else { return }
+            controls.send(PhysicalControlEvent(source: .globalShortcut, kind: .pushToTalkPressed))
+        }
+        let reopened = audio.startedWhilePresentationWasBusy()
+        #expect(completions.isEmpty)
+        await next.value
+        try #require(reopened)
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        #expect(completions == ["one"])
+        voice.cancelCapture(id: first)
+        controls.send(PhysicalControlEvent(source: .globalShortcut, kind: .pushToTalkReleased))
+        try #require(await eventuallyHolds { speech.second.finalizeCallCount == 1 })
+        speech.second.emit(.final(text: "two", secondPass: nil))
+        speech.second.emit(.closed)
+        try #require(await eventuallyHolds { await voice.snapshot.state == .idle })
+        #expect(completions == ["one", "two"])
+        #expect(await publisher.snapshot() == ["one", "two"])
+        #expect(audio.startCallCount == 2)
+        #expect(audio.stopCallCount == 2)
+    }
+
+    @Test(.bug(id: "voice-history-waits-for-ui", "An interrupted recording could be unavailable to history until the UI caught up"))
+    func interruptedAudioIsRecoverableWhilePresentationIsBusy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = try AppSQLiteDatabase(databaseURL: root.appendingPathComponent("records.sqlite"))
+        let store = SQLiteDictationRecordStore(database: database, audioDirectoryURL: root)
+        let history = DictationHistoryCoordinator(store: store)
+        let audio = StopWitness()
+        let speech = TwoTakes()
+        let publisher = MockTranscriptPublisher()
+        let voice = coordinator(MockPhysicalControlEventSource(), audio, speech, publisher,
+                                recorder: WAVDictationAudioRecorder(directoryURL: root), history: history)
+        voice.start()
+        let first = try voice.beginCapture(source: .globalShortcut, delivery: .focusedInput) { _ in }
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        let pcm = Data(repeating: 0x31, count: 3_200)
+        audio.emit(AudioChunk(data: pcm, format: .deepgramLinear16, sequenceNumber: 0))
+        try #require(await eventuallyHolds { speech.first.sentPCM == [pcm] })
+
+        voice.interruptCapture(id: first)
+        let recovered = DispatchSemaphore(value: 0)
+        let lookup = Task.detached {
+            if await eventuallyHolds("interrupted take in SQLite", timeout: .seconds(2), {
+                guard let record = try? await store.latestRecords().first,
+                      await history.hasSavedRecording(record),
+                      let name = record.audioFileName, let url = await store.audioFileURL(forFileName: name),
+                      let wav = try? Data(contentsOf: url) else { return false }
+                return wav.dropFirst(DictationAudioFile.wavHeaderByteCount) == pcm
+            }) { recovered.signal() }
+        }
+        func canReadBeforeResuming() -> Bool { recovered.wait(timeout: .now() + 1) == .success }
+        let available = canReadBeforeResuming()
+        await lookup.value
+        #expect(available)
+        try #require(await eventuallyHolds { await voice.snapshot.state == .failed })
+        #expect(history.snapshot.records.count == 1)
+        #expect(try await store.latestRecords().count == 1)
+        #expect(await publisher.snapshot().isEmpty)
+        await voice.cancelCaptureAndWait()
+    }
+
+    private func coordinator(
+        _ controls: MockPhysicalControlEventSource, _ audio: StopWitness, _ speech: TwoTakes,
+        _ publisher: MockTranscriptPublisher, recorder: WAVDictationAudioRecorder? = nil,
+        history: DictationHistoryCoordinator? = nil
+    ) -> VoiceSessionCoordinator {
+        VoiceSessionCoordinator(
+            physicalControlSource: controls, audioInputSource: audio, speechSessionStarter: speech,
+            capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+            transcriptPublisher: publisher,
+            settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
+            sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),
+            usageStatsStore: TestUsageStatsStore(), audioRecorder: recorder, historyRecorder: history,
+            sleepClock: ManualSleepClock(), minimumRecordingDuration: .zero
+        )
+    }
+}
+
+private actor TwoTakes: SpeechSessionStarter {
+    let first = MockSpeechSessionClient()
+    let second = MockSpeechSessionClient()
+    private var started = false
+
+    func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration) async throws -> any SpeechSessionClient {
+        defer { started = true }
+        return started ? second : first
+    }
+}

@@ -247,15 +247,10 @@ struct AppDependencies {
             defaults: AppPreferenceStore.current,
             plugins: devicePluginStore
         )
-        speech.coordinator.setPhysicalControlEventInterceptor {
-            [weak screenCoordinator = agent.screenCoordinator] event in
-            return screenCoordinator?.routePhysicalControlEventForTutorial(event) ?? false
-        }
-
         let update = SoftwareUpdateComposition.make(
             authenticatedSession: speech.authenticatedSession,
             isVoiceBusy: { [voiceCoordinator = speech.coordinator] in
-                await voiceCoordinator.isBusyForDeviceMaintenance
+                voiceCoordinator.isBusyForDeviceMaintenance
             },
             workflow: agent.deviceFirmwareWorkflowCoordinator,
             lightQueries: deviceRuntime.maintenance
@@ -406,6 +401,10 @@ struct AppDependencies {
                         Task { try? await endpoint?.sendInputCommand(.switchBoardPrevious) }
                     }
                     agent.screenCoordinator.tutorial = tutorial
+                    speech.coordinator.setPhysicalControlEventInterceptor {
+                        [weak screenCoordinator = agent.screenCoordinator] event in
+                        return screenCoordinator?.routePhysicalControlEventForTutorial(event) ?? false
+                    }
                     tutorialInputDiagnosticsBinding.start(
                         inputDiagnostics: agent.deviceEndpoint.inputDiagnostics,
                         display: agent.screenCoordinator
@@ -421,6 +420,7 @@ struct AppDependencies {
                     await speech.coordinator.cancelCaptureAndWait()
                     agent.screenCoordinator.tutorial?.stop()
                     agent.screenCoordinator.tutorial = nil
+                    speech.coordinator.setPhysicalControlEventInterceptor(nil)
                     speech.coordinator.tutorialCompletionHandler = nil
                     await activationGate.endTutorialPreview(completing: completing)
                 },

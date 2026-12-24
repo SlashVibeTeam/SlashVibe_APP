@@ -32,7 +32,7 @@ enum ScreenComposition {
         voiceInputHandler: (@MainActor (PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)? = nil,
         screenOtherDictation: (any ScreenOtherDictationPort)? = nil,
         undoCurrentInputHandler: @escaping @MainActor () -> Void = {},
-        voiceInputResetHandler: @escaping @MainActor () -> Void = {},
+        deviceVoice: ScreenVoiceInputCoordinator? = nil,
         txBatteryHandler: @escaping @MainActor (USBTXBattery, EndpointBindingGeneration) -> Void = { _, _ in },
         tokenMetricsObservation: (any TokenMetricsStreamSource)? = nil,
         externalAppFocus: (any HostApplicationFocusPort)? = nil,
@@ -40,8 +40,8 @@ enum ScreenComposition {
         hostScrollPort: (any HostConversationScrollPort)? = nil,
         logHandler: (@Sendable (String, LogLevel) -> Void)? = nil,
         sessionOrdering: @escaping @MainActor () -> AgentSessionOrdering = { .default },
-        keymap: (@MainActor () -> Keymap)? = nil,
-        frontmostApplication: @escaping @MainActor () -> String? = { nil },
+        keymap: (@Sendable () -> Keymap)? = nil,
+        frontmostApplication: @escaping @Sendable () -> String? = { nil },
         keymapActionHandler: @escaping @MainActor (KeymapAction) -> Void = { _ in }
     ) -> Result {
         // The coordinator talks only to the "current device endpoint": real device and simulated device are relayed through it.
@@ -62,7 +62,7 @@ enum ScreenComposition {
             voiceInputHandler: voiceInputHandler,
             screenOtherDictation: screenOtherDictation,
             undoCurrentInputHandler: undoCurrentInputHandler,
-            voiceInputResetHandler: voiceInputResetHandler,
+            deviceVoice: deviceVoice,
             txBatteryHandler: txBatteryHandler,
             tokenMetricsObservation: tokenMetricsObservation,
             externalAppFocus: externalAppFocus,

@@ -36,10 +36,8 @@ public final class ScreenCoordinator: ObservableObject {
     private let transport: any ScreenRuntimeTransport
     private let projectionPublisher: any DisplayProjectionPort
     private let endpointStore: DeviceEndpointStore
-    private let inputRouter: ScreenInputRouter
-    /// Key mapping layer; nil when there is no mapping source, and keys go directly into the router.
-    private var keymapGate: KeymapInputGate?
-    private let voiceInputResetHandler: @MainActor () -> Void
+    private let inputs: ScreenInputPipeline
+    private let deviceVoice: ScreenVoiceInputCoordinator?
     private let txBatteryHandler: @MainActor (USBTXBattery, EndpointBindingGeneration) -> Void
     private let voiceTargetResolver: VoiceTargetResolver
     private var hostScroll: HostConversationScrollCoordinator?
@@ -93,7 +91,7 @@ public final class ScreenCoordinator: ObservableObject {
         voiceRoutingPolicy: VoiceRoutingPolicy = .presentedDetail,
         newConversationChordHandler: (@MainActor (Bool) -> Void)? = nil,
         undoCurrentInputHandler: @escaping @MainActor () -> Void = {},
-        voiceInputResetHandler: @escaping @MainActor () -> Void = {},
+        deviceVoice: ScreenVoiceInputCoordinator? = nil,
         txBatteryHandler: @escaping @MainActor (USBTXBattery, EndpointBindingGeneration) -> Void = { _, _ in },
         projector: any DisplayProjector = DefaultDisplayProjector(),
         tokenMetricsObservation: (any TokenMetricsStreamSource)? = nil,
@@ -107,14 +105,14 @@ public final class ScreenCoordinator: ObservableObject {
         logHandler: (@Sendable (String, LogLevel) -> Void)? = nil,
         quotaDiagnostic: @escaping @Sendable (String, [String: String]) -> Void = { _, _ in },
         sessionOrdering: @escaping @MainActor () -> AgentSessionOrdering = { .default },
-        keymap: (@MainActor () -> Keymap)? = nil,
-        frontmostApplication: @escaping @MainActor () -> String? = { nil },
+        keymap: (@Sendable () -> Keymap)? = nil,
+        frontmostApplication: @escaping @Sendable () -> String? = { nil },
         keymapActionHandler: @escaping @MainActor (KeymapAction) -> Void = { _ in },
         keymapClock: any SleepClock = ContinuousSleepClock()
     ) {
         self.sessionOrdering = sessionOrdering
         self.voiceCoordinator = voiceCoordinator
-        self.voiceInputResetHandler = voiceInputResetHandler
+        self.deviceVoice = deviceVoice
         self.txBatteryHandler = txBatteryHandler
         self.taskObservation = taskObservation
         self.responsePort = responsePort
@@ -139,11 +137,13 @@ public final class ScreenCoordinator: ObservableObject {
         )
         let resolvedLogHandler = logHandler ?? { _, _ in }
         self.logHandler = resolvedLogHandler
+        let inputBinding = ScreenInputBinding()
         weak var handoffScroll: HostConversationScrollCoordinator?
         let hostSessionHandoff = HostSessionHandoffCoordinator(
             externalAppFocus: externalAppFocus,
             jumpPort: jumpPort,
             log: resolvedLogHandler,
+            onVoiceBlockChanged: { inputBinding.setBlockedTask($0) },
             onJumpCompleted: { handoffScroll?.calibrateAfterHandoff(for: $0) },
             onOpenSettled: { action, generation, taken in
                 Self.sendOutcome(
@@ -161,43 +161,28 @@ public final class ScreenCoordinator: ObservableObject {
         self.screenOtherDictation = ScreenOtherDictationCoordinator(
             voicePort: screenOtherDictation, transport: transport, questionWorkflow: questionWorkflow,
             hostSessionHandoff: hostSessionHandoff, logHandler: resolvedLogHandler)
-        let inputRouter = ScreenInputRouter(contextualHandler: { kind, input in
-            // Inline Other is validated against the published question and never pastes into the previous app.
-            let inlineOther = input?.otherCandidate != nil && voiceInputHandler != nil
-            if kind == .pushToTalkPressed, !inlineOther,
-               hostSessionHandoff.shouldBlockVoiceStart(
-                   taskID: input?.target?.taskID, activity: voiceCoordinator.voiceActivity
-               ) {
-                resolvedLogHandler("Device voice capture rejected: host session handoff is not ready", .warning)
-                return
-            }
-            if let voiceInputHandler {
-                voiceInputHandler(
-                    kind,
-                    voiceTargetResolver.resolve(input, handoff: hostSessionHandoff),
-                    input?.otherCandidate)
-            } else {
-                physicalControlEventHandler(kind)
-            }
-        }, newConversationChordHandler: newConversationChordHandler,
-           key3DoubleClickHandler: undoCurrentInputHandler)
-        self.inputRouter = inputRouter
-        if let keymap {
-            let router = inputRouter
-            self.keymapGate = KeymapInputGate(
-                keymap: keymap, frontmostApp: frontmostApplication,
-                screenOwnsCoreActions: { [weak self] in self?.storedNavigationState?.page == .detail },
-                voiceActive: { [voiceCoordinator] in [.preparing, .connecting, .recording].contains(voiceCoordinator.voiceActivity) },
-                clock: keymapClock
-            ) { output in
-                switch output {
-                case .forward(let input): router.handle(input)
-                case .dispatch(let kind, let input): router.dispatch(kind, input: input)
-                case .undo: router.undo()
-                case .perform(let action): keymapActionHandler(action)
+        self.inputs = ScreenInputPipeline(
+            binding: inputBinding, deviceVoice: deviceVoice,
+            keymap: keymap, frontmost: frontmostApplication, clock: keymapClock,
+            handle: { kind, input in
+                // Inline Other is validated against the published question and never pastes into the previous app.
+                let inlineOther = input?.otherCandidate != nil && voiceInputHandler != nil
+                if kind == .pushToTalkPressed, !inlineOther,
+                   hostSessionHandoff.shouldBlockVoiceStart(
+                       taskID: input?.target?.taskID, activity: voiceCoordinator.voiceActivity
+                   ) {
+                    resolvedLogHandler("Device voice capture rejected: host session handoff is not ready", .warning)
+                    return
                 }
-            }
-        }
+                if let voiceInputHandler {
+                    voiceInputHandler(
+                        kind,
+                        voiceTargetResolver.resolve(input, handoff: hostSessionHandoff),
+                        input?.otherCandidate)
+                } else {
+                    physicalControlEventHandler(kind)
+                }
+            }, chord: newConversationChordHandler, undo: undoCurrentInputHandler, perform: keymapActionHandler)
         if let hostScrollPort {
             let handoff = self.hostSessionHandoff
             self.hostScroll = HostConversationScrollCoordinator(
@@ -248,20 +233,19 @@ public final class ScreenCoordinator: ObservableObject {
             }
         }
 
-        connectionTask = Task { [weak self] in
-            guard let self else { return }
+        connectionTask = Task { @VoiceCaptureActor [weak self, inputs, transport] in
             await transport.start()
             for await state in transport.connectionStates {
                 guard !Task.isCancelled else { return }
-                self.handleConnectionState(state)
+                await inputs.receiveConnection(state) { [weak self] in self?.handleConnectionState($0) }
             }
         }
 
-        inboundTask = Task { [weak self] in
-            guard let self else { return }
-            for await observation in transport.inboundEvents {
+        let observations = transport.inboundEvents
+        inboundTask = Task { @VoiceCaptureActor [weak self, inputs] in
+            for await observation in observations {
                 guard !Task.isCancelled else { return }
-                self.handleInboundObservation(observation)
+                inputs.receive(observation) { [weak self] in self?.handleInboundObservation($0) }
             }
         }
 
@@ -331,6 +315,7 @@ public final class ScreenCoordinator: ObservableObject {
     public func stop() async {
         guard hasStarted else { return }
         hasStarted = false
+        inputs.binding.revoke()
         // The next activation cannot accept input on a cached binding before its first connection report.
         screenEndpointPolicy = DeviceEndpointPolicy(registry: endpointStore.endpointRegistry, expectedBindingGeneration: nil)
         connectionState = .disconnected
@@ -344,9 +329,7 @@ public final class ScreenCoordinator: ObservableObject {
         voiceTargetResolver.reset()
         storedNavigationState = nil
         screenOtherDictation.reset()
-        voiceInputResetHandler()
-        keymapGate?.reset()
-        inputRouter.reset()
+        deviceVoice?.reset()
         hostScroll?.resetSession()
         hostSessionHandoff.reset()
 
@@ -365,13 +348,16 @@ public final class ScreenCoordinator: ObservableObject {
         tokenMetricsTask = nil
         cancellables.removeAll()
 
+        await inputs.reset(interrupt: true)
         await transport.stop()
         for task in tasks {
             await task.value
         }
     }
 
-    public var tutorial: DeviceTutorialCoordinator?
+    public var tutorial: DeviceTutorialCoordinator? {
+        didSet { inputs.binding.setTutorial(tutorial != nil) }
+    }
     private var tutorialBoard: TaskBoardSnapshot?
     private var tutorialBoardAck = TutorialBoardAcknowledgement()
 
@@ -722,6 +708,7 @@ public final class ScreenCoordinator: ObservableObject {
     }
 
     private func handleConnectionState(_ state: ScreenConnectionState) {
+        guard hasStarted, !Task.isCancelled else { return }
         let wasReady = screenEndpointPolicy.isReady
         let previousGeneration = screenEndpointPolicy.expectedBindingGeneration
         let ingestion = endpointStore.ingestScreenConnectionState(state)
@@ -742,12 +729,8 @@ public final class ScreenCoordinator: ObservableObject {
                     || readyCompletionAfter == .distantFuture {
             readyCompletionAfter = state.updatedAt
         }
-        if previousGeneration != endpointPolicy.expectedBindingGeneration || state.phase != .ready {
-            keymapGate?.reset()
-            inputRouter.reset()
-        }
         if previousGeneration != endpointPolicy.expectedBindingGeneration {
-            voiceInputResetHandler()
+            deviceVoice?.reset()
             lastPublishedContent = nil
             storedLastAppliedSequence = nil
             publishedInteractionBindings.removeAll()
@@ -769,10 +752,13 @@ public final class ScreenCoordinator: ObservableObject {
         )
         if !endpointPolicy.isReady {
             if previousGeneration == endpointPolicy.expectedBindingGeneration {
-                voiceInputResetHandler()
+                deviceVoice?.reset()
             }
             hostScroll?.cancel()
             hostSessionHandoff.reset()
+        }
+        if !wasReady || !endpointPolicy.isReady || previousGeneration != endpointPolicy.expectedBindingGeneration {
+            inputs.binding.apply(endpointPolicy)
         }
         if nextConnection != connectionState {
             connectionState = nextConnection
@@ -821,12 +807,6 @@ public final class ScreenCoordinator: ObservableObject {
         case .physicalInput(let input):
             logHandler("Screen physical input kind=\(input.kind.rawValue) seq=\(input.sequence)", .info)
             noteDeviceInput()
-            // The onboarding tutorial has its own key semantics and does not go through the user mapping.
-            if let keymapGate, tutorial == nil {
-                keymapGate.handle(input)
-            } else {
-                inputRouter.handle(input)
-            }
         case .joystickDirection(let change):
             noteDeviceInput()
             let input: PhysicalControlEventKind? = switch change.direction {
@@ -866,9 +846,7 @@ public final class ScreenCoordinator: ObservableObject {
         case .inputStateInvalidated:
             // Not a user release: a held recording, key gesture, and host scrolling are all wound up as interrupted.
             screenOtherDictation.reset()
-            voiceInputResetHandler()
-            keymapGate?.reset()
-            inputRouter.reset()
+            deviceVoice?.clearPendingConfirmation()
             hostScroll?.cancel()
             inputSourceWasInvalidated = true
         case .sourceSwitchRequested:

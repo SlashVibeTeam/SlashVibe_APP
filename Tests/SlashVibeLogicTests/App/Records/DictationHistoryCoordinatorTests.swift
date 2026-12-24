@@ -41,7 +41,7 @@ struct DictationHistoryCoordinatorTests {
         }
         let stored = await store.appendedRecords
         #expect(stored == [record])
-        #expect(coordinator.snapshot.records == [record])
+        await eventuallyHolds { await coordinator.snapshot.records == [record] }
     }
 
 @Test
@@ -206,11 +206,22 @@ struct DictationHistoryCoordinatorTests {
             completion(duration: 2, kind: .delivered(
                 result: VoiceTranscriptResult(original: "New record", polished: "New record"),
                 outcome: .pasted
-            ))
+            ), startedAt: Date())
         )
 
+        try #require(await eventuallyHolds { await coordinator.snapshot.records.first?.rawText == "New record" })
         #expect(coordinator.snapshot.records.count == DictationRecordLimit.maxRecords)
-        #expect(coordinator.snapshot.records.first?.rawText == "New record")
+    }
+
+    @Test
+    func olderTakeFinishingLastKeepsTheNewestRecordingFirst() async throws {
+        let store = MockDictationRecordStore()
+        let coordinator = DictationHistoryCoordinator(store: store)
+        let newer = try #require(await coordinator.recordSession(
+            completion(duration: 2, kind: .discardedTooShort, startedAt: Date(timeIntervalSince1970: 110))))
+        let older = try #require(await coordinator.recordSession(
+            completion(duration: 1, kind: .discardedTooShort, startedAt: Date(timeIntervalSince1970: 100))))
+        await eventuallyHolds { await coordinator.snapshot.records == [newer, older] }
     }
 
     // MARK: - Manual retry
@@ -346,6 +357,11 @@ actor MockDictationRecordStore: DictationRecordStore {
         records.insert(record, at: 0)
     }
 
+    func record(forID id: UUID) throws -> DictationRecord {
+        guard let record = records.first(where: { $0.id == id }) else { throw DictationRecordError.recordNotFound }
+        return record
+    }
+
     func latestRecords() async throws -> [DictationRecord] {
         if shouldFail { throw DictationRecordError.persistenceFailed }
         return records
@@ -438,11 +454,12 @@ private func completion(
     audio: DictationAudioFile? = nil,
     audioDuration: TimeInterval? = nil,
     recordingDuration: TimeInterval? = nil,
-    serverSessionID: String? = nil
+    serverSessionID: String? = nil,
+    startedAt: Date = Date(timeIntervalSince1970: 100)
 ) -> VoiceSessionCompletion {
     VoiceSessionCompletion(
         kind: kind,
-        startedAt: Date(timeIntervalSince1970: 100),
+        startedAt: startedAt,
         sessionDuration: duration,
         recordingDuration: recordingDuration,
         audio: audio,

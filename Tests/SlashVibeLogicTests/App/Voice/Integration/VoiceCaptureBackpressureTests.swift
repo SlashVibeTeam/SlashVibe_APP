@@ -5,7 +5,7 @@ import SlashVibeDomain
 import SlashVibeInfrastructure
 
 @Suite
-@MainActor
+@VoiceCaptureActor
 struct VoiceCaptureBackpressureTests {
     enum Outcome: CaseIterable, Sendable {
         case resumed, rejected, closed, timedOut, diskUnavailable, overflow

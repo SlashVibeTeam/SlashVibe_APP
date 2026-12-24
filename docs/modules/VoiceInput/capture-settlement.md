@@ -8,9 +8,11 @@ Capture follows the user. The client duration limit and server-confirmed sustain
 
 The capture line owns the audio from microphone start to the stop request, even if the network never connects. Prepare the route again before the single start retry. If the user releases while permission or startup is pending, stop as soon as capture opens. A cancelled start that opens late must release the microphone before the next recording uses it.
 
+Once the app receives an ordinary dictation gesture, microphone start, the hold decision and stop must progress even when the UI cannot refresh. Platform delivery of a hotkey and the permission prompt can still depend on macOS. Tutorial admission and the Screen’s Other row must validate their destination before opening a microphone.
+
 Read the microphone once. For attempts that keep audio, pass each chunk to the local recorder before queuing it for recognition. Start reading before the handshake. A slow upload must leave local recording free to continue. The upload can hold up to 4 MiB of PCM including the current write, with up to 4,096 queued chunks. Exceeding either limit or failing a write makes the transcript incomplete. Continue recording locally and report the interruption at settlement.
 
-Only a recording that actually opened the Screen microphone sends the device's start and stop cues. Signal stop before showing the result. Fallback microphones and starts cancelled before opening send neither. Cue delivery cannot block capture.
+Only a recording that actually opened the Screen microphone sends the device's start and stop cues. Signal stop before showing the result. Fallback microphones and starts cancelled before opening send neither. Queue both cues in order without waiting for the UI or device writes. A new connection must never replay old cues.
 
 ### Tutorial practice
 
@@ -26,6 +28,8 @@ If the user stops before the handshake completes, tutorial practice delays micro
 | Fatal recognition error or broken stream | Remember the failure. Keep recording without interrupting the user. | Settle immediately. Do not send a final request over a dead connection. |
 
 On interruption, drain the local recording through the last captured chunk without waiting for a stalled upload. A premature `closed` also preserves any confirmed text. Exclude provisional previews. Paste nothing. Report a saved recording only after history confirms a playable file. Cancellation, very short input, empty input and Screen answers have [distinct record outcomes](dictation-records.md#five-states).
+
+Keep the take reserved through recognition, delivery and microphone cleanup. Once those finish, accept the next press even if the previous result is still waiting to appear. History and usage can persist independently of the UI. A late save may update history but cannot replace the new take’s status.
 
 ### Which text can be delivered?
 

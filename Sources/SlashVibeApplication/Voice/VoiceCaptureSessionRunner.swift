@@ -11,8 +11,8 @@ import SlashVibeDomain
 /// - macOS's own trigger: key up ends it, no latch.
 ///
 /// Boundaries (capture-settlement.md "Timeout budget" / "Settlement rules"): maxSession graceful finish (max - settle proactive finalize), very short <500ms discard,
-/// empty text ignored, button 2 cancels in any non-transient state.
-@MainActor
+/// empty text ignored, KEY3 cancels an active Screen capture.
+@VoiceCaptureActor
 final class VoiceCaptureSessionRunner {
     private let speechSessionStarter: any SpeechSessionStarter
     private let capabilitiesProvider: any SpeechCapabilitiesSource
@@ -40,7 +40,7 @@ final class VoiceCaptureSessionRunner {
     private(set) var delivery: VoiceCaptureDelivery = .focusedInput
     private weak var delegate: (any VoiceCaptureSessionRunnerDelegate)?
 
-    // Runtime state (MainActor serial; generation guards against stale events)
+    // Runtime state (VoiceCaptureActor serial; generation guards against stale events)
     private(set) var session: VoiceCaptureSession?
     private(set) var generation = 0
     private var activeClient: (any SpeechSessionClient)?
@@ -122,10 +122,6 @@ final class VoiceCaptureSessionRunner {
     /// Dead-link probe task: active only during finalizing (started by enterFinalizing, cancelled by teardown).
     private var linkProbeTask: Task<Void, Never>?
 
-    var hasActiveSession: Bool {
-        session != nil
-    }
-
     init(
         audioInputSource: any AudioInputSource,
         speechSessionStarter: any SpeechSessionStarter,
@@ -195,12 +191,7 @@ final class VoiceCaptureSessionRunner {
         await transition(from: .overlayStop)
     }
 
-    /// Cut off queued recognition and paste work in the same turn as an accepted cancellation.
-    func revokeDelivery() {
-        sessionTask?.cancel()
-    }
-
-    /// Cancel (button 2 / overlay ×): discard and return to idle.
+    /// Cancel (KEY3 / overlay ×): discard and return to idle.
     func cancel() async {
         await transition(from: .overlayCancel)
     }
@@ -539,9 +530,12 @@ final class VoiceCaptureSessionRunner {
 
         let audioReady = ContinuousClock.now
         sessionTask?.cancel()
-        sessionTask = Task { [weak self] in
-            await self?.runSession(gen: gen, pressed: pressed, audioReady: audioReady)
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runSession(gen: gen, pressed: pressed, audioReady: audioReady)
         }
+        sessionTask = task
+        delegate?.captureRunnerDidStartRecognition(task)
     }
 
     /// Software identity is independent of polish; web recognition is read only when the user has enabled AX context.
@@ -805,7 +799,7 @@ final class VoiceCaptureSessionRunner {
             return
         }
         guard isCurrent(gen), session != nil, !Task.isCancelled else { return }
-        let context = SpeechStartContext(transportReady: { preparation.transportReady() }) { @MainActor [weak self] in
+        let context = SpeechStartContext(transportReady: { preparation.transportReady() }) { @VoiceCaptureActor [weak self] in
             guard let self, self.isCurrent(gen) else { throw CancellationError() }
             let text = await preparation.context(for: request, caps: caps, current: self.settingsProvider)
             guard self.isCurrent(gen), self.canContinueSessionHandshake else { throw CancellationError() }

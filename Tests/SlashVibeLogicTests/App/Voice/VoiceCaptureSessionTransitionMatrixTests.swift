@@ -7,7 +7,7 @@ import SlashVibeDomain
 /// The phase matrix keeps only the phase entries/exits not covered by `VoiceCaptureSessionRunnerTests`: at least one cell per phase;
 /// other triggers whose terminal state and effect are already pinned by the runner suite are not repeated cell by cell.
 @Suite("VoiceCaptureSessionTransitionMatrix", .serialized)
-@MainActor
+@VoiceCaptureActor
 struct VoiceCaptureSessionTransitionMatrixTests {
 
     // MARK: - idle
@@ -307,7 +307,7 @@ final class BlockingSpeechSessionStarter: SpeechSessionStarter, @unchecked Senda
     }
 }
 
-@MainActor
+@VoiceCaptureActor
 final class MatrixHarness {
     let runner: VoiceCaptureSessionRunner
     let starter: MockSpeechSessionStarter?
@@ -353,12 +353,12 @@ enum FailedExit: Sendable {
 
 // MARK: - Harness factories
 
-@MainActor
+@VoiceCaptureActor
 private func makeIdleHarness() -> MatrixHarness {
     makeHarness()
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeHarness(
     audio: MockAudioInputSource = MockAudioInputSource(),
     starter: MockSpeechSessionStarter = MockSpeechSessionStarter(),
@@ -387,7 +387,7 @@ private func makeHarness(
     )
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makePreparingHarness(
     source: PhysicalControlSourceKind,
     starter: MockSpeechSessionStarter = MockSpeechSessionStarter(),
@@ -424,7 +424,7 @@ private func makePreparingHarness(
     )
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeConnectingHarness(
     source: PhysicalControlSourceKind,
     tutorial: Bool = false,
@@ -462,7 +462,7 @@ private func makeConnectingHarness(
     )
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeRecordingHarness(
     source: PhysicalControlSourceKind = .onScreenButton,
     audio: MockAudioInputSource = MockAudioInputSource(),
@@ -499,7 +499,7 @@ private func makeRecordingHarness(
     )
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeFinalizingHarness(
     source: PhysicalControlSourceKind = .onScreenButton,
     caps: SpeechCapabilities = noMaxSessionCaps(),
@@ -524,7 +524,7 @@ private func makeFinalizingHarness(
     return h
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeFailedHarness(
     audio: MockAudioInputSource = MockAudioInputSource(),
     clock: ManualSleepClock = ManualSleepClock(),
@@ -554,7 +554,7 @@ private func noMaxSessionCaps() -> SpeechCapabilities {
 
 // MARK: - Async utilities
 
-@MainActor
+@VoiceCaptureActor
 private func eventuallyMatrix(
     timeout: TimeInterval = 2,
     pollInterval: TimeInterval = 0.005,
@@ -570,7 +570,7 @@ private func eventuallyMatrix(
     Issue.record("Condition not met before timeout")
 }
 
-@MainActor
+@VoiceCaptureActor
 private func advanceFirstSleep(_ clock: ManualSleepClock) async throws {
     let deadline = Date().addingTimeInterval(2)
     while Date() < deadline {

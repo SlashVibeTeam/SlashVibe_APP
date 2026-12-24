@@ -3,7 +3,7 @@ import SlashVibeDomain
 
 /// Starts work that needs neither a live microphone nor a WebSocket. The runner
 /// owns this object from the permission gate through request construction.
-@MainActor
+@VoiceCaptureActor
 final class SpeechSessionPreparation {
     let capabilities: Task<SpeechCapabilities, Error>
     let hotWords: Task<[String], Never>

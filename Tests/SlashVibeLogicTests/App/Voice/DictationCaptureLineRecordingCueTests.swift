@@ -5,7 +5,7 @@ import SlashVibeDomain
 
 /// Contract tests for the capture line reporting dictation capture start/stop to the device.
 @Suite
-@MainActor
+@VoiceCaptureActor
 struct DictationCaptureLineRecordingCueTests {
     @Test(arguments: [true, false])
     func onlyCapturesOnTheDeviceMicrophoneAreReported(usesDeviceMicrophone: Bool) async {

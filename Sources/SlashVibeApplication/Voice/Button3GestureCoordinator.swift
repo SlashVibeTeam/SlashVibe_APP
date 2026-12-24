@@ -2,19 +2,19 @@ import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
 /// Single-click and double-click detection for Screen KEY3, owned by `ScreenInputRouter`.
-@MainActor
+@VoiceCaptureActor
 public final class Button3GestureCoordinator {
     private let clock: any SleepClock
-    private let singleClick: @MainActor () -> Void
-    private let doubleClick: @MainActor () -> Void
+    private let singleClick: @VoiceCaptureActor () -> Void
+    private let doubleClick: @VoiceCaptureActor () -> Void
     private var held = false
     private var pendingSingle = false
     private var secondPress = false
     private var decision: Task<Void, Never>?
 
     public init(clock: any SleepClock = ContinuousSleepClock(),
-                singleClick: @escaping @MainActor () -> Void,
-                doubleClick: @escaping @MainActor () -> Void) {
+                singleClick: @escaping @VoiceCaptureActor () -> Void,
+                doubleClick: @escaping @VoiceCaptureActor () -> Void) {
         self.clock = clock
         self.singleClick = singleClick
         self.doubleClick = doubleClick

@@ -304,16 +304,15 @@ public actor SQLiteDictationRecordStore: DictationRecordStore {
         return raw
     }
 
-    private func record(forID id: UUID) async throws -> DictationRecord {
+    public func record(forID id: UUID) async throws -> DictationRecord {
         let sql = """
         SELECT id, created_at, duration_seconds, raw_text, polished_text, audio_file_name, audio_bytes, attempt_count, polish_changed, polish_status, server_session_id, no_speech, interrupted, variant, second_pass, source_bundle_identifier, source_app_name, source_scene, source_match_source
         FROM dictation_records
         WHERE id = ?;
         """
         let rows = try await database.query(sql, bindings: [.text(id.uuidString)])
-        guard let record = try rows.first.flatMap(Self.record(from:)) else {
-            throw DictationRecordError.persistenceFailed
-        }
+        guard let row = rows.first else { throw DictationRecordError.recordNotFound }
+        guard let record = try Self.record(from: row) else { throw DictationRecordError.persistenceFailed }
         return record
     }
 

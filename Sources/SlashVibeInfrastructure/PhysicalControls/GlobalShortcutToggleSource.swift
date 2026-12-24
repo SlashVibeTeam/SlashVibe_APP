@@ -8,11 +8,9 @@ public final class GlobalShortcutToggleSource: PhysicalControlEventSource, @unch
     public let events: AsyncStream<PhysicalControlEvent>
 
     private let continuation: AsyncStream<PhysicalControlEvent>.Continuation
-    private let stateQueue = DispatchQueue(label: "com.startup.speechbar.global-shortcut")
 
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
-    private var isRecordingActive = false
 
     private static let hotKeySignature: OSType = 0x53505348 // "SPSH"
     private static let hotKeyIdentifier: UInt32 = 1
@@ -140,16 +138,7 @@ public final class GlobalShortcutToggleSource: PhysicalControlEventSource, @unch
             return OSStatus(eventNotHandledErr)
         }
 
-        stateQueue.sync {
-            isRecordingActive.toggle()
-            SlashVibeLog.log("global shortcut triggered \(isRecordingActive ? "start" : "stop")", category: .hardware)
-            continuation.yield(
-                PhysicalControlEvent(
-                    source: .globalShortcut,
-                    kind: isRecordingActive ? .pushToTalkPressed : .pushToTalkReleased
-                )
-            )
-        }
+        continuation.yield(PhysicalControlEvent(source: .globalShortcut, kind: .toggleDictation))
 
         return noErr
     }

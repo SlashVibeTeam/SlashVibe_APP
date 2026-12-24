@@ -14,8 +14,13 @@ struct HostSessionHandoffCoordinatorTests {
         #expect(!coordinator.shouldBlockVoiceStart(taskID: 1, activity: .idle))
 
         let jump = HandoffJumpDouble()
-        let pending = makeCoordinator(HandoffFocusDouble(), jump)
+        let input = ScreenInputBinding()
+        let pending = HostSessionHandoffCoordinator(
+            externalAppFocus: HandoffFocusDouble(), jumpPort: jump, log: { _, _ in },
+            onVoiceBlockChanged: { input.setBlockedTask($0) })
         pending.open(action: action(1), anchor: anchor(1), bindingGeneration: generation)
+        #expect(!input.canStartOrdinaryInput(task: 1))
+        #expect(input.canStartOrdinaryInput(task: 2))
         #expect(pending.shouldBlockVoiceStart(taskID: 1, activity: .idle))
         #expect(pending.shouldBlockVoiceStart(taskID: 1, activity: .failed))
         #expect(!pending.shouldBlockVoiceStart(taskID: 2, activity: .idle))
@@ -26,6 +31,7 @@ struct HostSessionHandoffCoordinatorTests {
         jump.finish()
         try await wait { pending.voiceInputTarget(for: 1) == .focusedInput }
         #expect(!pending.shouldBlockVoiceStart(taskID: 1, activity: .idle))
+        #expect(input.canStartOrdinaryInput(task: 1))
     }
 
     @Test

@@ -80,7 +80,7 @@ struct VoiceSessionCoordinatorTests {
         defer { subscription.cancel() }
         coordinator.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .pushToTalkPressed))
         coordinator.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .dismissSelected))
-        try #require(await eventuallyHolds { await !coordinator.isBusyForDeviceMaintenance })
+        try #require(await eventuallyHolds { !coordinator.isBusyForDeviceMaintenance })
         #expect(completions == [.cancelled])
         #expect(stop.snapshot() == 0)
         #expect(audio.startCallCount == 0)
@@ -126,7 +126,7 @@ struct VoiceSessionCoordinatorTests {
         try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
         starter.client.emit(.final(text: "my answer", secondPass: nil))
         starter.client.emit(.closed)
-        try #require(await eventuallyHolds { await !coordinator.isBusyForDeviceMaintenance })
+        try #require(await eventuallyHolds { !coordinator.isBusyForDeviceMaintenance })
         #expect(replies.count == 1)
         #expect(replies.first?.result?.original == "my answer")
         #expect(replies.first?.audio == nil)
@@ -215,6 +215,66 @@ struct VoiceSessionCoordinatorTests {
 
         try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
         #expect(coordinator.snapshot.state == .finalizing)
+    }
+
+    @Test
+    func receivedMacShortcutControlsItsMicrophoneWhilePresentationIsBusy() async throws {
+        let controls = MockPhysicalControlEventSource()
+        let audio = StopWitness()
+        let switcher = MockWindowSwitcher()
+        let voice = makeTestVoiceCoordinator(physicalControlSource: controls, audioInputSource: audio,
+                                             windowSwitcher: switcher)
+        voice.start()
+        controls.send(.init(source: .globalShortcut, kind: .toggleDictation))
+        #expect(audio.startedWhilePresentationWasBusy())
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        controls.send(.init(source: .keyboardRotaryTest, kind: .rotaryClockwise))
+        controls.send(.init(source: .globalRightCommandKey, kind: .toggleDictation))
+        controls.send(.init(source: .globalShortcut, kind: .toggleDictation))
+        #expect(audio.stoppedWhilePresentationWasBusy())
+        try #require(await eventuallyHolds { await voice.snapshot.state == .finalizing })
+        #expect(audio.stopCallCount == 1)
+        try #require(await eventuallyHolds { await switcher.snapshot() == [.next] })
+        await voice.cancelCaptureAndWait()
+    }
+
+    @Test
+    func updateIsRefusedDuringCaptureEvenBeforeTheRecordingUIResponds() async throws {
+        let controls = MockPhysicalControlEventSource()
+        let audio = StopWitness()
+        let voice = makeTestVoiceCoordinator(physicalControlSource: controls, audioInputSource: audio)
+        let updates = UpdateActivityRegistry { voice.isBusyForDeviceMaintenance }
+        voice.start()
+        controls.send(.init(source: .globalShortcut, kind: .toggleDictation))
+        try #require(audio.startedWhilePresentationWasBusy())
+        let done = DispatchSemaphore(value: 0)
+        let check = Task.detached {
+            defer { done.signal() }
+            try await updates.begin(.deviceFirmware)
+        }
+        #expect(answeredBeforeRedraw(done))
+        await #expect(throws: UpdateActivityConflictError.voiceBusy) { try await check.value }
+        await voice.cancelCaptureAndWait()
+        try await updates.begin(.deviceFirmware)
+        await updates.end(.deviceFirmware)
+    }
+
+    private func answeredBeforeRedraw(_ signal: DispatchSemaphore) -> Bool {
+        signal.wait(timeout: .now() + 2) == .success
+    }
+
+    @Test
+    func tutorialCanConsumeBothEdgesBeforeTheMicrophoneOpens() async throws {
+        let controls = MockPhysicalControlEventSource()
+        let audio = MockAudioInputSource()
+        let voice = makeTestVoiceCoordinator(physicalControlSource: controls, audioInputSource: audio)
+        let counter = MockReturnKeyPressCounter()
+        voice.setPhysicalControlEventInterceptor { _ in counter.press(); return true }
+        voice.start()
+        controls.send(.init(source: .globalShortcut, kind: .pushToTalkPressed))
+        controls.send(.init(source: .globalShortcut, kind: .pushToTalkReleased))
+        try #require(await eventuallyHolds { counter.snapshot() == 2 })
+        #expect(audio.startCallCount == 0)
     }
 
     // MARK: - Gate start/stop

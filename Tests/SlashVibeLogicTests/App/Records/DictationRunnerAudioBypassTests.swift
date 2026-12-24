@@ -8,7 +8,7 @@ import SlashVibeDomain
 /// delivery carries the audio, audio that is too short is discarded, failure keeps the audio (for manual retry), complete audio with no detected speech lands as "recording empty"
 /// (a 0-byte capture leaves only the header shell), and cancel / audio-less failure leaves no trace.
 @Suite("DictationRunnerAudioBypass")
-@MainActor
+@VoiceCaptureActor
 struct DictationRunnerAudioBypassTests {
     @Test
     func persistenceResultFromOldFailureCannotReplaceNewCapture() async throws {
@@ -163,7 +163,7 @@ struct DictationRunnerAudioBypassTests {
     }
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeTestVoiceRunner(
     audioInputSource: any AudioInputSource = MockAudioInputSource(),
     starter: MockSpeechSessionStarter,
@@ -180,7 +180,7 @@ private func makeTestVoiceRunner(
     )
 }
 
-@MainActor
+@VoiceCaptureActor
 private func eventually(
     timeout: TimeInterval = 2,
     pollInterval: TimeInterval = 0.005,
@@ -196,7 +196,7 @@ private func eventually(
     Issue.record("Condition not met before timeout")
 }
 
-@MainActor
+@VoiceCaptureActor
 private final class SuspendedRecoveryDelegate: VoiceCaptureSessionRunnerDelegate {
     var snapshots: [VoiceSessionSnapshot] = []
     var continuation: CheckedContinuation<Bool, Never>?

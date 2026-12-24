@@ -5,7 +5,7 @@ import SlashVibeDomain
 @testable import SlashVibeInfrastructure
 
 @Suite
-@MainActor
+@VoiceCaptureActor
 struct CloudContextCaptureTests {
     @Test
     func cloudKeepsUniqueNearbyTermsWithinTheProviderBudget() {

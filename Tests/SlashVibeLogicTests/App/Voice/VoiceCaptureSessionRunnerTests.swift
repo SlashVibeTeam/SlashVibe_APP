@@ -5,7 +5,7 @@ import SlashVibeDomain
 import SlashVibeInfrastructure
 
 @Suite("VoiceCaptureSessionRunner", .serialized)
-@MainActor
+@VoiceCaptureActor
 struct VoiceCaptureSessionRunnerTests {
     @Test
     func recordingReplacesPreviewsAndPublishesOnlyTheFinalTranscript() async throws {
@@ -724,7 +724,7 @@ struct VoiceCaptureSessionRunnerTests {
 
         await runner.handleKeyDown(source: .onScreenButton)
         try await eventually { delegate.lastSnapshot?.state == .recording }
-        // The stop pipeline would hang on the finalize send: in production the watchdog task unlocks it interleaved on the MainActor,
+        // The stop pipeline would hang on the finalize send: in production the watchdog task unlocks it interleaved on the capture actor,
         // and the test must spawn stop as an independent task, otherwise the line waiting for handleKeyUp to return would block the clock.
         let stop = Task { await runner.handleKeyUp() }
         try await eventually { delegate.lastSnapshot?.state == .finalizing }
@@ -1110,7 +1110,7 @@ actor DeferredScreenLineCapturer: HostScreenLineSource {
     }
 }
 
-@MainActor
+@VoiceCaptureActor
 private func eventually(
     timeout: TimeInterval = 2,
     pollInterval: TimeInterval = 0.005,
@@ -1127,7 +1127,7 @@ private func eventually(
 }
 
 
-@MainActor
+@VoiceCaptureActor
 private func eventuallyAsync(
     timeout: TimeInterval = 2,
     pollInterval: TimeInterval = 0.005,

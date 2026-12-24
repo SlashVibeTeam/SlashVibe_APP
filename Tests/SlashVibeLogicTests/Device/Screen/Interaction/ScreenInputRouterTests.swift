@@ -4,7 +4,7 @@ import Testing
 @testable import SlashVibeApplication
 
 @Suite
-@MainActor
+@VoiceCaptureActor
 struct ScreenInputRouterTests {
     @Test(arguments: [false, true])
     func physicalKeysRecordSendAndCancel(_ chordsEnabled: Bool) async throws {
@@ -12,7 +12,7 @@ struct ScreenInputRouterTests {
         var physicalInputs: [ScreenPhysicalInputKind] = []
         var chords: [Bool] = []
         var stops = 0
-        let chordHandler: @MainActor (Bool) -> Void = { chords.append($0) }
+        let chordHandler: @VoiceCaptureActor (Bool) -> Void = { chords.append($0) }
         let router = ScreenInputRouter(contextualHandler: { kind, input in
             events.append(kind)
             if let input { physicalInputs.append(input.kind) }
@@ -32,8 +32,8 @@ struct ScreenInputRouterTests {
         #expect(events == [.pushToTalkPressed, .pushToTalkReleased, .pressSecondary])
         router.handle(input(.key3Up, timestamp: 1550))
 
-        let eventCount: @MainActor () -> Int = { events.count }
-        await eventuallyHolds { await MainActor.run { eventCount() >= 4 } }
+        let eventCount: @VoiceCaptureActor () -> Int = { events.count }
+        await eventuallyHolds { await eventCount() >= 4 }
         #expect(events == [.pushToTalkPressed, .pushToTalkReleased, .pressSecondary, .dismissSelected])
         #expect(physicalInputs == [.key1Down, .key1Up, .key2Down, .key3Down])
         #expect(chords.isEmpty)
@@ -76,15 +76,15 @@ struct ScreenInputRouterTests {
         router.handle(input(.key3Down, timestamp: 20))
         router.handle(input(.key3Up, timestamp: 30))
         router.handle(input(.key1Up, timestamp: 40))
-        let eventCount: @MainActor () -> Int = { events.count }
-        await eventuallyHolds { await MainActor.run { eventCount() >= 1 } }
+        let eventCount: @VoiceCaptureActor () -> Int = { events.count }
+        await eventuallyHolds { await eventCount() >= 1 }
         #expect(events == [.dismissSelected])
 
         router.handle(input(.key2Down, timestamp: 50))
         router.handle(input(.key3Down, timestamp: 60))
         router.handle(input(.key3Up, timestamp: 70))
         router.handle(input(.key2Up, timestamp: 80))
-        await eventuallyHolds { await MainActor.run { eventCount() >= 2 } }
+        await eventuallyHolds { await eventCount() >= 2 }
         #expect(events == [.dismissSelected, .dismissSelected])
         #expect(chords.isEmpty)
         router.reset()

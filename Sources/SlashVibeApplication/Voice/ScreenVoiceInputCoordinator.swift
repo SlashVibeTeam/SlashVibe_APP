@@ -21,14 +21,17 @@ public enum ScreenOtherStart: Sendable, Equatable {
 /// The Screen holds only recording ownership; context capture, paste and completion status are all handled by the shared dictation flow.
 @MainActor
 public final class ScreenVoiceInputCoordinator: DisplayVoiceStateSource, ScreenOtherDictationPort {
-    public private(set) var activeCaptureID: UUID?
-
-    private let capture: any VoiceCapturePort
+    private nonisolated let owner = UUID()
+    private nonisolated let control: VoiceCaptureControl
+    private let capture: VoiceSessionCoordinator
+    public nonisolated var activeCaptureID: UUID? {
+        guard let active = control.active, active.screenOwner == owner else { return nil }
+        return active.id
+    }
+    nonisolated var isRecordingInput: Bool { control.isRecordingInput }
     private let voiceState: any DisplayVoiceStateSource
     private let focusedInputHandler: @MainActor (PhysicalControlEventKind) -> Void
     private let log: @Sendable (String, LogLevel) -> Void
-    private var hasUnconfirmedPaste = false
-    private var completions: AnyCancellable?
 
     public var voiceActivity: DisplayVoiceActivity { voiceState.voiceActivity }
     public var audioLevelWindow: [AudioLevelSample] { voiceState.audioLevelWindow }
@@ -37,41 +40,52 @@ public final class ScreenVoiceInputCoordinator: DisplayVoiceStateSource, ScreenO
     }
 
     public init(
-        capture: any VoiceCapturePort,
+        capture: VoiceSessionCoordinator,
         voiceState: any DisplayVoiceStateSource,
         focusedInputHandler: @escaping @MainActor (PhysicalControlEventKind) -> Void,
         log: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
     ) {
+        control = capture.control
         self.capture = capture
         self.voiceState = voiceState
         self.focusedInputHandler = focusedInputHandler
         self.log = log
-        completions = capture.completionPublisher.sink { [weak self] completion in
-            self?.hasUnconfirmedPaste = completion.outcome == .pasted
+    }
+
+    /// The Screen can control only the recording reserved by this instance.
+    /// A Mac shortcut or another Screen owner can never be stopped by a stale up.
+    nonisolated func handleActive(_ kind: PhysicalControlEventKind) -> Bool {
+        guard let id = activeCaptureID else { return false }
+        switch kind {
+        case .pushToTalkPressed: control.send(.press, id: id)
+        case .pushToTalkReleased: control.send(.release, id: id)
+        case .dismissSelected: control.send(.cancel, id: id)
+        case .pressPrimary, .pressSecondary: break
+        default: break
+        }
+        return true
+    }
+
+    /// A plain device press has no question, handoff or tutorial to validate.
+    /// It can reserve and start the microphone without waiting for presentation.
+    @VoiceCaptureActor
+    func beginOrdinaryInput() {
+        let take = VoiceCaptureReservation(source: .screen, delivery: .focusedInput,
+                                           screenOwner: owner, completion: nil, tutorial: nil)
+        do {
+            try control.reserve(take)
+            Task { await control.start(take) }
+        } catch {
+            log("Device voice capture rejected: \(error)", .warning)
         }
     }
 
     public func handle(_ kind: PhysicalControlEventKind, target: VoiceTarget) {
-        if let id = activeCaptureID {
-            switch kind {
-            case .pushToTalkPressed: capture.repeatCapturePress(id: id)
-            case .pushToTalkReleased: capture.releaseCapture(id: id)
-            // During recording the send key does not end the recording or send Return; stopping is still the recording key's job.
-            case .pressPrimary, .pressSecondary: break
-            case .dismissSelected: capture.cancelCapture(id: id)
-            default: break
-            }
-            return
-        }
+        if handleActive(kind) { return }
         switch kind {
         case .pushToTalkPressed:
             do {
-                activeCaptureID = try capture.beginCapture(
-                    source: .screen, delivery: .focusedInput
-                ) { [weak self] _ in
-                    self?.activeCaptureID = nil
-                }
-                hasUnconfirmedPaste = false
+                try capture.reserve(source: .screen, delivery: .focusedInput, completion: nil, screenOwner: owner)
             } catch {
                 log("Device voice capture rejected: \(error)", .warning)
             }
@@ -80,12 +94,12 @@ public final class ScreenVoiceInputCoordinator: DisplayVoiceStateSource, ScreenO
         case .dismissSelected:
             // Cancellation is handled above. An idle click may stop a focused host session,
             // even when no text has just been pasted.
-            if target == .unresolvedDetail && !hasUnconfirmedPaste { return }
-            hasUnconfirmedPaste = false
+            let pasted = control.consumePendingPaste()
+            if target == .unresolvedDetail && !pasted { return }
             focusedInputHandler(kind)
         case .pressPrimary, .pressSecondary:
-            guard target == .focusedInput || hasUnconfirmedPaste else { return }
-            hasUnconfirmedPaste = false
+            let pasted = control.consumePendingPaste()
+            guard target == .focusedInput || pasted else { return }
             focusedInputHandler(kind)
         default:
             focusedInputHandler(kind)
@@ -105,20 +119,20 @@ public final class ScreenVoiceInputCoordinator: DisplayVoiceStateSource, ScreenO
             capture.repeatCapturePress(id: id)
             return .stoppedPrevious
         }
-        let id = try capture.beginCapture(
-            source: .screen, delivery: .screenOther
-        ) { [weak self] result in
-            self?.activeCaptureID = nil
-            completion(result)
-        }
-        activeCaptureID = id
-        hasUnconfirmedPaste = false
+        try capture.reserve(source: .screen, delivery: .screenOther, completion: completion, screenOwner: owner)
         return .started
     }
 
+    func clearPendingConfirmation() {
+        control.consumePendingPaste()
+    }
+
     public func reset() {
-        hasUnconfirmedPaste = false
-        if let id = activeCaptureID {            capture.interruptCapture(id: id)
-        }
+        clearPendingConfirmation()
+        interrupt()
+    }
+
+    nonisolated func interrupt() {
+        if let id = activeCaptureID { control.send(.interrupt, id: id) }
     }
 }

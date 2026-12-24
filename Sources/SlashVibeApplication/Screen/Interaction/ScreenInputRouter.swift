@@ -1,10 +1,10 @@
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-@MainActor
+@VoiceCaptureActor
 final class ScreenInputRouter {
-    private let handler: @MainActor (PhysicalControlEventKind, ScreenInputEvent?) -> Void
-    private let newConversationChordHandler: (@MainActor (Bool) -> Void)?
+    private let handler: @VoiceCaptureActor (PhysicalControlEventKind, ScreenInputEvent?) -> Void
+    private let newConversationChordHandler: (@VoiceCaptureActor (Bool) -> Void)?
     private var key2Held: ScreenInputEvent?
     private var key1Held = false
     private var pendingKey1: ScreenInputEvent?
@@ -16,7 +16,7 @@ final class ScreenInputRouter {
     private var lastKey2Down: ScreenInputEvent?
     private var lastKey3Down: ScreenInputEvent?
     private var key3Held: ScreenInputEvent?
-    private let key3DoubleClickHandler: @MainActor () -> Void
+    private let key3DoubleClickHandler: @VoiceCaptureActor () -> Void
     private let key3SleepClock: any SleepClock
     private lazy var key3Gesture = Button3GestureCoordinator(clock: key3SleepClock,
         singleClick: { [weak self] in
@@ -29,18 +29,18 @@ final class ScreenInputRouter {
         })
     private var pendingKey3Input: ScreenInputEvent?
 
-    init(key3DoubleClickHandler: @escaping @MainActor () -> Void = {},
+    init(key3DoubleClickHandler: @escaping @VoiceCaptureActor () -> Void = {},
          key3SleepClock: any SleepClock = ContinuousSleepClock(),
-         handler: @escaping @MainActor (PhysicalControlEventKind) -> Void) {
+         handler: @escaping @VoiceCaptureActor (PhysicalControlEventKind) -> Void) {
         self.handler = { kind, _ in handler(kind) }
         self.newConversationChordHandler = nil
         self.key3DoubleClickHandler = key3DoubleClickHandler
         self.key3SleepClock = key3SleepClock
     }
 
-    init(contextualHandler: @escaping @MainActor (PhysicalControlEventKind, ScreenInputEvent?) -> Void,
-         newConversationChordHandler: (@MainActor (Bool) -> Void)? = nil,
-         key3DoubleClickHandler: @escaping @MainActor () -> Void = {},
+    init(contextualHandler: @escaping @VoiceCaptureActor (PhysicalControlEventKind, ScreenInputEvent?) -> Void,
+         newConversationChordHandler: (@VoiceCaptureActor (Bool) -> Void)? = nil,
+         key3DoubleClickHandler: @escaping @VoiceCaptureActor () -> Void = {},
          key3SleepClock: any SleepClock = ContinuousSleepClock()) {
         self.handler = contextualHandler
         self.newConversationChordHandler = newConversationChordHandler

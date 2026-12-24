@@ -68,6 +68,26 @@ struct KeymapCoordinatorTests {
     }
 
     @Test
+    func externalEditReachesInputWithoutBlockingSettingsOrUndoingANewerSave() async throws {
+        let store = WatchedKeymapStore()
+        let coordinator = KeymapCoordinator(store: store)
+        coordinator.start()
+        defer { coordinator.stop() }
+        let binding = KeymapTrigger.single(.key2, .double)
+        store.onChange?()
+        try #require(await eventuallyHolds { store.readingOffMain })
+        coordinator.set(.builtin(.windowNext), for: binding, app: nil)
+        store.onChange?()
+        store.resume.signal()
+        try #require(await eventuallyHolds { store.didReread })
+        try #require(await eventuallyHolds { coordinator.inputMapping.action(for: binding, app: nil) == .builtin(.windowNext) })
+        store.replaceWithEmptyMapping()
+        store.onChange?()
+        try #require(await eventuallyHolds { coordinator.inputMapping.bindings.isEmpty })
+        #expect(coordinator.snapshot.keymap.bindings.isEmpty)
+    }
+
+    @Test
     func brokenFileUsesDefaultsAndIsNotOverwrittenByEdits() {
         let broken = #"{"bindings":[ {"key":"KEY2", }"#
         let store = MemoryKeymapStore(broken)
@@ -101,4 +121,33 @@ struct KeymapCoordinatorTests {
         #expect(coordinator.snapshot.keymap.action(for: .combo(held: .key3, pressed: .key2, press: .tap), app: nil) == .builtin(.openSlashVibe))
         #expect(coordinator.snapshot.keymap.action(for: .single(.key2, .double), app: nil) == .none)
     }
+}
+
+/// The watcher belongs to the test's main turn. A locked file snapshot may
+/// finish reading on a worker after a newer settings write has returned.
+private final class WatchedKeymapStore: KeymapFileStore, @unchecked Sendable {
+    let fileURL = URL(fileURLWithPath: "/tmp/keymap.json")
+    let resume = DispatchSemaphore(value: 0)
+    var onChange: (@Sendable () -> Void)?
+    private let lock = NSLock()
+    private var data: Data?
+    private var reads = 0
+    private var offMain = false
+    var readingOffMain: Bool { lock.withLock { offMain } }
+    var didReread: Bool { lock.withLock { reads >= 3 } }
+
+    func read() -> Data? {
+        let (number, value) = lock.withLock {
+            reads += 1
+            if reads == 2 { offMain = !Thread.isMainThread }
+            return (reads, data)
+        }
+        if number == 2 { _ = resume.wait(timeout: .now() + 3) }
+        return value
+    }
+
+    func replaceWithEmptyMapping() { lock.withLock { data = nil } }
+    func write(_ data: Data) { lock.withLock { self.data = data } }
+    func startWatching(_ onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
+    func stopWatching() { onChange = nil }
 }

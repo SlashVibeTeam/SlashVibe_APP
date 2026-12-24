@@ -484,7 +484,7 @@ actor TestUsageStatsStore: UsageStatsStore {
 
 // MARK: - Voice chain harness
 
-@MainActor
+@VoiceCaptureActor
 final class MockVoiceSessionRunnerDelegate: VoiceCaptureSessionRunnerDelegate {
     private(set) var snapshots: [VoiceSessionSnapshot] = []
     private(set) var completions: [VoiceSessionCompletion] = []
@@ -599,7 +599,7 @@ final class LogCapture: @unchecked Sendable {
     }
 }
 
-@MainActor
+@VoiceCaptureActor
 func makeTestVoiceRunner(
     audioInputSource: any AudioInputSource = MockAudioInputSource(),
     starter: MockSpeechSessionStarter = MockSpeechSessionStarter(),
@@ -653,6 +653,7 @@ func makeTestVoiceCoordinator(
     settings: VoiceInputSettings = VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000),
     sceneClassifier: (any SceneClassifier)? = nil,
     windowSwitcher: (any WindowSwitchPort)? = nil,
+    logHandler: (@Sendable (String, LogLevel) -> Void)? = nil,
     returnKeyHandler: (@Sendable () -> Void)? = nil,
     undoTextInputHandler: (@Sendable () -> Void)? = nil,
     stopSessionHandler: @escaping @Sendable () -> Void = {},
@@ -673,6 +674,7 @@ func makeTestVoiceCoordinator(
         returnKeyHandler: returnKeyHandler,
         undoTextInputHandler: undoTextInputHandler,
         stopSessionHandler: stopSessionHandler,
+        logHandler: logHandler,
         usageStatsStore: usageStats,
         sleepClock: sleepClock,
         minimumRecordingDuration: minimumRecordingDuration
@@ -697,5 +699,31 @@ struct MockSpeechPluginLaunchSource: SpeechPluginLaunchSource {
 
     func launch(pluginID: String) async throws(SpeechPluginLaunchError) -> SpeechPluginLaunch {
         try result.get()
+    }
+}
+
+/// Sleeping the main actor deliberately holds the UI until the source acknowledges stop.
+/// The timeout only prevents a regression from hanging the test process.
+final class StopWitness: MockAudioInputSource, @unchecked Sendable {
+    private let opened = DispatchSemaphore(value: 0)
+    private let stopped = DispatchSemaphore(value: 0)
+
+    override func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        let stream = try await super.startCapture()
+        opened.signal()
+        return stream
+    }
+
+    func startedWhilePresentationWasBusy() -> Bool {
+        opened.wait(timeout: .now() + 1) == .success
+    }
+
+    override func stopCapture() async {
+        await super.stopCapture()
+        stopped.signal()
+    }
+
+    func stoppedWhilePresentationWasBusy() -> Bool {
+        stopped.wait(timeout: .now() + 1) == .success
     }
 }

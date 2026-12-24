@@ -4,7 +4,7 @@ import Testing
 import SlashVibeDomain
 
 @Suite("VoiceFailureNotice")
-@MainActor
+@VoiceCaptureActor
 struct VoiceFailureNoticeTests {
     @Test(arguments: [URLError.Code.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost], [false, true])
     func localOfflineEvidenceIsSeparateFromConnectionFailure(code: URLError.Code, saved: Bool) async throws {
@@ -76,7 +76,7 @@ struct VoiceFailureNoticeTests {
         await runner.cancel()
     }
 
-    private func wait(_ predicate: @MainActor () -> Bool) async throws {
+    private func wait(_ predicate: @VoiceCaptureActor () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(2)
         while !predicate() {
             try #require(ContinuousClock.now < deadline)

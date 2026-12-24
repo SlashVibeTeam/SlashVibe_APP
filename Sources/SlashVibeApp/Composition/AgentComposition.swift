@@ -93,7 +93,7 @@ enum AgentComposition {
             },
             screenOtherDictation: deviceVoice,
             undoCurrentInputHandler: { voiceCoordinator.undoCurrentInput() },
-            voiceInputResetHandler: { deviceVoice.reset() },
+            deviceVoice: deviceVoice,
             txBatteryHandler: { battery, generation in
                 txPowerCoordinator.receive(battery, bindingGeneration: generation)
             },
@@ -110,7 +110,7 @@ enum AgentComposition {
                 AppPreferenceStore.current.string(forKey: AppPreferenceKeys.AgentSessions.ordering)
                     .flatMap(AgentSessionOrdering.init(rawValue:)) ?? .default
             },
-            keymap: { keymapCoordinator.snapshot.keymap },
+            keymap: { keymapCoordinator.inputMapping },
             frontmostApplication: { KeymapComposition.frontmostApplication() },
             keymapActionHandler: KeymapComposition.actionHandler(voiceCoordinator: voiceCoordinator)
         )
@@ -145,7 +145,7 @@ enum AgentComposition {
                     DeviceEndpointStore.primaryScreenEndpointID
                 ]
             },
-            isVoiceBusy: { await voiceCoordinator.isBusyForDeviceMaintenance }
+            isVoiceBusy: { voiceCoordinator.isBusyForDeviceMaintenance }
         )
         let screenDebugControlHandler = ScreenDebugComposition.make(
             transport: debugPort,

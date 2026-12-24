@@ -6,7 +6,7 @@ import SlashVibeDeviceProtocols
 /// Takes over only keys that differ from the default mapping under the current foreground app; keys that were not changed are handed to the router as is, with behavior exactly the same as when there is no mapping file.
 /// For a taken-over key it decides here click / double-click / long press and the user-created "hold a modifier key + click / double-click / long press another key", then converts the result into the router's original events,
 /// so "confirm, cancel, speak" on pages such as Session, To-do, and Meeting still go through the original context handling.
-@MainActor
+@VoiceCaptureActor
 final class KeymapInputGate {
     enum Output: Equatable {
         /// Handed to the router as is.
@@ -66,13 +66,14 @@ final class KeymapInputGate {
         }
     }
 
-    private let keymap: @MainActor () -> Keymap
-    private let frontmostApp: @MainActor () -> String?
-    private let screenOwnsCoreActions: @MainActor () -> Bool
-    private let voiceActive: @MainActor () -> Bool
+    private let keymap: @VoiceCaptureActor () -> Keymap
+    private let frontmostApp: @VoiceCaptureActor () -> String?
+    private let screenOwnsCoreActions: @VoiceCaptureActor () -> Bool
+    private let voiceActive: @VoiceCaptureActor () -> Bool
     private let clock: any SleepClock
-    private let emit: @MainActor (Output) -> Void
+    private let emit: @VoiceCaptureActor (Output) -> Void
 
+    var needsContext: Bool { context == nil }
     private var context: Context?
     private var gestures: [KeymapKey: Gesture] = [:]
     private var forwarding = Set<KeymapKey>()
@@ -81,12 +82,12 @@ final class KeymapInputGate {
     /// Keys that have already served as a combination modifier during this hold: they no longer trigger their own click on release.
     private var comboModifiersUsed = Set<KeymapKey>()
 
-    init(keymap: @escaping @MainActor () -> Keymap,
-         frontmostApp: @escaping @MainActor () -> String?,
-         screenOwnsCoreActions: @escaping @MainActor () -> Bool = { false },
-         voiceActive: @escaping @MainActor () -> Bool = { false },
+    init(keymap: @escaping @VoiceCaptureActor () -> Keymap,
+         frontmostApp: @escaping @VoiceCaptureActor () -> String?,
+         screenOwnsCoreActions: @escaping @VoiceCaptureActor () -> Bool = { false },
+         voiceActive: @escaping @VoiceCaptureActor () -> Bool = { false },
          clock: any SleepClock = ContinuousSleepClock(),
-         emit: @escaping @MainActor (Output) -> Void) {
+         emit: @escaping @VoiceCaptureActor (Output) -> Void) {
         self.keymap = keymap
         self.frontmostApp = frontmostApp
         self.screenOwnsCoreActions = screenOwnsCoreActions

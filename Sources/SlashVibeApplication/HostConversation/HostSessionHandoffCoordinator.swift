@@ -28,19 +28,27 @@ final class HostSessionHandoffCoordinator {
     private let externalAppFocus: (any HostApplicationFocusPort)?
     private let jumpPort: (any JumpAnchorExecutionPort)?
     private let log: @Sendable (String, LogLevel) -> Void
-    private var pendingReturn: PendingReturn?
+    private let onVoiceBlockChanged: @MainActor (UInt64?) -> Void
+    private var pendingReturn: PendingReturn? {
+        didSet {
+            let blocked = (pendingReturn?.taskID).flatMap { voiceInputTarget(for: $0) == .unresolvedDetail ? $0 : nil }
+            onVoiceBlockChanged(blocked)
+        }
+    }
     private var jumpTask: Task<Void, Never>?
 
     init(
         externalAppFocus: (any HostApplicationFocusPort)?,
         jumpPort: (any JumpAnchorExecutionPort)?,
         log: @escaping @Sendable (String, LogLevel) -> Void,
+        onVoiceBlockChanged: @escaping @MainActor (UInt64?) -> Void = { _ in },
         onJumpCompleted: @escaping @MainActor (JumpAnchor) -> Void = { _ in },
         onOpenSettled: @escaping OpenSettledHandler = { _, _, _ in }
     ) {
         self.externalAppFocus = externalAppFocus
         self.jumpPort = jumpPort
         self.log = log
+        self.onVoiceBlockChanged = onVoiceBlockChanged
         self.onJumpCompleted = onJumpCompleted
         self.onOpenSettled = onOpenSettled
     }

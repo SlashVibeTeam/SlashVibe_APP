@@ -4,7 +4,7 @@ import SlashVibeDomain
 @testable import SlashVibeApplication
 
 @Suite
-@MainActor
+@VoiceCaptureActor
 struct Button3GestureCoordinatorTests {
     @Test
     func singleClickWaitsAndOnlyFiresOnce() async throws {

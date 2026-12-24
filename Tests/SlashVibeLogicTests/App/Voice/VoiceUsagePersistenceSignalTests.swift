@@ -15,7 +15,7 @@ struct VoiceUsagePersistenceSignalTests {
         var signals = 0
         let subscription = coordinator.usageDidPersistPublisher.sink { signals += 1 }
         defer { subscription.cancel() }
-        coordinator.captureRunnerDidComplete(VoiceSessionCompletion(
+        try await finish(coordinator, VoiceSessionCompletion(
             kind: .delivered(result: VoiceTranscriptResult(original: "hello", polished: "hello"), outcome: .pasted),
             startedAt: Date(), sessionDuration: 3, audio: nil
         ))
@@ -36,7 +36,7 @@ struct VoiceUsagePersistenceSignalTests {
         var signals = 0
         let subscription = coordinator.usageDidPersistPublisher.sink { signals += 1 }
         defer { subscription.cancel() }
-        coordinator.captureRunnerDidComplete(VoiceSessionCompletion(kind: kind, startedAt: Date(), sessionDuration: 3, audio: nil))
+        try await finish(coordinator, VoiceSessionCompletion(kind: kind, startedAt: Date(), sessionDuration: 3, audio: nil))
         try await Task.sleep(for: .milliseconds(20))
         #expect(signals == 0)
         #expect(await store.writeCount == 0)
@@ -48,15 +48,23 @@ struct VoiceUsagePersistenceSignalTests {
           arguments: [(SpeechFailure.server(code: "QUOTA_EXHAUSTED", message: "no credits"), false, 1),
                       (.server(code: "QUOTA_EXHAUSTED", message: "no credits"), true, 1),
                       (.server(code: "WS_ASR_UPSTREAM", message: "upstream"), false, 0)])
-    func quotaRefusalIsPublished(failure: SpeechFailure, tutorial: Bool, expected: Int) async {
+    func quotaRefusalIsPublished(failure: SpeechFailure, tutorial: Bool, expected: Int) async throws {
         let coordinator = makeCoordinator(store: DelayedUsageStore(writeFails: false))
         if tutorial { coordinator.tutorialCompletionHandler = { _ in } }
         var refusals = 0
         let subscription = coordinator.quotaRefusalPublisher.sink { refusals += 1 }
         defer { subscription.cancel() }
-        _ = await coordinator.captureRunnerDidCompleteFailure(VoiceSessionCompletion(
+        try await finish(coordinator, VoiceSessionCompletion(
             kind: .failed(failure: failure), startedAt: Date(), sessionDuration: 1, audio: nil))
         #expect(refusals == expected)
+    }
+
+    private func finish(_ coordinator: VoiceSessionCoordinator, _ completion: VoiceSessionCompletion) async throws {
+        let capture = VoiceCaptureReservation(source: .globalShortcut, delivery: .focusedInput,
+                                              completion: nil, tutorial: coordinator.tutorialCompletionHandler)
+        try coordinator.control.reserve(capture, requireEnabled: false)
+        await coordinator.control.captureRunnerDidComplete(completion)
+        await coordinator.control.waitForCompletion(id: capture.id)
     }
 
     private func makeCoordinator(store: any UsageStatsStore) -> VoiceSessionCoordinator {

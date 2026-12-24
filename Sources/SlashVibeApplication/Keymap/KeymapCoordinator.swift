@@ -33,8 +33,24 @@ public struct KeymapSnapshot: Equatable, Sendable {
 /// Runtime source of truth for the key mapping: the settings page and device input both read it. UI change → write file; file changed → re-read and publish once.
 @MainActor
 public final class KeymapCoordinator: ObservableObject {
-    @Published public private(set) var snapshot = KeymapSnapshot()
+    @Published public private(set) var snapshot = KeymapSnapshot() {
+        didSet { mapping.update(snapshot.keymap) }
+    }
 
+    private nonisolated let mapping = CurrentMapping()
+    public nonisolated var inputMapping: Keymap { mapping.value }
+
+    /// The lock publishes the last committed value to physical input without file IO.
+    private final class CurrentMapping: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored = Keymap()
+        var value: Keymap { lock.withLock { stored } }
+        func update(_ value: Keymap) { lock.withLock { stored = value } }
+    }
+
+    private var watchID: UUID?
+    private var requestedRead: UUID?
+    private var reading = false
     private let store: any KeymapFileStore
     private let log: @Sendable (String) -> Void
 
@@ -46,24 +62,57 @@ public final class KeymapCoordinator: ObservableObject {
     public var fileURL: URL { store.fileURL }
 
     public func start() {
+        let id = UUID()
+        watchID = id
         reload()
         store.startWatching { [weak self] in
-            Task { @MainActor in self?.reload() }
+            DispatchQueue.main.async {
+                guard let self, self.watchID == id else { return }
+                self.requestedRead = UUID()
+                self.readLatestChange()
+            }
         }
     }
 
     public func stop() {
+        watchID = nil
+        requestedRead = nil
         store.stopWatching()
     }
 
+    // Startup must load the user's bindings before the first device action.
     public func reload() {
-        let next: KeymapSnapshot
-        do {
-            next = KeymapSnapshot(document: KeymapFileCodec.decode(try store.read()))
-        } catch {
-            log("keymap read failed: \(error)")
-            next = KeymapSnapshot(document: KeymapDocument(), readError: String(describing: error))
+        requestedRead = nil
+        publish(Self.read(store))
+    }
+
+    // An atomic save can trigger both file and directory notifications. Keep
+    // one read in flight and allow only the newest outstanding edit to publish.
+    private func readLatestChange() {
+        guard !reading, let id = requestedRead else { return }
+        reading = true
+        DispatchQueue.global(qos: .utility).async { [weak self, store] in
+            let next = Self.read(store)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.reading = false
+                guard id == self.requestedRead else { return self.readLatestChange() }
+                self.requestedRead = nil
+                self.publish(next)
+            }
         }
+    }
+
+    private nonisolated static func read(_ store: any KeymapFileStore) -> KeymapSnapshot {
+        do {
+            return KeymapSnapshot(document: KeymapFileCodec.decode(try store.read()))
+        } catch {
+            return KeymapSnapshot(document: KeymapDocument(), readError: String(describing: error))
+        }
+    }
+
+    private func publish(_ next: KeymapSnapshot) {
+        if let error = next.readError { log("keymap read failed: \(error)") }
         if let problem = next.problem { log("keymap file unusable, using defaults: \(problem)") }
         if !next.issues.isEmpty { log("keymap file has \(next.issues.count) skipped rule(s)") }
         if next != snapshot { snapshot = next }
@@ -130,6 +179,7 @@ public final class KeymapCoordinator: ObservableObject {
     private func commit(_ document: KeymapDocument) {
         do {
             try store.write(KeymapFileCodec.encode(document))
+            requestedRead = nil
             snapshot = KeymapSnapshot(document: KeymapFileCodec.decode(KeymapFileCodec.encode(document)))
         } catch {
             log("keymap write failed: \(error)")

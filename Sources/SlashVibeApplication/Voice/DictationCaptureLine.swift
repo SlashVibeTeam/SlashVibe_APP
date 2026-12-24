@@ -17,7 +17,7 @@ enum CaptureLineStartOutcome {
 /// Constraints (docs/modules/VoiceInput/capture-settlement.md "Capture Line Component"):
 /// - Capture start and stop are driven only by user input; this type is unaware of session state-machine progress.
 /// - The local reader starts as soon as capture opens. Only its bounded upload buffer waits for recognition.
-@MainActor
+@VoiceCaptureActor
 final class DictationCaptureLine {
     private let audioInputSource: any AudioInputSource
     private let audioRecorder: (any DictationAudioRecorder)?
@@ -75,9 +75,9 @@ final class DictationCaptureLine {
         source: PhysicalControlSourceKind,
         recordAudio: Bool,
         sampleRate: Int,
-        willStart: @MainActor () -> Void = {},
-        onInputLoss: @escaping @MainActor () async -> Void = {},
-        shouldContinue: @MainActor () -> Bool
+        willStart: @VoiceCaptureActor () -> Void = {},
+        onInputLoss: @escaping @VoiceCaptureActor () async -> Void = {},
+        shouldContinue: @VoiceCaptureActor () -> Bool
     ) async -> CaptureLineStartOutcome {
         // The input source has no per-attempt stop token. Reuse it only after a cancelled open
         // has returned and been stopped, even if the source ignored cancellation.
@@ -198,7 +198,7 @@ final class DictationCaptureLine {
     }
 
     /// Only a capture actually running on the device microphone notifies the device; a round that fell back to another microphone plays no tone.
-    private func openRecordingCue(shouldContinue: @MainActor () -> Bool) async {
+    private func openRecordingCue(shouldContinue: @VoiceCaptureActor () -> Bool) async {
         guard let recordingCue,
               let routable = audioInputSource as? any RoutableAudioInputSource,
               await routable.isCapturingFromDeviceMicrophone(), shouldContinue(), !captureEndExpected

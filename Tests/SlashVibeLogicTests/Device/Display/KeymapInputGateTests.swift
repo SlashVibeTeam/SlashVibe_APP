@@ -4,9 +4,9 @@ import Testing
 @testable import SlashVibeDeviceProtocols
 
 @Suite
-@MainActor
+@VoiceCaptureActor
 struct KeymapInputGateTests {
-    @MainActor
+    @VoiceCaptureActor
     private final class Harness {
         var keymap = Keymap()
         var app: String?

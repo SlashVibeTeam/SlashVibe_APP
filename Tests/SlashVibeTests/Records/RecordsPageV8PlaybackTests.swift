@@ -160,6 +160,11 @@ actor PlaybackRecordStore: DictationRecordStore {
         records.insert(record, at: 0)
     }
 
+    func record(forID id: UUID) throws -> DictationRecord {
+        guard let record = records.first(where: { $0.id == id }) else { throw DictationRecordError.recordNotFound }
+        return record
+    }
+
     func latestRecords() -> [DictationRecord] {
         records
     }

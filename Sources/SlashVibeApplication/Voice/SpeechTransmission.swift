@@ -2,12 +2,12 @@ import Foundation
 
 /// A single writer and one waiter per upload or finalize frame. Cancelling closes the wait
 /// immediately, even when the transport ignores cancellation and returns much later.
-@MainActor
+@VoiceCaptureActor
 final class SpeechTransmission {
     private let result = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private let task: Task<Void, Never>
 
-    init(send: @escaping @Sendable () async throws -> Void, onFailure: @escaping @MainActor () async -> Void) {
+    init(send: @escaping @Sendable () async throws -> Void, onFailure: @escaping @VoiceCaptureActor () async -> Void) {
         let completion = result.continuation
         task = Task {
             defer { completion.finish() }

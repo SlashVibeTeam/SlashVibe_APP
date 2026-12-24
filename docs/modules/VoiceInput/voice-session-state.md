@@ -6,6 +6,8 @@ The same stop can arrive before microphone permission, during connection or afte
 
 The overlay checkmark finishes capture and the cross cancels it. During Screen recording KEY2 does nothing and KEY3 cancels. See [idle controls](../Device/links/controller-input-interface.md#from-input-to-mac-action).
 
+Right Command and the global recording shortcut each request a toggle. When idle, the first press starts recording. Only the shortcut that started a recording can toggle it off. A press during finalization has no effect and never opens the microphone later. After cancellation, automatic stop or finalization, the next eligible press starts a new recording.
+
 Only Screen KEY1 latches. A release inside the 400 ms decision window is a tap and leaves capture running until the next press. A hold or Mac press-to-talk ends on release. If the Screen release is lost, pressing again can end the recording.
 
 ## Transition matrix
@@ -27,6 +29,7 @@ Cancel at any active stage, including finalization, discards the take and emits 
 
 ### What every transition must preserve
 
+- Bind the press and subsequent controls to one attempt before asynchronous startup. A late release cannot stop another owner. Closing the input gate cancels an active take even before its first overlay update. Leave an already finalizing take to settle.
 - Starting, cancelling or failing invalidates earlier work. Recheck the session and permitted state after each suspension. Release capture, recognition, pending timers, context collection and the saved focus target on teardown.
 - Finalization starts its own deadline immediately. Drain audio before sending finalize. No single blocked send may defeat the deadline.
 - Each attempt completes exactly once. Cancelling a failure notice cannot complete it again.

@@ -71,8 +71,7 @@ struct ScreenVoiceInputCoordinatorTests {
         f.audio.emit(AudioChunk(data: Data(repeating: 0x33, count: 320), format: .deepgramLinear16, sequenceNumber: 0))
         f.device.reset()
         f.device.reset()
-        try await wait { f.device.activeCaptureID == nil }
-        #expect(f.host.snapshot.state == .failed)
+        try await wait { f.device.activeCaptureID == nil && f.host.snapshot.state == .failed }
         #expect(f.recorder.lastSession?.appendedBytes == 320)
         #expect(f.recorder.lastSession?.discarded == false)
         #expect(f.starter.client.finalizeCallCount == 0)
@@ -176,6 +175,43 @@ struct ScreenVoiceInputCoordinatorTests {
         try await f.complete("short gesture")
         #expect(await f.foreground.snapshot() == ["short gesture"])
         #expect(f.device.activeCaptureID == nil)
+    }
+
+    @Test(.bug(id: "screen-confirm-before-redraw", "A queued completion could re-enable a used confirmation"),
+          arguments: [false, true])
+    func latePresentationCannotRearmAConfirmedOrResetPaste(reset: Bool) async throws {
+        let f = Fixture()
+        let device = f.device
+        let voice = f.host
+        voice.start()
+        var presented = false
+        let id = try voice.beginCapture(source: .globalShortcut, delivery: .focusedInput) { _ in presented = true }
+        try await wait { voice.snapshot.state == .recording }
+        voice.endCapture(id: id)
+        try await wait { f.starter.client.finalizeCallCount == 1 }
+
+        let settled = DispatchSemaphore(value: 0)
+        let observer = Task.detached {
+            if await eventuallyHolds("capture settled before redraw", timeout: .seconds(2), {
+                !voice.isBusyForDeviceMaintenance
+            }) { settled.signal() }
+        }
+        f.starter.client.emit(.final(text: "before redraw", secondPass: nil))
+        f.starter.client.emit(.closed)
+        try #require(settledBeforeRedraw(settled))
+        #expect(!presented)
+        let detail = VoiceTarget.codexConversation(id: "A")
+        if reset { device.reset() } else { device.handle(.pressSecondary, target: detail) }
+        #expect(f.enter.snapshot() == (reset ? 0 : 1))
+
+        await observer.value
+        try await wait { presented }
+        device.handle(.pressSecondary, target: detail)
+        #expect(f.enter.snapshot() == (reset ? 0 : 1))
+    }
+
+    private func settledBeforeRedraw(_ signal: DispatchSemaphore) -> Bool {
+        signal.wait(timeout: .now() + 3) == .success
     }
 
     @Test func detailButtonsPreservePendingPasteWithoutSendingExtraForegroundKeys() async throws {

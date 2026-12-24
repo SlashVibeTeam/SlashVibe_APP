@@ -16,7 +16,7 @@ enum KeymapComposition {
         return coordinator
     }
 
-    static func frontmostApplication() -> String? {
+    nonisolated static func frontmostApplication() -> String? {
         KeymapStepPerformer.frontmostBundleIdentifier()
     }
 

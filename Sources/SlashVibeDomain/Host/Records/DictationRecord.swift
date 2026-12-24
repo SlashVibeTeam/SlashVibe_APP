@@ -158,6 +158,8 @@ public protocol DictationRecordStore: Sendable {
     func append(_ record: DictationRecord) async throws
     /// Most recent records, sorted new -> old, at most `DictationRecordLimit.maxRecords`.
     func latestRecords() async throws -> [DictationRecord]
+    /// Read back one persisted take even when the history list has not refreshed.
+    func record(forID id: UUID) async throws -> DictationRecord
     /// Delete a single record and its audio file; throws `recordNotFound` if the record does not exist.
     func deleteRecord(id: UUID) async throws
     /// Delete all records and all audio files.

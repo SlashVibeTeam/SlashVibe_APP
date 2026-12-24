@@ -4,7 +4,7 @@ import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
 /// Application-layer entry for recording terminal states of a dictation session.
-/// VoiceSessionCoordinator hands all terminal states to this protocol; the implementation decides which are recorded and in what status (docs/modules/VoiceInput/voice-session-state.md "failure retrieval seam").
+/// Capture hands ordinary dictation outcomes to this protocol; the implementation decides which are recorded and in what status (docs/modules/VoiceInput/voice-session-state.md "failure retrieval seam").
 /// Returns the newly created DictationRecord (a terminal state whose append succeeded); terminal states that are not recorded (cancelled /
 /// discardedEmpty for headless-shell audio, append failure) return nil.
 public protocol DictationSessionRecorder: Sendable {
@@ -105,7 +105,7 @@ public final class DictationHistoryCoordinator: ObservableObject {
     /// Terminal states that are cancelled / whose audio was not written to disk are not recorded (transparency is carried by the overlay's immediate prompt).
     /// Returns the newly created record (a terminal state whose append succeeded); returns nil if not recorded or the append failed.
     @discardableResult
-    public func recordSession(_ completion: VoiceSessionCompletion) async -> DictationRecord? {
+    public nonisolated func recordSession(_ completion: VoiceSessionCompletion) async -> DictationRecord? {
         let record: DictationRecord
         switch completion.kind {
         case .delivered(let result, let outcome):
@@ -205,31 +205,44 @@ public final class DictationHistoryCoordinator: ObservableObject {
             logHandler("dictation record append failed: \(error)")
             return nil
         }
-        // Incremental snapshot merge: while the page is on screen the UI subscribes to objectWillChange to consume it (an empty list must also be shown,
-        // the first record cannot wait for re-entering the page); with no subscriber, publish has no side effects
-        var records = [record] + snapshot.records
-        if records.count > DictationRecordLimit.maxRecords {
-            records = Array(records.prefix(DictationRecordLimit.maxRecords))
-        }
-        snapshot = Snapshot(records: records, isLoading: snapshot.isLoading)
+        // Persistence is complete even if the history window cannot redraw yet.
+        DispatchQueue.main.async { [weak self] in self?.include(record) }
         return record
     }
 
-    // MARK: - Manual retry
-
-    public func hasSavedRecording(_ record: DictationRecord) async -> Bool {
-        guard record.hasPlayableAudio, let fileName = record.audioFileName,
-              snapshot.records.contains(where: { $0.id == record.id }) else { return false }
-        return await store.audioFileURL(forFileName: fileName) != nil
+    private func include(_ record: DictationRecord) {
+        var records = snapshot.records
+        // A concurrent load may already include this row. Independent stores
+        // can finish their writes in a different order from the two takes.
+        guard !records.contains(where: { $0.id == record.id }) else { return }
+        let index = records.firstIndex { $0.createdAt <= record.createdAt } ?? records.endIndex
+        records.insert(record, at: index)
+        snapshot = Snapshot(records: Array(records.prefix(DictationRecordLimit.maxRecords)), isLoading: snapshot.isLoading)
     }
+
+    public nonisolated func hasSavedRecording(_ record: DictationRecord) async -> Bool {
+        guard record.hasPlayableAudio, let fileName = record.audioFileName else { return false }
+        do {
+            let stored = try await store.record(forID: record.id)
+            guard stored.hasPlayableAudio, stored.audioFileName == fileName else { return false }
+            return await store.audioFileURL(forFileName: fileName) != nil
+        } catch {
+            logHandler("dictation recording verification failed: \(error)")
+            return false
+        }
+    }
+
+    // MARK: - Manual retry
 
     /// States a manual retry accepts. A recognition-interrupted record keeps the full recording, so it retries like a failed one:
     /// a successful retry delivers it and a failed one leaves it interrupted (the marker is kept, see `updateRecord`).
     private static let retryableStatuses: Set<DictationRecordStatus> = [.failedPendingRetry, .recognitionInterrupted]
 
     public func canRetryRecord(_ record: DictationRecord) async -> Bool {
-        guard retryEngine != nil, Self.retryableStatuses.contains(record.status) else { return false }
-        return await hasSavedRecording(record)
+        guard retryEngine != nil, Self.retryableStatuses.contains(record.status),
+              record.hasPlayableAudio, let fileName = record.audioFileName,
+              snapshot.records.contains(where: { $0.id == record.id }) else { return false }
+        return await store.audioFileURL(forFileName: fileName) != nil
     }
 
     /// In-place transition: success -> the record is promoted to delivered (text enters the list, audio is kept, the interrupt marker is cleared);

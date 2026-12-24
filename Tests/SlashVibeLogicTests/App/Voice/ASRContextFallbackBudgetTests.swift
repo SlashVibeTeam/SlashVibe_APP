@@ -4,7 +4,7 @@ import Testing
 import SlashVibeDomain
 import SlashVibeInfrastructure
 
-@Suite(.serialized) @MainActor
+@Suite(.serialized) @VoiceCaptureActor
 struct ASRContextFallbackBudgetTests {
     @Test(arguments: [100, 2_200, 2_800])
     func defaultBudgetDropsLateOCRForASRButPreservesPolishContext(_ delayMilliseconds: Int) async throws {

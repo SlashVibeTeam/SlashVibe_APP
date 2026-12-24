@@ -13,11 +13,11 @@ The Mac talks to the Screen over USB. The Screen handles navigation locally and 
 | KEY4 | Cycle built-in display and enabled [plugin sources](../../Plugins/plugin-link-v1.md). Always reserved for the host. |
 | Joystick | Navigate locally. Vertical movement can also scroll the matching Mac conversation after handoff. |
 
-App mappings intercept only customized keys and configured chords. Mapped gestures use 300 ms for double press and 400 ms for hold. Screen detail protects global speech, confirm and cancel actions. During recording only these actions execute.
+App mappings intercept only customized keys and configured chords. Use the mapping and application from the beginning of a gesture through its release, including when the user edits the mapping mid-press. Mapped gestures use 300 ms for double press and 400 ms for hold. Screen detail protects global speech, confirm and cancel actions. During recording only these actions execute.
 
 ## Input and navigation via P4
 
-Accept [input and navigation](SV-cdc-display-downlink.md#input-and-navigation) only from the current binding. Silence while a key is held is normal. A new baseline, source switch or lost link interrupts gestures, Screen recording and scrolling. Never synthesize a user release.
+Accept [input and navigation](SV-cdc-display-downlink.md#input-and-navigation) only from the current binding. Silence while a key is held is normal. A new baseline, source switch or lost link interrupts gestures, Screen recording and scrolling. Never synthesize a user release. A delayed reset from an earlier baseline cannot interrupt a new recording.
 
 Any input freezes list reordering for five seconds. Keep the order frozen throughout detail viewing. Page and detail changes mark the displayed detail viewed and stop host scrolling.
 

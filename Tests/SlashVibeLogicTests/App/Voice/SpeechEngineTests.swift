@@ -4,7 +4,7 @@ import Testing
 import SlashVibeDomain
 
 @Suite("SpeechEngine", .serialized)
-@MainActor
+@VoiceCaptureActor
 struct SpeechEngineTests {
     private static let customSettings = VoiceInputSettings(
         polishEnabled: true, language: nil, sampleRate: 16_000,
@@ -178,7 +178,7 @@ private final class LockedEngine: @unchecked Sendable {
     }
 }
 
-@MainActor
+@VoiceCaptureActor
 private func eventually(
     timeout: TimeInterval = 2,
     pollInterval: TimeInterval = 0.005,
