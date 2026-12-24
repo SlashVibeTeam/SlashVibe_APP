@@ -926,7 +926,7 @@ struct DeviceEndpointStoreTests {
             taskObservation: observation,
             externalAppFocus: focus,
             jumpPort: jumpPort,
-            hostScrollPort: scroll
+            hostScrollRouter: HostConversationScrollRouter(codex: scroll, claude: scroll)
         )
         let anchor = JumpAnchor.application(.codexThread(id: "thread-return"))
         let presence = taskPresence(
@@ -1647,7 +1647,7 @@ struct DeviceEndpointStoreTests {
         voiceRoutingPolicy: VoiceRoutingPolicy = .presentedDetail,
         externalAppFocus: (any HostApplicationFocusPort)? = nil,
         jumpPort: (any JumpAnchorExecutionPort)? = nil,
-        hostScrollPort: (any HostConversationScrollPort)? = nil,
+        hostScrollRouter: HostConversationScrollRouter? = nil,
         sleepClock: any SleepClock = ImmediateSleepClock(),
         snapshotRebuildMinimumInterval: TimeInterval = 0.5,
         tokenMetrics: (any TokenMetricsStreamSource)? = nil,
@@ -1675,7 +1675,7 @@ struct DeviceEndpointStoreTests {
             snapshotRebuildMinimumInterval: snapshotRebuildMinimumInterval,
             externalAppFocus: externalAppFocus,
             jumpPort: jumpPort,
-            hostScrollPort: hostScrollPort,
+            hostScrollRouter: hostScrollRouter,
             sessionOrdering: sessionOrdering
         )
     }
@@ -2147,7 +2147,7 @@ private final class EndpointScrollDouble: HostConversationScrollPort {
     var pixels: [Int] = []
     var resets = 0
     func prepare(for anchor: JumpAnchor) throws(HostConversationScrollError) { preparations += 1 }
-    func scroll(pixels: Int, stillCurrent: @MainActor () -> Bool) throws(HostConversationScrollError) {
+    func scroll(pixels: Int, stillCurrent: () -> Bool) throws(HostConversationScrollError) {
         if stillCurrent() { self.pixels.append(pixels) }
     }
     func clearTarget() {}

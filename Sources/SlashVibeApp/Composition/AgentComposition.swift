@@ -97,7 +97,7 @@ enum AgentComposition {
             externalAppFocus: DeviceHostApplicationFocusAdapter(),
             jumpPort: DeviceHostSessionJumpAdapter(
                 otherHosts: monitor.jumpExecutor, claudeGuiSessionID: monitor.claudeGuiSessionID),
-            hostScrollPort: HostConversationScrollRouter(
+            hostScrollRouter: HostConversationScrollRouter(
                 codex: CodexConversationScrollAdapter(), claude: monitor.claudeScroll),
             logHandler: { message, level in
                 SlashVibeLog.log(message, category: .display, level: level)

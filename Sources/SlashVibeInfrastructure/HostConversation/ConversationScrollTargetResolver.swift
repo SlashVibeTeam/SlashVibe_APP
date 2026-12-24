@@ -14,26 +14,6 @@ struct ConversationScrollTarget: @unchecked Sendable {
     var point: CGPoint {
         CGPoint(x: windowFrame.minX + relativePoint.x, y: windowFrame.minY + relativePoint.y)
     }
-
-    @MainActor
-    static func foregroundPID(bundleID: String) throws -> pid_t {
-        guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == bundleID else {
-            throw HostConversationScrollError.targetUnavailable
-        }
-        return app.processIdentifier
-    }
-
-    @MainActor
-    static func send(pixels: Int, at point: CGPoint) throws {
-        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                  wheel1: Int32(clamping: -pixels), wheel2: 0, wheel3: 0) else {
-            throw HostConversationScrollError.eventCreationFailed
-        }
-        event.location = point
-        event.flags = []
-        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-        event.post(tap: .cgSessionEventTap)
-    }
 }
 
 actor ConversationScrollTargetResolver {

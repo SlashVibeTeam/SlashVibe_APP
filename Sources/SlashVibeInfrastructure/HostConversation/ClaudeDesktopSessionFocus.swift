@@ -66,22 +66,16 @@ enum ClaudeDesktopSessionFocus {
             && matchesSession(contextURL: contextURL, guiSessionID: guiSessionID)
     }
 
+    @concurrent
     static func waitUntilReady(guiSessionID: String) async -> Bool {
         guard !Task.isCancelled, AXIsProcessTrusted(), await activateClaude() else { return false }
         let deadline = ContinuousClock.now.advanced(by: .seconds(4))
         while !Task.isCancelled, ContinuousClock.now < deadline {
-            let pid = await MainActor.run {
-                let app = NSWorkspace.shared.frontmostApplication
-                return app?.bundleIdentifier == "com.anthropic.claudefordesktop" ? app?.processIdentifier : nil
-            }
-            if let pid {
-                let ready = await Task.detached {
-                    focusComposer(pid: pid, guiSessionID: guiSessionID)
-                }.value
-                if ready, !Task.isCancelled {
-                    return await MainActor.run {
-                        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-                    }
+            if let app = NSWorkspace.shared.frontmostApplication,
+               app.bundleIdentifier == "com.anthropic.claudefordesktop" {
+                let pid = app.processIdentifier
+                if focusComposer(pid: pid, guiSessionID: guiSessionID) {
+                    return !Task.isCancelled && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
                 }
             }
             do { try await Task.sleep(for: .milliseconds(400)) }
@@ -90,13 +84,13 @@ enum ClaudeDesktopSessionFocus {
         return false
     }
 
-    @MainActor
     private static func activateClaude() async -> Bool {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") else {
             return false
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
+        guard !Task.isCancelled else { return false }
         do {
             _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
             return true
@@ -126,6 +120,8 @@ enum ClaudeDesktopSessionFocus {
         // The input box is not guessed by position; a search box or multiple editors must not take over session input.
         guard let composers = search.composers(in: window, guiSessionID: guiSessionID),
               composers.count == 1, let composer = composers.first else { return false }
+        guard !Task.isCancelled,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
         _ = AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         guard let focused = element(app, kAXFocusedUIElementAttribute) else { return false }
         return CFEqual(focused, composer)

@@ -29,23 +29,25 @@ struct CodexConversationScrollAdapterTests {
         var observations: [Observation] = []
         var points: [CGPoint] = []
         lazy var adapter = CodexConversationScrollAdapter(
-            foregroundPID: { [unowned self] in pid },
+            window: ConversationScrollWindow(
+                foregroundPID: { [unowned self] in pid },
+                isForeground: { [unowned self] in pid == $0 },
+                send: { [unowned self] _, point in points.append(point) },
+                observe: { [unowned self] _, callback in
+                    changes = callback
+                    let observation = Observation()
+                    observations.append(observation)
+                    return observation
+                }
+            ),
             resolveTarget: { [unowned self] pid in
                 try await self.resolve(pid: pid)
-            },
-            observeWindow: { [unowned self] _, callback in
-                changes = callback
-                let observation = Observation()
-                observations.append(observation)
-                return observation
             },
             focusedFrame: { [unowned self] _ in
                 let sampled = await self.sampledFrame
                 await self.focusPause?.wait()
                 return sampled
             },
-            isForeground: { [unowned self] in pid == $0 },
-            sendPixels: { [unowned self] _, point in points.append(point) },
             isTrusted: { [trusted] in trusted.withLock { $0 } }
         )
 

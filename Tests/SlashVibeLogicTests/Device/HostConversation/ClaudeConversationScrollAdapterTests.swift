@@ -31,19 +31,26 @@ struct ClaudeConversationScrollAdapterTests {
                 windowFrame: CGRect(x: 0, y: 0, width: 1000, height: 800), relativePoint: CGPoint(x: 600, y: 300))
         }
 
-        lazy var adapter = ClaudeConversationScrollAdapter(foregroundPID: { [unowned self] in pid },
-        resolve: { [unowned self] pid, gui in await self.resolve(pid: pid, gui: gui) }, current: { [unowned self] _, _ in
-            let sampled = await self.current
-            await self.validationPause?.wait()
-            return sampled
-        }, isForeground: { _ in true },
-        send: { [unowned self] value, _ in pixels.append(value) }, trusted: { [trusted] in trusted.withLock { $0 } },
-        observe: { [unowned self] _, callback in
-            changed = callback
-            let observation = Observation()
-            observations.append(observation)
-            return observation
-        })
+        lazy var adapter = ClaudeConversationScrollAdapter(
+            window: ConversationScrollWindow(
+                foregroundPID: { [unowned self] in pid },
+                isForeground: { _ in true },
+                send: { [unowned self] value, _ in pixels.append(value) },
+                observe: { [unowned self] _, callback in
+                    changed = { callback(.focusChanged) }
+                    let observation = Observation()
+                    observations.append(observation)
+                    return observation
+                }
+            ),
+            resolve: { [unowned self] pid, gui in await self.resolve(pid: pid, gui: gui) },
+            current: { [unowned self] _, _ in
+                let sampled = await self.current
+                await self.validationPause?.wait()
+                return sampled
+            },
+            trusted: { [trusted] in trusted.withLock { $0 } }
+        )
     }
     private let anchor = JumpAnchor.application(.claudeDesktopSession(sessionID: "cli"))
 
@@ -129,23 +136,23 @@ struct ClaudeConversationScrollAdapterTests {
     @Test func simulatedClaudeGestureTraversesCoordinatorRouterAndAdapter() async throws {
         let f = Fixture()
         f.adapter.bind(cliSessionID: "cli", guiSessionID: "gui")
-        let router = HostConversationScrollRouter(codex: f.adapter, claude: f.adapter)
-        let coordinator = HostConversationScrollCoordinator(port: router, canScroll: { _ in true },
-                                                            log: { _, _ in }, automaticFrames: false)
+        let fixture = ScrollFixture(codex: f.adapter, claude: f.adapter)
+        try await fixture.open(anchor)
+        let coordinator = fixture.session
         func directive(_ direction: USBInputReport.HostScroll) -> HostScrollDirective {
             HostScrollDirective(direction: direction,
                 target: direction == .none ? nil : USBInputReport.Target(taskID: 10, snapshotNumber: 20))
         }
-        coordinator.receive(directive(.down), anchor: anchor, now: 0)
+        coordinator.receive(directive(.down), now: 0)
         await coordinator.tick(now: 0)
         await coordinator.tick(now: 0.05)
         #expect(!f.pixels.isEmpty && f.pixels.allSatisfy { $0 > 0 })
-        coordinator.receive(directive(.none), anchor: anchor, now: 0.06)
+        coordinator.receive(directive(.none), now: 0.06)
         await coordinator.tick(now: 0.5)
         let stoppedCount = f.pixels.count
         await coordinator.tick(now: 1)
         #expect(f.pixels.count == stoppedCount)
-        coordinator.receive(directive(.up), anchor: anchor, now: 1.1)
+        coordinator.receive(directive(.up), now: 1.1)
         await coordinator.tick(now: 1.1)
         await coordinator.tick(now: 1.4)
         #expect(f.pixels.last.map { $0 < 0 } == true)
@@ -155,7 +162,7 @@ struct ClaudeConversationScrollAdapterTests {
         f.current = true
         await coordinator.tick(now: 1.5)
         #expect(f.pixels.count == lostCount)
-        coordinator.cancel()
+        coordinator.cancelScroll()
         await coordinator.tick(now: 1.6)
         #expect(f.pixels.count == lostCount)
     }

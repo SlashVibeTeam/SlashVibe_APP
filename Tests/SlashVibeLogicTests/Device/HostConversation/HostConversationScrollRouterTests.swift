@@ -1,66 +1,100 @@
 import Testing
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
-@testable import SlashVibeInfrastructure
+@testable import SlashVibeApplication
 
 @MainActor
 @Suite
 struct HostConversationScrollRouterTests {
-    private final class Port: HostConversationScrollPort {
-        var pixels: [Int] = []
-        var fails = false
-        var preparePause: ScrollProbePause?
-        func prepare(for anchor: JumpAnchor) async throws(HostConversationScrollError) {
-            let shouldFail = fails
-            await preparePause?.wait()
-            if shouldFail { throw .targetUnavailable }
-        }
-        func scroll(pixels: Int, stillCurrent: @MainActor () -> Bool) throws(HostConversationScrollError) {
-            if stillCurrent() { self.pixels.append(pixels) }
-        }
-        func clearTarget() {}
-        func resetTarget() {}
+    private func directive(_ direction: USBInputReport.HostScroll) -> HostScrollDirective {
+        HostScrollDirective(
+            direction: direction,
+            target: direction == .none ? nil : USBInputReport.Target(taskID: 10, snapshotNumber: 20))
     }
 
     @Test func lateCalibrationCannotRedirectANewerHandoffToThePreviousHost() async throws {
-        let codex = Port(), claude = Port()
-        let router = HostConversationScrollRouter(codex: codex, claude: claude)
+        let codex = ScrollPortDouble(), claude = ScrollPortDouble()
+        let fixture = ScrollFixture(codex: codex, claude: claude)
+        let first = JumpAnchor.application(.codexThread(id: "one"))
+        let second = JumpAnchor.application(.claudeDesktopSession(sessionID: "two"))
         let pause = ScrollProbePause()
+        // Pause the gesture's retry, so the old frame really is awaiting its own probe.
+        codex.preparationFailures = [.targetUnavailable]
+        try await fixture.open(first)
+        try #require(await eventuallyHolds { await codex.preparations == 1 })
         codex.preparePause = pause
-        let old = Task { try await router.prepare(for: .application(.codexThread(id: "one"))) }
+        fixture.session.receive(directive(.down), now: 0)
+        let oldCalibration = Task { await fixture.session.tick(now: 0.1) }
         try #require(await eventuallyHolds { await pause.entered })
-        router.resetTarget()
-        try await router.prepare(for: .application(.claudeDesktopSession(sessionID: "two")))
+
+        try await fixture.open(second)
+        fixture.session.receive(directive(.down), now: 0.2)
         pause.resume()
-        await #expect(throws: HostConversationScrollError.targetChanged) { try await old.value }
-        try await router.scroll(pixels: 5)
-        #expect(codex.pixels.isEmpty && claude.pixels == [5])
+        await oldCalibration.value
+        await fixture.session.tick(now: 0.3)
+        await fixture.session.tick(now: 0.35)
+        #expect(codex.pixels.isEmpty)
+        #expect(claude.pixels.count == 1 && claude.pixels.first.map { $0 > 0 } == true)
+    }
+
+    @Test func aPendingFrameCannotScrollThePreviousHostAfterHandoff() async throws {
+        let codex = ScrollPortDouble(), claude = ScrollPortDouble()
+        let fixture = ScrollFixture(codex: codex, claude: claude)
+        try await fixture.open(.application(.codexThread(id: "one")))
+        fixture.session.receive(directive(.down), now: 0)
+        await fixture.session.tick(now: 0.05)
+
+        let pause = ScrollProbePause()
+        codex.scrollPause = pause
+        let oldFrame = Task { await fixture.session.tick(now: 0.1) }
+        try #require(await eventuallyHolds { await pause.entered })
+
+        try await fixture.open(.application(.claudeDesktopSession(sessionID: "two")))
+        fixture.session.receive(directive(.down), now: 0.2)
+        pause.resume()
+        await oldFrame.value
+        await fixture.session.tick(now: 0.3)
+        await fixture.session.tick(now: 0.35)
+        #expect(codex.pixels.isEmpty)
+        #expect(claude.pixels.count == 1 && claude.pixels.first.map { $0 > 0 } == true)
+    }
+
+    @Test(arguments: [true, false])
+    func onlyAMatchingReturnRevokesAFrameDuringFocusValidation(matches: Bool) async throws {
+        let codex = ScrollPortDouble()
+        let fixture = ScrollFixture(codex: codex, claude: ScrollPortDouble())
+        try await fixture.open(.application(.codexThread(id: "one")))
+        fixture.session.receive(directive(.down), now: 0)
+        await fixture.session.tick(now: 0)
+
+        let pause = ScrollProbePause()
+        codex.scrollPause = pause
+        let frame = Task { await fixture.session.tick(now: 0.05) }
+        try #require(await eventuallyHolds { await pause.entered })
+        let accepted = fixture.session.requestReturn(ScreenSemanticInteractionAction(
+            kind: .returnHostSession, taskID: 10, snapshotSequence: 99, operationNumber: matches ? 1 : 2))
+        pause.resume()
+        await frame.value
+
+        #expect(accepted == matches)
+        #expect(codex.pixels.count == (matches ? 0 : 1))
     }
 
     @Test func failedPreparationCannotDeliverToPreviousHost() async throws {
-        // The two kinds of anchor each go through their own port.
-        let codex = Port(), claude = Port()
-        let router = HostConversationScrollRouter(codex: codex, claude: claude)
-        try await router.prepare(for: .application(.codexThread(id: "one")))
-        try await router.scroll(pixels: -12)
-        try await router.prepare(for: .application(.claudeDesktopSession(sessionID: "two")))
-        try await router.scroll(pixels: 20)
-        #expect(codex.pixels == [-12] && claude.pixels == [20])
+        let codex = ScrollPortDouble(), claude = ScrollPortDouble()
+        let fixture = ScrollFixture(codex: codex, claude: claude)
+        try await fixture.open(.application(.codexThread(id: "one")))
+        fixture.session.receive(directive(.down), now: 0)
+        await fixture.session.tick(now: 0.05)
+        await fixture.session.tick(now: 0.1)
+        #expect(codex.pixels.contains(where: { $0 > 0 }))
+        let codexPixelCount = codex.pixels.count
 
-        // After clearing or resetting, no scrolling to any host.
-        router.clearTarget()
-        router.resetTarget()
-        await #expect(throws: HostConversationScrollError.targetChanged) { try await router.scroll(pixels: 1) }
-
-        // Preparing the second host fails: nothing is delivered to any host, and the scroll does not land on the previous host either.
-        let failingCodex = Port(), failingClaude = Port()
-        let failing = HostConversationScrollRouter(codex: failingCodex, claude: failingClaude)
-        try await failing.prepare(for: .application(.codexThread(id: "one")))
-        failingClaude.fails = true
-        await #expect(throws: HostConversationScrollError.targetUnavailable) {
-            try await failing.prepare(for: .application(.claudeDesktopSession(sessionID: "two")))
-        }
-        await #expect(throws: HostConversationScrollError.targetChanged) { try await failing.scroll(pixels: 1) }
-        #expect(failingCodex.pixels.isEmpty && failingClaude.pixels.isEmpty)
+        claude.preparationFailures = [.targetUnavailable, .targetUnavailable]
+        try await fixture.open(.application(.claudeDesktopSession(sessionID: "two")))
+        fixture.session.receive(directive(.up), now: 0.2)
+        await fixture.session.tick(now: 0.25)
+        await fixture.session.tick(now: 0.3)
+        #expect(claude.pixels.isEmpty && codex.pixels.count == codexPixelCount)
     }
 }

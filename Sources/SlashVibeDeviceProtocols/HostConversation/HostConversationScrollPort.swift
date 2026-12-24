@@ -15,7 +15,7 @@ public enum HostConversationScrollError: Error, Sendable, Equatable {
 public protocol HostConversationScrollPort: AnyObject, Sendable {
     func prepare(for anchor: JumpAnchor) async throws(HostConversationScrollError)
     /// Check the gesture immediately before posting. Positive values scroll toward newer content.
-    func scroll(pixels: Int, stillCurrent: @MainActor () -> Bool) async throws(HostConversationScrollError)
+    func scroll(pixels: Int, stillCurrent: () -> Bool) async throws(HostConversationScrollError)
     func clearTarget()
     /// Release cached calibration when the handoff/session ends.
     func resetTarget()

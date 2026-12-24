@@ -46,8 +46,7 @@ public final class ScreenCoordinator: ObservableObject {
     public nonisolated var inputAvailability: AsyncStream<Bool> { inputs.binding.inputAvailability }
     private let deviceVoice: ScreenVoiceInputCoordinator?
     private let voiceTargetResolver: VoiceTargetResolver
-    private var hostScroll: HostConversationScrollCoordinator?
-    private let hostSessionHandoff: HostSessionHandoffCoordinator
+    private let hostSession: ScreenHostSession
     private let questionWorkflow: ScreenQuestionWorkflow
     private let screenOtherDictation: ScreenOtherDictationCoordinator
     private let otherVoice: (any ScreenOtherDictationPort)?
@@ -105,7 +104,7 @@ public final class ScreenCoordinator: ObservableObject {
         snapshotRebuildMinimumInterval: TimeInterval = 0.5,
         externalAppFocus: (any HostApplicationFocusPort)? = nil,
         jumpPort: (any JumpAnchorExecutionPort)? = nil,
-        hostScrollPort: (any HostConversationScrollPort)? = nil,
+        hostScrollRouter: HostConversationScrollRouter? = nil,
         logHandler: (@Sendable (String, LogLevel) -> Void)? = nil,
         quotaDiagnostic: @escaping @Sendable (String, [String: String]) -> Void = { _, _ in },
         sessionOrdering: @escaping @Sendable () -> AgentSessionOrdering = { .default },
@@ -142,19 +141,18 @@ public final class ScreenCoordinator: ObservableObject {
         let resolvedLogHandler = logHandler ?? { _, _ in }
         self.logHandler = resolvedLogHandler
         let inputBinding = ScreenInputBinding()
-        weak var handoffScroll: HostConversationScrollCoordinator?
-        let hostSessionHandoff = HostSessionHandoffCoordinator(
+        self.hostSession = ScreenHostSession(
             externalAppFocus: externalAppFocus,
             jumpPort: jumpPort,
+            scrollRouter: hostScrollRouter,
+            hasSelectableOptions: { questionWorkflow.bindings.hasSelectableWaitingOptions(forTaskID: $0) },
             log: resolvedLogHandler,
             onVoiceBlockChanged: { inputBinding.setBlockedTask($0) },
-            onJumpCompleted: { handoffScroll?.calibrateAfterHandoff(for: $0) },
             onOpenSettled: { action, generation, taken in
                 transport.reportOutcome(action, taken ? .succeeded : .failed,
                                         bindingGeneration: generation, log: resolvedLogHandler)
             }
         )
-        self.hostSessionHandoff = hostSessionHandoff
         self.otherVoice = screenOtherDictation
         self.screenOtherDictation = ScreenOtherDictationCoordinator(
             transport: transport, questionWorkflow: questionWorkflow, logHandler: resolvedLogHandler)
@@ -168,21 +166,6 @@ public final class ScreenCoordinator: ObservableObject {
             keymap: keymap, frontmost: frontmostApplication, clock: keymapClock,
             supportsChord: newConversationChordHandler != nil, stepRunner: keymapStepRunner, log: resolvedLogHandler
         )
-        if let hostScrollPort {
-            let handoff = self.hostSessionHandoff
-            self.hostScroll = HostConversationScrollCoordinator(
-                port: hostScrollPort,
-                canScroll: { [weak self] taskID in
-                    guard let self else { return false }
-                    return handoff.scrollAnchor(taskID: taskID, requireCompleted: true) != nil
-                        && (handoff.controlsWaitingScroll(taskID: taskID)
-                            || !self.questionWorkflow.bindings.hasSelectableWaitingOptions(forTaskID: taskID))
-                },
-                log: resolvedLogHandler
-            )
-            handoffScroll = self.hostScroll
-        }
-
     }
 
     deinit {
@@ -297,8 +280,7 @@ public final class ScreenCoordinator: ObservableObject {
         storedNavigationState = nil
         screenOtherDictation.reset()
         deviceVoice?.reset()
-        hostScroll?.resetSession()
-        hostSessionHandoff.reset()
+        hostSession.reset()
 
         previousSequence = displayRequests?.sequence ?? previousSequence
         displayRequests = nil
@@ -535,11 +517,10 @@ public final class ScreenCoordinator: ObservableObject {
             tutorial?.acknowledgePracticeBoard()
         }
         if questionWorkflow.bindings.interactionsByTaskID.keys.contains(where: {
-            questionWorkflow.bindings.hasSelectableWaitingOptions(forTaskID: $0)
-                && hostSessionHandoff.scrollAnchor(taskID: $0, requireCompleted: false) != nil
-                && !hostSessionHandoff.controlsWaitingScroll(taskID: $0)
+            hostSession.handoff.scrollAnchor(taskID: $0, requireCompleted: false) != nil
+                && hostSession.optionsOwnScroll(taskID: $0)
         }) {
-            hostScroll?.cancel()
+            hostSession.cancelScroll()
         }
     }
 
@@ -552,6 +533,7 @@ public final class ScreenCoordinator: ObservableObject {
         screenEndpointPolicy = endpointPolicy
         if previousGeneration != endpointPolicy.expectedBindingGeneration || !endpointPolicy.isReady {
             screenOtherDictation.reset()
+            hostSession.reset()
             tutorialBoardAck.connectionChanged()
             tutorial?.invalidateDeviceNavigation()
             tutorial?.setReady(false)
@@ -567,12 +549,6 @@ public final class ScreenCoordinator: ObservableObject {
             voiceTargetResolver.reset()
             storedNavigationState = nil
             questionWorkflow.reset()
-            hostScroll?.resetSession()
-            hostSessionHandoff.reset()
-        }
-        if !endpointPolicy.isReady {
-            hostScroll?.cancel()
-            hostSessionHandoff.reset()
         }
         if state != connectionState { connectionState = state }
         if endpointPolicy.isReady,
@@ -599,7 +575,7 @@ public final class ScreenCoordinator: ObservableObject {
             // Inline Other is validated against the published question and never pastes into the previous app.
             let inlineOther = input?.otherCandidate != nil && voiceInputHandler != nil
             if kind == .pushToTalkPressed, !inlineOther,
-               hostSessionHandoff.shouldBlockVoiceStart(
+               hostSession.handoff.shouldBlockVoiceStart(
                    taskID: input?.target?.taskID, activity: voiceCoordinator.voiceActivity
                ) {
                 logHandler("Device voice capture rejected: host session handoff is not ready", .warning)
@@ -615,7 +591,7 @@ public final class ScreenCoordinator: ObservableObject {
                         return
                     }
                 }
-                let handoff = input?.target.flatMap { hostSessionHandoff.voiceInputTarget(for: $0.taskID) }
+                let handoff = input?.target.flatMap { hostSession.handoff.voiceInputTarget(for: $0.taskID) }
                 voiceInputHandler(
                     kind, voiceTargetResolver.resolve(input, handoffTarget: handoff), input?.otherCandidate)
             } else {
@@ -648,10 +624,10 @@ public final class ScreenCoordinator: ObservableObject {
                 markDetailViewedOnDevice(state)
                 noteDeviceInput()
                 // The device cancels scrolling on a page change or detail-task change and sends no separate input state; the host session's scrolling stops here.
-                hostScroll?.cancel()
+                hostSession.cancelScroll()
             }
             tutorial?.navigation(state)
-            _ = hostSessionHandoff.observeNavigation(state)
+            _ = hostSession.observeNavigation(state)
         case .physicalInput(let input):
             logHandler("Screen physical input kind=\(input.kind.rawValue) seq=\(input.sequence)", .info)
             noteDeviceInput()
@@ -678,23 +654,11 @@ public final class ScreenCoordinator: ObservableObject {
                 tutorial.hostScroll(directive)
                 return // Tutorial scrolling never moves an external application's conversation.
             }
-            guard let target = directive.target else {
-                hostScroll?.receive(directive, anchor: nil)
-                return
-            }
-            // A task with optional questions has the device scroll the options itself and does not drive the host session.
-            if questionWorkflow.bindings.hasSelectableWaitingOptions(forTaskID: target.taskID),
-               !hostSessionHandoff.controlsWaitingScroll(taskID: target.taskID) {
-                hostScroll?.cancel()
-                return
-            }
-            hostScroll?.receive(directive, anchor: hostSessionHandoff.scrollAnchor(
-                taskID: target.taskID, requireCompleted: false
-            ))
+            hostSession.receive(directive)
         case .inputStateInvalidated:
             // Not a user release: a held recording, key gesture, and host scrolling are all wound up as interrupted.
             screenOtherDictation.reset()
-            hostScroll?.cancel()
+            hostSession.cancelScroll()
             inputSourceWasInvalidated = true
         case .sourceSwitchRequested:
             // KEY4 is the host's display source switch key, consumed by the screen display service; it is not a screen business input.
@@ -708,7 +672,7 @@ public final class ScreenCoordinator: ObservableObject {
         _ action: ScreenSemanticInteractionAction, bindingGeneration: EndpointBindingGeneration
     ) {
         if action.kind == .returnHostSession {
-            if tutorial == nil, hostSessionHandoff.requestReturn(action) { hostScroll?.cancel() }
+            if tutorial == nil { hostSession.requestReturn(action) }
             return
         }
         if tutorial == nil, action.kind != .openHostSession {
@@ -716,7 +680,7 @@ public final class ScreenCoordinator: ObservableObject {
                 logHandler("rejected Screen input: no active connection", .warning)
                 return
             }
-            guard !hostSessionHandoff.controlsWaitingScroll(taskID: action.taskID) else {
+            guard !hostSession.handoff.controlsWaitingScroll(taskID: action.taskID) else {
                 reportRejection(action, "rejected Screen input: Mac is handling the current session",
                                 bindingGeneration: bindingGeneration)
                 return
@@ -763,7 +727,7 @@ public final class ScreenCoordinator: ObservableObject {
                 && (action.waitingID == 0 || action.waitingID == renderedInteraction.waitingID)
         guard permitted,
               currentInteraction(forTaskID: action.taskID) == renderedInteraction,
-              hostSessionHandoff.canOpen,
+              hostSession.canOpen,
               let anchor = AgentTaskBoardProjection.jumpAnchor(
                 forTaskID: action.taskID,
                 in: agentMonitorSnapshot
@@ -772,8 +736,7 @@ public final class ScreenCoordinator: ObservableObject {
                             bindingGeneration: bindingGeneration)
             return
         }
-        hostScroll?.cancel()
-        hostSessionHandoff.open(
+        hostSession.open(
             action: action, anchor: anchor, bindingGeneration: bindingGeneration,
             openedFromWaiting: fromWaiting,
             stillCurrent: { [weak self] in
@@ -807,7 +770,7 @@ public final class ScreenCoordinator: ObservableObject {
             Task { [weak self] in
                 guard let self else { return }
                 guard self.canRespond(on: bindingGeneration),
-                      !self.hostSessionHandoff.controlsWaitingScroll(taskID: action.taskID),
+                      !self.hostSession.handoff.controlsWaitingScroll(taskID: action.taskID),
                       self.questionWorkflow.canDispatch(submission, snapshot: self.agentMonitorSnapshot) else {
                     self.releaseSubmission(submission, bindingGeneration: bindingGeneration)
                     self.logHandler("dropped Screen response: task, board or connection changed", .warning)
@@ -898,7 +861,7 @@ public final class ScreenCoordinator: ObservableObject {
     }
 
     private func otherSnapshot(task: UInt64, generation: EndpointBindingGeneration) -> AgentMonitorSnapshot? {
-        guard canRespond(on: generation), !hostSessionHandoff.controlsWaitingScroll(taskID: task) else { return nil }
+        guard canRespond(on: generation), !hostSession.handoff.controlsWaitingScroll(taskID: task) else { return nil }
         return agentMonitorSnapshot
     }
 }

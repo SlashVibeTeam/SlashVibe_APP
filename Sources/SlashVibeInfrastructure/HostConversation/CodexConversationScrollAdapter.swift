@@ -13,39 +13,27 @@ public final class CodexConversationScrollAdapter: HostConversationScrollPort {
     private var revision: UInt64 = 0
     private var geometryRevision: UInt64 = 0
     private var resized = false
-    private let foregroundPID: () throws -> pid_t
+    private let window: ConversationScrollWindow
     private let resolveTarget: @Sendable (pid_t) async throws -> ConversationScrollTarget
-    private let observeWindow: @MainActor (ConversationScrollTarget, @escaping @MainActor (ConversationScrollWindowChange) -> Void) async throws -> any ConversationScrollWindowSubscription
     private let focusedFrame: @Sendable (ConversationScrollTarget) async -> CGRect?
-    private let isForeground: @MainActor (pid_t) -> Bool
-    private let sendPixels: @MainActor (Int, CGPoint) throws -> Void
     private let isTrusted: @Sendable () -> Bool
 
     public convenience init() {
         self.init(
-            foregroundPID: { try ConversationScrollTarget.foregroundPID(bundleID: "com.openai.codex") },
+            window: .live(bundleID: "com.openai.codex"),
             resolveTarget: { try await ConversationScrollTargetResolver.shared.resolve(pid: $0) },
-            observeWindow: { try await ConversationScrollWindowObserver(target: $0, onChange: $1) },
             focusedFrame: { await ConversationScrollTargetResolver.shared.focusedFrame($0) },
-            isForeground: { NSWorkspace.shared.frontmostApplication?.processIdentifier == $0 },
-            sendPixels: ConversationScrollTarget.send,
             isTrusted: { AXIsProcessTrusted() }
         )
     }
 
-    init(foregroundPID: @escaping () throws -> pid_t,
+    init(window: ConversationScrollWindow,
          resolveTarget: @escaping @Sendable (pid_t) async throws -> ConversationScrollTarget,
-         observeWindow: @escaping @MainActor (ConversationScrollTarget, @escaping @MainActor (ConversationScrollWindowChange) -> Void) async throws -> any ConversationScrollWindowSubscription,
          focusedFrame: @escaping @Sendable (ConversationScrollTarget) async -> CGRect?,
-         isForeground: @escaping @MainActor (pid_t) -> Bool,
-         sendPixels: @escaping @MainActor (Int, CGPoint) throws -> Void,
          isTrusted: @escaping @Sendable () -> Bool) {
-        self.foregroundPID = foregroundPID
+        self.window = window
         self.resolveTarget = resolveTarget
-        self.observeWindow = observeWindow
         self.focusedFrame = focusedFrame
-        self.isForeground = isForeground
-        self.sendPixels = sendPixels
         self.isTrusted = isTrusted
     }
 
@@ -64,7 +52,7 @@ public final class CodexConversationScrollAdapter: HostConversationScrollPort {
         }
     }
 
-    public func scroll(pixels: Int, stillCurrent: @MainActor () -> Bool = { true }) async throws(HostConversationScrollError) {
+    public func scroll(pixels: Int, stillCurrent: () -> Bool = { true }) async throws(HostConversationScrollError) {
         guard pixels != 0 else { return }
         guard delivering else { throw .targetChanged }
         let request = revision
@@ -75,7 +63,7 @@ public final class CodexConversationScrollAdapter: HostConversationScrollPort {
             throw error
         }
         guard stillCurrent() else { throw .targetChanged }
-        do { try sendPixels(pixels, current.point) }
+        do { try window.send(pixels, current.point) }
         catch { throw .eventCreationFailed }
     }
 
@@ -98,7 +86,7 @@ public final class CodexConversationScrollAdapter: HostConversationScrollPort {
     private func validate(_ request: UInt64, pid: pid_t? = nil) throws(HostConversationScrollError) {
         guard request == revision, !Task.isCancelled else { throw .targetChanged }
         guard isTrusted() else { throw .permissionMissing }
-        if let pid, !isForeground(pid) { throw .targetChanged }
+        if let pid, !window.isForeground(pid) { throw .targetChanged }
     }
 
     private func currentTarget(_ request: UInt64) async throws(HostConversationScrollError) -> ConversationScrollTarget {
@@ -125,7 +113,7 @@ public final class CodexConversationScrollAdapter: HostConversationScrollPort {
         let previous = target
         let unavailable: HostConversationScrollError = previous == nil ? .targetUnavailable : .targetChanged
         let pid: pid_t
-        do { pid = try foregroundPID() }
+        do { pid = try window.foregroundPID() }
         catch { throw unavailable }
         let resolved: ConversationScrollTarget
         do { resolved = try await resolveTarget(pid) }
@@ -136,7 +124,7 @@ public final class CodexConversationScrollAdapter: HostConversationScrollPort {
         let id = UUID()
         let next: any ConversationScrollWindowSubscription
         do {
-            next = try await observeWindow(resolved) { [weak self] change in
+            next = try await window.observe(resolved) { [weak self] change in
                 guard let self, self.observationID == id else { return }
                 switch change {
                 case .moved: self.geometryRevision &+= 1

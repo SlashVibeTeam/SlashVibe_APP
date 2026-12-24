@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
@@ -14,37 +15,38 @@ struct HostConversationScrollCoordinatorTests {
             direction: direction,
             target: direction == .none ? nil : USBInputReport.Target(taskID: task, snapshotNumber: snapshot))
     }
-    private func make(_ port: ScrollPortDouble, _ gate: ScrollGateDouble) -> HostConversationScrollCoordinator {
-        HostConversationScrollCoordinator(port: port, canScroll: { _ in gate.ready }, log: { _, _ in }, automaticFrames: false)
+
+    @Test
+    nonisolated func releasingBeforeTakeoverCannotStartScrollingAfterALateGrant() {
+        var scroll = HostConversationScrollCoordinator()
+        let target = USBInputReport.Target(taskID: 10, snapshotNumber: 20)
+        let down = HostScrollDirective(direction: .down, target: target)
+        let release = HostScrollDirective(direction: .none, target: nil)
+        let anchor = JumpAnchor.application(.codexThread(id: "target"))
+        _ = scroll.receive(down, anchor: anchor, allowed: false, now: 0)
+        let waiting = scroll.nextFrame(allowed: false, now: 0.1)
+        #expect(waiting == .wait)
+        _ = scroll.receive(release, anchor: nil, allowed: false, now: 0.11)
+        let late = scroll.nextFrame(allowed: true, now: 0.15)
+        #expect(late == .wait)
+
+        _ = scroll.receive(down, anchor: anchor, allowed: true, now: 0.2)
+        let next = scroll.nextFrame(allowed: true, now: 0.3)
+        #expect(next == .prepare)
+        scroll.prepared(now: 0.3)
+        let frame = scroll.nextFrame(allowed: true, now: 0.35)
+        guard case .send(let pixels) = frame else { Issue.record("Expected a scroll frame"); return }
+        #expect(pixels > 0)
     }
 
     @Test
-    func scrollingWaitsForTheHandoffAndARequestThatEndedBeforeItIsDropped() async {
-        let port = ScrollPortDouble(), gate = ScrollGateDouble()
-        let coordinator = make(port, gate)
-        coordinator.receive(directive(.down), anchor: anchor, now: 0)
-        await coordinator.tick(now: 0.1)
-        #expect(port.preparations == 0)
-        coordinator.receive(directive(.none), anchor: nil, now: 0.11)
-        gate.ready = true
-        await coordinator.tick(now: 0.15)
-        #expect(port.preparations == 0 && port.pixels.isEmpty)
-
-        // A new scroll after the takeover completes starts as usual.
-        coordinator.receive(directive(.down), anchor: anchor, now: 0.2)
-        await coordinator.tick(now: 0.3)
-        await coordinator.tick(now: 0.35)
-        #expect(port.preparations == 1 && port.pixels.last! > 0)
-    }
-
-    @Test
-    func aTapAfterHandoffScrollsEvenWhenBothEdgesPrecedeTheFirstFrame() async {
-        let port = ScrollPortDouble(), gate = ScrollGateDouble()
-        gate.ready = true
-        let coordinator = make(port, gate)
-        coordinator.calibrateAfterHandoff(for: anchor)
-        coordinator.receive(directive(.down), anchor: anchor, now: 0)
-        coordinator.receive(directive(.none), anchor: nil, now: 0.01)
+    func aTapAfterHandoffScrollsEvenWhenBothEdgesPrecedeTheFirstFrame() async throws {
+        let port = ScrollPortDouble()
+        let fixture = ScrollFixture(codex: port, claude: port)
+        let coordinator = fixture.session
+        try await fixture.open(anchor)
+        coordinator.receive(directive(.down), now: 0)
+        coordinator.receive(directive(.none), now: 0.01)
         await coordinator.tick(now: 0.02)
         await coordinator.tick(now: 0.07)
         #expect(port.pixels.first.map { $0 > 0 } == true)
@@ -56,16 +58,17 @@ struct HostConversationScrollCoordinatorTests {
     func aHeldGestureCanRetryUnavailableCalibrationButCannotFollowAnotherWindow(
         failure: HostConversationScrollError
     ) async throws {
-        let port = ScrollPortDouble(), gate = ScrollGateDouble()
-        let coordinator = make(port, gate)
-        coordinator.receive(directive(.down), anchor: anchor, now: 0)
+        let port = ScrollPortDouble()
+        let fixture = ScrollFixture(codex: port, claude: port)
+        let coordinator = fixture.session
+        try await fixture.begin(anchor)
+        coordinator.receive(directive(.down), now: 0)
         await coordinator.tick(now: 0)
 
         let pause = ScrollProbePause()
         port.preparePause = pause
-        port.nextPreparationFailure = failure
-        gate.ready = true
-        coordinator.calibrateAfterHandoff(for: anchor)
+        port.preparationFailures = [failure]
+        try await fixture.finish(anchor)
         try #require(await eventuallyHolds { await pause.entered })
         // A subsequent lookup can succeed even though the foreground window now belongs to another session.
         pause.resume()
@@ -75,25 +78,25 @@ struct HostConversationScrollCoordinatorTests {
             #expect(port.pixels.first.map { $0 > 0 } == true)
             return
         }
-        coordinator.receive(directive(.up), anchor: anchor, now: 0.2)
+        coordinator.receive(directive(.up), now: 0.2)
         await coordinator.tick(now: 0.2)
         await coordinator.tick(now: 0.25)
         #expect(port.pixels.isEmpty)
 
-        coordinator.cancel()
-        coordinator.calibrateAfterHandoff(for: anchor)
-        coordinator.receive(directive(.up), anchor: anchor, now: 0.3)
+        try await fixture.open(anchor)
+        coordinator.receive(directive(.up), now: 0.3)
         await coordinator.tick(now: 0.3)
         await coordinator.tick(now: 0.35)
         #expect(port.pixels.first.map { $0 < 0 } == true)
     }
 
     @Test
-    func aHoldScrollsWithoutFurtherReportsAndReversalDropsTheOldDirection() async {
-        let port = ScrollPortDouble(), gate = ScrollGateDouble()
-        gate.ready = true
-        let coordinator = make(port, gate)
-        coordinator.receive(directive(.down), anchor: anchor, now: 0)
+    func aHoldScrollsWithoutFurtherReportsAndReversalDropsTheOldDirection() async throws {
+        let port = ScrollPortDouble()
+        let fixture = ScrollFixture(codex: port, claude: port)
+        let coordinator = fixture.session
+        try await fixture.open(anchor)
+        coordinator.receive(directive(.down), now: 0)
         await coordinator.tick(now: 0)
         await coordinator.tick(now: 0.5)
         let afterHalfSecond = port.pixels.count
@@ -101,13 +104,13 @@ struct HostConversationScrollCoordinatorTests {
         await coordinator.tick(now: 2)
         #expect(port.pixels.count > afterHalfSecond && port.pixels.allSatisfy { $0 > 0 })
 
-        coordinator.receive(directive(.up), anchor: anchor, now: 2.1)
+        coordinator.receive(directive(.up), now: 2.1)
         await coordinator.tick(now: 2.1)
         await coordinator.tick(now: 2.2)
         #expect(port.pixels.last! < 0)
 
         // After returning to center it decelerates to a stop, and then there is no more displacement.
-        coordinator.receive(directive(.none), anchor: nil, now: 2.3)
+        coordinator.receive(directive(.none), now: 2.3)
         for frame in 0..<60 { await coordinator.tick(now: 2.3 + Double(frame) * 0.02) }
         let settled = port.pixels.count
         for frame in 0..<20 { await coordinator.tick(now: 4 + Double(frame) * 0.02) }
@@ -115,16 +118,17 @@ struct HostConversationScrollCoordinatorTests {
     }
 
     @Test
-    func anotherTasksScrollReplacesTheCurrentOneAndNeedsItsOwnHandoff() async {
-        let port = ScrollPortDouble(), gate = ScrollGateDouble()
-        gate.ready = true
-        let coordinator = make(port, gate)
-        coordinator.receive(directive(.down), anchor: anchor, now: 0)
+    func anotherTasksScrollReplacesTheCurrentOneAndNeedsItsOwnHandoff() async throws {
+        let port = ScrollPortDouble()
+        let fixture = ScrollFixture(codex: port, claude: port)
+        let coordinator = fixture.session
+        try await fixture.open(anchor)
+        coordinator.receive(directive(.down), now: 0)
         await coordinator.tick(now: 0)
         let preparations = port.preparations
 
         // The scroll of a new task has no takeover position: the current one stops, and the new one does not start.
-        coordinator.receive(directive(.down, task: 11), anchor: nil, now: 0.1)
+        coordinator.receive(directive(.down, task: 11), now: 0.1)
         await coordinator.tick(now: 0.2)
         await coordinator.tick(now: 0.3)
         #expect(port.preparations == preparations)
@@ -133,28 +137,32 @@ struct HostConversationScrollCoordinatorTests {
         #expect(port.pixels.count == stopped)
 
         let otherAnchor = JumpAnchor.application(.codexThread(id: "other"))
-        coordinator.receive(directive(.down, task: 11), anchor: otherAnchor, now: 0.6)
+        try await fixture.open(otherAnchor, task: 11)
+        coordinator.receive(directive(.down, task: 11), now: 0.6)
         await coordinator.tick(now: 0.6)
         await coordinator.tick(now: 0.7)
         #expect(port.preparations == preparations + 1 && port.pixels.count > stopped)
         // Adopting a newer snapshot for the same task does not count as a new scroll.
-        coordinator.receive(directive(.down, task: 11, snapshot: 99), anchor: nil, now: 0.8)
+        coordinator.receive(directive(.down, task: 11, snapshot: 99), now: 0.8)
         await coordinator.tick(now: 0.8)
         #expect(port.preparations == preparations + 1)
     }
 
     @Test(arguments: [true, false])
     func aTapReleasedDuringCalibrationScrollsOnlyForTheSameHandoff(disconnect: Bool) async throws {
-        let port = ScrollPortDouble(), gate = ScrollGateDouble()
-        gate.ready = true
-        let coordinator = make(port, gate)
+        let port = ScrollPortDouble()
+        let fixture = ScrollFixture(codex: port, claude: port)
+        let coordinator = fixture.session
         let pause = ScrollProbePause()
+        port.preparationFailures = [.targetUnavailable]
+        try await fixture.open(anchor)
+        try #require(await eventuallyHolds { await port.preparations == 1 })
         port.preparePause = pause
-        coordinator.receive(directive(.down), anchor: anchor, now: 0)
+        coordinator.receive(directive(.down), now: 0)
         let calibration = Task { await coordinator.tick(now: 0) }
         try #require(await eventuallyHolds { await pause.entered })
-        coordinator.receive(directive(.none), anchor: nil, now: 0.015)
-        if disconnect { coordinator.resetSession() }
+        coordinator.receive(directive(.none), now: 0.015)
+        if disconnect { coordinator.reset() }
         pause.resume()
         await calibration.value
         await coordinator.tick(now: 0.05)
@@ -169,16 +177,17 @@ struct HostConversationScrollCoordinatorTests {
 
     @Test
     func reversingDuringFocusValidationDropsTheOldFrameAndKeepsTheNewDirection() async throws {
-        let port = ScrollPortDouble(), gate = ScrollGateDouble()
-        gate.ready = true
-        let coordinator = make(port, gate)
-        coordinator.receive(directive(.down), anchor: anchor, now: 0)
+        let port = ScrollPortDouble()
+        let fixture = ScrollFixture(codex: port, claude: port)
+        let coordinator = fixture.session
+        try await fixture.open(anchor)
+        coordinator.receive(directive(.down), now: 0)
         await coordinator.tick(now: 0)
         let pause = ScrollProbePause()
         port.scrollPause = pause
         let old = Task { await coordinator.tick(now: 0.05) }
         try #require(await eventuallyHolds { await pause.entered })
-        coordinator.receive(directive(.up), anchor: anchor, now: 0.06)
+        coordinator.receive(directive(.up), now: 0.06)
         pause.resume()
         await old.value
         await coordinator.tick(now: 0.12)
@@ -186,18 +195,19 @@ struct HostConversationScrollCoordinatorTests {
     }
 
     @Test
-    func cancelAndScrollFailureStopUntilTheNextRequest() async {
-        let port = ScrollPortDouble(), gate = ScrollGateDouble()
-        gate.ready = true
-        let coordinator = make(port, gate)
-        coordinator.receive(directive(.down), anchor: anchor, now: 0)
+    func cancelAndScrollFailureStopUntilTheNextRequest() async throws {
+        let port = ScrollPortDouble()
+        let fixture = ScrollFixture(codex: port, claude: port)
+        let coordinator = fixture.session
+        try await fixture.open(anchor)
+        coordinator.receive(directive(.down), now: 0)
         await coordinator.tick(now: 0)
-        coordinator.cancel()
+        coordinator.cancelScroll()
         let cancelled = port.pixels.count
         await coordinator.tick(now: 0.2)
         #expect(port.pixels.count == cancelled)
 
-        coordinator.receive(directive(.down), anchor: anchor, now: 0.3)
+        coordinator.receive(directive(.down), now: 0.3)
         await coordinator.tick(now: 0.3)
         port.fail = true
         await coordinator.tick(now: 0.35)
@@ -206,40 +216,70 @@ struct HostConversationScrollCoordinatorTests {
         await coordinator.tick(now: 0.5)
         #expect(port.pixels.count == failed)
 
-        coordinator.receive(directive(.down), anchor: anchor, now: 0.6)
+        coordinator.receive(directive(.down), now: 0.6)
         await coordinator.tick(now: 0.6)
         await coordinator.tick(now: 0.65)
         #expect(port.pixels.count > failed)
 
         // No scroll direction, or the scroll has no task target: no preparation, no displacement.
-        let idlePort = ScrollPortDouble(), idleGate = ScrollGateDouble()
-        idleGate.ready = true
-        let idle = make(idlePort, idleGate)
-        idle.receive(directive(.none), anchor: anchor, now: 0)
-        idle.receive(HostScrollDirective(direction: .up, target: nil), anchor: anchor, now: 0.1)
+        let idlePort = ScrollPortDouble()
+        let idle = ScrollFixture(codex: idlePort, claude: idlePort).session
+        idle.receive(directive(.none), now: 0)
+        idle.receive(HostScrollDirective(direction: .up, target: nil), now: 0.1)
         await idle.tick(now: 0.2)
         #expect(idlePort.preparations == 0 && idlePort.pixels.isEmpty)
     }
 }
 
 @MainActor
-private final class ScrollGateDouble { var ready = false }
+struct ScrollFixture {
+    let session: ScreenHostSession
+    private let jump = HandoffJumpDouble()
+
+    init(codex: any HostConversationScrollPort, claude: any HostConversationScrollPort) {
+        session = ScreenHostSession(
+            externalAppFocus: nil, jumpPort: jump,
+            scrollRouter: HostConversationScrollRouter(codex: codex, claude: claude),
+            automaticFrames: false, log: { _, _ in })
+    }
+
+    func begin(_ anchor: JumpAnchor, task: UInt64 = 10) async throws {
+        let count = jump.opened.count
+        let action = ScreenSemanticInteractionAction(
+            kind: .openHostSession, taskID: task, snapshotSequence: 20, operationNumber: UInt32(count + 1))
+        session.open(action: action, anchor: anchor, bindingGeneration: nil)
+        try #require(await eventuallyHolds { await jump.opened.count == count + 1 })
+    }
+
+    func finish(_ anchor: JumpAnchor, task: UInt64 = 10) async throws {
+        jump.finish()
+        try #require(await eventuallyHolds {
+            await session.handoff.scrollAnchor(taskID: task, requireCompleted: true) == anchor
+        })
+    }
+
+    func open(_ anchor: JumpAnchor, task: UInt64 = 10) async throws {
+        try await begin(anchor, task: task)
+        try await finish(anchor, task: task)
+    }
+}
+
 @MainActor
-private final class ScrollPortDouble: HostConversationScrollPort {
-    var preparations = 0
+final class ScrollPortDouble: HostConversationScrollPort {
+    var prepared: [JumpAnchor] = []
+    var preparations: Int { prepared.count }
     var pixels: [Int] = []
     var fail = false
-    var nextPreparationFailure: HostConversationScrollError?
+    var preparationFailures: [HostConversationScrollError] = []
     var preparePause: ScrollProbePause?
     var scrollPause: ScrollProbePause?
     func prepare(for anchor: JumpAnchor) async throws(HostConversationScrollError) {
-        preparations += 1
-        let failure = nextPreparationFailure
-        nextPreparationFailure = nil
+        prepared.append(anchor)
+        let failure = preparationFailures.isEmpty ? nil : preparationFailures.removeFirst()
         await preparePause?.wait()
         if let failure { throw failure }
     }
-    func scroll(pixels: Int, stillCurrent: @MainActor () -> Bool) async throws(HostConversationScrollError) {
+    func scroll(pixels: Int, stillCurrent: () -> Bool) async throws(HostConversationScrollError) {
         await scrollPause?.wait()
         if !stillCurrent() { throw .targetChanged }
         if fail { throw .targetChanged }
