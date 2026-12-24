@@ -30,7 +30,7 @@ Each kind of control has exactly one implementation under `DesignSystem/Componen
 | Icon-only button (close, paging, delete, play) | `SVIconButton`; close is `SVIconButton.close`, with a 40pt hit area |
 | Dialog and confirmation | `SVDialog`, `SVConfirmDialog`. With a fixed height the title and footer stay put and only the middle scrolls, in `SVScrollView(corner: .dialog)` |
 | Toggle | `SVSwitch` |
-| Dropdown | `SVSelect`; past ten rows, or the room the window leaves, its menu scrolls and opens on the selected item. An option's `gloss` names it again in the interface language. The one exception is the keymap page's `KeymapMenuPanel`, which carries position notes and keyboard navigation. Both it and the shortcut recorder use the window menu layer (`SVMenuHost`) so an outside click or Escape closes them |
+| Dropdown | `SVSelect`; past ten rows, or the room the window leaves, its menu scrolls and opens on the selected item. An option's `gloss` names it again in the interface language. The one exception is the keymap page's `KeymapMenuPanel`, which carries position notes and keyboard navigation; past the room the window leaves it scrolls and opens on the current choice too, and the arrow keys keep the highlighted row in view. Both it and the shortcut recorder use the window menu layer (`SVMenuHost`) so an outside click or Escape closes them |
 | Text input | `FormField`, in place of `.textFieldStyle(.roundedBorder)` outside the design system |
 | Scroll area | `SVScrollView(corner:)`, vertical only; see [Scrolling](#scrolling) |
 | Group of settings rows | `SVSettingsCard` (with card chrome), `SVSettingsRowStack` (without) |
@@ -51,7 +51,7 @@ Every SwiftUI scroll area is `SVScrollView`. The system scroll bars never show, 
 - **Room for the bar.** Content at the trailing edge that the bar must not crowd keeps `corner.thumbClearance`.
 - **Disabled scrolling shows nothing.** Under `.scrollDisabled(true)` there is no bar and no fade.
 - **Lookup failure.** The bar and fade read the `NSScrollView` behind the SwiftUI one. If it cannot be found, the area logs a `.ui` error and falls back to the system scroll bars.
-- **Exceptions.** A `TextEditor` takes `.scrollIndicators(.never)` directly. System `NSMenu`s, plugin web pages and `KeymapMenuPanel` keep their own behavior. The Stripe payment page hides its scroll bar in CSS and fades its bottom edge ([Stripe form](../Account/account-api.md#stripe-form)).
+- **Exceptions.** A `TextEditor` takes `.scrollIndicators(.never)` directly. System `NSMenu`s and plugin web pages keep their own behavior. The Stripe payment page hides its scroll bar in CSS and fades its bottom edge ([Stripe form](../Account/account-api.md#stripe-form)).
 - **Check.** `Scripts/checks/check_design_tokens.sh` rejects a bare `ScrollView`, `showsIndicators:`, `.scrollIndicators(` other than `.never`, and `scrollerStyle` outside `SVScrollView*.swift`.
 
 ## Appearance

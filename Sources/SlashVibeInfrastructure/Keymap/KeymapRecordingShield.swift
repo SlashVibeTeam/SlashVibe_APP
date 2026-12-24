@@ -35,7 +35,8 @@ public final class KeymapRecordingShield {
         case modifiersChanged(keyCode: UInt16, modifiers: KeymapStepPerformer.Modifiers, fnDown: Bool)
         /// A bare Esc: the popup closes without saving.
         case cancel
-        /// Power, brightness, volume or a media key: macOS handles it before any key event exists, so it cannot be recorded or sent.
+        /// A key left to macOS went down: power, brightness, volume or a media key, which it handles before any key event
+        /// exists, or one of its default Accessibility shortcuts.
         case systemKey
         /// The shield ended while recording, for the reason `begin` would give for not holding keys back (`.voiceOver`:
         /// VoiceOver came on; `.unavailable`: the tap was disabled from outside). Keys may now reach other apps first.
@@ -206,9 +207,10 @@ public final class KeymapRecordingShield {
         let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
         let modifiers = modifiers(event.flags)
         // Left for macOS, which keeps these on in the hot key mode the session pushes. If the user switched one off, the
-        // key reaches SlashVibe and the recorder's local monitor records it.
+        // key reaches SlashVibe after this and the recorder's local monitor records it; a repeat must not report it again then.
         if type == .keyDown || type == .keyUp, isAccessibilityShortcut(keyCode: keyCode, modifiers: modifiers) {
-            return .pass(nil)
+            let isPress = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0
+            return .pass(isPress ? .systemKey : nil)
         }
         switch type {
         case .keyDown:

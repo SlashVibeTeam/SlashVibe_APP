@@ -48,10 +48,8 @@ struct SVScrollView<Content: View>: View {
     }
 }
 
-extension View {
+private extension View {
     /// Content that fits does not respond to scrolling and does not bounce; macOS 13.0–13.2 keep the default bounce.
-    /// `SVScrollView` applies it itself; a scroll container outside the design system (`KeymapMenuPanel`) applies it
-    /// directly.
     @ViewBuilder func scrollsOnlyWhenOverflowing() -> some View {
         if #available(macOS 13.3, *) {
             scrollBounceBehavior(.basedOnSize)
