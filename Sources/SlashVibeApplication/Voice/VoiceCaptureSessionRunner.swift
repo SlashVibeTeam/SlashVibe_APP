@@ -782,8 +782,9 @@ final class VoiceCaptureSessionRunner {
                 asrContextPlanned: settings.useAXApplicationContext || settings.useScreenOCRContext)
         } catch {
             // An unoffered recognition language: nothing can be recognized, so the session settles now, not at key-up.
+            // Capabilities can arrive seconds into the recording: what was already said is kept for a manual retry.
             logHandler("speech request rejected before connecting: \(error)", .error)
-            await fail(error)
+            await fail(error, retainInterruptedCapture: true)
             return
         }
         guard isCurrent(gen), session != nil, !Task.isCancelled else { return }
@@ -1632,8 +1633,7 @@ final class VoiceCaptureSessionRunner {
         case .notAuthenticated:
             return .server(code: "AUTH_UNAUTHORIZED", message: "login required")
         case .sessionInvalidated(let code):
-            let normalizedCode = code.isEmpty ? "AUTH_REFRESH_INVALID" : code
-            return .server(code: normalizedCode, message: code)
+            return .server(code: code, message: code)
         case .refreshFailed:
             return .internalError
         }
@@ -1653,8 +1653,8 @@ final class VoiceCaptureSessionRunner {
         if failure == .permissionDenied { return Self.userMessage(key: "microphonePermissionRequired") }
         if failure == .loginRequired { return Self.userMessage(key: "voice.error.signInOrConnectSpeech") }
         if failure.isLanguageUnsupported { return Self.userMessage(key: "voice.error.languageUnsupported") }
-        if case .server(let code, _) = failure,
-           ["AUTH_TOKEN_EXPIRED", "AUTH_TOKEN_INVALID", "AUTH_UNAUTHORIZED", "AUTH_REFRESH_INVALID"].contains(code) {
+        // The codes that end the session on a refresh: one shared set, so the notice covers every one of them.
+        if case .server(let code, _) = failure, AuthTokenError.sessionInvalidatingCodes.contains(code) {
             return Self.userMessage(key: "voice.error.requiresLogin")
         }
         if failure.isQuotaExhausted { return Self.userMessage(key: "voice.error.quotaExhausted") }

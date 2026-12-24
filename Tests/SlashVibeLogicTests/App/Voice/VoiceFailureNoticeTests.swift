@@ -48,11 +48,48 @@ struct VoiceFailureNoticeTests {
         await runner.cancel()
     }
 
+    /// Capabilities can take seconds to arrive, by which time a short sentence has been spoken and is still unsent.
+    @Test(.bug(id: "voice-unsupported-language-loses-recording", "Speech already recorded when the language was rejected was dropped, leaving nothing to retry"))
+    func speechRecordedBeforeAnUnsupportedLanguageFailsIsKeptForRetry() async throws {
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let runner = makeTestVoiceRunner(audioInputSource: AlreadySpeakingAudioInputSource(),
+            settings: VoiceInputSettings(polishEnabled: false, language: "it", sampleRate: 16_000),
+            audioRecorder: MockDictationAudioRecorder(), delegate: delegate)
+        await runner.handleKeyDown(source: .onScreenButton)
+        try await wait { delegate.lastSnapshot?.userMessage != nil }
+        #expect(delegate.completions.last?.failure == .languageUnsupported(language: "it"))
+        #expect(delegate.completions.last?.audio?.byteCount == DictationAudioFile.wavHeaderByteCount + 320)
+        #expect(delegate.lastSnapshot?.userMessage?.key == "voice.error.languageUnsupported")
+        await runner.cancel()
+    }
+
+    @Test(.bug(id: "voice-ended-session-no-sign-in", "A session the backend ended for another sign-in or a disabled account showed the generic recognition failure"),
+          arguments: ["AUTH_SIGNED_IN_ELSEWHERE", "AUTH_ACCOUNT_DISABLED", "AUTH_ACCOUNT_NOT_ALLOWED"])
+    func aSessionTheBackendEndedAsksToSignInAgain(code: String) async throws {
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let runner = makeTestVoiceRunner(capabilitiesError: AuthTokenError.sessionInvalidated(code: code), delegate: delegate)
+        await runner.handleKeyDown(source: .onScreenButton)
+        try await wait { delegate.lastSnapshot?.state == .preparing }
+        await runner.handleKeyUp()
+        try await wait { delegate.lastSnapshot?.state == .failed }
+        #expect(delegate.lastSnapshot?.userMessage?.key == "voice.error.requiresLogin")
+        await runner.cancel()
+    }
+
     private func wait(_ predicate: @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(2)
         while !predicate() {
             try #require(ContinuousClock.now < deadline)
             try await Task.sleep(for: .milliseconds(5))
         }
+    }
+}
+
+/// Capture that already holds one chunk of speech when it opens.
+private final class AlreadySpeakingAudioInputSource: MockAudioInputSource, @unchecked Sendable {
+    override func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        let stream = try await super.startCapture()
+        emit(AudioChunk(data: Data(repeating: 0x33, count: 320), format: .deepgramLinear16, sequenceNumber: 0))
+        return stream
     }
 }

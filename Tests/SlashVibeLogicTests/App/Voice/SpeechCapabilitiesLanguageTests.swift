@@ -2,7 +2,7 @@ import SlashVibeDomain
 import Testing
 
 /// The language check follows the server's session.start rule: for a language it does not accept the server answers
-/// WS_CONFIG_INVALID and closes the session, so the client must catch it first.
+/// WS_REFRESH_CAPABILITIES or WS_CONFIG_INVALID and closes the session, so the client must catch it first.
 @Suite
 struct SpeechCapabilitiesLanguageTests {
     private func makeCaps(languages: [String]) -> SpeechCapabilities {

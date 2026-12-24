@@ -9,6 +9,8 @@ final class AutoLearningTranscriptPublisher: TranscriptPublishPort, @unchecked S
     private let base: any TranscriptPublishPort
     private let observer: any DictationEditSource
     private let isEnabled: @Sendable () -> Bool
+    /// Tutorial practice: `base` reports `.pasted` without delivering, so there is nothing to count or watch.
+    private let isDeliverySuppressed: @Sendable () -> Bool
     private let recordUse: @Sendable (String) async -> Void
     private let learn: @Sendable (DictationCorrection) async -> Void
     private let lock = NSLock()
@@ -16,16 +18,19 @@ final class AutoLearningTranscriptPublisher: TranscriptPublishPort, @unchecked S
 
     init(base: any TranscriptPublishPort, observer: any DictationEditSource,
          isEnabled: @escaping @Sendable () -> Bool,
+         isDeliverySuppressed: @escaping @Sendable () -> Bool,
          recordUse: @escaping @Sendable (String) async -> Void,
          learn: @escaping @Sendable (DictationCorrection) async -> Void) {
         self.base = base
         self.observer = observer
         self.isEnabled = isEnabled
+        self.isDeliverySuppressed = isDeliverySuppressed
         self.recordUse = recordUse
         self.learn = learn
     }
 
     func publish(_ text: String) async -> TranscriptDeliveryOutcome {
+        if isDeliverySuppressed() { return await base.publish(text) }
         // End the previous watch before the new delivery pastes: the previous one settles on its last reading before the
         // cancel, and that reading predates this paste.
         lock.withLock { observation?.cancel() }

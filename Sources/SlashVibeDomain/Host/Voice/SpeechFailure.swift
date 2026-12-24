@@ -14,7 +14,7 @@ public enum SpeechFailure: Error, Sendable, Equatable {
     case finalizeTimeout
     case internalError                            // client internal failure (decode, etc.) → generic fallback
     /// The recognition language in Settings is not among the caps languages of the provider that would take the session
-    /// (a preflight before connecting; the server would close the session with WS_CONFIG_INVALID) → "change the
+    /// (a preflight before connecting; the server would reject the session start) → "change the
     /// language in Settings". The app never picks another language for the user.
     case languageUnsupported(language: String)
 

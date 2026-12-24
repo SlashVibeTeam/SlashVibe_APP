@@ -38,15 +38,37 @@ public struct SpeechEngineRouter: SpeechSessionStarter, SpeechCapabilitiesSource
     }
 
     public func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration) async throws -> any SpeechSessionClient {
-        try await currentRoute().starter.start(request, handshakeTimeout: handshakeTimeout)
+        let route = currentRoute()
+        return try await reloadingRejectedCapabilities(of: route) {
+            try await route.starter.start(request, handshakeTimeout: handshakeTimeout)
+        }
     }
 
     public func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration, context: SpeechStartContext) async throws -> any SpeechSessionClient {
         switch engine() {
         case .slashVibeCloud:
-            try await cloud.starter.start(request, handshakeTimeout: handshakeTimeout, context: context)
+            try await reloadingRejectedCapabilities(of: cloud) {
+                try await cloud.starter.start(request, handshakeTimeout: handshakeTimeout, context: context)
+            }
         case .plugin(let id):
             try await plugin(id).starter.start(request, handshakeTimeout: handshakeTimeout)
+        }
+    }
+
+    /// A request built from cached capabilities can carry a value the server no longer accepts, such as a model or a language.
+    /// After a rejection with one of these codes the next attempt reads them again. This one still fails; nothing reconnects by itself.
+    private static let capabilitiesRejectionCodes: Set<String> = ["WS_REFRESH_CAPABILITIES", "WS_CONFIG_INVALID"]
+
+    private func reloadingRejectedCapabilities(
+        of route: SpeechEngineRoute, _ start: () async throws -> any SpeechSessionClient
+    ) async throws -> any SpeechSessionClient {
+        do {
+            return try await start()
+        } catch let error as SpeechSessionStartError {
+            if case .server(let code, _) = error, Self.capabilitiesRejectionCodes.contains(code) {
+                await route.capabilities.invalidate()
+            }
+            throw error
         }
     }
 

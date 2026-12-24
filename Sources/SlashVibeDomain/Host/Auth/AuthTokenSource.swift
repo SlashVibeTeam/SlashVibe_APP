@@ -5,10 +5,22 @@ public enum AuthTokenError: LocalizedError, Sendable, Equatable {
     /// No local token (not signed in or the session has been cleared).
     case notAuthenticated
     /// The session is invalid (refresh token invalid / rejected / expired); a new sign-in is required.
-    /// `code` keeps the server business code or a local fallback code (such as `MISSING_REFRESH_TOKEN`).
+    /// `code` is the backend business code, one of `sessionInvalidatingCodes`.
     case sessionInvalidated(code: String)
     /// Refresh failed but session invalidity cannot yet be determined (network, 5xx, abnormal response, etc.).
     case refreshFailed
+
+    /// The backend business codes that end the session: a refresh rejected with one clears the stored credentials
+    /// (docs/modules/Auth/backend-auth.md, "When sign-in expires"), and dictation asks to sign in again for the same set.
+    public static let sessionInvalidatingCodes: Set<String> = [
+        "AUTH_UNAUTHORIZED",
+        "AUTH_TOKEN_INVALID",
+        "AUTH_TOKEN_EXPIRED",
+        "AUTH_REFRESH_INVALID",
+        "AUTH_SIGNED_IN_ELSEWHERE",
+        "AUTH_ACCOUNT_DISABLED",
+        "AUTH_ACCOUNT_NOT_ALLOWED",
+    ]
 
     public var errorDescription: String? {
         switch self {

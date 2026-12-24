@@ -36,8 +36,8 @@ Cancel at any active stage, including finalization, discards the take and emits 
 Report the first supported cause below.
 
 1. Microphone access denied — ask for permission.
-2. No local Cloud login — offer sign-in or a recognition plugin before capture. Rejected credentials — request sign-in again.
-   Recognition language not offered by the provider that would take the session — fail before connecting and ask the user to change the language in Settings. Never pick another language for them.
+2. No local Cloud login — offer sign-in or a recognition plugin before capture. Rejected credentials, or a session [the backend has ended](../Auth/backend-auth.md#when-sign-in-expires) — request sign-in again.
+   Recognition language not offered by the provider that would take the session — fail before connecting and ask the user to change the language in Settings. Never pick another language for them. Keep speech already captured for [manual retry](dictation-records.md#manual-retry).
 3. `QUOTA_EXHAUSTED` — explain the limit and [refresh the account summary](../Account/account-api.md#speech-quota-gate), including during the tutorial.
 4. Recognition plugin failure — use the [plugin-specific explanation](custom-speech.md#failures-and-error-codes).
 5. Device interruption or unexpected audio loss — report disconnection.

@@ -35,21 +35,11 @@ public enum SlashVibeAuthError: LocalizedError, Equatable {
     public var isSessionInvalidating: Bool {
         switch self {
         case .server(let code, _):
-            return SlashVibeAuthError.sessionInvalidatingCodes.contains(code)
+            return AuthTokenError.sessionInvalidatingCodes.contains(code)
         case .invalidResponse, .missingTokens:
             return false
         }
     }
-
-    private static let sessionInvalidatingCodes: Set<String> = [
-        "AUTH_UNAUTHORIZED",
-        "AUTH_TOKEN_INVALID",
-        "AUTH_TOKEN_EXPIRED",
-        "AUTH_REFRESH_INVALID",
-        "AUTH_SIGNED_IN_ELSEWHERE",
-        "AUTH_ACCOUNT_DISABLED",
-        "AUTH_ACCOUNT_NOT_ALLOWED",
-    ]
 }
 
 public struct SlashVibeAuthClient: Sendable {
