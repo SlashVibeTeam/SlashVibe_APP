@@ -39,7 +39,7 @@ Start with bundled `scene-rules.json`. A missing or invalid bundle breaks the bu
 
 ### Window freezing and OCR
 
-Use one frame of the original focused window only. Match the same process and frame within two points per edge, then try its center hit within that same process. If binding fails, log the reason and omit visual context. Never substitute another window or the desktop. Keep the image in memory only.
+Read app identity, focus and window from the same capture. Discard late results after the target has been replaced or the required permission revoked. Use one frame of the original focused window only. Keep candidates from the original process matching the key-down frame within two points. Only OCR may wait for a center hit to distinguish overlapping candidates. Recheck the original window, geometry and required permissions before taking the screenshot. If binding fails, log the reason and omit visual context. Never substitute another window or the desktop. Keep the image in memory only.
 
 OCR requires Screen Recording. Revocation skips capture while preserving the switch. A new grant requires relaunch. Bound screenshot and recognition separately to eight seconds each. For full-window plugin OCR, prioritize Simplified Chinese before US English regardless of dictation language. Reversing the order loses Chinese text.
 

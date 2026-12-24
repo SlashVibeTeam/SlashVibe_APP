@@ -47,9 +47,24 @@ public enum AccessibilityPermissionManager {
     /// Electron/Chromium lazy activation: set AXEnhancedUserInterface=true on the target app,
     /// forcing the rendering layer's AX tree to activate (measured: after about 3s the focused element / input text / AX content become readable).
     /// It is not restored after being set; a return of -25208 (NotImplemented) also means it took effect internally, so callers must not treat it as a failure.
-    @MainActor
-    public static func setEnhancedUserInterface(processIdentifier: pid_t) -> AXError {
+    /// Chromium warms up over several seconds. Neither activation nor the current
+    /// recording depends on its reply. Keep the synchronous AX write off AppKit.
+    private static let activationQueue = DispatchQueue(label: "ai.slashvibe.accessibility.activation", qos: .utility)
+
+    static func requestEnhancedUserInterface(processIdentifier: pid_t) {
+        activationQueue.async {
+            guard isTrusted() else {
+                SlashVibeLog.log("electron AX activation pid=\(processIdentifier) reason=permission_denied", category: .voice)
+                return
+            }
+            let status = enableEnhancedUserInterface(processIdentifier: processIdentifier)
+            SlashVibeLog.log("electron AX activation pid=\(processIdentifier) status=\(status.rawValue)", category: .voice)
+        }
+    }
+
+    private static func enableEnhancedUserInterface(processIdentifier: pid_t) -> AXError {
         let applicationElement = AXUIElementCreateApplication(processIdentifier)
+        AXUIElementSetMessagingTimeout(applicationElement, 0.25)
         return AXUIElementSetAttributeValue(
             applicationElement,
             "AXEnhancedUserInterface" as CFString,

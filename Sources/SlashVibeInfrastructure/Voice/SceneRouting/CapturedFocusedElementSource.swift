@@ -1,11 +1,12 @@
+import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import Foundation
 import SlashVibeDomain
 
-/// The focused AX element reference captured at key-down: an explicit carrier passed one way across isolation domains.
-/// `AXUIElement` is not Sendable; the legitimacy of this `@unchecked Sendable` wrapper comes from the single-use-domain contract —
-/// after leaving the capture domain (MainActor) it enters only `AXCaptureActor` (the serial actor exclusively owns all AX references),
-/// and is not used in a third isolation domain (precedent: `CapturedFocusTarget` follows the same pattern).
+/// Key-down classification finishes before the publisher shares the anchor.
+/// After publication only AXCaptureActor reads this field's attributes.
+/// Paste compares its identity and uses a fresh field reference for value reads.
 public struct CapturedFocusedElement: @unchecked Sendable {
     let element: AXUIElement
 
@@ -14,23 +15,51 @@ public struct CapturedFocusedElement: @unchecked Sendable {
     }
 }
 
-/// Exposes to nearby-text collection the focused AX element already captured at key-down (the tail collection anchor).
-/// The element's lifetime is aligned with the dictation session (captured at key down, cleared at teardown);
-/// with no valid capture (Electron AX not activated / session ended) it returns nil, and the caller degrades to head-only collection.
-/// Accessed only under MainActor isolation: capture-side storage and reads are both on the main thread; leaving the main thread requires wrapping in
-/// `CapturedFocusedElement` and handing it to AXCaptureActor.
-public protocol CapturedFocusedElementSource {
-    @MainActor func capturedFocusedElement() async -> CapturedFocusedElement?
-    @MainActor func capturedSourceApplication() async -> CapturedSourceApplication?
+/// Read the entire key-down destination in one operation. Waiting for AppKit
+/// here would hold up recognition even when no screen context was requested.
+public protocol CapturedFocusedElementSource: Sendable {
+    func capturedSourceApplication() -> CapturedSourceApplication?
 }
 
-/// The software and window frozen at the same point as the text-write target; the AX window is passed only to AXCaptureActor.
-public struct CapturedSourceApplication: @unchecked Sendable {
+extension CapturedFocusedElementSource {
+    func isCurrent(_ source: CapturedSourceApplication) -> Bool {
+        capturedSourceApplication() === source && !Task.isCancelled
+    }
+
+    /// A foreground change can veto a cloud read, never choose its destination.
+    func canReadCloudText(_ source: CapturedSourceApplication) -> Bool {
+        isCurrent(source) && source.window != nil && source.focus != nil
+            && AccessibilityPermissionManager.isTrusted() && !IsSecureEventInputEnabled()
+            && source.processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+}
+
+/// Each recording publishes a new immutable reference, even if the user
+/// dictates into the same field twice. AX and OCR share the paste destination.
+public final class CapturedSourceApplication: Sendable {
     let processIdentifier: pid_t
     let identity: AppIdentity
-    let window: AXUIElement?
-}
+    let target: CapturedFocusTarget?
+    var window: AXUIElement? { target?.windowElement }
+    var windowBinding: FocusedWindowBinder? { target?.windowBinding }
+    var focus: CapturedFocusedElement? {
+        target?.rawFocusedElement.map { CapturedFocusedElement(element: $0) }
+    }
+    /// Re-read only to veto a stale hit. Neither the input nor its window can be replaced.
+    func stillMatches(_ frozen: FrozenWindow, checkField: Bool) -> Bool {
+        guard !Task.isCancelled, let window, frozen.owningPID == processIdentifier,
+              let current = FocusIdentity.read(processIdentifier: processIdentifier, needsField: checkField),
+              CFEqual(current.window, window),
+              FocusedWindowBinder.matches(frozen, window: current.window) else { return false }
+        if !checkField { return true }
+        guard let field = current.field, let original = focus?.element else { return false }
+        return CFEqual(field, original)
+    }
 
-public extension CapturedFocusedElementSource {
-    @MainActor func capturedSourceApplication() async -> CapturedSourceApplication? { nil }
+    init(processIdentifier: pid_t, identity: AppIdentity, target: CapturedFocusTarget?) {
+        precondition(target == nil || target?.processIdentifier == processIdentifier)
+        self.processIdentifier = processIdentifier
+        self.identity = identity
+        self.target = target
+    }
 }

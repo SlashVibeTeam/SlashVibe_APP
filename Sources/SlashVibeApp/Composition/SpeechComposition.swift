@@ -115,7 +115,6 @@ enum SpeechComposition {
             }
         )
         let sceneEnvironmentCapturer = SceneEnvironmentCaptureAdapter(
-            applicationTracker: applicationTracker,
             rulesProvider: sceneRulesStore,
             focusedElementProvider: focusedTextTranscriptPublisher
         )

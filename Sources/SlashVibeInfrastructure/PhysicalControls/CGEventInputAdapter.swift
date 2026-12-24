@@ -7,6 +7,19 @@ import Foundation
 /// Injected into Application by `SpeechComposition` / `AgentComposition`;
 /// the Application layer itself does not depend on CoreGraphics — OS adapter behavior lives in this layer.
 public enum CGEventInputAdapter {
+    /// Both events must carry the marker so neither edge is fed back into recording.
+    static func shortcutEvents(keyCode: CGKeyCode, flags: CGEventFlags, source: CGEventSource?) -> [CGEvent]? {
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+            return nil
+        }
+        for event in [down, up] {
+            event.flags = flags
+            event.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
+        }
+        return [down, up]
+    }
+
     @MainActor
     public static func stopFocusedAgentTask() async {
         guard let app = NSWorkspace.shared.frontmostApplication,
@@ -22,14 +35,9 @@ public enum CGEventInputAdapter {
             return
         }
         guard let source = CGEventSource(stateID: .hidSystemState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: false) else {
+              let events = shortcutEvents(keyCode: 53, flags: [], source: source) else {
             SlashVibeLog.log("Agent stop failed: cannot create Escape events", category: .display, level: .error)
             return
-        }
-        for event in [down, up] {
-            event.flags = []
-            event.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
         }
         for index in 0..<presses {
             if index > 0 {
@@ -38,8 +46,7 @@ public enum CGEventInputAdapter {
             }
             guard !Task.isCancelled,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
-            down.postToPid(pid)
-            up.postToPid(pid)
+            events.forEach { $0.postToPid(pid) }
         }
         SlashVibeLog.log("Agent stop shortcut dispatched to \(bundleIdentifier)", category: .display, level: .info)
     }

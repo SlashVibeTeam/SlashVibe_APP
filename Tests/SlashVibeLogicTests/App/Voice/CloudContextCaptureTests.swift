@@ -48,6 +48,7 @@ struct CloudContextCaptureTests {
         try #require(await eventuallyHolds { await source.ocrRead })
         let deadline = ContinuousClock.now.advanced(by: .seconds(1))
         capture.finish(transportReady: transportReady)
+        #expect(source.cancellation.snapshot() == ["OCR"])
         #expect(await result.value?.merged(limit: 240) == nil)
         let ended = ContinuousClock.now
         #expect(ended < deadline)
@@ -168,6 +169,7 @@ struct CloudContextCaptureTests {
         let mode: Mode
         var attempted = false
         var axRead = false
+        nonisolated let cancellation = MockInvocationRecorder()
         var ocrRead = false
         var bothRead: Bool { axRead && ocrRead }
         init(mode: Mode) { self.mode = mode }
@@ -187,10 +189,17 @@ struct CloudContextCaptureTests {
             return HostScreenTextContext(lines: ["林宇彤"])
         }
         func captureLines(in region: HostScreenRect) async -> HostScreenLinesCaptureResult {
-            ocrRead = true
+            if mode != .slowOCR { ocrRead = true }
             if mode == .ocrDenied { return .unavailable(.permissionDenied) }
             if mode == .delayedOCR { try? await Task.sleep(for: .milliseconds(400)) }
-            if mode == .slowOCR { try? await Task.sleep(for: .seconds(5)) }
+            if mode == .slowOCR {
+                await withTaskCancellationHandler {
+                    ocrRead = true
+                    try? await Task.sleep(for: .seconds(5))
+                } onCancel: {
+                    self.cancellation.append("OCR")
+                }
+            }
             return .captured(HostScreenLineSnapshot(lines: ["林宇彤", "陆铭"], capturedAt: Date()))
         }
     }
