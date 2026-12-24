@@ -107,24 +107,21 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
         )
         let upstream = try await source.startCapture()
 
-        var signalContinuation: AsyncThrowingStream<Void, Error>.Continuation?
-        let startupSignal = AsyncThrowingStream<Void, Error>(bufferingPolicy: .bufferingNewest(1)) {
-            signalContinuation = $0
-        }
-        var outputContinuation: AsyncThrowingStream<AudioChunk, Error>.Continuation?
-        let output = AsyncThrowingStream<AudioChunk, Error>(bufferingPolicy: .bufferingNewest(64)) {
-            outputContinuation = $0
-        }
-        guard let signalContinuation, let outputContinuation else {
-            await source.stopCapture()
-            throw UACAudioInputError.streamEndedBeforeAudio
-        }
+        let (startupSignal, signalContinuation) = AsyncThrowingStream<Void, Error>.makeStream(
+            bufferingPolicy: .bufferingNewest(1))
+        // Startup can hold two seconds of silence before the caller receives the stream.
+        // The same budget as the upstream tap leaves room for the reader to start.
+        let (output, outputContinuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream(
+            bufferingPolicy: .bufferingOldest(SystemMicCaptureSource.chunkLimit))
 
         let forwardingTask = Task {
             var hasUsableAudio = false
             do {
                 for try await chunk in upstream {
-                    outputContinuation.yield(chunk)
+                    if case .dropped = outputContinuation.yield(chunk) {
+                        SlashVibeLog.log("UAC capture buffer exhausted", category: .voice, level: .error)
+                        throw AudioInputCaptureError.bufferOverflow
+                    }
                     self.observe(chunk)
                     if !hasUsableAudio && chunk.data.contains(where: { $0 != 0 }) {
                         hasUsableAudio = true
@@ -160,8 +157,10 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
             forwardingTask = nil
             return task
         }
-        task?.cancel()
+        // Stopping the tap flushes conversion and closes upstream. Let the sole reader
+        // deliver that tail before acknowledging stop to the recorder.
         await source.stopCapture()
+        await task?.value
     }
 
     private func observe(_ chunk: AudioChunk) {

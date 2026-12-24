@@ -94,7 +94,8 @@ struct VoiceFailureNoticeIntegrationTests {
                 coordinator.endCapture(id: id)
             case .copyFailed:
                 coordinator.endCapture(id: id)
-                try await wait { coordinator.snapshot.state == .finalizing }
+                try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
+                #expect(coordinator.snapshot.state == .finalizing)
                 starter.client.emit(.final(text: "fixture transcription", secondPass: nil))
                 starter.client.emit(.closed)
             default:

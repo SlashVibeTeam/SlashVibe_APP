@@ -6,13 +6,15 @@ Capture follows the user. The client duration limit and server-confirmed sustain
 
 ## Recording until the user stops (capture line component)
 
-The capture line owns the audio from microphone start to the stop request, even if the network never connects. Prepare the route again before the single start retry. If the user releases while permission or startup is pending, stop as soon as capture opens. Retain queued audio until the handshake can drain it. Keep disk recording independent of successful transmission.
+The capture line owns the audio from microphone start to the stop request, even if the network never connects. Prepare the route again before the single start retry. If the user releases while permission or startup is pending, stop as soon as capture opens. A cancelled start that opens late must release the microphone before the next recording uses it.
+
+Read the microphone once. For attempts that keep audio, pass each chunk to the local recorder before queuing it for recognition. Start reading before the handshake. A slow upload must leave local recording free to continue. The upload can hold up to 4 MiB of PCM including the current write, with up to 4,096 queued chunks. Exceeding either limit or failing a write makes the transcript incomplete. Continue recording locally and report the interruption at settlement.
 
 Only a recording that actually opened the Screen microphone sends the device's start and stop cues. Signal stop before showing the result. Fallback microphones and starts cancelled before opening send neither. Cue delivery cannot block capture.
 
 ### Tutorial practice
 
-If the user stops before the handshake completes, tutorial practice delays microphone stop. Stopping immediately used to lose almost every one- or two-second practice take. Ordinary dictation stops promptly.
+If the user stops before the handshake completes, tutorial practice delays microphone stop. Stopping immediately used to lose almost every one- or two-second practice take. Ordinary dictation stops promptly. A failed handshake ends this wait. Practice delivers a preview to the tutorial without writing the clipboard or a recording file.
 
 ## Settlement rules
 
@@ -20,10 +22,10 @@ If the user stops before the handshake completes, tutorial practice delays micro
 |---|---|---|
 | User stops or duration cap reached | Stop capture promptly, even during handshake, except in [tutorial practice](#tutorial-practice) | Drain buffered speech, then finalize. Never finalize ahead of audio. |
 | `WS_NO_SPEECH` | Stop and settle immediately | Report no speech |
-| Server `closed` | Mark recognition interrupted. Continue recording silently until stop. | On a normal wrap-up this is the completion boundary. Decide whether to deliver. |
+| Server `closed` | Mark recognition interrupted. Continue recording silently until stop. | A close while audio is still draining is an interruption. Once finalize is requested, decide whether to deliver. |
 | Fatal recognition error or broken stream | Remember the failure. Keep recording without interrupting the user. | Settle immediately. Do not send a final request over a dead connection. |
 
-For interruption, save any confirmed transcript together with the **full** recording, including later speech. Exclude provisional previews. Paste nothing. Report a saved recording only after verifying the file. Cancellation, very short input, empty input and Screen answers have [distinct record outcomes](dictation-records.md#five-states).
+On interruption, drain the local recording through the last captured chunk without waiting for a stalled upload. A premature `closed` also preserves any confirmed text. Exclude provisional previews. Paste nothing. Report a saved recording only after history confirms a playable file. Cancellation, very short input, empty input and Screen answers have [distinct record outcomes](dictation-records.md#five-states).
 
 ### Which text can be delivered?
 

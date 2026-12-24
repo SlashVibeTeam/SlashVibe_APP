@@ -40,9 +40,7 @@ public final class VoiceSessionCoordinator: ObservableObject {
     /// Class-A preflight dependencies: network interface state (resident monitor) and whether local credentials are held; nil = no preflight.
     private let networkInterfaceStatus: (any NetworkInterfaceStatusSource)?
     private let authTokenProvider: (any AuthTokenSource)?
-    public var tutorialCompletionHandler: (@MainActor (VoiceSessionCompletion) -> Void)? {
-        didSet { runner.isTutorial = tutorialCompletionHandler != nil }
-    }
+    public var tutorialCompletionHandler: (@MainActor (VoiceSessionCompletion) -> Void)?
 
     private let historyRecorder: (any DictationSessionRecorder)?
 
@@ -91,36 +89,38 @@ public final class VoiceSessionCoordinator: ObservableObject {
     public var quotaRefusalPublisher: AnyPublisher<Void, Never> {
         quotaRefusalSubject.eraseToAnyPublisher()
     }
-    private var ownedCapture: OwnedCapture?
-    private var foregroundOperations = 0
-    private var foregroundSessionInFlight = false
+    /// Reservation and physical input share the same synchronous owner. A key-up can arrive
+    /// before startup gets its first turn, and an old key-up has no authority over a new capture.
+    private var activeCapture: Capture?
 
-    /// Includes queued starts before the first preparing snapshot is published.
-    public var isBusyForDeviceMaintenance: Bool {
-        ownedCapture != nil || foregroundOperations != 0 || foregroundSessionInFlight ||
-            (runner.hasActiveSession && snapshot.state != .failed)
-    }
+    public var isBusyForDeviceMaintenance: Bool { activeCapture != nil }
 
-    private final class OwnedCapture {
+    private final class Capture {
         let id = UUID()
+        let requestedAt = Date()
         let source: PhysicalControlSourceKind
         let delivery: VoiceCaptureDelivery
-        let completion: @MainActor (VoiceSessionCompletion) -> Void
+        let completion: (@MainActor (VoiceSessionCompletion) -> Void)?
+        let tutorial: (@MainActor (VoiceSessionCompletion) -> Void)?
         var started = false
         var pending: [CaptureCommand] = []
+        var draining = false
+        var termination: Task<Void, Never>?
 
         init(
             source: PhysicalControlSourceKind,
             delivery: VoiceCaptureDelivery,
-            completion: @escaping @MainActor (VoiceSessionCompletion) -> Void
+            completion: (@MainActor (VoiceSessionCompletion) -> Void)?,
+            tutorial: (@MainActor (VoiceSessionCompletion) -> Void)?
         ) {
             self.source = source
             self.delivery = delivery
             self.completion = completion
+            self.tutorial = tutorial
         }
     }
 
-    private enum CaptureCommand: Equatable { case press, release, end, cancel, interrupt }
+    private enum CaptureCommand: Equatable { case press, release, end }
 
     public init(
         physicalControlSource: any PhysicalControlEventSource,
@@ -174,6 +174,11 @@ public final class VoiceSessionCoordinator: ObservableObject {
         self.recordingCue = recordingCue
     }
 
+    deinit {
+        physicalControlEventTask?.cancel()
+        audioLevelTask?.cancel()
+    }
+
     /// Subscribes to physical-control events + audio levels (called when the gate activates / on lazy activation for trial speaking).
     ///
     /// The consumer task stays resident in-process: the underlying event source is an `AsyncStream`; once the consumer task is cancelled,
@@ -183,20 +188,18 @@ public final class VoiceSessionCoordinator: ObservableObject {
         guard !isEventRoutingEnabled else { return }
         isEventRoutingEnabled = true
         if physicalControlEventTask == nil {
-            physicalControlEventTask = Task { [weak self] in
-                guard let self else { return }
-                for await event in self.physicalControlSource.events {
+            physicalControlEventTask = Task { [weak self, physicalControlSource] in
+                for await event in physicalControlSource.events {
                     // The gate is decided on the consumer side: the event stream is consumed continuously, and events during deactivation are simply dropped.
-                    guard self.isEventRoutingEnabled else { continue }
+                    guard let self, self.isEventRoutingEnabled else { continue }
                     self.routePhysicalControlEvent(event)
                 }
             }
         }
         if audioLevelTask == nil {
-            audioLevelTask = Task { [weak self] in
-                guard let self else { return }
-                for await level in self.audioInputSource.audioLevels {
-                    self.recordAudioLevel(level)
+            audioLevelTask = Task { [weak self, audioInputSource] in
+                for await level in audioInputSource.audioLevels {
+                    self?.recordAudioLevel(level)
                 }
             }
         }
@@ -207,6 +210,7 @@ public final class VoiceSessionCoordinator: ObservableObject {
     public func stop() {
         guard isEventRoutingEnabled else { return }
         isEventRoutingEnabled = false
+        if let capture = activeCapture, !capture.started { terminate(capture, interrupted: false) }
         audioLevelWindow = []
     }
 
@@ -217,25 +221,28 @@ public final class VoiceSessionCoordinator: ObservableObject {
             return
         }
 
-        guard ownedCapture == nil else { return }
+        guard activeCapture?.completion == nil else { return }
 
         switch event.kind {
         case .pushToTalkPressed:
-            foregroundSessionInFlight = true
-            // A new session starts from an empty level window: with no real audio yet the waveform stays empty, to avoid leftover waveform from the previous session
-            audioLevelWindow = []
-            enqueueForeground { await $0.handleKeyDown(source: event.source) }
-        case .pushToTalkReleased:
-            enqueueForeground { await $0.handleKeyUp() }
-        case .pressSecondary:
-            if runner.hasActiveSession {
-                enqueueForeground { await $0.requestEnd() }
+            if let capture = activeCapture {
+                if capture.source == event.source { repeatCapturePress(id: capture.id) }
             } else {
+                reserve(source: event.source, delivery: .focusedInput, completion: nil)
+            }
+        case .pushToTalkReleased:
+            if let capture = activeCapture, capture.source == event.source {
+                releaseCapture(id: capture.id)
+            }
+        case .pressSecondary:
+            if let capture = activeCapture {
+                endCapture(id: capture.id)
+            } else if !runner.hasActiveSession {
                 returnKeyHandler()
             }
         case .dismissSelected:
-            if runner.hasActiveSession {
-                enqueueForeground { await $0.cancel() }
+            if activeCapture != nil || runner.hasActiveSession {
+                cancelCaptureFromOverlay()
             } else {
                 stopSessionHandler()
             }
@@ -253,34 +260,24 @@ public final class VoiceSessionCoordinator: ObservableObject {
     }
 
     public func cancelCaptureAndWait() async {
-        await runner.cancel()
+        guard let capture = activeCapture else { return await runner.cancel() }
+        await terminate(capture, interrupted: false).value
     }
 
-    private func enqueueForeground(_ operation: @escaping @MainActor (VoiceCaptureSessionRunner) async -> Void) {
-        foregroundOperations += 1
-        Task {
-            defer { foregroundOperations -= 1 }
-            guard ownedCapture == nil else { return }
-            await operation(runner)
-        }
-    }
-
-    /// overlay ✓: end the current recording (shared by hold finish / tap finish).
     public func finalizeCaptureFromOverlay() {
-        if let capture = ownedCapture {
-            endCapture(id: capture.id)
-            return
-        }
-        Task { await runner.requestEnd() }
+        if let capture = activeCapture { endCapture(id: capture.id) }
     }
 
-    /// overlay × / button 2: cancel and discard.
     public func cancelCaptureFromOverlay() {
-        if let capture = ownedCapture {
+        if let capture = activeCapture {
             cancelCapture(id: capture.id)
-            return
+        } else if runner.hasActiveSession {
+            let generation = runner.generation
+            Task {
+                guard activeCapture == nil, runner.generation == generation else { return }
+                await runner.cancel()
+            }
         }
-        Task { await runner.cancel() }
     }
 
     /// The embedded display consumes physical-control events first (returns true if consumed).
@@ -302,7 +299,7 @@ public final class VoiceSessionCoordinator: ObservableObject {
     // MARK: - Audio level
 
     private func recordAudioLevel(_ level: AudioLevelSample) {
-        guard isEventRoutingEnabled else { return }
+        guard isEventRoutingEnabled, let activeCapture, level.capturedAt >= activeCapture.requestedAt else { return }
         // 50ms throttle: level is a high-frequency signal, and snapshot-level UI refresh does not need the full stream.
         let now = Date()
         guard now.timeIntervalSince(lastAudioLevelPublishAt) >= Self.audioLevelUIUpdateMinimumInterval else {
@@ -319,6 +316,10 @@ public final class VoiceSessionCoordinator: ObservableObject {
 
 extension VoiceSessionCoordinator: VoiceCaptureSessionRunnerDelegate {
     func captureRunnerDidPublish(_ snapshot: VoiceSessionSnapshot) {
+        if snapshot.state == .preparing, let capture = activeCapture, !capture.started {
+            capture.started = true
+            drainCommands(for: capture)
+        }
         self.snapshot = snapshot
     }
 
@@ -327,7 +328,7 @@ extension VoiceSessionCoordinator: VoiceCaptureSessionRunnerDelegate {
     }
 
     func captureRunnerDidCompleteFailure(_ completion: VoiceSessionCompletion) async -> Bool {
-        let recorder = tutorialCompletionHandler == nil && ownedCapture?.delivery != .screenOther
+        let recorder = activeCapture?.tutorial == nil && activeCapture?.delivery != .screenOther
             ? historyRecorder
             : nil
         finishCompletion(completion, recordHistory: false)
@@ -336,20 +337,17 @@ extension VoiceSessionCoordinator: VoiceCaptureSessionRunnerDelegate {
     }
 
     private func finishCompletion(_ completion: VoiceSessionCompletion, recordHistory: Bool) {
-        let capture = ownedCapture
-        ownedCapture = nil
-        foregroundSessionInFlight = false
+        let capture = activeCapture
+        activeCapture = nil
         if case .failed(let failure) = completion.kind, failure.isQuotaExhausted { quotaRefusalSubject.send() }
-        if let tutorialCompletionHandler {
-            tutorialCompletionHandler(completion)
-            return
+        if let tutorial = capture?.tutorial {
+            tutorial(completion)
+        } else if capture?.delivery != .screenOther {
+            recordUsage(completion)
+            if recordHistory { recordDictationHistory(completion) }
+            completionSubject.send(completion)
         }
-        // The Screen's Other round only fills back to the device; it does not write local dictation records or count usage.
-        let isScreenOther = capture?.delivery == .screenOther
-        if !isScreenOther { recordUsage(completion) }
-        if recordHistory && !isScreenOther { recordDictationHistory(completion) }
-        completionSubject.send(completion)
-        capture?.completion(completion)
+        capture?.completion?(completion)
     }
 
     private func recordUsage(_ completion: VoiceSessionCompletion) {
@@ -392,53 +390,83 @@ extension VoiceSessionCoordinator: VoiceCapturePort {
         completion: @escaping @MainActor (VoiceSessionCompletion) -> Void
     ) throws(VoiceCaptureStartError) -> UUID {
         guard isEventRoutingEnabled else { throw .inactive }
-        guard ownedCapture == nil, foregroundOperations == 0, !foregroundSessionInFlight,
-              !runner.hasActiveSession || snapshot.state == .failed else { throw .busy }
-        let capture = OwnedCapture(source: source, delivery: delivery, completion: completion)
-        ownedCapture = capture
+        guard activeCapture == nil else { throw .busy }
+        return reserve(source: source, delivery: delivery, completion: completion).id
+    }
+
+    @discardableResult
+    private func reserve(
+        source: PhysicalControlSourceKind, delivery: VoiceCaptureDelivery,
+        completion: (@MainActor (VoiceSessionCompletion) -> Void)?
+    ) -> Capture {
+        let capture = Capture(source: source, delivery: delivery, completion: completion,
+                              tutorial: delivery == .focusedInput ? tutorialCompletionHandler : nil)
+        activeCapture = capture
         audioLevelWindow = []
+        lastAudioLevelPublishAt = .distantPast
         Task {
-            guard ownedCapture?.id == capture.id else { return }
-            guard isEventRoutingEnabled, !capture.pending.contains(.cancel), !capture.pending.contains(.interrupt) else {
-                captureRunnerDidComplete(VoiceSessionCompletion(
-                    kind: .cancelled, startedAt: Date(), sessionDuration: 0, audio: nil
-                ))
-                return
-            }
-            capture.started = true
+            guard activeCapture === capture, capture.termination == nil else { return }
+            runner.isTutorial = capture.tutorial != nil
             await runner.handleKeyDown(source: source, delivery: delivery)
-            let pending = capture.pending
-            capture.pending = []
-            for command in pending {
-                await performCapture(command, capture: capture)
-            }
         }
-        return capture.id
+        return capture
     }
 
     public func repeatCapturePress(id: UUID) { enqueueCapture(.press, id: id) }
     public func releaseCapture(id: UUID) { enqueueCapture(.release, id: id) }
     public func endCapture(id: UUID) { enqueueCapture(.end, id: id) }
-    public func cancelCapture(id: UUID) { enqueueCapture(.cancel, id: id) }
-    public func interruptCapture(id: UUID) { enqueueCapture(.interrupt, id: id) }
 
-    private func enqueueCapture(_ command: CaptureCommand, id: UUID) {
-        guard let capture = ownedCapture, capture.id == id else { return }
-        guard capture.started else {
-            capture.pending.append(command)
-            return
-        }
-        Task { await performCapture(command, capture: capture) }
+    public func cancelCapture(id: UUID) { terminate(id: id, interrupted: false) }
+    public func interruptCapture(id: UUID) { terminate(id: id, interrupted: true) }
+
+    private func terminate(id: UUID, interrupted: Bool) {
+        guard let capture = activeCapture, capture.id == id else { return }
+        if interrupted, capture.started, runner.session?.state == .finalizing { return }
+        terminate(capture, interrupted: interrupted)
     }
 
-    private func performCapture(_ command: CaptureCommand, capture: OwnedCapture) async {
-        guard ownedCapture?.id == capture.id else { return }
-        switch command {
-        case .press: await runner.handleKeyDown(source: capture.source, delivery: capture.delivery)
-        case .release: await runner.handleKeyUp()
-        case .end: await runner.requestEnd()
-        case .cancel: await runner.cancel()
-        case .interrupt: await runner.interrupt()
+    /// Cancellation and device loss must be able to preempt startup, upload and finalization.
+    @discardableResult
+    private func terminate(_ capture: Capture, interrupted: Bool) -> Task<Void, Never> {
+        if let termination = capture.termination { return termination }
+        if capture.started { runner.revokeDelivery() }
+        let task = Task {
+            defer { capture.termination = nil }
+            guard activeCapture === capture else { return }
+            if !capture.started {
+                captureRunnerDidComplete(VoiceSessionCompletion(
+                    kind: .cancelled, startedAt: capture.requestedAt, sessionDuration: 0, audio: nil
+                ))
+            } else if interrupted {
+                await runner.interrupt()
+            } else {
+                await runner.cancel()
+            }
+        }
+        capture.termination = task
+        return task
+    }
+
+    private func enqueueCapture(_ command: CaptureCommand, id: UUID) {
+        guard let capture = activeCapture, capture.id == id, capture.termination == nil else { return }
+        // Within one capture only the first release can latch and only one stop can take effect.
+        guard !capture.pending.contains(command) else { return }
+        capture.pending.append(command)
+        drainCommands(for: capture)
+    }
+
+    private func drainCommands(for capture: Capture) {
+        guard capture.started, !capture.draining, !capture.pending.isEmpty else { return }
+        capture.draining = true
+        Task {
+            defer { capture.draining = false }
+            while activeCapture === capture, capture.termination == nil, !capture.pending.isEmpty {
+                switch capture.pending.removeFirst() {
+                case .press: await runner.handleKeyDown(source: capture.source, delivery: capture.delivery)
+                case .release: await runner.handleKeyUp()
+                case .end: await runner.requestEnd()
+                }
+            }
         }
     }
 }

@@ -121,6 +121,39 @@ struct VoiceCaptureSessionTransitionMatrixTests {
         await h.runner.cancel()
     }
 
+    @Test func tutorialStopsAfterHandshakeAndDeliversOnlyAPreview() async throws {
+        let h = try await makeConnectingHarness(source: .onScreenButton, tutorial: true)
+        let client = try #require(h.blockingStarter?.client)
+        await h.runner.requestEnd()
+        #expect(h.audio.stopCallCount == 0)
+        #expect(h.delegate.lastSnapshot?.state == .connecting)
+        h.blockingStarter?.release()
+        try #require(await eventuallyHolds { client.finalizeCallCount == 1 })
+        #expect(h.audio.stopCallCount == 1)
+        client.emit(.final(text: "practice", secondPass: nil))
+        client.emit(.closed)
+        try #require(await eventuallyHolds { await h.delegate.completions.count == 1 })
+        #expect(h.delegate.completions.first?.result?.original == "practice")
+        #expect(await h.publisher.snapshot().isEmpty)
+    }
+
+    @Test(.bug(id: "voice-cancelled-preflight", "An offline result from a cancelled recording failed the next dictation"))
+    func aCancelledOfflineCheckCannotFailTheNextRecording() async throws {
+        let network = DelayedFirstNetworkCheck()
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let runner = makeTestVoiceRunner(networkInterfaceStatus: network, delegate: delegate)
+        let first = Task { await runner.handleKeyDown(source: .globalShortcut) }
+        try #require(await eventuallyHolds { await network.waiting })
+        await runner.cancel()
+        await runner.handleKeyDown(source: .onScreenButton)
+        try #require(await eventuallyHolds { await delegate.lastSnapshot?.state == .recording })
+        await network.reportOffline()
+        await first.value
+        #expect(delegate.lastSnapshot?.state == .recording)
+        #expect(delegate.completions.map(\.kind) == [.cancelled])
+        await runner.cancel()
+    }
+
     // MARK: - recording
 
     @Test func recording_keyUpScreenPushToTalkNil_setsTapUntilNextKeyDown() async throws {
@@ -229,6 +262,21 @@ struct VoiceCaptureSessionTransitionMatrixTests {
 
 // MARK: - Test doubles
 
+private actor DelayedFirstNetworkCheck: NetworkInterfaceStatusSource {
+    private var first: CheckedContinuation<NetworkInterfaceStatus, Never>?
+    var waiting: Bool { first != nil }
+
+    func currentStatus() async throws -> NetworkInterfaceStatus {
+        guard first == nil else { return .satisfied }
+        return await withCheckedContinuation { first = $0 }
+    }
+
+    func reportOffline() {
+        first?.resume(returning: .unsatisfied)
+        first = nil
+    }
+}
+
 /// A SpeechSessionStarter test double that blocks on `start`, used to stay stably in connecting.
 final class BlockingSpeechSessionStarter: SpeechSessionStarter, @unchecked Sendable {
     private let lock = NSLock()
@@ -241,9 +289,11 @@ final class BlockingSpeechSessionStarter: SpeechSessionStarter, @unchecked Senda
     }
 
     func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration) async throws -> any SpeechSessionClient {
-        lock.withLock { startCallCount += 1 }
-        return try await withCheckedThrowingContinuation { continuation in
-            lock.withLock { waiters.append(continuation) }
+        try await withCheckedThrowingContinuation { continuation in
+            lock.withLock {
+                startCallCount += 1
+                waiters.append(continuation)
+            }
         }
     }
 
@@ -377,6 +427,7 @@ private func makePreparingHarness(
 @MainActor
 private func makeConnectingHarness(
     source: PhysicalControlSourceKind,
+    tutorial: Bool = false,
     blockingStarter: BlockingSpeechSessionStarter = BlockingSpeechSessionStarter(),
     audio: MockAudioInputSource = MockAudioInputSource(),
     clock: ManualSleepClock = ManualSleepClock(),
@@ -396,6 +447,7 @@ private func makeConnectingHarness(
         minimumRecordingDuration: .zero,
         delegate: resolvedDelegate
     )
+    runner.isTutorial = tutorial
     await runner.handleKeyDown(source: source)
     try await eventuallyMatrix { blockingStarter.callCount == 1 && resolvedDelegate.lastSnapshot?.state == .connecting }
     return MatrixHarness(

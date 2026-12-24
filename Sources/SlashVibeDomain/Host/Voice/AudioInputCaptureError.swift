@@ -6,8 +6,12 @@ public enum AudioInputCaptureError: Error, LocalizedError, Sendable, Equatable {
     /// (AVAudioEngine.h "AVAudioEngineConfigurationChangeNotification").
     case interruptedByConfigurationChange
 
+    case bufferOverflow
+
     public var errorDescription: String? {
         switch self {
+        case .bufferOverflow:
+            return "Audio capture could not keep up with the microphone."
         case .interruptedByConfigurationChange:
             return "The audio engine stopped because the audio configuration changed."
         }

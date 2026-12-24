@@ -30,11 +30,12 @@ enum AudioInputResolutionError: LocalizedError {
 /// - **Binding is decided by the IO unit's current device**: the inputNode naturally follows the system default input, and `AudioUnitSetProperty` binding happens only when the expected device differs from the IO
 ///   unit's current device (device selection capability is kept; see `CaptureDeviceBinding` for the decision). Under Bluetooth HFP the HAL input occasionally goes all-zero silent, and a cold rebind hits exactly that — avoiding
 ///   unnecessary rebinds avoids it.
-/// - **Lifecycle**: start/stop are idempotent with synchronous teardown; audio buffering during the handshake is carried by the runner's pendingAudio,
-///   and the capture layer holds no pre-roll.
+/// - Start and stop tear down the tap synchronously. The session owns the upload backlog.
 /// - **Observable**: start logs the device and format; stop logs block count / byte count / peak level — all-zero capture can be
 ///   seen directly in the logs.
 public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecked Sendable {
+    /// At 1,024 input frames per tap this holds over ten seconds at 48 kHz.
+    static let chunkLimit = 512
     public let audioLevels: AsyncStream<AudioLevelSample>
 
     private let preferredDeviceUIDProvider: @Sendable () -> String?
@@ -76,7 +77,7 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
         self.requiresSelectedDevice = requiresSelectedDevice
         self.targetSampleRateProvider = targetSampleRateProvider
         var capturedLevelsContinuation: AsyncStream<AudioLevelSample>.Continuation?
-        self.audioLevels = AsyncStream { continuation in
+        self.audioLevels = AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             capturedLevelsContinuation = continuation
         }
         self.levelsContinuation = capturedLevelsContinuation!
@@ -144,13 +145,8 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
         let device = try resolveDesiredDevice()
         let resolved = ContinuousClock.now
 
-        var capturedContinuation: AsyncThrowingStream<AudioChunk, Error>.Continuation?
-        let stream = AsyncThrowingStream<AudioChunk, Error> { continuation in
-            capturedContinuation = continuation
-        }
-        guard let continuation = capturedContinuation else {
-            throw AudioInputResolutionError.nativeFormatUnavailable
-        }
+        let (stream, continuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream(
+            bufferingPolicy: .bufferingOldest(Self.chunkLimit))
 
         let inputNode = engine.inputNode
         let nodeReady = ContinuousClock.now
@@ -328,7 +324,10 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
                 sequenceNumber: sequence
             )
             sequenceNumber += 1
-            continuation.yield(chunk)
+            if case .dropped = continuation.yield(chunk) {
+                SlashVibeLog.log("Microphone capture buffer exhausted", category: .voice, level: .error)
+                continuation.finish(throwing: AudioInputCaptureError.bufferOverflow)
+            }
             pcmObserver?(chunk)
         }
     }

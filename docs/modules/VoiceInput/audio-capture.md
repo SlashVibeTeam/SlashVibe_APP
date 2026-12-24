@@ -22,6 +22,8 @@ Diagnostics show the actual route and any fallback reason.
 
 Follow the Mac default without rebinding it. Bind a specific input only when needed. The device must supply 32 kHz mono. Capture at the native rate, then convert in order to signed 16-bit little-endian mono. Keep conversion and waveform updates off the live capture path. See [macOS audio pitfalls](../../pitfalls/mac-audio-capture.md).
 
+Stop the source and drain the final converted blocks before ending the recording stream. A full PCM queue interrupts capture explicitly. A slow waveform display can skip samples independently.
+
 ### Sample rate
 
 The declared session rate must match the converted audio. If the stored rate is unsupported, the request can declare the first supported rate while capture still converts at the stored rate. Check both when a recording produces no recognition.

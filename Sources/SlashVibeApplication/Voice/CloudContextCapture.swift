@@ -3,8 +3,9 @@ import SlashVibeDomain
 
 /// A blocking AX call or Vision request can outlive the deadline. The session only
 /// awaits this bounded stream, never joins a task running synchronous OS work.
-@MainActor
-final class CloudContextCapture {
+/// The socket delegate and input owner may close this one-shot stream synchronously.
+/// The lock protects the first stop reason and the diagnostic summary only.
+final class CloudContextCapture: @unchecked Sendable {
     struct Snapshot: Sendable {
         var ax: HostScreenTextContext?
         var ocr: HostScreenLineSnapshot?
@@ -19,14 +20,22 @@ final class CloudContextCapture {
         case ocr(HostScreenLinesCaptureResult, Duration)
     }
 
-    private var stop: (() -> Void)?
-    private var stopReason: String?
-    private(set) var summary = "notStarted"
+    private let results = AsyncStream<Result>.makeStream(bufferingPolicy: .bufferingOldest(2))
+    private let lock = NSLock()
+    private var reason: String?
+    private var diagnostic = "notStarted"
+
+    private var stopReason: String? { lock.withLock { reason } }
+    private(set) var summary: String {
+        get { lock.withLock { diagnostic } }
+        set { lock.withLock { diagnostic = newValue } }
+    }
 
     func finish(transportReady: Bool = false) {
-        if stopReason == nil { stopReason = transportReady ? "transportReady" : "inputEnded" }
-        stop?()
-        stop = nil
+        lock.withLock {
+            if reason == nil { reason = transportReady ? "transportReady" : "inputEnded" }
+        }
+        results.continuation.finish()
     }
 
     func collect(
@@ -40,13 +49,12 @@ final class CloudContextCapture {
             summary = stopReason ?? (deadline <= start ? "expired" : "unavailable")
             return nil
         }
-        let (stream, sink) = AsyncStream<Result>.makeStream(bufferingPolicy: .bufferingOldest(2))
-        var state = "noRegion"
-        let capture = Task {
+        let (stream, sink) = results
+        let capture = Task { [self] in
             defer { sink.finish() }
-            guard !Task.isCancelled, let region = await source.cloudInputRegion(),
-                  !Task.isCancelled, .now < deadline else { return }
-            state = "complete"
+            guard !Task.isCancelled, stopReason == nil, .now < deadline,
+                  let region = await source.cloudInputRegion(),
+                  !Task.isCancelled, stopReason == nil, .now < deadline else { return }
             let ready = ContinuousClock.now
             await withTaskGroup(of: Result.self) { group in
                 if useAX {
@@ -72,17 +80,18 @@ final class CloudContextCapture {
             guard !Task.isCancelled else { return }
             sink.finish()
         }
-        stop = { sink.finish() }
         defer {
             finish()
             timer.cancel()
             capture.cancel()
         }
         let ms = VoiceCaptureSessionRunner.elapsedMilliseconds(_:)
+        var state = "noRegion"
         var result = Snapshot()
         var axStatus = useAX ? "pending" : "off"
         var ocrStatus = ocr == nil ? "off" : "pending"
         for await event in stream {
+            state = "complete"
             switch event {
             case .ax(let text, let duration):
                 result.ax = text

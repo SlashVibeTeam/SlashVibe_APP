@@ -46,7 +46,7 @@ public struct CloudSpeechSessionStarter: SpeechSessionStarter {
                 url: endpoint,
                 urlSession: urlSession,
                 onOpen: {
-                    if let context { Task { @MainActor in context.transportReady() } }
+                    context?.transportReady()
                 }
             ) { handshakeRequest, handshakeSession in
                 let task = handshakeSession.webSocketTask(with: handshakeRequest)

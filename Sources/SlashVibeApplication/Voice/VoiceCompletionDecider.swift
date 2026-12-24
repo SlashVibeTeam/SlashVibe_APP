@@ -18,7 +18,8 @@ struct VoiceCompletionDecider {
 
     func complete(
         recordingDuration: Duration,
-        result: VoiceTranscriptResult?
+        result: VoiceTranscriptResult?,
+        tutorial: Bool = false
     ) async -> Decision {
         guard recordingDuration >= minimumRecordingDuration else {
             return .discardTooShort
@@ -30,6 +31,8 @@ struct VoiceCompletionDecider {
         }
         switch delivery {
         case .focusedInput:
+            // Practice reports the same preview outcome to its owner, without writing to another app.
+            if tutorial { return .deliver(text: result.polished, outcome: .pasted) }
             let outcome = await transcriptPublisher.publish(result.polished)
             return .deliver(text: result.polished, outcome: outcome)
         case .screenOther:

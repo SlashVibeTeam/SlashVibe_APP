@@ -32,7 +32,8 @@ struct VoiceSessionCoordinatorTests {
         try await eventually { coordinator.snapshot.state == .recording }
 
         physicalControls.send(PhysicalControlEvent(source: .onScreenButton, kind: .pushToTalkReleased))
-        try await eventually { coordinator.snapshot.state == .finalizing }
+        try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
+        #expect(coordinator.snapshot.state == .finalizing)
 
         starter.client.emit(.final(text: "hello world", secondPass: nil))
         starter.client.emit(.closed)
@@ -66,6 +67,73 @@ struct VoiceSessionCoordinatorTests {
 
         #expect(starter.startRequests.count == 1)
         #expect(coordinator.snapshot.state == .recording)
+    }
+
+    @Test(.bug(id: "voice-pending-press-dismiss", "Cancelling a queued microphone start sent Stop to the focused app and left the recording open"))
+    func dismissBeforeStartupCancelsOnlyThePendingRecording() async throws {
+        let audio = MockAudioInputSource()
+        let stop = MockReturnKeyPressCounter()
+        let coordinator = makeTestVoiceCoordinator(audioInputSource: audio, stopSessionHandler: { stop.press() })
+        coordinator.start()
+        var completions: [VoiceSessionCompletion.Kind] = []
+        let subscription = coordinator.completionPublisher.sink { completions.append($0.kind) }
+        defer { subscription.cancel() }
+        coordinator.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .pushToTalkPressed))
+        coordinator.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .dismissSelected))
+        try #require(await eventuallyHolds { await !coordinator.isBusyForDeviceMaintenance })
+        #expect(completions == [.cancelled])
+        #expect(stop.snapshot() == 0)
+        #expect(audio.startCallCount == 0)
+    }
+
+    @Test
+    func queuedScreenAnswerSurvivesAnExpiredReleaseAndReturnsOnlyToItsOwner() async throws {
+        let audio = MockAudioInputSource()
+        let starter = MockSpeechSessionStarter()
+        let publisher = MockTranscriptPublisher()
+        let usage = TestUsageStatsStore()
+        let recorder = MockDictationAudioRecorder()
+        let coordinator = VoiceSessionCoordinator(
+            physicalControlSource: MockPhysicalControlEventSource(), audioInputSource: audio,
+            speechSessionStarter: starter,
+            capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+            transcriptPublisher: publisher,
+            settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
+            sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),
+            usageStatsStore: usage, audioRecorder: recorder, sleepClock: ManualSleepClock(),
+            minimumRecordingDuration: .zero
+        )
+        coordinator.start()
+        var cancelled: [VoiceSessionCompletion.Kind] = []
+        let first = try coordinator.beginCapture(source: .screen, delivery: .focusedInput) { cancelled.append($0.kind) }
+        coordinator.cancelCapture(id: first)
+        await coordinator.cancelCaptureAndWait()
+        #expect(cancelled == [.cancelled])
+
+        var publicCompletions: [VoiceSessionCompletion] = []
+        let subscription = coordinator.completionPublisher.sink { publicCompletions.append($0) }
+        defer { subscription.cancel() }
+        var replies: [VoiceSessionCompletion] = []
+        let second = try coordinator.beginCapture(source: .screen, delivery: .screenOther) { replies.append($0) }
+        coordinator.cancelCapture(id: first)
+        coordinator.endCapture(id: first)
+        coordinator.releaseCapture(id: second)
+        try #require(await eventuallyHolds { await coordinator.snapshot.state == .recording })
+        try #require(await eventuallyHolds { await coordinator.snapshot.pushToTalkMode == .tap })
+        #expect(starter.startRequests.count == 1)
+        #expect(starter.startRequests.first?.polish == nil)
+        coordinator.repeatCapturePress(id: second)
+        try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
+        starter.client.emit(.final(text: "my answer", secondPass: nil))
+        starter.client.emit(.closed)
+        try #require(await eventuallyHolds { await !coordinator.isBusyForDeviceMaintenance })
+        #expect(replies.count == 1)
+        #expect(replies.first?.result?.original == "my answer")
+        #expect(replies.first?.audio == nil)
+        #expect(publicCompletions.isEmpty)
+        #expect(await publisher.snapshot().isEmpty)
+        #expect(await usage.voiceSessions.isEmpty)
+        #expect(recorder.lastSession == nil)
     }
 
     // MARK: - Cancel / undo
@@ -145,15 +213,27 @@ struct VoiceSessionCoordinatorTests {
 
         physicalControls.send(PhysicalControlEvent(source: .screen, kind: .pressSecondary))
 
-        try await eventually { coordinator.snapshot.state == .finalizing }
-        #expect(starter.client.finalizeCallCount == 1)
+        try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
+        #expect(coordinator.snapshot.state == .finalizing)
     }
 
-    // MARK: - board tap/hold via coordinator
-
-    // MARK: - Audio level
-
     // MARK: - Gate start/stop
+
+    @Test
+    func disposingTheOwnerEndsTheResidentListenersEvenWhenInputStaysOpen() async throws {
+        let controls = MockPhysicalControlEventSource()
+        let counter = MockReturnKeyPressCounter()
+        weak var released: VoiceSessionCoordinator?
+        do {
+            let owner = makeTestVoiceCoordinator(physicalControlSource: controls, returnKeyHandler: { counter.press() })
+            released = owner
+            owner.start()
+            controls.send(PhysicalControlEvent(source: .onScreenButton, kind: .pressPrimary))
+            try await eventually { counter.snapshot() == 1 }
+            owner.stop()
+        }
+        #expect(released == nil)
+    }
 
     /// Regression: stop() cancelling the consumer task makes the underlying AsyncStream terminate permanently (guided trial dictation endVoicePreview →
     /// after formal activation the hotkey stops working, and after logout/login all physical-control events stop working). Start/stop may only touch the routing gate.

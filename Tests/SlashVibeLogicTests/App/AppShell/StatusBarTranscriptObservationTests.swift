@@ -62,9 +62,8 @@ struct StatusBarTranscriptObservationTests {
 
         // closed delivery after stop -> back to idle + result copy (a closed during recording only marks recognition interrupted)
         physicalControls.send(PhysicalControlEvent(source: .onScreenButton, kind: .pushToTalkReleased))
-        try await eventually {
-            coordinator.snapshot.state == .finalizing
-        }
+        try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
+        #expect(coordinator.snapshot.state == .finalizing)
         starter.client.emit(.closed)
         try await eventually {
             coordinator.snapshot.state == .idle

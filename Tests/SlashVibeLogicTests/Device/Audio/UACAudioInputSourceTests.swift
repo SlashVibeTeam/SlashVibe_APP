@@ -32,6 +32,31 @@ struct UACAudioInputSourceTests {
         await observedSource.stopCapture()
     }
 
+    @Test(.bug(id: "uac-truncated-capture", "An early chunk or the last chunk at stop could be lost before the recorder read it"))
+    func theRecorderGetsEveryChunkThroughTheFinalUpstreamFlush() async throws {
+        let chunks = (0...80).map { index in
+            AudioChunk(data: Data([UInt8(index), 1]), format: .deepgramLinear16, sequenceNumber: Int64(index))
+        }
+        let upstream = UACTestAudioInputSource(chunks: Array(chunks.dropLast()), tail: chunks.last)
+        let source = makeSource(source: upstream)
+        let stream = try await source.startCapture()
+        await source.stopCapture()
+        var captured: [AudioChunk] = []
+        for try await chunk in stream { captured.append(chunk) }
+        #expect(captured.map(\.sequenceNumber) == chunks.map(\.sequenceNumber))
+    }
+
+    @Test
+    func aStalledReaderGetsAnInterruptionInsteadOfATruncatedSuccess() async throws {
+        let upstream = UACTestAudioInputSource(chunks: Array(repeating: Self.nonZeroChunk, count: 1_024))
+        let source = makeSource(source: upstream)
+        let stream = try await source.startCapture()
+        await source.stopCapture()
+        await #expect(throws: AudioInputCaptureError.bufferOverflow) {
+            for try await _ in stream {}
+        }
+    }
+
     @Test
     func rejectsUnexpectedNativeSampleRateBeforeStartingCapture() async {
         let upstream = UACTestAudioInputSource(chunks: [Self.nonZeroChunk])
@@ -142,7 +167,10 @@ private final class UACTestAudioInputSource: AudioInputSource, @unchecked Sendab
     private(set) var startCallCount = 0
     private(set) var stopCallCount = 0
 
-    init(chunks: [AudioChunk]) {
+    private let tail: AudioChunk?
+
+    init(chunks: [AudioChunk], tail: AudioChunk? = nil) {
+        self.tail = tail
         self.chunks = chunks
     }
 
@@ -159,6 +187,7 @@ private final class UACTestAudioInputSource: AudioInputSource, @unchecked Sendab
 
     func stopCapture() async {
         stopCallCount += 1
+        if let tail { continuation?.yield(tail) }
         continuation?.finish()
         continuation = nil
     }

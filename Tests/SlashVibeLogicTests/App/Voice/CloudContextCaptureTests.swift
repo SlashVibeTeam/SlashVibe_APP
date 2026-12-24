@@ -45,9 +45,8 @@ struct CloudContextCaptureTests {
             await capture.collect(source: source, ocr: source, useAX: false,
                                   deadline: .now.advanced(by: .seconds(3)))
         }
+        try #require(await eventuallyHolds { await source.ocrRead })
         let deadline = ContinuousClock.now.advanced(by: .seconds(1))
-        while !(await source.attempted) && ContinuousClock.now < deadline { await Task.yield() }
-        try #require(await source.attempted)
         capture.finish(transportReady: transportReady)
         #expect(await result.value?.merged(limit: 240) == nil)
         let ended = ContinuousClock.now
@@ -91,11 +90,11 @@ struct CloudContextCaptureTests {
         }
     }
 
-    @Test
-    func aStopBeforeFocusIsReadyPreventsAnyWindowRead() async {
+    @Test(arguments: [false, true])
+    func aStopBeforeFocusIsReadyPreventsAnyWindowRead(transportReady: Bool) async {
         let source = WindowFixture(mode: .both)
         let capture = CloudContextCapture()
-        capture.finish()
+        capture.finish(transportReady: transportReady)
         let snapshot = await capture.collect(
             source: source, ocr: source, useAX: true, deadline: .now.advanced(by: .seconds(1))
         )

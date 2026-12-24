@@ -54,7 +54,7 @@ final class SpeechSessionPreparation {
 
     private(set) var contextChars = 0
 
-    func transportReady() { capture.finish(transportReady: true) }
+    nonisolated func transportReady() { capture.finish(transportReady: true) }
 
     func finishInput() { capture.finish() }
 

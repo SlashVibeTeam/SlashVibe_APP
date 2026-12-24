@@ -273,7 +273,11 @@ struct ScreenVoiceInputCoordinatorTests {
             }
         )
         func complete(_ text: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-            try await awaitCondition(sourceLocation: sourceLocation) { self.host.snapshot.state == .finalizing }
+            // A normal server close answers finalize. During drain a close means interrupted speech.
+            try await awaitCondition(sourceLocation: sourceLocation) {
+                self.host.snapshot.state == .finalizing && !self.starter.startRequests.isEmpty
+                    && self.starter.client.finalizeCallCount == 1
+            }
             starter.client.emit(.final(text: text, secondPass: nil))
             starter.client.emit(.closed)
             try await awaitCondition(sourceLocation: sourceLocation) { self.host.snapshot.state == .idle }
