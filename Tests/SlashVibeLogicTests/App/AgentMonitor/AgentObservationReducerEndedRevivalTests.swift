@@ -124,6 +124,57 @@ import SlashVibeApplication
     }
 
     @Test
+    func sessionThatComesBackAfterEndingKeepsItsTitleOnTheCard() {
+        // The title source sends a title only when it changes, so the reset of a direct reopen must not drop it:
+        // the card would fall back to the new prompt as its title.
+        var registry = AgentObservationReducer.reduce(
+            obs(.session(.descriptor(SessionDescriptorObservation(title: "Export redesign", workingDirectory: "/tmp/app"))),
+                at: day0, evidence: .persistedRecord),
+            in: AgentPresenceIndex()).registry
+        for observation in [
+            obs(.session(.started), at: day0, evidence: .directEvent),
+            obs(.turn(turnKey: "old-turn", parentTurnKey: nil,
+                      observation: .started(TurnStartObservation(taskPrompt: "Yesterday's task"))),
+                at: day0.addingTimeInterval(1), evidence: .directEvent),
+        ] {
+            registry = AgentObservationReducer.reduce(observation, in: registry).registry
+        }
+        registry = LivenessReducer.reduce(
+            SessionLivenessEvent(
+                sessionID: sessionID, liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp), reliability: .authoritative),
+                checkedAt: day0.addingTimeInterval(1.5)),
+            in: registry).registry
+        registry = AgentObservationReducer.reduce(
+            obs(.session(.ended), at: day0.addingTimeInterval(3), evidence: .persistedRecord), in: registry).registry
+        expectEnded(registry)
+
+        let reduction = AgentObservationReducer.reduce(
+            obs(.turn(turnKey: "new-turn", parentTurnKey: nil,
+                      observation: .started(TurnStartObservation(taskPrompt: "Today's new task"))),
+                at: day1, evidence: .directEvent),
+            in: registry)
+
+        guard case .present(let presence, _) = reduction.registry.sessions[sessionID] else {
+            Issue.record("expected re-founded present phase after direct turn revival")
+            return
+        }
+        #expect(presence.session.title == "Export redesign")
+        #expect(presence.session.workingDirectory == "/tmp/app")
+        #expect(presence.currentMainTurn?.taskPrompt == "Today's new task")
+        let card = AgentTaskBoardProjection()
+            .makeTaskBoard(from: AgentMonitorSnapshot(presences: [sessionID: presence]), generatedAt: day1)
+            .cards.first
+        #expect(card?.title == "Export redesign")
+
+        // A title found by rereading the session's record carries the session's start time and still replaces the kept one.
+        let renamed = AgentObservationReducer.reduce(
+            obs(.session(.descriptor(SessionDescriptorObservation(title: "Export v2", workingDirectory: nil))),
+                at: day0, evidence: .persistedRecord),
+            in: reduction.registry)
+        #expect(renamed.registry[sessionID]?.presence.session.title == "Export v2")
+    }
+
+    @Test
     func persistedStartedDoesNotReviveEndedSession() {
         let registry = makeEndedRegistry()
 

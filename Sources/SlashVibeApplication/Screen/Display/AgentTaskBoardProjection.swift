@@ -237,6 +237,9 @@ public struct AgentTaskBoardProjection: Sendable {
         if let approval = presence.inputInbox.pendingApprovals.first {
             return approval.prompt.reason ?? "Approval required"
         }
+        if let action = presence.inputInbox.pendingUserActions.first {
+            return action.prompt.message
+        }
         if let question = presence.inputInbox.nextQuestion {
             return Self.firstUnansweredQuestion(in: question, inbox: presence.inputInbox)?.text ?? "Input required"
         }

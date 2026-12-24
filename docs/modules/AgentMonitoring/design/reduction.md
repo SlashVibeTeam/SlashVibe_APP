@@ -80,6 +80,7 @@ A tool start alone neither requests nor resolves approval. Pair a hook approval 
 - Merge a repeated request's prompt or stronger capability. Reject conflicting operations, question structures or tool references sharing a key. Only explicit route loss can downgrade an action.
 - Keep early resolutions until their request arrives or the turn ends or changes. A late request with a known answer appears resolved. Prefer explicit answers over ambiguous closure. Reject a contradictory decision and keep the first.
 - Combine nonempty asynchronous answers from receipts and source messages. Partial submissions are allowed. Resolve only after every question has an answer.
+- Log every report of a request that reaches the reduction at notice level as `userInput.requested`: shortened keys, kind, source, carried capability and disposition; for a held question also each question's shape and whether the Screen can answer it. Never log question or option text.
 
 ### Plan approval
 

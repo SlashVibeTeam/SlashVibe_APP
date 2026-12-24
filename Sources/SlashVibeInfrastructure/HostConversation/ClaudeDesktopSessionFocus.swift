@@ -3,6 +3,55 @@ import ApplicationServices
 import Foundation
 import SlashVibeDeviceProtocols
 
+/// Finds the composers of one Claude session. The history is not entered: a long one would exhaust the search limits,
+/// and its editable code blocks would make the composer ambiguous.
+struct ClaudeComposerSearch {
+    let attribute: (AXUIElement, String) -> CFTypeRef?
+    let frame: (AXUIElement) -> CGRect?
+    let valueIsSettable: (AXUIElement) -> Bool
+
+    /// nil when the search stopped at a limit, so a partial result is never taken for the whole window.
+    func composers(in window: AXUIElement, guiSessionID: String) -> [AXUIElement]? {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+        let windowFrame = frame(window)
+        var stack: [(AXUIElement, Bool, CGRect?)] = [(window, false, nil)]
+        var visited: [AXUIElement] = []
+        var composers: [AXUIElement] = []
+        while let (node, inSession, parentBody) = stack.popLast() {
+            guard ContinuousClock.now < deadline, visited.count < 1600 else { return nil }
+            if visited.contains(where: { CFEqual($0, node) }) { continue }
+            visited.append(node)
+            if attribute(node, "AXHidden") as? Bool == true { continue }
+            let role = attribute(node, kAXRoleAttribute) as? String
+            var matches = inSession
+            if role == "AXWebArea" {
+                let rawURL = attribute(node, kAXURLAttribute)
+                let url = (rawURL as? URL) ?? (rawURL as? String).flatMap(URL.init(string:))
+                matches = url.map { ClaudeDesktopSessionFocus.matchesSession(contextURL: $0, guiSessionID: guiSessionID) } ?? false
+                if !matches { continue }
+            }
+            if matches, role == kAXTextAreaRole,
+               attribute(node, kAXEnabledAttribute) as? Bool != false, valueIsSettable(node) {
+                composers.append(node)
+            }
+            if role == kAXStaticTextRole || role == kAXTextAreaRole || role == kAXTextFieldRole { continue }
+            var body = parentBody
+            if matches {
+                let classes = attribute(node, "AXDOMClassList") as? [String] ?? []
+                if classes.contains(ClaudeConversationHistory.bodyClass), let bounds = frame(node) {
+                    body = windowFrame.map { bounds.intersection($0) } ?? bounds
+                }
+                if let body, let bounds = frame(node),
+                   ClaudeConversationHistory.isScrollContainer(classes: classes, frame: bounds, body: body) { continue }
+            }
+            if let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] {
+                stack.append(contentsOf: children.map { ($0, matches, body) })
+            }
+        }
+        return composers
+    }
+}
+
 enum ClaudeDesktopSessionFocus {
     static func matchesSession(contextURL: URL, guiSessionID: String) -> Bool {
         let sessionID = guiSessionID.hasPrefix("local_") ? guiSessionID : "local_\(guiSessionID)"
@@ -67,34 +116,16 @@ enum ClaudeDesktopSessionFocus {
             return true
         }
         guard let window = element(app, kAXFocusedWindowAttribute) else { return false }
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
-        var stack = [(window, false)]
-        var visited: [AXUIElement] = []
-        var composers: [AXUIElement] = []
-        while let (node, inSession) = stack.popLast() {
-            guard ContinuousClock.now < deadline, visited.count < 600 else { return false }
-            if visited.contains(where: { CFEqual($0, node) }) { continue }
-            visited.append(node)
-            if attribute(node, "AXHidden") as? Bool == true { continue }
-            let role = attribute(node, kAXRoleAttribute) as? String
-            var matches = inSession
-            if role == "AXWebArea" {
-                let rawURL = attribute(node, kAXURLAttribute)
-                let url = (rawURL as? URL) ?? (rawURL as? String).flatMap(URL.init(string:))
-                matches = url.map { matchesSession(contextURL: $0, guiSessionID: guiSessionID) } ?? false
-                if !matches { continue }
-            }
-            if matches, role == kAXTextAreaRole,
-               attribute(node, kAXEnabledAttribute) as? Bool != false, valueIsSettable(node) {
-                composers.append(node)
-            }
-            if role == kAXStaticTextRole || role == kAXTextAreaRole || role == kAXTextFieldRole { continue }
-            if let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] {
-                stack.append(contentsOf: children.map { ($0, matches) })
-            }
-        }
+        let search = ClaudeComposerSearch(
+            attribute: { attribute($0, $1) },
+            frame: { node in
+                AXUIElementSetMessagingTimeout(node, 0.1)
+                return ConversationScrollTargetResolver.frame(node)
+            },
+            valueIsSettable: { valueIsSettable($0) })
         // The input box is not guessed by position; a search box or multiple editors must not take over session input.
-        guard composers.count == 1, let composer = composers.first else { return false }
+        guard let composers = search.composers(in: window, guiSessionID: guiSessionID),
+              composers.count == 1, let composer = composers.first else { return false }
         _ = AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         guard let focused = element(app, kAXFocusedUIElementAttribute) else { return false }
         return CFEqual(focused, composer)

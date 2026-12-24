@@ -509,6 +509,7 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
             if let turnKey = output.turnKeyUpdate {
                 updated.currentTurnKey = turnKey
             }
+            if output.leavesTurn { updated.currentTurnKey = nil }
             if let title = output.titleUpdate, title != updated.title {
                 updated.title = title
                 batch.append(descriptorUpdate(sessionID, title: title, cwd: nil, now))

@@ -226,6 +226,25 @@ final class AgentMonitoringRuntime {
         await tokenWidgetRuntime.refresh(forceRefresh: true)
     }
 
+    /// One persisted line per reported user input request (`AgentUserInputIntakeEvent`); a hook and a transcript can both
+    /// report the same one.
+    nonisolated static func intakeLine(_ event: AgentUserInputIntakeEvent) -> String {
+        let outcome: String = switch event.disposition {
+        case .applied: "applied"
+        case .ignored(let reason): "ignored(\(reason))"
+        // The case name only: the payload repeats the untruncated identifiers.
+        case .rejected(let reason): "rejected(\(String(describing: reason).prefix { $0 != "(" }))"
+        }
+        var line = "userInput.requested session=\(event.sessionID.product)/\(String(event.sessionID.productSessionID.prefix(12)))"
+            + " turn=\(String(event.turnKey.prefix(12))) request=\(String(event.requestKey.prefix(24)))"
+            + " kind=\(event.kind) source=\(event.source) capability=\(event.requestedCapability) outcome=\(outcome)"
+        if let question = event.question {
+            line += " held=\(question.capability) shape=[\(question.shape.joined(separator: ","))]"
+                + " screen=\(question.screenHandoffReason.map { "openOnMac(\($0))" } ?? "answerable")"
+        }
+        return line
+    }
+
     private static func widgetProviders(_ consented: Set<String>) -> Set<TokenWidgetProvider> {
         Set(consented.compactMap(TokenWidgetProvider.init(rawValue:)))
     }
@@ -447,6 +466,16 @@ final class AgentMonitoringRuntime {
                     category: .agent,
                     level: .info
                 )
+            }
+        }
+
+        // User input intake diagnostics stream: every request that reaches the reduction, what the reduction did with it,
+        // and why the Screen hands a kept question to the Mac. Notice level so the line survives in the persisted log; it
+        // carries shapes and identities only, never question or option text.
+        Task { @MainActor [monitorCoordinator] in
+            let events = await monitorCoordinator.intakeEvents
+            for await event in events {
+                SlashVibeLog.log(Self.intakeLine(event), category: .agent, level: .notice)
             }
         }
 
