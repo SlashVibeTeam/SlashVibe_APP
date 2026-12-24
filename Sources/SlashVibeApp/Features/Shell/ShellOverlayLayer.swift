@@ -6,7 +6,7 @@ import SwiftUI
 /// dimming; dialogs dim the window and close on Esc.
 struct ShellOverlayLayer: View {
     @EnvironmentObject private var appServices: AppServices
-    @ObservedObject var account: AccountCoordinator
+    @ObservedObject var account: AccountStore
     @ObservedObject var router: ShellRouter
     let accountName: String
     let accountEmail: String?
@@ -71,7 +71,7 @@ struct ShellOverlayLayer: View {
                                     onBack: { request.returnsToPlans ? router.present(.plans) : router.dismiss() },
                                     onVerify: { router.present(.paymentVerification($0)) },
                                     onFinished: finishPayment(from: .paymentPage(request)))
-                    .id(request.form.clientSecret.hashValue)
+                    .id(request.stripe.form.clientSecret.hashValue)
                     .transition(.opacity)
             case .paymentVerification(let request):
                 AccountPaymentDialog(request: request, account: account, onClose: router.dismiss,

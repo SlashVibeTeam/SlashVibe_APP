@@ -6,7 +6,7 @@ import SwiftUI
 /// Billing: current plan and renewal, payment method, invoices. Data comes from `/app/v1/account/summary`, `/catalog` and
 /// `/invoices`; payments and card changes use the in-app Stripe form (docs/modules/Account/account-api.md "Endpoints").
 struct SettingsBillingChapter: View {
-    @EnvironmentObject private var account: AccountCoordinator
+    @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var router: ShellRouter
     @State private var busy: String?
     /// The result of the last action, error or not, shown under the card whose button produced it.

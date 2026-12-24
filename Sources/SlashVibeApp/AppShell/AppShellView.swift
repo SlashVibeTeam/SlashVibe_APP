@@ -270,7 +270,7 @@ private struct PluginPageRoute: View {
 /// Only the sidebar refreshes with the avatar menu toggle and membership state; the rest of the shell does not redraw.
 private struct ShellSidebar: View {
     @ObservedObject var router: ShellRouter
-    @ObservedObject var account: AccountCoordinator
+    @ObservedObject var account: AccountStore
     let plugins: DevicePluginStore
     let accountDisplayName: String
     let isSigningIn: Bool

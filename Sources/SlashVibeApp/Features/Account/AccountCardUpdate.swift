@@ -9,7 +9,7 @@ enum AccountCardUpdate {
     /// (docs/modules/Account/account-api.md "Change card and failed renewals"). `recovering`: a card change after a
     /// failed payment; the open bill is charged right after saving. Returns nil on success, or a message for the user
     /// on failure.
-    static func start(account: AccountCoordinator, router: ShellRouter, recovering: Bool) async -> String? {
+    static func start(account: AccountStore, router: ShellRouter, recovering: Bool) async -> String? {
         do throws(AccountClientError) {
             let setup = try await account.startCardSetup()
             router.present(.paymentPage(.cardSetup(setupIntentId: setup.setupIntentId, form: setup.form,
@@ -30,7 +30,7 @@ enum AccountCardUpdate {
     /// (account-api.md "Purchase inside the App", row "Invoice retry").
     /// When the bank asks for verification, opens the verification sheet and returns nil; otherwise returns a message
     /// for the user.
-    static func retry(account: AccountCoordinator, router: ShellRouter) async -> Feedback? {
+    static func retry(account: AccountStore, router: ShellRouter) async -> Feedback? {
         do throws(AccountClientError) {
             switch try await account.retryOpenInvoices() {
             case .verify(let form, let othersOutstanding):

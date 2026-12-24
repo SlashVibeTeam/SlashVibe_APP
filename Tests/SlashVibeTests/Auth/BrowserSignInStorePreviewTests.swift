@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import SlashVibeApplication
 import SlashVibeDeviceProtocols
 import Testing
 import SlashVibeDomain
@@ -23,6 +25,25 @@ struct BrowserSignInStorePreviewTests {
         #expect(fixture.service.displayName == "Fixture profile")
         #expect(fixture.service.accountEmail == "fixture@example.invalid")
         #expect(fixture.service.accountDisplayName == "Fixture profile")
+    }
+
+    @Test(.bug(id: "account-rapid-sign-in", "A sign-out and sign-in in one UI turn kept the old account visible"))
+    func signingBackInBeforeRedrawStillClearsThePreviousCredits() async throws {
+        let fixture = try makeFixture(refreshOnInitialization: false)
+        defer { fixture.cleanup() }
+        let account = AccountStore(coordinator: AccountCoordinator(client: StubAccountClient()), signedIn: true)
+        let recording = RecordingStore(coordinator: makeTestVoiceCoordinator(), pushToTalkSource: OnScreenPushToTalkSource())
+        let binding = AccountActivityBinding(account: account, credentials: fixture.service, recording: recording)
+        defer { withExtendedLifetime(binding) {} }
+        try #require(await eventuallyHolds { await account.snapshot.summary.value != nil })
+
+        let pair = try #require(try fixture.credentials.load())
+        try fixture.credentials.save(nil)
+        fixture.service.objectWillChange.send()
+        try fixture.credentials.save(pair)
+        fixture.service.objectWillChange.send()
+        #expect(account.snapshot == .signedOut)
+        try #require(await eventuallyHolds { await account.snapshot.summary.value != nil })
     }
 
     private func makeFixture(refreshOnInitialization: Bool) throws -> Fixture {
@@ -56,7 +77,7 @@ struct BrowserSignInStorePreviewTests {
         let service = BrowserSignInStore(authSession: authSession, signInFlow: signInFlow,
             refreshOnInitialization: refreshOnInitialization,
             onAuthenticated: { probe.recordAuthenticatedCallback() })
-        return Fixture(service: service, defaults: defaults, probe: probe, cleanup: {
+        return Fixture(service: service, credentials: credentials, defaults: defaults, probe: probe, cleanup: {
             session.invalidateAndCancel()
             CredentialPreviewURLProtocol.registry.set(nil, host: host)
             defaults.removePersistentDomain(forName: suite)
@@ -65,6 +86,7 @@ struct BrowserSignInStorePreviewTests {
 
     private struct Fixture {
         let service: BrowserSignInStore
+        let credentials: LocalCredentialStore
         let defaults: UserDefaults
         let probe: CredentialPreviewProbe
         let cleanup: () -> Void

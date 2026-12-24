@@ -9,7 +9,7 @@ import SwiftUI
 struct SettingsAccountChapter: View {
     @EnvironmentObject private var appServices: AppServices
     @EnvironmentObject private var router: ShellRouter
-    @EnvironmentObject private var account: AccountCoordinator
+    @EnvironmentObject private var account: AccountStore
 
     var body: some View {
         if appServices.credentials.isLoggedIn { signedIn } else { signedOut }

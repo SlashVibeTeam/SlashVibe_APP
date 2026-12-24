@@ -43,7 +43,7 @@ The App refreshes the summary before opening a payment flow. A change in the kin
 With `plan.source == manual`, no subscription and a known end date, every paid offer can be reserved, including the same tier or Lite during Pro. A device gift (`gift`) keeps its checkout rules. Without a reservation a manual gift expires naturally without a charge.
 
 1. A missing billing address opens the existing address editor. Saving creates the customer if necessary and asks the server to validate the tax location. An unreadable address blocks authorization until it can be checked. Stripe automatic tax requires a valid customer location.
-2. Gift setup authorizes a card for later use. Only after Stripe.js completes setup does the App confirm that SetupIntent through the gift endpoint. Ordinary card replacement can retry invoices immediately and must never handle this authorization.
+2. Gift setup authorizes a card for later use. Only after Stripe.js completes setup does the App confirm that SetupIntent through the gift endpoint. Ordinary card replacement can retry invoices immediately and must never handle this authorization. Report a reservation as scheduled only when the confirmation says `scheduled` and matches both the selected SKU and the agreed start time. For any other returned reservation, keep the form locked and direct the user to Billing.
 3. The gift keeps its original tier and deadline. The first successful charge at expiry grants paid access through the server. Only the summary changes the active benefits.
 4. A non-null `giftPurchase` blocks a second purchase. Billing shows the selected SKU or matching offer, its current catalog price before tax when known, and the first charge time. The API supplies no reserved amount. A `scheduled` reservation or an `unknown` creation result can be cancelled before that time. Cancellation preserves the gift. At `payment_pending`, refresh to check the first charge. An uncertain response triggers a read without resubmitting the write.
 
@@ -149,6 +149,8 @@ What the App relies on beyond the contract, checked against the backend's code a
 ## Stripe form
 
 `AccountStripeFormView` loads the bundled `Resources/Account/AccountStripeForm.html` in a `WKWebView`, rendered by Stripe.js on the same API version the backend uses ("Checkout Elements" under [Purchase inside the App](#purchase-inside-the-app)). First purchase, gift authorization and card change are the full-window `AccountCheckoutPage`: the App draws the amount summary on the left (dark in both appearances), the Stripe form sits on white on the right, styled with the Appearance API, card payments only. The skeleton, `AccountPaymentPageLayout`, is shared with the upgrade page. The web page fills the whole right column and places the form by `inset`, so the form scrolls from anywhere in the column. The page draws no scroll bar; while more of the form lies below, its bottom edge fades to the page's white over `Theme.Layout.scrollEdgeFade`, passed in by `AccountStripeFormView`, and the fade follows the form as Stripe's fields grow.
+
+The original request determines the Stripe mode and form. A price, tax or language update cannot change what the user authorizes. While a confirmation is in progress or its outcome is pending, ignore repeated completion and late form messages so they cannot trigger a second write or reopen the form.
 
 | Mode | Used for | Stripe.js |
 |---|---|---|

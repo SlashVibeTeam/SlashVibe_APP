@@ -23,7 +23,7 @@ enum AccountVerificationRequest: Equatable {
 /// "Change card and failed renewals"); the dialog cannot be closed until then, because the result is reported here.
 struct AccountPaymentDialog: View {
     let request: AccountVerificationRequest
-    let account: AccountCoordinator
+    let account: AccountStore
     let onClose: () -> Void
     let onFinished: (String) -> Void
 
@@ -85,16 +85,8 @@ struct AccountPaymentDialog: View {
     }
 
     private func handle(_ event: AccountStripeFormView.Event) {
-        switch event {
-        case .ready:
-            if phase == .loading { phase = .ready }
-        case .error(let message):
-            phase = .failed(AppCopy.paymentFormFailed(message))
-        case .complete:
-            phase = .finishing
+        phase.handle(event) {
             Task { phase = await finish() }
-        case .totals:
-            break
         }
     }
 
@@ -122,6 +114,24 @@ enum AccountPaymentPhase: Equatable {
     case failed(String)
     /// The payment may already be taken but its result is not final (activation delayed, or result unknown).
     case pending(String)
+
+    /// Lock before scheduling confirmation. Late web events cannot reopen the form or change its totals.
+    mutating func handle(_ event: AccountStripeFormView.Event,
+                         onTotals: (AccountStripeFormView.Totals) -> Void = { _ in },
+                         onComplete: () -> Void) {
+        guard !locksForm else { return }
+        switch event {
+        case .ready:
+            if self == .loading { self = .ready }
+        case .error(let message):
+            self = .failed(AppCopy.paymentFormFailed(message))
+        case .totals(let totals):
+            onTotals(totals)
+        case .complete:
+            self = .finishing
+            onComplete()
+        }
+    }
 
     /// While finishing or pending the form takes no second payment.
     var locksForm: Bool {

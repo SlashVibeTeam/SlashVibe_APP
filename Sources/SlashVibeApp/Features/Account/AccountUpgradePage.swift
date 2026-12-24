@@ -10,7 +10,7 @@ import SwiftUI
 /// prorated charge (account-api.md "Upgrade" and "Backend rules").
 struct AccountUpgradePage: View {
     let sku: String
-    @ObservedObject var account: AccountCoordinator
+    @ObservedObject var account: AccountStore
     let onBack: () -> Void
     let onVerify: (AccountVerificationRequest) -> Void
     let onFinished: (String) -> Void

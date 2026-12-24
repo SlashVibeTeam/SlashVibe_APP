@@ -191,6 +191,10 @@ public struct AccountSummary: Sendable, Equatable, Decodable {
             self.status = status
         }
 
+        public func confirms(sku: String, startsAt: Date) -> Bool {
+            status == .scheduled && self.sku == sku && self.startsAt == startsAt
+        }
+
         public func canCancel(at date: Date) -> Bool {
             status != .paymentPending && startsAt > date
         }
