@@ -18,13 +18,8 @@ public actor DeviceMicStreamFanout {
     private let linkServer: any DevicePluginLinkServerPort
     private let audioInputSource: any AudioInputSource
     private let logHandler: @Sendable (String, LogLevel) -> Void
-    private var pluginIDs: [String] = []
-    /// Frame accumulation remainder: bytes of 16 kHz PCM samples short of one frame. An array is used: after a frame copy is handed out the Data's
-    /// storage is shared, and slicing it empty then clearing it in place would trigger a runtime trap.
-    private var pcmRemainder: [UInt8] = []
-    /// The merge cell at the pump entry: keeps at most 1 chunk, with a new chunk displacing the un-taken old one.
-    private let newestPCM: AsyncStream<Data>.Continuation
-    private let newestPCMStream: AsyncStream<Data>
+    private typealias PCM = (data: Data, receivedAt: ContinuousClock.Instant)
+    private var captureID: UUID?
     private var observeTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var pumpTask: Task<Void, Never>?
@@ -41,72 +36,83 @@ public actor DeviceMicStreamFanout {
         self.linkServer = linkServer
         self.audioInputSource = audioInputSource
         self.logHandler = logHandler
-        (newestPCMStream, newestPCM) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
-    /// Subscribe to snapshots and start the resident distribution pump. Capture start/stop edges are driven by snapshots: when start fails, the subscriptions to this source terminate
-    /// as source-unavailable, and the plugin resubscribing produces a new edge to retry.
+    /// Snapshots can coalesce while the source starts. Compare capture identities
+    /// so a new roster cannot reuse a stream from a disconnected device.
     public func start() async {
-        guard observeTask == nil, pumpTask == nil else { return }
+        guard observeTask == nil else { return }
         let micAccess = self.micAccess
         observeTask = Task { [weak self] in
             let snapshots = await micAccess.makeSnapshotStream()
-            for await snapshot in snapshots {
-                guard let self else { return }
-                await self.applySnapshot(snapshot)
+            for await _ in snapshots {
+                guard let self, !Task.isCancelled else { return }
+                await self.reconcileCapture()
             }
-        }
-        pumpTask = Task { [weak self] in
-            await self?.runPump()
         }
     }
 
-    private func applySnapshot(_ snapshot: DeviceMicAccessSnapshot) async {
-        let ids = snapshot.listeners.filter { $0.origin == origin }.map(\.pluginID)
-        let wasIdle = pluginIDs.isEmpty
-        pluginIDs = ids
-        if ids.isEmpty {
-            // The remainder does not cross subscription generations: a new subscriber does not receive audio from before its subscription.
-            pcmRemainder.removeAll(keepingCapacity: true)
-        }
-        if wasIdle && !ids.isEmpty {
-            await startCapture()
-        } else if !wasIdle && ids.isEmpty {
-            await stopCapture()
-        }
+    public func stop() async {
+        observeTask?.cancel()
+        observeTask = nil
+        // A start still awaiting its source will release it on return.
+        if captureTask != nil { await stopCapture() }
+    }
+
+    private func reconcileCapture() async {
+        let requested = await micAccess.activeSubscriptions(for: origin).first?.captureID
+        guard requested != captureID, !Task.isCancelled else { return }
+        await stopCapture()
+        guard let id = await micAccess.activeSubscriptions(for: origin).first?.captureID,
+              !Task.isCancelled else { return }
+        captureID = id
+        await startCapture(id)
     }
 
     /// A start failure only leaves a trace and terminates the subscriptions to this source: the plugin has already received subscribed, and only the termination notification tells it to resubscribe.
-    private func startCapture() async {
+    private func startCapture(_ id: UUID) async {
         do {
             let stream = try await audioInputSource.startCapture()
-            let newestPCM = self.newestPCM
+            guard await micAccess.activeSubscriptions(for: origin).first?.captureID == id,
+                  !Task.isCancelled else {
+                await stopCapture()
+                return
+            }
+            // A stopped capture owns its merge cell and partial frame. Neither
+            // can be picked up by a later capture of the same source.
+            let (chunks, newestPCM) = AsyncStream<PCM>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            pumpTask = Task { [weak self] in await self?.runPump(chunks, id: id) }
             captureTask = Task { [weak self] () async in
                 var failure: Error?
                 do {
                     for try await chunk in stream {
-                        newestPCM.yield(chunk.data)
+                        newestPCM.yield((chunk.data, .now))
                     }
                 } catch {
                     failure = error
                 }
-                await self?.captureStreamEnded(failure)
+                await self?.captureStreamEnded(failure, id: id)
             }
         } catch {
             logHandler("micFanout capture start failed origin=\(origin.rawValue): \(error)", .error)
-            await micAccess.endAll(origin: origin, reason: origin.unavailableReason)
+            await micAccess.endCapture(id, origin: origin, reason: origin.unavailableReason)
+            await stopCapture()
         }
     }
 
     private func stopCapture() async {
+        guard captureID != nil else { return }
+        captureID = nil
         captureTask?.cancel()
         captureTask = nil
+        pumpTask?.cancel()
+        pumpTask = nil
         await audioInputSource.stopCapture()
     }
 
     /// The capture stream ends while subscribers still exist: if interrupted by an audio configuration change, terminate as interrupted, otherwise terminate as this source
     /// unavailable. After termination, the plugin resubscribing restarts capture.
-    private func captureStreamEnded(_ error: Error?) async {
+    private func captureStreamEnded(_ error: Error?, id: UUID) async {
         guard !Task.isCancelled else { return }
         let reason: DeviceMicReason =
             (error as? AudioInputCaptureError) == .interruptedByConfigurationChange
@@ -115,21 +121,29 @@ public actor DeviceMicStreamFanout {
         logHandler(
             "micFanout capture ended origin=\(origin.rawValue) reason=\(reason.rawValue) error=\(error.map { String(describing: $0) } ?? "none")",
             .warning)
-        await micAccess.endAll(origin: origin, reason: reason)
+        await micAccess.endCapture(id, origin: origin, reason: reason)
     }
 
-    private func runPump() async {
-        for await pcm in newestPCMStream {
-            if Task.isCancelled { return }
-            guard !pluginIDs.isEmpty else { continue }
-            pcmRemainder.append(contentsOf: pcm)
-            while pcmRemainder.count >= Self.frameByteCount {
-                let frame = Data(pcmRemainder.prefix(Self.frameByteCount))
-                pcmRemainder.removeFirst(Self.frameByteCount)
-                for id in pluginIDs {
-                    await linkServer.sendMicAudio(frame, to: id)
+    private func runPump(_ chunks: AsyncStream<PCM>, id: UUID) async {
+        var remainder: [UInt8] = []
+        var remainderSince: ContinuousClock.Instant?
+        for await chunk in chunks {
+            guard !Task.isCancelled else { return }
+            var frameStart = remainderSince ?? chunk.receivedAt
+            remainder.append(contentsOf: chunk.data)
+            while remainder.count >= Self.frameByteCount {
+                let frame = Data(remainder.prefix(Self.frameByteCount))
+                remainder.removeFirst(Self.frameByteCount)
+                // Existing listeners keep their stream. A joiner skips the
+                // frame the fanout was already accumulating before its grant.
+                let subscriptions = await micAccess.activeSubscriptions(for: origin)
+                for grant in subscriptions where grant.captureID == id && grant.beganAt <= frameStart && grant.isActive {
+                    guard !Task.isCancelled else { return }
+                    await linkServer.sendMicAudio(frame, to: grant)
                 }
+                frameStart = chunk.receivedAt
             }
+            remainderSince = remainder.isEmpty ? nil : frameStart
         }
     }
 }

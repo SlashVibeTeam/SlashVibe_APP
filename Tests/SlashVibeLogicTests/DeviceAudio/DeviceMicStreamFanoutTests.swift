@@ -9,17 +9,20 @@ import Testing
 /// PluginLinkMicAdmissionTests.
 @Suite(.serialized)
 struct DeviceMicStreamFanoutTests {
+    private let alpha = DevicePluginLink("plug.a")
+    private let beta = DevicePluginLink("plug.b")
+
     private enum StubError: Error {
         case startFailed
     }
 
     actor StubLinkServer: DevicePluginLinkServerPort {
-        let controlEvents = AsyncStream<DevicePluginControlEvent>.makeStream().stream
-        let frameEvents = AsyncStream<DevicePluginFrameEvent>.makeStream().stream
+        let controlEvents = AsyncStream<DevicePluginInbound<DevicePluginControlEvent>>.makeStream().stream
+        let frameEvents = AsyncStream<DevicePluginInbound<DevicePluginFrameEvent>>.makeStream().stream
         let pageEvents = AsyncStream<DevicePluginPageEvent>.makeStream().stream
-        let viewEvents = AsyncStream<DevicePluginViewEvent>.makeStream().stream
-        let speakerPCMEvents = AsyncStream<DevicePluginSpeakerPCMEvent>.makeStream().stream
-        let micEvents = AsyncStream<DeviceMicCommandEvent>.makeStream().stream
+        let viewEvents = AsyncStream<DevicePluginInbound<DevicePluginViewEvent>>.makeStream().stream
+        let speakerPCMEvents = AsyncStream<DevicePluginInbound<DevicePluginSpeakerPCMEvent>>.makeStream().stream
+        let micEvents = AsyncStream<DevicePluginInbound<DeviceMicCommandEvent>>.makeStream().stream
         private(set) var sentMicAudio: [(pluginID: String, pcm: Data)] = []
 
         func start() async throws(DevicePluginLinkServerError) -> UInt16 { 0 }
@@ -31,16 +34,16 @@ struct DeviceMicStreamFanoutTests {
         }
         func revoke(pluginID: String) {}
         func stop() {}
-        func sendDisplayNotice(_ notice: DevicePluginDisplayNotice, to pluginID: String) {}
-        func sendJoystickEvent(_ event: DevicePluginJoystickEvent, to pluginID: String) {}
-        func sendKeyEvent(_ event: DevicePluginKeyEvent, to pluginID: String) {}
-        func sendMicNotice(_ notice: DeviceMicNotice, to pluginID: String) {}
+        func sendDisplayNotice(_ notice: DevicePluginDisplayNotice, to link: DevicePluginLink) {}
+        func sendJoystickEvent(_ event: DevicePluginJoystickEvent, to link: DevicePluginLink) {}
+        func sendKeyEvent(_ event: DevicePluginKeyEvent, to link: DevicePluginLink) {}
+        func sendMicNotice(_ notice: DeviceMicNotice, to link: DevicePluginLink) {}
         func sendDisplayAvailable(to pluginID: String) {}
         func sendDisplayAvailableToAll() {}
         func sendShutdown(to pluginID: String) async -> Bool { false }
         func sendPageMessage(_ data: PluginValue, to pluginID: String) async {}
         func sendLanguageChanged(_ language: String, to pluginID: String) async {}
-        func closeForProtocolViolation(pluginID: String, message: String) {}
+        func closeForProtocolViolation(link: DevicePluginLink, message: String) {}
 
         private var sendGates: [String: SendGate] = [:]
 
@@ -49,7 +52,8 @@ struct DeviceMicStreamFanoutTests {
         }
 
         /// The gate simulates a commit being held up by the connection service (actor busy): while held up, the pump stalls on this one commit.
-        func sendMicAudio(_ pcm: Data, to pluginID: String) async {
+        func sendMicAudio(_ pcm: Data, to subscription: DeviceMicSubscription) async {
+            let pluginID = subscription.link.pluginID
             sentMicAudio.append((pluginID, pcm))
             if let gate = sendGates[pluginID] {
                 await gate.wait()
@@ -106,6 +110,7 @@ struct DeviceMicStreamFanoutTests {
 
         var startCount: Int { lock.withLock { starts } }
         var stopCount: Int { lock.withLock { stops } }
+        var hasStream: Bool { lock.withLock { !continuations.isEmpty } }
 
         /// Subsequent starts all wait until `releaseStarts` before returning the stream.
         func holdStarts() {
@@ -128,13 +133,14 @@ struct DeviceMicStreamFanoutTests {
         func requestRecordPermission() async -> AudioInputPermissionStatus { .granted }
 
         func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
-            lock.withLock { starts += 1 }
-            if lock.withLock({ failsStarts }) {
-                throw StubError.startFailed
+            let shouldFail = lock.withLock {
+                starts += 1
+                return failsStarts
             }
             if lock.withLock({ holdsStarts }) {
                 await startGate.wait()
             }
+            if shouldFail { throw StubError.startFailed }
             var captured: AsyncThrowingStream<AudioChunk, Error>.Continuation?
             let stream = AsyncThrowingStream<AudioChunk, Error> { captured = $0 }
             lock.withLock { continuations.append(captured!) }
@@ -204,7 +210,7 @@ struct DeviceMicStreamFanoutTests {
         }
         #expect(source.startCount == 0)
 
-        await micAccess.subscribe("plug.a", origin: .deviceMic)
+        await micAccess.subscribe(alpha, origin: .deviceMic)
         try #require(await eventuallyHolds { source.startCount == 1 })
 
         source.emit(Self.twentyMilliseconds(value: 1))
@@ -221,8 +227,8 @@ struct DeviceMicStreamFanoutTests {
         let fanout = makeFanout(micAccess: micAccess, server: server, source: source)
         await fanout.start()
 
-        await micAccess.subscribe("plug.a", origin: .deviceMic)
-        await micAccess.subscribe("plug.b", origin: .deviceMic)
+        await micAccess.subscribe(alpha, origin: .deviceMic)
+        await micAccess.subscribe(beta, origin: .deviceMic)
         try #require(await eventuallyHolds { source.startCount == 1 })
 
         source.emit(Self.twentyMilliseconds(value: 1))
@@ -242,7 +248,7 @@ struct DeviceMicStreamFanoutTests {
         let fanout = makeFanout(micAccess: micAccess, server: server, source: source)
         await fanout.start()
 
-        await micAccess.subscribe("plug.a", origin: .deviceMic)
+        await micAccess.subscribe(alpha, origin: .deviceMic)
         try #require(await eventuallyHolds { source.startCount == 1 })
         source.emit(Self.twentyMilliseconds(value: 1))
         try #require(await eventuallyHolds { await !server.micAudio(to: "plug.a").isEmpty })
@@ -265,7 +271,7 @@ struct DeviceMicStreamFanoutTests {
         let fanout = makeFanout(micAccess: micAccess, server: server, source: source)
         await fanout.start()
 
-        await micAccess.subscribe("plug.a", origin: .deviceMic)
+        await micAccess.subscribe(alpha, origin: .deviceMic)
         try #require(await eventuallyHolds { source.startCount == 1 })
 
         let gate = SendGate()
@@ -294,7 +300,7 @@ struct DeviceMicStreamFanoutTests {
         let fanout = makeFanout(micAccess: micAccess, server: server, source: source)
         await fanout.start()
 
-        await micAccess.subscribe("plug.a", origin: .deviceMic)
+        await micAccess.subscribe(alpha, origin: .deviceMic)
         try #require(await eventuallyHolds { source.startCount == 1 })
 
         // Uplink in 5 ms chunks: nothing is sent below 20 ms.
@@ -319,17 +325,17 @@ struct DeviceMicStreamFanoutTests {
         let fanout = makeFanout(micAccess: micAccess, server: server, source: source)
         await fanout.start()
 
-        await micAccess.subscribe("plug.a", origin: .deviceMic)
+        await micAccess.subscribe(alpha, origin: .deviceMic)
         try #require(await eventuallyHolds { source.startCount == 1 })
         // The previous subscriber unsubscribes after leaving a 15 ms remainder.
         for value: UInt8 in 1...3 {
             source.emit(Self.fiveMilliseconds(value: value))
             try await Task.sleep(for: .milliseconds(20))
         }
-        await micAccess.unsubscribe("plug.a")
+        await micAccess.unsubscribe(alpha)
         try #require(await eventuallyHolds { source.stopCount == 1 })
 
-        await micAccess.subscribe("plug.b", origin: .deviceMic)
+        await micAccess.subscribe(beta, origin: .deviceMic)
         try #require(await eventuallyHolds { source.startCount == 2 })
         for value: UInt8 in 5...8 {
             source.emit(Self.fiveMilliseconds(value: value))
@@ -339,6 +345,31 @@ struct DeviceMicStreamFanoutTests {
         await eventuallyHolds { await server.micAudio(to: "plug.b").count == 1 }
         #expect(await server.micAudio(to: "plug.b") == [Self.aggregatedFrame(5...8)])
         await micAccess.endAll(origin: .deviceMic, reason: .deviceUnavailable)
+    }
+
+    @Test(.bug(id: "mic-new-subscriber-inherits-pcm", "A listener joining a live source must not receive a previous listener's partial frame"))
+    func joiningOngoingCaptureSkipsTheFrameAlreadyInTheFanout() async throws {
+        let server = StubLinkServer()
+        let source = StubAudioInputSource()
+        let access = DeviceMicAccessCoordinator()
+        let fanout = makeFanout(micAccess: access, server: server, source: source)
+        await fanout.start()
+        await access.subscribe(alpha, origin: .deviceMic)
+        try #require(await eventuallyHolds { source.hasStream })
+
+        // The first full frame proves that the following 15 ms have entered the same capture chunk.
+        let first = Self.twentyMilliseconds(value: 1)
+        let tail = Data(repeating: 2, count: 480)
+        source.emit(first + tail)
+        try #require(await eventuallyHolds { await server.micAudio(to: "plug.a") == [first] })
+        await access.subscribe(beta, origin: .deviceMic)
+        let head = Self.fiveMilliseconds(value: 3)
+        let fresh = Self.twentyMilliseconds(value: 4)
+        source.emit(head + fresh)
+        await eventuallyHolds { await server.micAudio(to: "plug.b").last == fresh }
+        #expect(await server.micAudio(to: "plug.a") == [first, tail + head, fresh])
+        #expect(await server.micAudio(to: "plug.b") == [fresh])
+        await access.endAll(origin: .deviceMic, reason: .deviceUnavailable)
     }
 
     /// Capture ends while subscribers remain: interruption by an audio configuration change reports interrupted, and the others end with that source's unavailable value;
@@ -365,14 +396,14 @@ struct DeviceMicStreamFanoutTests {
         await fanout.start()
         var terminations = await micAccess.makeTerminationStream().makeAsyncIterator()
 
-        await micAccess.subscribe("plug.a", origin: origin)
+        await micAccess.subscribe(alpha, origin: origin)
         try #require(await eventuallyHolds { source.startCount == 1 })
 
         source.endCapture(failure: failure)
         try #require(await eventuallyHolds { source.stopCount == 1 })
-        #expect(await terminations.next() == DeviceMicTermination(pluginID: "plug.a", reason: reason))
+        #expect(await terminations.next() == DeviceMicTermination(link: alpha, reason: reason))
 
-        await micAccess.subscribe("plug.a", origin: origin)
+        await micAccess.subscribe(alpha, origin: origin)
         try #require(await eventuallyHolds { source.startCount == 2 })
         source.emit(Self.twentyMilliseconds(value: 1))
         await eventuallyHolds { await server.micAudio(to: "plug.a").count == 1 }
@@ -390,13 +421,13 @@ struct DeviceMicStreamFanoutTests {
         await fanout.start()
         var terminations = await micAccess.makeTerminationStream().makeAsyncIterator()
 
-        await micAccess.subscribe("plug.a", origin: .systemMic)
+        await micAccess.subscribe(alpha, origin: .systemMic)
         try #require(await eventuallyHolds { source.stopCount == 1 })
         #expect(await terminations.next()
-            == DeviceMicTermination(pluginID: "plug.a", reason: .inputUnavailable))
+            == DeviceMicTermination(link: alpha, reason: .inputUnavailable))
 
         source.allowStarts()
-        await micAccess.subscribe("plug.a", origin: .systemMic)
+        await micAccess.subscribe(alpha, origin: .systemMic)
         try #require(await eventuallyHolds { source.startCount == 2 })
         source.emit(Self.twentyMilliseconds(value: 1))
         await eventuallyHolds { await server.micAudio(to: "plug.a").count == 1 }
@@ -415,7 +446,7 @@ struct DeviceMicStreamFanoutTests {
         await deviceFanout.start()
         await systemFanout.start()
 
-        await micAccess.subscribe("plug.a", origin: .deviceMic)
+        await micAccess.subscribe(alpha, origin: .deviceMic)
         try #require(await eventuallyHolds { deviceSource.startCount == 1 })
         // wait-exempt: a quiet period: subscribing to deviceMic does not start systemMic capture for 50 ms.
         for _ in 0..<50 where systemSource.startCount == 0 {
@@ -423,7 +454,7 @@ struct DeviceMicStreamFanoutTests {
         }
         #expect(systemSource.startCount == 0)
 
-        await micAccess.subscribe("plug.b", origin: .systemMic)
+        await micAccess.subscribe(beta, origin: .systemMic)
         try #require(await eventuallyHolds { systemSource.startCount == 1 })
         deviceSource.emit(Self.twentyMilliseconds(value: 1))
         systemSource.emit(Self.twentyMilliseconds(value: 2))
@@ -446,10 +477,10 @@ struct DeviceMicStreamFanoutTests {
         let fanout = makeFanout(micAccess: micAccess, server: server, source: source)
         await fanout.start()
 
-        await micAccess.subscribe("plug.a", origin: .deviceMic)
+        await micAccess.subscribe(alpha, origin: .deviceMic)
         // A subscriber unsubscribes while the start has been requested and is still stuck on the release gate.
         try #require(await eventuallyHolds { source.startCount == 1 })
-        await micAccess.unsubscribe("plug.a")
+        await micAccess.unsubscribe(alpha)
 
         // The empty-list snapshot is handled after the start returns: capture stops right away, leaving no capture without subscribers.
         source.releaseStarts()
@@ -461,5 +492,29 @@ struct DeviceMicStreamFanoutTests {
             try await Task.sleep(for: .milliseconds(1))
         }
         #expect(await server.micAudio(to: "plug.a").isEmpty)
+    }
+
+    @Test(.bug(id: "mic-old-start-ends-new-capture", "A late start failure must not terminate a new device subscription"))
+    func failedStartOnPreviousDeviceDoesNotSilenceNewSubscription() async throws {
+        let server = StubLinkServer()
+        let source = StubAudioInputSource()
+        source.holdStarts()
+        source.failStarts()
+        let access = DeviceMicAccessCoordinator()
+        let fanout = makeFanout(micAccess: access, server: server, source: source)
+        await fanout.start()
+        await access.subscribe(alpha, origin: .deviceMic)
+        try #require(await eventuallyHolds { source.startCount == 1 })
+
+        await access.endAll(origin: .deviceMic, reason: .deviceUnavailable)
+        await access.subscribe(beta, origin: .deviceMic)
+        source.allowStarts()
+        source.releaseStarts()
+        try #require(await eventuallyHolds { source.hasStream })
+        let frame = Self.twentyMilliseconds(value: 1)
+        source.emit(frame)
+        #expect(await eventuallyHolds { await server.micAudio(to: "plug.b") == [frame] })
+        #expect(source.stopCount == 1)
+        await access.endAll(origin: .deviceMic, reason: .deviceUnavailable)
     }
 }

@@ -31,6 +31,20 @@ struct MicAdmission: Sendable {
 
 @Suite
 struct DeviceMicPluginIngressTests {
+    private actor AvailabilityCheck {
+        private var continuation: CheckedContinuation<Bool, Never>?
+        var pending: Bool { continuation != nil }
+
+        func check() async -> Bool {
+            await withCheckedContinuation { continuation = $0 }
+        }
+
+        func allow() {
+            continuation?.resume(returning: true)
+            continuation = nil
+        }
+    }
+
     private struct Environment {
         let ingress: DeviceMicPluginIngress
         let linkServer: StubLinkServer
@@ -153,5 +167,39 @@ struct DeviceMicPluginIngressTests {
         await eventuallyHolds { await environment.listeners.listeners.isEmpty }
         #expect(await environment.linkServer.micNotices(to: "a.alpha")
             == [.subscribed(format: .linear16Mono16k, origin: .deviceMic)])
+    }
+
+    @Test(.bug(id: "mic-reopened-by-disconnected-subscriber", "A late microphone check must not grant audio to the next connection"))
+    func disconnectedSubscriberCannotAcquireTheMicrophoneAfterReconnect() async throws {
+        let check = AvailabilityCheck()
+        let server = StubLinkServer()
+        let access = DeviceMicAccessCoordinator()
+        let ingress = DeviceMicPluginIngress(
+            linkServer: server, micAccess: access,
+            isDeviceMicrophoneAvailable: { await check.check() },
+            isSystemInputAvailable: { true }, isMicrophonePermissionGranted: { true })
+        await ingress.start()
+        await server.emitMicCommand(.subscribeRequested(pluginID: "a.alpha", origin: .deviceMic))
+        try #require(await eventuallyHolds { await check.pending })
+        await server.emit(.closed(pluginID: "a.alpha"))
+        await server.emit(.connected(pluginID: "a.alpha"))
+        await check.allow()
+        await server.emitMicCommand(.subscribeRequested(pluginID: "b.beta", origin: .systemMic))
+        try #require(await eventuallyHolds { await !server.micNotices(to: "b.beta").isEmpty })
+        var roster = await access.makeSnapshotStream().makeAsyncIterator()
+        let snapshot = await roster.next()
+        #expect(snapshot?.listeners == [DeviceMicListener(pluginID: "b.beta", origin: .systemMic)])
+        #expect(await server.micNotices(to: "a.alpha").isEmpty)
+        await ingress.stop()
+    }
+
+    @Test(.bug(id: "mic-listeners-after-ingress-stop", "Host shutdown must remove subscriptions even when the close listener has stopped"))
+    func stoppingIngressRevokesEveryMicrophoneSubscription() async throws {
+        let environment = await makeEnvironment()
+        await environment.linkServer.emitMicCommand(.subscribeRequested(pluginID: "a.alpha", origin: .systemMic))
+        await environment.linkServer.emitMicCommand(.subscribeRequested(pluginID: "b.beta", origin: .deviceMic))
+        try #require(await eventuallyHolds { await environment.listeners.listeners.count == 2 })
+        await environment.ingress.stop()
+        await eventuallyHolds { await environment.listeners.listeners.isEmpty }
     }
 }

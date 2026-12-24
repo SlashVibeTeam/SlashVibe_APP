@@ -95,24 +95,24 @@ public protocol DevicePluginLinkServerPort: Sendable {
     /// Connection event subscription stream: each call returns an independently buffered stream -- orchestration, on-screen and microphone attachment
     /// each subscribe to their own; multiple consumers must not iterate the same stream.
     func makeConnectionEventsStream() async -> AsyncStream<DevicePluginConnectionEvent>
-    var controlEvents: AsyncStream<DevicePluginControlEvent> { get }
-    var frameEvents: AsyncStream<DevicePluginFrameEvent> { get }
+    var controlEvents: AsyncStream<DevicePluginInbound<DevicePluginControlEvent>> { get }
+    var frameEvents: AsyncStream<DevicePluginInbound<DevicePluginFrameEvent>> { get }
     /// Plugin speaker PCM after the handshake (binary op `0x03`); an ordered stream, handed to the speaker exit after the on-screen coordinator
     /// rules on the holder.
-    var speakerPCMEvents: AsyncStream<DevicePluginSpeakerPCMEvent> { get }
+    var speakerPCMEvents: AsyncStream<DevicePluginInbound<DevicePluginSpeakerPCMEvent>> { get }
     /// Plugin page surface messages (data sent to the page, sidebar badge).
     var pageEvents: AsyncStream<DevicePluginPageEvent> { get }
     /// Component-tree device UI; belongs to the same display session as frameEvents, latest-wins.
-    var viewEvents: AsyncStream<DevicePluginViewEvent> { get }
+    var viewEvents: AsyncStream<DevicePluginInbound<DevicePluginViewEvent>> { get }
     /// Host → plugin: a message sent by the plugin page.
     func sendPageMessage(_ data: PluginValue, to pluginID: String) async
     /// Host → plugin: the App UI language changed. The recipient is picked by the coordinator by whether the manifest declares a page.
     func sendLanguageChanged(_ language: String, to pluginID: String) async
     /// Plugin microphone subscription control events (plugin-link-v1 "Audio channel"); the server only forwards
     /// and does not rule, the subscription source of truth is in the host admission coordinator.
-    var micEvents: AsyncStream<DeviceMicCommandEvent> { get }
+    var micEvents: AsyncStream<DevicePluginInbound<DeviceMicCommandEvent>> { get }
     /// Display surface notices from host → plugin; the wire mapping is at the implementer (Infrastructure) boundary.
-    func sendDisplayNotice(_ notice: DevicePluginDisplayNotice, to pluginID: String) async
+    func sendDisplayNotice(_ notice: DevicePluginDisplayNotice, to link: DevicePluginLink) async
     /// Host → plugin: the display surface has just become available to this plugin (real device ready or selected for preview; on a simulated device also when the channel switches to the plugin),
     /// on receipt it may (re)displayStart; does not change existing occupancy state. The wire mapping is likewise at the implementer boundary.
     func sendDisplayAvailable(to pluginID: String) async
@@ -120,11 +120,11 @@ public protocol DevicePluginLinkServerPort: Sendable {
     func sendDisplayAvailableToAll() async
     /// Joystick input event from host → plugin (plugin-link-v1 "Input event channel");
     /// the wire mapping is likewise at the implementer boundary.
-    func sendJoystickEvent(_ event: DevicePluginJoystickEvent, to pluginID: String) async
+    func sendJoystickEvent(_ event: DevicePluginJoystickEvent, to link: DevicePluginLink) async
     /// KEY1–3 key events from host → plugin (same as above).
-    func sendKeyEvent(_ event: DevicePluginKeyEvent, to pluginID: String) async
+    func sendKeyEvent(_ event: DevicePluginKeyEvent, to link: DevicePluginLink) async
     /// Microphone subscription notices from host → plugin; the wire mapping is likewise at the implementer boundary.
-    func sendMicNotice(_ notice: DeviceMicNotice, to pluginID: String) async
+    func sendMicNotice(_ notice: DeviceMicNotice, to link: DevicePluginLink) async
     /// First stage of stopping (plugin-process-lifecycle "Stop semantics"): sends `shutdown` over the plugin's active connection,
     /// and the plugin cleans up and exits on its own. Returns false = no active connection right now, the caller
     /// escalates directly to signals. After sending, anything arriving on this connection is discarded and the heartbeat stops.
@@ -132,7 +132,7 @@ public protocol DevicePluginLinkServerPort: Sendable {
     /// Host → plugin audio frame (binary op `0x02`, linear16 PCM). Returns on submit without waiting for the
     /// write: the implementer keeps at most 1 frame in flight + 1 latest candidate per connection, and a slow-reading connection
     /// drops only its own stale frames -- continuous submission by the caller is not held up by any connection.
-    func sendMicAudio(_ pcm: Data, to pluginID: String) async
+    func sendMicAudio(_ pcm: Data, to subscription: DeviceMicSubscription) async
     /// Protocol violation judged by the coordinator: the implementer sends an invalidMessage error and disconnects.
-    func closeForProtocolViolation(pluginID: String, message: String) async
+    func closeForProtocolViolation(link: DevicePluginLink, message: String) async
 }

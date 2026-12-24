@@ -187,9 +187,9 @@ private final class Host: @unchecked Sendable {
     let server: DevicePluginLinkServer
     let pluginID: String
     let connections = EventLog<DevicePluginConnectionEvent>()
-    let controls = EventLog<DevicePluginControlEvent>()
-    let frames = EventLog<DevicePluginFrameEvent>()
-    let speakers = EventLog<DevicePluginSpeakerPCMEvent>()
+    let controls = EventLog<DevicePluginInbound<DevicePluginControlEvent>>()
+    let frames = EventLog<DevicePluginInbound<DevicePluginFrameEvent>>()
+    let speakers = EventLog<DevicePluginInbound<DevicePluginSpeakerPCMEvent>>()
     let exits = EventLog<DevicePluginExitEvent>()
     let output = EventLog<DevicePluginOutputEvent>()
     private let processHost = DevicePluginProcessHost()
@@ -407,13 +407,14 @@ struct PluginSDKConformanceTests {
         try await driver.send(["cmd": "call", "path": "device.start", "args": [15]])
         let requested = await waitFor {
             await host.controls.first(after: controlMark) {
-                $0 == .displayStartRequested(pluginID: host.pluginID, fps: 15)
+                $0.event == .displayStartRequested(pluginID: host.pluginID, fps: 15)
             } != nil
         }
         #expect(requested)
 
         let visible = driver.mark()
-        await host.server.sendDisplayNotice(.started(parameters: .current, fps: 15), to: host.pluginID)
+        let request = try #require(await host.controls.first(after: controlMark) { $0.link.pluginID == host.pluginID })
+        await host.server.sendDisplayNotice(.started(parameters: .current, fps: 15), to: request.link)
         let shown = await waitFor { driver.event("device.visible", after: visible)?["value"] as? Bool == true }
         #expect(shown)
 
@@ -453,7 +454,11 @@ struct PluginSDKConformanceTests {
         }
         let rejectedMark = driver.mark()
         let reconnectMark = await host.connections.mark()
-        await host.server.closeForProtocolViolation(pluginID: host.pluginID, message: "conformance test")
+        let controlMark = await host.controls.mark()
+        try await driver.send(["cmd": "call", "path": "device.start", "args": [30]])
+        try #require(await eventuallyHolds { await host.controls.mark() > controlMark })
+        let request = try #require(await host.controls.first(after: controlMark) { $0.link.pluginID == host.pluginID })
+        await host.server.closeForProtocolViolation(link: request.link, message: "conformance test")
 
         let told = await waitFor { driver.event("host.error", after: rejectedMark) != nil }
         #expect(told)
@@ -493,9 +498,12 @@ struct PluginSDKConformanceTests {
         }
         #expect(ready)
 
+        let controlMark = await host.controls.mark()
         try await driver.send(["cmd": "call", "path": "device.start", "args": [30]])
+        try #require(await eventuallyHolds { await host.controls.mark() > controlMark })
         let visible = driver.mark()
-        await host.server.sendDisplayNotice(.started(parameters: .current, fps: 30), to: host.pluginID)
+        let request = try #require(await host.controls.first(after: controlMark) { $0.link.pluginID == host.pluginID })
+        await host.server.sendDisplayNotice(.started(parameters: .current, fps: 30), to: request.link)
         let shown = await waitFor { driver.event("device.visible", after: visible)?["value"] as? Bool == true }
         #expect(shown)
 
@@ -508,13 +516,13 @@ struct PluginSDKConformanceTests {
         let frame = await waitFor {
             await host.frames.first(after: frameMark) {
                 DevicePluginDisplayFrameValidator.validate(
-                    jpeg: $0.jpeg, expectedWidth: parameters.width, expectedHeight: parameters.height,
+                    jpeg: $0.event.jpeg, expectedWidth: parameters.width, expectedHeight: parameters.height,
                     maxBytes: parameters.maxFrameBytes) == nil
             } != nil
         }
         #expect(frame)
         let audio = await waitFor {
-            await host.speakers.first(after: speakerMark) { $0.pluginID == host.pluginID && $0.pcm == Data([1, 2, 3, 4]) } != nil
+            await host.speakers.first(after: speakerMark) { $0.link.pluginID == host.pluginID && $0.event.pcm == Data([1, 2, 3, 4]) } != nil
         }
         #expect(audio)
 
@@ -669,22 +677,22 @@ struct PluginSDKConformanceTests {
     private static func checkFrames(name: String, host: Host, pluginID: String, controlMark: Int) async {
         let requested = await waitFor {
             await host.controls.first(after: controlMark) {
-                $0 == .displayStartRequested(pluginID: pluginID, fps: 30)
+                $0.event == .displayStartRequested(pluginID: pluginID, fps: 30)
             } != nil
         }
         await report(requested, "\(name): did not ask for the screen at 30 fps", host: host, pluginID: pluginID)
-        guard requested else { return }
+        guard requested, let request = await host.controls.first(after: controlMark, where: { $0.link.pluginID == pluginID }) else { return }
 
         let parameters = DevicePluginDisplayParameters.current
         let frameMark = await host.frames.mark()
-        await host.server.sendDisplayNotice(.started(parameters: parameters, fps: 30), to: pluginID)
-        let arrived = await waitFor { await host.frames.first(after: frameMark) { $0.pluginID == pluginID } != nil }
-        guard arrived, let frame = await host.frames.first(after: frameMark, where: { $0.pluginID == pluginID }) else {
+        await host.server.sendDisplayNotice(.started(parameters: parameters, fps: 30), to: request.link)
+        let arrived = await waitFor { await host.frames.first(after: frameMark) { $0.link.pluginID == pluginID } != nil }
+        guard arrived, let frame = await host.frames.first(after: frameMark, where: { $0.link.pluginID == pluginID }) else {
             await report(false, "\(name): sent no frame after the session started", host: host, pluginID: pluginID)
             return
         }
         let rejection = DevicePluginDisplayFrameValidator.validate(
-            jpeg: frame.jpeg, expectedWidth: parameters.width, expectedHeight: parameters.height,
+            jpeg: frame.event.jpeg, expectedWidth: parameters.width, expectedHeight: parameters.height,
             maxBytes: parameters.maxFrameBytes)
         await report(
             rejection == nil, "\(name): the host would reject its frame: \(String(describing: rejection))",

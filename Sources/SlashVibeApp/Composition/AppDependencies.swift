@@ -133,10 +133,9 @@ struct AppDependencies {
                 try await deviceRuntime.sendHostDisplayState(state, expectedGeneration: generation)
             }
         )
-        let pluginDisplay = devicePlugins.display
         let hostDisplayPowerMonitor = HostDisplayPowerMonitor { state in
             hostDisplayStateRelay.update(state)
-            Task { await pluginDisplay.setHostDisplayPower(state) }
+            devicePlugins.updateHostPower(state)
         }
         self.hostDisplayStateRelay = hostDisplayStateRelay
         self.hostDisplayPowerMonitor = hostDisplayPowerMonitor
@@ -233,10 +232,9 @@ struct AppDependencies {
             coordinator: devicePlugins.coordinator, display: devicePlugins.display)
         // The dictation device microphone follows the device endpoint; the endpoint stream comes from the device-availability observer.
         Task { await physicalControls.deviceMicrophone.follow(devicePlugins.availability.makeEndpointStream()) }
-        DevicePluginComposition.routeSourceSwitchRequests(
-            endpoint: agent.deviceEndpoint, display: devicePlugins.display)
-        DevicePluginComposition.routePluginInputEvents(
-            endpoint: agent.deviceEndpoint, display: devicePlugins.display)
+        // Subscribe synchronously before activation. Neither endpoint input stream replays events.
+        let pluginInput = agent.deviceEndpoint.pluginInputEvents
+        let sourceRequests = agent.deviceEndpoint.inboundEvents
         DeviceWindowPanel.shared.bind(
             display: agent.screenCoordinator,
             availability: devicePlugins.availability,
@@ -482,7 +480,7 @@ struct AppDependencies {
                 await deviceRuntimeSupervisor.start()
             }
         }
-        Task { await devicePlugins.start() }
+        Task { await devicePlugins.start(input: pluginInput, inbound: sourceRequests) }
     }
 }
 

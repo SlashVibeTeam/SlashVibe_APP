@@ -10,7 +10,11 @@ public actor DeviceMicAccessCoordinator {
     private let logHandler: @Sendable (String, LogLevel) -> Void
 
     /// Plugins currently subscribed and their sources, stably ordered by subscription order; at most one entry per plugin.
-    private var listeners: [DeviceMicListener] = []
+    private var subscriptions: [DeviceMicSubscription] = []
+    private var deviceUnavailableAt: ContinuousClock.Instant?
+    private var listeners: [DeviceMicListener] {
+        subscriptions.map { DeviceMicListener(pluginID: $0.link.pluginID, origin: $0.origin) }
+    }
     private var snapshotContinuations: [UUID: AsyncStream<DeviceMicAccessSnapshot>.Continuation] = [:]
     private var terminationContinuations: [UUID: AsyncStream<DeviceMicTermination>.Continuation] = [:]
 
@@ -31,7 +35,7 @@ public actor DeviceMicAccessCoordinator {
         }
     }
 
-    /// Termination event stream: subscriptions terminated by the host, order-preserving and lossless, with a bounded buffer as a fallback for extreme backlog.
+    /// Host termination events are ordered. An overflowing consumer reports the missed notification.
     public func makeTerminationStream() -> AsyncStream<DeviceMicTermination> {
         let id = UUID()
         return AsyncStream(bufferingPolicy: .bufferingOldest(64)) { continuation in
@@ -44,35 +48,71 @@ public actor DeviceMicAccessCoordinator {
 
     /// The only write entry of the subscription roster; authorization and source availability are judged in `DeviceMicPluginIngress`, and only after passing do they reach here.
     /// Re-subscribing to the same source is idempotent; re-subscribing with a different source is a switch, with the roster position unchanged.
-    public func subscribe(_ pluginID: String, origin: DeviceMicOrigin) async {
-        if let index = listeners.firstIndex(where: { $0.pluginID == pluginID }) {
-            guard listeners[index].origin != origin else { return }
-            listeners[index] = DeviceMicListener(pluginID: pluginID, origin: origin)
-        } else {
-            listeners.append(DeviceMicListener(pluginID: pluginID, origin: origin))
+    @discardableResult
+    public func subscribe(
+        _ link: DevicePluginLink, origin: DeviceMicOrigin, requestedAt: ContinuousClock.Instant = .now
+    ) -> Bool {
+        guard !Task.isCancelled, link.isOpen else { return false }
+        if origin == .deviceMic, let deviceUnavailableAt, requestedAt <= deviceUnavailableAt { return false }
+        let index = subscriptions.firstIndex { $0.link.pluginID == link.pluginID }
+        if let index {
+            let current = subscriptions[index]
+            if current.link === link, current.origin == origin { return true }
+            current.revoke()
+            subscriptions.remove(at: index)
         }
+        let captureID = activeSubscriptions(for: origin).first?.captureID ?? UUID()
+        subscriptions.insert(
+            DeviceMicSubscription(link: link, origin: origin, captureID: captureID),
+            at: index ?? subscriptions.count)
         publishSnapshot()
-        logHandler("micAccess subscribed plugin=\(pluginID) origin=\(origin.rawValue)", .info)
+        logHandler("micAccess subscribed plugin=\(link.pluginID) origin=\(origin.rawValue)", .info)
+        return true
     }
 
-    /// Unsubscribe: voluntary unsubscription and connection closure both go through here, and no termination event is sent.
-    public func unsubscribe(_ pluginID: String) async {
-        guard listeners.contains(where: { $0.pluginID == pluginID }) else { return }
-        listeners.removeAll { $0.pluginID == pluginID }
-        publishSnapshot()
-        logHandler("micAccess unsubscribed plugin=\(pluginID)", .info)
+    func activeSubscriptions(for origin: DeviceMicOrigin) -> [DeviceMicSubscription] {
+        subscriptions.filter { $0.origin == origin && $0.isActive }
     }
 
-    /// Terminate all subscriptions of a source, each termination going into the termination stream: the device is unavailable (disconnected, maintenance), or this source's
-    /// capture failed to start or ended midway while subscribers still exist.
-    public func endAll(origin: DeviceMicOrigin, reason: DeviceMicReason) async {
-        let ended = listeners.filter { $0.origin == origin }
+    func endCapture(_ id: UUID, origin: DeviceMicOrigin, reason: DeviceMicReason) {
+        guard activeSubscriptions(for: origin).first?.captureID == id else { return }
+        endAll(origin: origin, reason: reason)
+    }
+
+    public func unsubscribe(_ link: DevicePluginLink) {
+        remove { $0.link === link }
+    }
+
+    func removeClosedLinks() {
+        remove { !$0.link.isOpen }
+    }
+
+    func stop() {
+        remove { _ in true }
+    }
+
+    private func remove(where matches: (DeviceMicSubscription) -> Bool) {
+        let previous = subscriptions.count
+        subscriptions.removeAll {
+            guard matches($0) else { return false }
+            $0.revoke()
+            return true
+        }
+        if subscriptions.count != previous { publishSnapshot() }
+    }
+
+    /// Terminate only this source. A pending check made against a device
+    /// that has since disconnected cannot start another capture.
+    public func endAll(origin: DeviceMicOrigin, reason: DeviceMicReason) {
+        if origin == .deviceMic { deviceUnavailableAt = .now }
+        let ended = subscriptions.filter { $0.origin == origin }
         guard !ended.isEmpty else { return }
-        listeners.removeAll { $0.origin == origin }
-        publishSnapshot()
-        for listener in ended {
+        remove { $0.origin == origin }
+        for subscription in ended where subscription.link.isOpen {
             for continuation in terminationContinuations.values {
-                continuation.yield(DeviceMicTermination(pluginID: listener.pluginID, reason: reason))
+                if case .dropped = continuation.yield(DeviceMicTermination(link: subscription.link, reason: reason)) {
+                    logHandler("micAccess termination overflow plugin=\(subscription.link.pluginID)", .error)
+                }
             }
         }
         logHandler(

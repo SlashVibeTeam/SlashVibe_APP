@@ -32,13 +32,13 @@ struct DevicePluginLinkServerTests {
         }
     }
 
-    actor StreamCollector<Element: Equatable> {
+    actor StreamCollector<Element: Equatable & Sendable> {
         private(set) var events: [Element] = []
 
-        func collect(_ stream: AsyncStream<Element>) {
+        func collect(_ stream: AsyncStream<DevicePluginInbound<Element>>) {
             Task {
-                for await event in stream {
-                    await self.append(event)
+                for await message in stream {
+                    await self.append(message.event)
                 }
             }
         }
@@ -161,7 +161,7 @@ struct DevicePluginLinkServerTests {
 
         var views = server.viewEvents.makeAsyncIterator()
         try await sendJSON(client, ["op": "displayView", "tree": ["type": "text", "text": "Hi", "style": "title"]])
-        #expect(await views.next() == DevicePluginViewEvent(pluginID: "plug.a", view: .text("Hi", style: .title, tone: .normal)))
+        #expect(await views.next()?.event == DevicePluginViewEvent(pluginID: "plug.a", view: .text("Hi", style: .title, tone: .normal)))
 
         await server.sendPageMessage(.string("from page"), to: "plug.a")
         #expect(try await receiveText(client).contains(#""op":"pageMessage""#))
@@ -172,7 +172,7 @@ struct DevicePluginLinkServerTests {
         #expect(rejection.contains(#""op":"displayFrameRejected""#))
         #expect(rejection.contains(#""reason":"invalidView""#))
         try await sendJSON(client, ["op": "displayView", "tree": ["type": "text", "text": "Again"]])
-        #expect(await views.next() == DevicePluginViewEvent(pluginID: "plug.a", view: .text("Again", style: .body, tone: .normal)))
+        #expect(await views.next()?.event == DevicePluginViewEvent(pluginID: "plug.a", view: .text("Again", style: .body, tone: .normal)))
         #expect(await !collector.contains(.closed(pluginID: "plug.a")))
         await server.stop()
     }
@@ -238,8 +238,8 @@ struct DevicePluginLinkServerTests {
         await server.stop()
     }
 
-    @Test
-    func newConnectionSupersedesOldForSamePlugin() async throws {
+    @Test(.bug(id: "plugin-link-audio-after-real-close", "Only a direct connection replacement inherits a microphone grant"))
+    func microphoneAccessSurvivesSupersedeButEndsAtARealDisconnect() async throws {
         let server = makeServer()
         let collector = EventCollector()
         await collector.collect(await server.makeConnectionEventsStream())
@@ -248,6 +248,11 @@ struct DevicePluginLinkServerTests {
         let first = makeClient(port: port)
         try await sendJSON(first, ["op": "hello", "protocolVersion": 1, "token": token])
         #expect(try await receiveText(first).contains("helloAck"))
+        try await sendJSON(first, ["op": "ready"])
+        var requests = await server.micEvents.makeAsyncIterator()
+        try await sendJSON(first, ["op": "micSubscribe", "source": "deviceMic"])
+        let link = try #require(await requests.next()?.link)
+        let grant = DeviceMicSubscription(link: link, origin: .deviceMic)
 
         let second = makeClient(port: port)
         try await sendJSON(second, ["op": "hello", "protocolVersion": 1, "token": token])
@@ -259,9 +264,36 @@ struct DevicePluginLinkServerTests {
         }
         try await waitUntil { await collector.count(.connected(pluginID: "plug.a")) == 2 }
         #expect(await collector.contains(.closed(pluginID: "plug.a")) == false)
+        try await sendJSON(second, ["op": "ready"])
+        let pcm = Data(repeating: 42, count: 640)
+        await server.sendMicAudio(pcm, to: grant)
+        await server.sendDisplayAvailable(to: "plug.a")
+        #expect(try await receiveData(second) == Data([PluginLinkBinaryOp.micAudioFrame]) + pcm)
+        #expect(try await receiveText(second).contains("displayAvailable"))
 
         second.cancel(with: .goingAway, reason: nil)
         try await waitUntil { await collector.contains(.closed(pluginID: "plug.a")) }
+        let third = try await makeReadyClient(port: port, token: token)
+        await server.sendMicAudio(pcm, to: grant)
+        await server.sendMicNotice(.stopped(.deviceUnavailable), to: link)
+        await server.sendDisplayAvailable(to: "plug.a")
+        #expect(try await receiveText(third).contains("displayAvailable"))
+        await server.stop()
+    }
+
+    @Test(.bug(id: "plugin-relaunch-inherits-audio", "A fresh launch must not inherit an old process's microphone grant"))
+    func relaunchBeforeSocketCloseRevokesPreviousGrant() async throws {
+        let server = makeServer()
+        let (port, token) = try await startServer(server)
+        let first = try await makeReadyClient(port: port, token: token)
+        let link = try await displayLink(server, first)
+        let grant = DeviceMicSubscription(link: link, origin: .deviceMic)
+
+        let next = try #require(await server.admit(pluginID: "plug.a"))
+        let replacement = try await makeReadyClient(port: port, token: next.token)
+        await server.sendMicAudio(Data(repeating: 42, count: 640), to: grant)
+        await server.sendDisplayAvailable(to: "plug.a")
+        #expect(try await receiveText(replacement).contains("displayAvailable"))
         await server.stop()
     }
 
@@ -280,6 +312,14 @@ struct DevicePluginLinkServerTests {
         let client = try await makeAuthenticatedClient(port: port, token: token)
         try await sendJSON(client, ["op": "ready"])
         return client
+    }
+
+    private func displayLink(
+        _ server: DevicePluginLinkServer, _ client: URLSessionWebSocketTask
+    ) async throws -> DevicePluginLink {
+        var controls = await server.controlEvents.makeAsyncIterator()
+        try await sendJSON(client, ["op": "displayStart", "fps": 30])
+        return try #require(await controls.next()?.link)
     }
 
     @Test
@@ -359,6 +399,7 @@ struct DevicePluginLinkServerTests {
         let server = makeServer()
         let (port, token) = try await startServer(server)
         let client = try await makeReadyClient(port: port, token: token)
+        let link = try await displayLink(server, client)
 
         await server.sendJoystickEvent(
             DevicePluginJoystickEvent(
@@ -366,7 +407,7 @@ struct DevicePluginLinkServerTests {
                 sequence: 7,
                 eventTimeMilliseconds: 12_345,
                 generation: 3),
-            to: "plug.a")
+            to: link)
         let frame = try await receiveText(client)
         #expect(frame.contains("\"op\":\"joystickState\""))
         #expect(frame.contains("\"direction\":\"left\""))
@@ -383,7 +424,7 @@ struct DevicePluginLinkServerTests {
                 sequence: 8,
                 eventTimeMilliseconds: 1,
                 generation: 4),
-            to: "plug.nobody")
+            to: DevicePluginLink("plug.nobody"))
 
         client.cancel(with: .goingAway, reason: nil)
         await server.stop()
@@ -394,6 +435,7 @@ struct DevicePluginLinkServerTests {
         let server = makeServer()
         let (port, token) = try await startServer(server)
         let client = try await makeReadyClient(port: port, token: token)
+        let link = try await displayLink(server, client)
 
         await server.sendKeyEvent(
             DevicePluginKeyEvent(
@@ -402,7 +444,7 @@ struct DevicePluginLinkServerTests {
                 sequence: 7,
                 eventTimeMilliseconds: 12_345,
                 generation: 3),
-            to: "plug.a")
+            to: link)
         let frame = try await receiveText(client)
         #expect(frame.contains("\"op\":\"keyState\""))
         #expect(frame.contains("\"key\":2"))
@@ -419,7 +461,7 @@ struct DevicePluginLinkServerTests {
                 sequence: 8,
                 eventTimeMilliseconds: 1,
                 generation: 4),
-            to: "plug.nobody")
+            to: DevicePluginLink("plug.nobody"))
 
         client.cancel(with: .goingAway, reason: nil)
         await server.stop()
@@ -468,8 +510,11 @@ struct DevicePluginLinkServerTests {
         let server = makeServer()
         let (port, token) = try await startServer(server)
         let client = try await makeReadyClient(port: port, token: token)
+        var commands = await server.micEvents.makeAsyncIterator()
+        try await sendJSON(client, ["op": "micSubscribe", "source": "systemMic"])
+        let link = try #require(await commands.next()?.link)
 
-        await server.sendMicNotice(.subscribed(format: .linear16Mono16k, origin: .systemMic), to: "plug.a")
+        await server.sendMicNotice(.subscribed(format: .linear16Mono16k, origin: .systemMic), to: link)
         let subscribed = try await receiveText(client)
         #expect(subscribed.contains("\"op\":\"micSubscribed\""))
         #expect(subscribed.contains("\"sampleRate\":16000"))
@@ -477,18 +522,18 @@ struct DevicePluginLinkServerTests {
         #expect(subscribed.contains("\"source\":\"systemMic\""))
 
         let pcm = Data([0x01, 0x02, 0x03, 0x04])
-        await server.sendMicAudio(pcm, to: "plug.a")
+        await server.sendMicAudio(pcm, to: DeviceMicSubscription(link: link, origin: .systemMic))
         let frame = try await receiveData(client)
         #expect(frame == Data([PluginLinkBinaryOp.micAudioFrame]) + pcm)
 
-        await server.sendMicNotice(.stopped(.interrupted), to: "plug.a")
+        await server.sendMicNotice(.stopped(.interrupted), to: link)
         let stopped = try await receiveText(client)
         #expect(stopped.contains("\"op\":\"micStopped\""))
         #expect(stopped.contains("\"reason\":\"interrupted\""))
 
         // A plugin with no active connection: silently dropped.
-        await server.sendMicNotice(.denied(.permissionDenied), to: "plug.nobody")
-        await server.sendMicAudio(pcm, to: "plug.nobody")
+        await server.sendMicNotice(.denied(.permissionDenied), to: DevicePluginLink("plug.nobody"))
+        await server.sendMicAudio(pcm, to: DeviceMicSubscription(link: DevicePluginLink("plug.nobody"), origin: .systemMic))
 
         client.cancel(with: .goingAway, reason: nil)
         await server.stop()
@@ -500,15 +545,16 @@ struct DevicePluginLinkServerTests {
         let (port, token) = try await startServer(server)
 
         let client = try await makeReadyClient(port: port, token: token)
+        let link = try await displayLink(server, client)
         await server.sendDisplayNotice(
             .started(parameters: DevicePluginDisplayParameters.current, fps: 30),
-            to: "plug.a")
+            to: link)
         let notice = try await receiveText(client)
         #expect(notice.contains("\"op\":\"displayStarted\""))
         #expect(notice.contains("\"width\":480"))
         #expect(notice.contains("\"fps\":30"))
 
-        await server.sendDisplayNotice(.frameRejected(.progressive), to: "plug.a")
+        await server.sendDisplayNotice(.frameRejected(.progressive), to: link)
         let rejected = try await receiveText(client)
         #expect(rejected.contains("\"op\":\"displayFrameRejected\""))
         #expect(rejected.contains("\"reason\":\"progressive\""))

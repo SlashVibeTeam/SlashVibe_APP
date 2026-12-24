@@ -3,7 +3,7 @@ import Foundation
 /// Display surface forwarding port: the device-side exit of the pixel frame channel (plugin-link-v1 "Device channel and boundaries").
 /// The device session lifecycle is aligned with the plugin display session: activate after the displayStart ruling passes,
 /// deactivate on terminal states (stop/disconnect/host exit/re-authorization rejected).
-public protocol DevicePluginDisplaySinkPort: Sendable {
+public protocol DevicePluginDisplaySinkPort: AnyObject, Sendable {
     /// Opens the device session: on success returns the effective frame parameters; returns deviceUnavailable when the device is not in the loop, in maintenance, or
     /// the device has not switched display.
     func activate(fps: Int) async -> DevicePluginDisplayActivation
