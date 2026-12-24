@@ -14,10 +14,10 @@ final class NullAgentMonitorPorts:
     @unchecked Sendable
 {
     func drain(requestIDs: Set<UserInputID>) async {}
-    func submit(_ submission: ApprovalSubmission) async throws(UserInputWritebackError) {}
-    func submit(_ submission: QuestionSubmission) async throws(UserInputWritebackError) -> [QuestionAnswersObservation.Answer] { [] }
-    func submit(_ submission: PlanApprovalSubmission) async throws(UserInputWritebackError) {}
-    func submit(_ dismissal: UserActionDismissal) async throws(UserInputWritebackError) {}
+    func submit(_ submission: ApprovalSubmission, activation: AgentMonitoringActivation?) async throws(UserInputWritebackError) {}
+    func submit(_ submission: QuestionSubmission, activation: AgentMonitoringActivation?) async throws(UserInputWritebackError) -> [QuestionAnswersObservation.Answer] { [] }
+    func submit(_ submission: PlanApprovalSubmission, activation: AgentMonitoringActivation?) async throws(UserInputWritebackError) {}
+    func submit(_ dismissal: UserActionDismissal, activation: AgentMonitoringActivation?) async throws(UserInputWritebackError) {}
     func upsert(presence: AgentPresence) async {}
     func remove(turnID: TurnID) async {}
     func open(_ anchor: JumpAnchor) async throws(JumpAnchorExecutionError) {}

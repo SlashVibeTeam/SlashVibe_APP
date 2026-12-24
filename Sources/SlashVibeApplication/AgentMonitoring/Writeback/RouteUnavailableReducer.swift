@@ -10,9 +10,11 @@ public enum RouteUnavailableReducer {
         _ unavailable: ResponseRouteUnavailable,
         in registry: AgentPresenceIndex
     ) -> AgentMonitorReduction {
-        guard case .present(let presence, let observationState) = registry.sessions[unavailable.sessionID] else {
+        // A hidden record can return on a later probe. Its old connection is just as irrevocably lost.
+        guard let record = registry[unavailable.sessionID] else {
             return AgentMonitorReduction(registry: registry, effects: [])
         }
+        let presence = record.presence
         guard let turn = presence.turns[unavailable.inputID.turnID] else {
             return AgentMonitorReduction(registry: registry, effects: [])
         }
@@ -28,7 +30,7 @@ public enum RouteUnavailableReducer {
         let nextPresence = presence.replacingTurn(nextTurn)
 
         var next = registry
-        next.upsert(presence: nextPresence, state: observationState)
+        next.upsert(presence: nextPresence, state: record.state)
         return AgentMonitorReduction(registry: next, effects: [])
     }
 }

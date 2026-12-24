@@ -66,8 +66,8 @@ public actor OpenCodeReachabilityDetector: ChannelProbe {
     ///   one not read yet or not readable leaves the channel `silent`. With a TUI, including one parked on the home screen, every
     ///   session is `held(bestEffort)` by the TUI showing it, else by the TUI that switched sessions most recently (the rule of jump
     ///   TUI selection). An unrecognizable terminal only withholds the anchor; the holding fact stands.
-    public func probe(_ targets: [LivenessProbeTarget]) async -> [SessionProbeResult] {
-        let facts = await snapshot()
+    public func probe(_ targets: [LivenessProbeTarget], forceRefresh: Bool = false) async -> [SessionProbeResult] {
+        let facts = await snapshot(forceRefresh: forceRefresh)
         guard facts.serviceRunning else {
             return targets.map { SessionProbeResult(sessionID: $0.sessionID, channels: [.absent(.authoritative)]) }
         }

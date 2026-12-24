@@ -135,7 +135,8 @@ enum AgentMonitorComposition {
             completionPort: completionAdapter,
             writebackPort: agentMonitorRouteRuntime,
             jumpPort: jumpExecutor,
-            processLaunchTime: inputs.processLaunchTime
+            processLaunchTime: inputs.processLaunchTime,
+            probeDiagnostic: { SlashVibeLog.log($0, category: .agent, level: .debug) }
         )
 
         let agentReadTickEngine = AgentReadTickEngine()
@@ -180,13 +181,11 @@ enum AgentMonitorComposition {
         agentReadTickEngine.register(id: "token-widgets.runtime", interval: 3) {
             await tokenWidgetRuntime.refresh()
         }
-        // The agents' reads go in agent order. Within an agent each lists its tails first and its liveness probe after them, so the
-        // engine's phase offsets keep a tail ahead of the probe that reads what the tail delivered.
+        // Register tails before probes for the initial stagger. Later reads run on independent schedules.
         for registration in registrations {
             for read in registration.residentReads {
-                agentReadTickEngine.register(id: read.id, interval: read.interval) {
-                    await read.operation()
-                }
+                agentReadTickEngine.register(
+                    id: read.id, interval: read.interval, cadence: read.cadence, operation: read.operation)
             }
         }
 

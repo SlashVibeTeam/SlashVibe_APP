@@ -28,7 +28,7 @@ public actor AgentMonitorBridgeIngress {
     private let routeRuntime: AgentWritebackCoordinator
     private let lanes: [AgentProduct: HookLaneConfiguration]
     private let ancestryLog: (@Sendable (AgentProduct, String, ProcessAncestry) -> Void)?
-    private var permissionBinder = HookToolPermissionBinder()
+    private var permissionBinders: [AgentProduct: HookToolPermissionBinder] = [:]
     private var elicitationPairers: [AgentProduct: HookElicitationPairer] = [:]
     private let rejectionContinuation: AsyncStream<HookAdapterRejection>.Continuation
     public let rejections: AsyncStream<HookAdapterRejection>
@@ -67,6 +67,12 @@ public actor AgentMonitorBridgeIngress {
         guard screenInputAvailable != available else { return }
         screenInputAvailable = available
         if !available { await releaseIneligibleHooks() }
+    }
+
+    /// Pending tool and question correlations from a previous activation cannot own a new reply.
+    public func resetPairing(for product: AgentProduct) {
+        permissionBinders[product] = nil
+        if elicitationPairers[product] != nil { elicitationPairers[product] = HookElicitationPairer() }
     }
 
     /// Inject the coordinator (weak reference, to avoid a strong-reference cycle with coordinator→routeRuntime).
@@ -161,6 +167,11 @@ public actor AgentMonitorBridgeIngress {
         guard isCurrent(generation) else { return }
         inFlightHandlers += 1
         defer { inFlightHandlers -= 1 }
+        let activation = await coordinator?.activation(for: frame.provider)
+        if let activation, !activation.isValid || connectionID.acceptedAt < activation.beganAt {
+            if frame.deliveryMode == .blocking { await routeRuntime.abandonConnection(on: connectionID) }
+            return
+        }
         // Sender-process calibration corpus (design/reduction.md "Sender process ancestor chain"):
         // one line per frame (provider / frameID / chain), where the chain is walked from the
         // kernel by the transport when the connection is established. The logging implementation is injected in Composition (the Application layer does not depend on logging facilities).
@@ -199,8 +210,12 @@ public actor AgentMonitorBridgeIngress {
                     )
                 }
             }
+            guard isCurrent(generation), activation?.isValid != false else {
+                if frame.deliveryMode == .blocking { await routeRuntime.abandonConnection(on: connectionID) }
+                return
+            }
             if lane.pairingMechanisms.contains(.toolPermission) {
-                observations = permissionBinder.apply(observations)
+                observations = permissionBinders[frame.provider, default: HookToolPermissionBinder()].apply(observations)
             }
             if var pairer = elicitationPairers[frame.provider] {
                 observations = pairer.apply(observations, frameID: frame.frameID)
@@ -230,8 +245,11 @@ public actor AgentMonitorBridgeIngress {
                     return
                 }
             }
-            guard isCurrent(generation) else { return }
-            await coordinator?.ingest(observations)
+            guard isCurrent(generation),
+                  await coordinator?.ingestHook(observations, activation: activation) == true else {
+                if frame.deliveryMode == .blocking { await routeRuntime.abandonConnection(on: connectionID) }
+                return
+            }
             if let id = writeBackIDs.first, id.kind == .approval,
                let surface = snapshot?.presences[id.sessionID]?.surface,
                case .manualFor(let duration) = lane.policy.approvalYield[surface] {

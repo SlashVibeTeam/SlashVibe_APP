@@ -24,13 +24,8 @@ enum OpenCodeComposition {
             probe: reachability,
             logLabel: "opencode.liveness"
         )
-        let scanner = SessionLivenessScanner(
-            evidence: evidence.evidence,
-            emit: { [coordinator = context.coordinator] updates in
-                await coordinator.ingest(updates)
-            }
-        )
-        reads.append(AgentResidentRead(id: "opencode.liveness", interval: 3) { await evidence.probeOnce() })
+        let scanner = context.scanner(for: evidence)
+        reads.append(AgentResidentRead(liveness: evidence))
         reads.append(AgentResidentRead(id: "opencode.sessions.stale-evict", interval: 10) {
             await ingress.evictStaleSessions(now: Date())
         })

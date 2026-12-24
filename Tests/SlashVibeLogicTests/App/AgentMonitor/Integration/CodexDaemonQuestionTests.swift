@@ -66,11 +66,12 @@ import Testing
         in coordinator: AgentMonitorCoordinator, anchor: QuestionAnchor = .assistantMessage(key: "call_00_question")
     ) async {
         await coordinator.ingest(rolloutBatch(questionAnchor: anchor) + [surface(.daemonCLI)])
-        await coordinator.ingest([SessionLivenessEvent(
-            sessionID: sessionID,
-            liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .cliWindow), reliability: .authoritative),
-            checkedAt: baseTime.addingTimeInterval(1)
-        )])
+        await coordinator.ingest(SessionLivenessBatch(
+            facts: [SessionLivenessEvidence(
+                sessionID: sessionID,
+                liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .cliWindow),
+                                 reliability: .authoritative))],
+            checkedAt: baseTime.addingTimeInterval(1), activation: AgentMonitoringActivation()))
     }
 
     private func surface(_ value: SessionSurface, offset: TimeInterval = 1) -> AgentObservation {

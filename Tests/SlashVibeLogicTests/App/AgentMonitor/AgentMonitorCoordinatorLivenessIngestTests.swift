@@ -13,6 +13,72 @@ import Testing
     private let startedAt = Date(timeIntervalSince1970: 1_783_000_000)
 
     @Test
+    func revocationAfterHandoffCannotRestoreACardOrAdvanceTheNewActivationsClock() async throws {
+        let coordinator = makeAgentMonitorCoordinatorForTest()
+        await coordinator.ingest(startupClaim())
+        let stale = AgentMonitoringActivation()
+        let holder = SessionLivenessEvidence(
+            sessionID: sessionID,
+            liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp),
+                             reliability: .authoritative))
+        let delayed = SessionLivenessBatch(
+            facts: [holder], checkedAt: startedAt.addingTimeInterval(30), activation: stale)
+        stale.invalidate()
+        await coordinator.ingest(delayed)
+        #expect(await coordinator.latestSnapshot()?.presences[sessionID] == nil)
+
+        // The resumed source's wall clock may be behind the old one. Its own first contact still counts.
+        let current = AgentMonitoringActivation()
+        await coordinator.ingest(SessionLivenessBatch(
+            facts: [holder], checkedAt: startedAt.addingTimeInterval(3), activation: current))
+        #expect(await coordinator.latestSnapshot()?.presences[sessionID] != nil)
+        await coordinator.ingest(SessionLivenessBatch(
+            facts: [SessionLivenessEvidence(sessionID: sessionID, liveness: .absent(.authoritative))],
+            checkedAt: startedAt.addingTimeInterval(30), activation: stale))
+        #expect(await coordinator.latestSnapshot()?.presences[sessionID] != nil)
+        await coordinator.shutdown()
+    }
+
+    @Test
+    func missingAndUnreadableChecksDoNotInventAbsenceAndAnEarlierHolderCannotUndoAnEnd() async {
+        let coordinator = makeAgentMonitorCoordinatorForTest()
+        await coordinator.ingest(startupClaim())
+        let activation = AgentMonitoringActivation()
+        let held = MergedLiveness.alive(
+            AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp), reliability: .authoritative)
+        func batch(_ verdict: MergedLiveness?, at offset: TimeInterval) -> SessionLivenessBatch {
+            SessionLivenessBatch(
+                facts: verdict.map { [SessionLivenessEvidence(sessionID: sessionID, liveness: $0)] } ?? [],
+                checkedAt: startedAt.addingTimeInterval(offset), activation: activation)
+        }
+        await coordinator.ingest(batch(held, at: 3))
+        await coordinator.ingest(batch(nil, at: 15))
+        #expect(await coordinator.latestSnapshot()?.presences[sessionID] != nil)
+        await coordinator.ingest(batch(.frozen, at: 6))
+        await coordinator.ingest(batch(.frozen, at: 18))
+        #expect(await coordinator.latestSnapshot()?.presences[sessionID] != nil)
+        await coordinator.ingest(batch(.absent(.authoritative), at: 21))
+        #expect(await coordinator.latestSnapshot()?.presences[sessionID] == nil)
+
+        await coordinator.ingest(batch(held, at: 24))
+        // A late CLI result must not bind the sealed session to the old terminal. Otherwise its
+        // PID would exclude the new terminal even though the old result never lit the card.
+        func terminal(_ pid: Int32) -> MergedLiveness {
+            .alive(AgentProcessIdentity(pid: pid, launchTime: nil, kind: .cliWindow), reliability: .bestEffort)
+        }
+        let earlier = batch(terminal(42), at: 25)
+        let end = startedAt.addingTimeInterval(26)
+        await coordinator.ingest([AgentObservation(
+            sessionID: sessionID, occurredAt: end, observedAt: end,
+            evidence: .directEvent, payload: .session(.ended))])
+        await coordinator.ingest(earlier)
+        #expect(await coordinator.latestSnapshot()?.presences[sessionID] == nil)
+        await coordinator.ingest(batch(terminal(43), at: 27))
+        #expect(await coordinator.latestSnapshot()?.presences[sessionID] != nil)
+        await coordinator.shutdown()
+    }
+
+    @Test
     func livenessBatchIngestPublishesSingleSnapshot() async throws {
         let coordinator = makeAgentMonitorCoordinatorForTest()
         let source = BufferedObservationSource()
@@ -34,13 +100,13 @@ import Testing
         try #require(replayed)
 
         let beat = startedAt.addingTimeInterval(10)
-        let alive = SessionLivenessEvent(
+        let alive = SessionLivenessEvidence(
             sessionID: sessionID,
             liveness: .alive(
                 AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp),
-                reliability: .authoritative),
-            checkedAt: beat)
-        await coordinator.ingest([alive, alive, alive])
+                reliability: .authoritative))
+        await coordinator.ingest(SessionLivenessBatch(
+            facts: [alive, alive, alive], checkedAt: beat, activation: AgentMonitoringActivation()))
 
         let published = await eventuallyHolds("the batch reaches a subscriber as one publish") { counter.value >= 2 }
         try #require(published)

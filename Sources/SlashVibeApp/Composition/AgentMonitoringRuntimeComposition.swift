@@ -17,7 +17,7 @@ enum AgentMonitoringRuntimeComposition {
         )
         // Consent changes (settings switch / patrol auto-off) → that provider's data plane is turned on/off incrementally.
         monitor.hookIntegration.onConsentChanged = { [agentMonitoring] _ in
-            Task { await agentMonitoring.applyConsent() }
+            agentMonitoring.consentChanged()
         }
         // The hook health patrol hangs on the unified read layer's tick engine (60s tier): the healthy beat is a pure file read, and only drift goes through
         // self-heal; the engine starts and stops with runtime start/suspend, so patrol and monitoring lifecycle share one phase.

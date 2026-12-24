@@ -1,7 +1,7 @@
 import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
-import SlashVibeInfrastructure
+@testable import SlashVibeInfrastructure
 import Testing
 
 /// Installation orchestration of the OpenCode plugin file form (install / refuse on conflict / drift / uninstall removes only its own files)

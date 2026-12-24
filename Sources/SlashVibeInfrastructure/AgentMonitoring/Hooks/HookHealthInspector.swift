@@ -1,4 +1,5 @@
 import Foundation
+import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
 /// Hook health inspector — read manifest + provider config + relay binary → report drift.
@@ -113,5 +114,37 @@ public enum HookHealthInspector {
             }
         }
         return commands
+    }
+}
+
+extension HookInstaller {
+    /// Inspection and the whole-manifest write share one installer turn with no suspension.
+    /// An uninstall queued after the write wins. A revoked pass that arrives later writes nothing.
+    public func maintainHooks(
+        consentedProviders: Set<String>, startup: Bool, during pass: AgentMonitoringActivation
+    ) -> [String]? {
+        guard pass.isValid, !Task.isCancelled else { return nil }
+        let initial = startupHealthCheck(consentedProviders: consentedProviders)
+        guard startup || !initial.unhealthyProviders.isEmpty else { return [] }
+        guard pass.isValid, !Task.isCancelled else { return nil }
+        do {
+            try reconcileHealthReport(initial)
+        } catch {
+            SlashVibeLog.log("hook repair failed: \(error)", category: .agent, level: startup ? .error : .warning)
+        }
+        guard pass.isValid, !Task.isCancelled else { return nil }
+        // Only patrols count failures. A partial repair requires a fresh inspection.
+        return startup ? [] : startupHealthCheck(consentedProviders: consentedProviders).unhealthyProviders
+    }
+}
+
+private extension HookHealthInspector.Report {
+    var unhealthyProviders: [String] {
+        entries.compactMap { entry in
+            switch entry.status {
+            case .healthy, .providerNotPresent: nil
+            case .drift, .providerNotInstalled: entry.provider
+            }
+        }
     }
 }

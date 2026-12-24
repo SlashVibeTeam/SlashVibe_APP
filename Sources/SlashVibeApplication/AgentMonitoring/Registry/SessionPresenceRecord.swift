@@ -15,6 +15,10 @@ public struct SessionPresenceRecord: Sendable, Equatable {
     /// Probe binding (identity and monotonic guard).
     public var liveness: SessionProcessLivenessState?
 
+    /// Local time of a direct reopen. A read begun before this reset belongs to the old session,
+    /// even if the agent reuses its ID. The reset itself establishes no contact.
+    var reopenedAt: Date?
+
     public init(
         facts: PresenceFacts = PresenceFacts(),
         liveness: SessionProcessLivenessState? = nil

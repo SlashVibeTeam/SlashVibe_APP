@@ -39,7 +39,7 @@ While the card is visible, a probe periodically checks whether a program still h
 
 **Fact time orders events. Arrival time bounds how long to trust them.** Keep full local precision even when hooks report whole seconds.
 
-- Age a hold by the provider's own probe ticks. Traffic from another agent cannot expire it during a slow read. Allow one extra interval beyond tolerated absences to absorb jitter. [Probe reliability](mechanisms.md#liveness-evidence-source-protocol) determines the allowance independently of process identity.
+- Age a hold by the provider's own probe ticks. Date a check at the local start of collection so a slow delivery cannot make an earlier contact look recent. An empty batch leaves the clock unchanged. If the batch covers other sessions of this provider, an omitted session's hold continues to age. Traffic from another agent cannot expire it during a slow read. Allow one extra interval beyond tolerated absences to absorb jitter. [Probe reliability](mechanisms.md#liveness-evidence-source-protocol) determines the allowance independently of process identity.
 - Age live activity and freshness by the latest local observation or check. Activity bridges brief probe gaps at the cost of briefly retaining a crashed terminal's card.
 - Without an explicit end, presence lapses once both windows expire. Do not persist a guessed end. A source can explicitly leave an ID even when that conversation's files remain after moving to another ID.
 
@@ -49,11 +49,13 @@ Use evidence for this session alone. A process launch cannot revive all its sess
 
 | After an end | Outcome |
 |---|---|
-| Holder seen again | Keep content and recheck the executor. Reject probes older than the last accepted probe. A contact earlier than the source end cannot revive the session. Freshness still applies. |
+| Holder seen again | Keep content and recheck the executor. Ignore probes begun before the latest accepted check, explicit end or direct reopen. They cannot revive the session or bind it to an old terminal. Freshness still applies. |
 | Direct start or work at or after expiry | Rebuild from that input, discarding stale content but keeping the session's title and directory when the input carries none. A start alone returns to candidate. Live work restores presence immediately. |
 | Disk replay, absent probe or older direct event | Keep the session closed. |
 
 For direct reopening, use the explicit end when present, otherwise the later of the two contact expiries.
+
+After a pause or revocation, fresh evidence can bring a card back with its history. Pending questions and approvals whose reply routes were closed remain read-only. Answering requires a new route from the agent.
 
 ## When work finishes, fails or aborts
 

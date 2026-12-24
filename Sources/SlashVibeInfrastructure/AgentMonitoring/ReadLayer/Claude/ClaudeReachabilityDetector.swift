@@ -106,9 +106,9 @@ public actor ClaudeReachabilityDetector: ChannelProbe {
     /// has not written holds nothing, and one not read yet or not readable leaves the channel `silent`, so the session merges to
     /// `frozen` and is neither admitted nor evicted. The desktop app not running reads as a list that holds nothing: the sessions of
     /// the list are then not reachable.
-    public func probe(_ targets: [LivenessProbeTarget]) async -> [SessionProbeResult] {
+    public func probe(_ targets: [LivenessProbeTarget], forceRefresh: Bool = false) async -> [SessionProbeResult] {
         let registry = await registrySnapshot()
-        let facts = await snapshot()
+        let facts = await snapshot(forceRefresh: forceRefresh)
         let store: AgentRead<[ClaudeCodeGUISessionEntry]> = facts.host != nil ? await guiSnapshot() : .missing
 
         let livePIDSet = Set(facts.livePIDs)

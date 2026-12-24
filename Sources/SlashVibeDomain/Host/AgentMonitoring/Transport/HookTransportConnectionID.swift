@@ -7,8 +7,14 @@ import Foundation
 /// when `HookTransport` detects a disconnect, it notifies by this ID to remove the route → `AgentMonitorBridgeIngress` produces route-unavailable.
 public struct HookTransportConnectionID: Hashable, Sendable {
     public let raw: UUID
+    /// Local monotonic time, independent of the relay's clock. Identity is still the transport UUID.
+    public let acceptedAt = ContinuousClock.now
 
     public init(_ raw: UUID = UUID()) {
         self.raw = raw
     }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.raw == rhs.raw }
+
+    public func hash(into hasher: inout Hasher) { hasher.combine(raw) }
 }

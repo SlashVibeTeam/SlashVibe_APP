@@ -199,9 +199,10 @@ public actor HookTransport: HookFrameSource {
         while !Task.isCancelled {
             let accepted = accept(fd, nil, nil)
             if accepted >= 0 {
+                let connectionID = HookTransportConnectionID()
                 var on: Int32 = 1
                 _ = setsockopt(accepted, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-                await handleNewConnection(product: product, fd: accepted)
+                await handleNewConnection(product: product, fd: accepted, connectionID: connectionID)
                 continue
             }
             if errno == EWOULDBLOCK || errno == EAGAIN {
@@ -299,7 +300,7 @@ public actor HookTransport: HookFrameSource {
         return soError == 0
     }
 
-    private func handleNewConnection(product: AgentProduct, fd: Int32) {
+    private func handleNewConnection(product: AgentProduct, fd: Int32, connectionID: HookTransportConnectionID) {
         guard !isSuspended, !isStopped else {
             Self.interruptAndClose(fd)
             return
@@ -318,7 +319,6 @@ public actor HookTransport: HookFrameSource {
         } else {
             emitterAncestry = nil
         }
-        let connectionID = HookTransportConnectionID()
         connections[connectionID] = Connection(product: product, fd: fd)
         let task = Task.detached(priority: .background) { [weak self] in
             guard let self else { return }

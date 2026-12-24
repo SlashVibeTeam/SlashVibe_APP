@@ -28,6 +28,14 @@ public enum PresenceReducer {
         }
     }
 
+    /// The new content has already replaced the old record. A direct start alone remains a candidate.
+    static func reopen(_ sessionID: SessionID, at time: Date, into index: inout AgentPresenceIndex) {
+        guard index.contentRecords[sessionID] != nil else { return }
+        var row = SessionPresenceRecord()
+        row.reopenedAt = time
+        index.upsertPresence(sessionID, row: row)
+    }
+
     @discardableResult
     public static func ingest(_ input: PresenceInput, into index: inout AgentPresenceIndex) -> Ingestion {
         switch input {
@@ -44,7 +52,7 @@ public enum PresenceReducer {
         case let .probe(event):
             var ingestion = Ingestion()
             if index.contentRecords[event.sessionID] != nil,
-               accepts(event, bound: index.presenceRecords[event.sessionID]?.liveness) {
+               accepts(event, row: index.presenceRecords[event.sessionID]) {
                 var row = index.presenceRecords[event.sessionID] ?? SessionPresenceRecord()
                 PresenceInput.probe(event).apply(to: &row.facts)
                 if case let .alive(identity, _) = event.liveness {
@@ -84,13 +92,15 @@ public enum PresenceReducer {
         }
     }
 
-    /// Probe binding guard: a CLI window identity change does not overwrite the binding (a changed pid is a new window, not a rebind);
-    /// a probe whose `checkedAt` is earlier than the latest binding tick is ignored entirely. A first binding with no record / no binding is always accepted.
+    /// A late holder must not bind a sealed or rebuilt session to an old CLI window. That binding would
+    /// reject the next valid holder, and could also trigger a zombie-turn check against the wrong executor.
     private static func accepts(
         _ event: SessionLivenessEvent,
-        bound: SessionProcessLivenessState?
+        row: SessionPresenceRecord?
     ) -> Bool {
-        guard let bound else { return true }
+        if let end = row?.facts.endedAt, event.checkedAt < end { return false }
+        if let reopened = row?.reopenedAt, event.checkedAt < reopened { return false }
+        guard let bound = row?.liveness else { return true }
         if case let .alive(incoming, _) = event.liveness, incoming.kind == .cliWindow,
            let boundIdentity = bound.processIdentity, boundIdentity.kind == .cliWindow,
            incoming != boundIdentity {

@@ -36,6 +36,10 @@ public struct HookHealthScanStrikes: Sendable, Equatable {
         return toDisable
     }
 
+    public mutating func retain(_ consented: Set<String>) {
+        strikes = strikes.filter { consented.contains($0.key) }
+    }
+
     public mutating func removeAll() {
         strikes.removeAll()
     }

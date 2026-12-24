@@ -69,6 +69,23 @@ import SlashVibeApplication
     }
 
     @Test
+    func aCheckFromThePreviousSessionCannotShowTheReopenedCandidate() {
+        let reopened = AgentObservationReducer.reduce(
+            obs(.session(.started), at: day1, evidence: .directEvent), in: makeEndedRegistry()).registry
+        func holder(at time: Date) -> SessionLivenessEvent {
+            SessionLivenessEvent(
+                sessionID: sessionID,
+                liveness: .alive(AgentProcessIdentity(pid: 42, launchTime: nil, kind: .guiApp),
+                                 reliability: .authoritative),
+                checkedAt: time)
+        }
+        let delayed = LivenessReducer.reduce(holder(at: day1.addingTimeInterval(-1)), in: reopened).registry
+        #expect(!delayed.isShown(sessionID))
+        let fresh = LivenessReducer.reduce(holder(at: day1.addingTimeInterval(1)), in: delayed).registry
+        #expect(fresh.isShown(sessionID))
+    }
+
+    @Test
     func directStartedAfterTombstoneRebuildsSession() {
         let registry = makeEndedRegistry()
         expectEnded(registry)

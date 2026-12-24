@@ -46,6 +46,9 @@ public enum AgentObservationReducer {
         let decision = PresenceInput.contentDecision(for: observation, in: registry)
         let folded = record(observation, decision: decision, in: registry)
         var next = folded.reduction.registry
+        if case .revive = decision {
+            PresenceReducer.reopen(observation.sessionID, at: observation.observedAt, into: &next)
+        }
         clearExecutorUnverified(observation, in: &next)
         let input = folded.sourceEndAt.map {
             PresenceInput.sourceEnd(observation.sessionID, endedAt: $0, arrivedAt: observation.observedAt)

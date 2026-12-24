@@ -76,8 +76,8 @@ public actor CodexReachabilityDetector: ChannelProbe {
     /// record file a CLI window holds is held by that process; every other session is absent.
     ///
     /// A process without a TTY counts only for the active terminal threads the daemon reported in this round.
-    public func probe(_ targets: [LivenessProbeTarget]) async -> [SessionProbeResult] {
-        let facts = await snapshot()
+    public func probe(_ targets: [LivenessProbeTarget], forceRefresh: Bool = false) async -> [SessionProbeResult] {
+        let facts = await snapshot(forceRefresh: forceRefresh)
 
         var pidByPath: [String: pid_t] = [:]
         for window in facts.windows {

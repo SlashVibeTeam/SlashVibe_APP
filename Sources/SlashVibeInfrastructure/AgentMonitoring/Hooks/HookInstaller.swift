@@ -117,7 +117,7 @@ public actor HookInstaller {
     ///
     /// A provider present in the spec but absent from the manifest (newly integrated / manifest trimmed) reports full drift:
     /// inspect iterates only manifest entries, and without this step a new provider would be forever invisible to existing installs.
-    public func startupHealthCheck(consentedProviders: Set<String>) async -> HookHealthInspector.Report {
+    func startupHealthCheck(consentedProviders: Set<String>) -> HookHealthInspector.Report {
         let consentedSpecs = providers.filter { consentedProviders.contains($0.provider) }
         guard !consentedSpecs.isEmpty else {
             return HookHealthInspector.Report(entries: [])
@@ -209,7 +209,7 @@ public actor HookInstaller {
     ///
     /// Reinstall is isolated per provider: one provider's install failure (e.g. a config write error) does not interrupt the others,
     /// the failed one writes no manifest entry (retried next tick) and does not throw — the consecutive-failure count accumulates only for the failed one.
-    public func reconcileHealthReport(_ report: HookHealthInspector.Report) async throws {
+    func reconcileHealthReport(_ report: HookHealthInspector.Report) throws {
         guard !report.entries.isEmpty else { return }
         try RelayBinaryDeployer.deploy(
             .init(bundledURL: relayBundledURL, destinationURL: relayDestinationURL),
@@ -372,7 +372,7 @@ public actor HookInstaller {
             throw InstallError.providerNotFound
         }
         if spec.format == .pluginFiles {
-            uninstallPluginFiles(spec)
+            try uninstallPluginFiles(spec)
             try dropManifestEntry(named: name)
             return
         }
@@ -396,17 +396,15 @@ public actor HookInstaller {
             if let contents = mutation.contents {
                 try contents.write(to: URL(fileURLWithPath: spec.configPath), options: .atomic)
             } else {
-                try? fileManager.removeItem(atPath: spec.configPath)
+                try fileManager.removeItem(atPath: spec.configPath)
             }
         }
 
-        if !trustKeys.isEmpty, let flagPath = spec.featureFlagPath {
-            let data = readConfig(at: flagPath)
-            let updated = CodexHookTrustWriter.removingTrustEntries(
-                keys: trustKeys,
-                fromConfigTomlData: data ?? Data()
-            )
-            try? updated.write(to: URL(fileURLWithPath: flagPath), options: .atomic)
+        if !trustKeys.isEmpty, let flagPath = spec.featureFlagPath, fileManager.fileExists(atPath: flagPath) {
+            let url = URL(fileURLWithPath: flagPath)
+            let data = try Data(contentsOf: url)
+            let updated = CodexHookTrustWriter.removingTrustEntries(keys: trustKeys, fromConfigTomlData: data)
+            if updated != data { try updated.write(to: url, options: .atomic) }
         }
 
         try dropManifestEntry(named: name)
@@ -504,11 +502,11 @@ public actor HookInstaller {
     }
 
     /// Delete only files carrying the marker; delete the directory only if it becomes empty, and keep other files the user put in as-is.
-    private func uninstallPluginFiles(_ spec: ProviderSpec) {
+    private func uninstallPluginFiles(_ spec: ProviderSpec) throws {
         let marker = spec.pluginMarker ?? ""
         let directory = URL(fileURLWithPath: spec.configPath, isDirectory: true)
         for (name, data) in existingPluginFiles(spec) where String(decoding: data, as: UTF8.self).contains(marker) {
-            try? fileManager.removeItem(at: directory.appendingPathComponent(name))
+            try fileManager.removeItem(at: directory.appendingPathComponent(name))
         }
         if let rest = try? fileManager.contentsOfDirectory(atPath: directory.path), rest.isEmpty {
             try? fileManager.removeItem(at: directory)

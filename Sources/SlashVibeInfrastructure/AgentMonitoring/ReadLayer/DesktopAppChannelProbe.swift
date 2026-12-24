@@ -22,7 +22,7 @@ public struct DesktopAppChannelProbe: ChannelProbe {
             reliability: .authoritative)
     }
 
-    public func probe(_ targets: [LivenessProbeTarget]) async -> [SessionProbeResult] {
+    public func probe(_ targets: [LivenessProbeTarget], forceRefresh: Bool = false) async -> [SessionProbeResult] {
         let host = await appRunning.runningHostProcess()
         let result = Self.result(host: host)
         return targets.map { SessionProbeResult(sessionID: $0.sessionID, channels: [result]) }

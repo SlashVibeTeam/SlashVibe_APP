@@ -7,6 +7,7 @@ Collection begins only for enabled integrations. A failed check on one agent mus
 - Only events needing a response may block the agent. Replace the bundled relay atomically at launch. Update configuration atomically and keep one overwritten `<config>.slashvibe-backup` per file.
 - Match the `# slashvibe-` namespace across generations. Remove only our managed entries. Refuse a same-name plugin file without our marker. Another tool's denial can override an approval during testing.
 - For consented agents, repair missing entries at startup and check for drift every minute. After two consecutive unhealthy checks, turn off only the affected integration. An absent CLI is normal. Wait for its configuration directory before installing.
+- Changing any integration invalidates pending repairs for the shared manifest. An uninstall follows any repair already writing. Failed removal preserves consent. A new consent starts with no previous repair failures.
 
 ## Startup, pause and exit
 
@@ -16,10 +17,18 @@ One runtime serves the machine. A second launch activates the first. Consumers m
 |---|---|
 | Start or resume | Subscribe before producing. Resume the same session registry. Repeated activation is harmless. |
 | Pause | Hide presentation, stop producers before readers, then stop scheduling and hooks. Release routes and leave pending actions read-only. Finish persisted batches already delivered. Drop new probes and hook frames. |
-| Revoke one integration | Stop its usage accounting and collection, end its shown sessions and clear reply routes. Other agents continue. |
+| Revoke one integration | Stop its usage accounting and collection, end its shown sessions and clear reply routes even for hidden sessions. Other agents continue. |
 | Quit | Pause, reject new subscriptions, finish upstream streams, drain buffered work, then close consumers and outputs. A stale pause cannot stop a newer activation. |
 
 ## Liveness evidence source protocol
+
+Each agent has a staggered three-second schedule on a monotonic clock that includes sleep. Keep the original phase across short delays. After a late wake, check once and skip missed beats. File scans, quota checks and other maintenance keep their delay after each run.
+
+Only one check may be in flight per agent. When the app becomes active, ask all enabled agents for a fresh sample. A busy agent keeps one pending refresh and skips periodic requests. At six seconds, cancel the check, discard its result and reserve the same single refresh. Wait for the read to return before starting another, even if cancellation takes time. Other agents continue independently.
+
+Pause and revocation invalidate the whole activation, including reads in progress, queued batches and batches already handed to the consumer. A quick restart cannot make old evidence valid again. A timeout or skipped beat contributes no evidence.
+
+Debug logs correlate scheduling delay, collection time, queue time, reduction and screen reception by agent and round. Screen reception measures the handoff to the screen coordinator. It cannot confirm when the device rendered the card. Keep session content, file paths and credentials out of these timings.
 
 Each agent supplies channels in priority order. Combine them once per tracked session. Host identity (PID, start time and kind) and confidence are independent.
 
@@ -34,7 +43,7 @@ A file the agent has never written holds nothing. A file unreadable or not yet c
 
 ### Process probes
 
-Share one result per agent across discovery, presence, jumps and widgets for up to one second. An event requiring current process membership can take one fresh sample per reconciliation. Unlike unreadable files, a tool that fails to launch or exits unexpectedly logs the reason and returns no match. The holding window absorbs brief misses.
+Share one result per agent across discovery, presence, jumps and widgets for up to one second. Bypass the cache on an immediate refresh and on the first check with targets after reactivation. An event requiring current process membership can take one fresh sample per reconciliation. A tool that fails to launch or exits unexpectedly logs the reason and returns no match. The holding window absorbs brief misses.
 
 ### Parameters
 

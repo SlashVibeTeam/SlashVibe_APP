@@ -1,7 +1,8 @@
 import Foundation
 import SlashVibeDeviceProtocols
 import Testing
-import SlashVibeInfrastructure
+import SlashVibeDomain
+@testable import SlashVibeInfrastructure
 
 /// HookInstaller orchestration tests: bootstrap of a provider missing from the manifest,
 /// merge-back after a third-party wipe, and leaving a healthy install alone.
@@ -463,6 +464,56 @@ import SlashVibeInfrastructure
         #expect(!config.contains("[hooks.state.\"\(codex.configPath)"))
     }
 
+    @Test(.bug(id: "stale-hook-repair", "An old patrol could restore an uninstalled hook or overwrite another provider's manifest"),
+          arguments: [true, false])
+    func revokedPatrolCannotReinstallOrForgetAnotherProvider(startup: Bool) async throws {
+        let claude = claudeSpec()
+        let installer = makeCoordinator(providers: [claude, codexSpec()])
+        let pass = AgentMonitoringActivation()
+        let url = URL(fileURLWithPath: claude.configPath)
+        _ = await installer.maintainHooks(consentedProviders: ["claude"], startup: startup, during: pass)
+        try #require(FileManager.default.fileExists(atPath: url.path))
+        pass.invalidate()
+        try await installer.uninstallProvider(named: "claude")
+        try await installer.installProvider(named: "codex")
+        try #require(!FileManager.default.fileExists(atPath: url.path))
+        let manifest = try Data(contentsOf: manifestURL)
+        let result = await installer.maintainHooks(consentedProviders: ["claude"], startup: startup, during: pass)
+        #expect(result == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(try Data(contentsOf: manifestURL) == manifest)
+        let current = await installer.startupHealthCheck(consentedProviders: ["codex"])
+        #expect(current.entries.first?.status == .healthy)
+    }
+
+    @Test(.bug(id: "hook-uninstall-write-failure", "A failed removal left an active hook behind an off switch"))
+    func failedRemovalLeavesTheInstalledEntryForRetry() async throws {
+        let spec = claudeSpec()
+        let installer = HookInstaller(
+            relayBundledURL: bundledRelayURL, relayDestinationURL: relayURL,
+            manifestURL: manifestURL, providers: [spec], slashvibeVersion: "test",
+            fileManager: DeniedHookRemoval()
+        )
+        try await installer.installProvider(named: "claude")
+        let previous = try Data(contentsOf: manifestURL)
+        await #expect(throws: (any Error).self) { try await installer.uninstallProvider(named: "claude") }
+        #expect(try Data(contentsOf: manifestURL) == previous)
+        #expect(FileManager.default.fileExists(atPath: spec.configPath))
+    }
+
+    @Test
+    func steadyPatrolLeavesRelayAloneButStartupRefreshesIt() async throws {
+        let installer = makeCoordinator(providers: [claudeSpec()])
+        try await installer.installProvider(named: "claude")
+        let older = Data("previous release".utf8)
+        try older.write(to: relayURL)
+        let healthy = await installer.maintainHooks(consentedProviders: ["claude"], startup: false, during: .init())
+        #expect(healthy == [])
+        #expect(try Data(contentsOf: relayURL) == older)
+        _ = await installer.maintainHooks(consentedProviders: ["claude"], startup: true, during: .init())
+        #expect(try Data(contentsOf: relayURL) == Data(contentsOf: bundledRelayURL))
+    }
+
     /// Consent filter: a provider without consent does not enter the health report; a missing manifest reports drift only for consenting providers.
     @Test
     func startupHealthCheckOnlyCoversConsentedProviders() async throws {
@@ -576,4 +627,11 @@ import SlashVibeInfrastructure
 /// Version gate stub: simulates a codex upgrade midway through a test. Reads and writes are serialized by the test flow, with no concurrency races.
 private final class VersionProbeStub: @unchecked Sendable {
     var output: String?
+}
+
+private final class DeniedHookRemoval: FileManager, @unchecked Sendable {
+    override func removeItem(atPath path: String) throws {
+        if path.hasSuffix("claude-settings.json") { throw CocoaError(.fileWriteNoPermission) }
+        try super.removeItem(atPath: path)
+    }
 }
