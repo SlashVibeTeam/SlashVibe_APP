@@ -2,29 +2,33 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-/// Owns one inline Other dictation round and orders its confirmation and terminal result.
+/// Owns the voice callback and orders its confirmation and terminal result. The Screen
+/// workflow authorizes the candidate both before capture and at backfill.
 @MainActor
 final class ScreenOtherDictationCoordinator {
-    /// Read again when transcription finishes because the displayed question can change during capture.
-    struct Context {
-        let snapshot: AgentMonitorSnapshot
-        let bindings: PublishedInteractionBindings
-    }
-
     private let transport: any ScreenOtherDictationResultPort
     private let questionWorkflow: ScreenQuestionWorkflow
     private let hostSessionHandoff: HostSessionHandoffCoordinator
     private let logHandler: @Sendable (String, LogLevel) -> Void
-    /// Dictation inside the Screen's Other row; with no voice port, pressing a candidate produces no round.
     private let voicePort: (any ScreenOtherDictationPort)?
-    /// The in-progress Other round: candidate, task, and the write task for the round-open confirmation (the terminal state waits for it to finish writing).
-    private struct ScreenOtherRound {
+
+    /// The device can reuse every candidate field after a reset. Each acceptance gets a
+    /// distinct identity even on the same connection.
+    private final class Round {
         let candidate: USBInputReport.OtherCandidate
-        let taskID: UInt64
+        let target: USBInputReport.Target
         let generation: EndpointBindingGeneration
         var startSend: Task<Void, Never>?
+        var earlyCompletion: VoiceSessionCompletion?
+
+        init(_ candidate: USBInputReport.OtherCandidate, target: USBInputReport.Target,
+             generation: EndpointBindingGeneration) {
+            self.candidate = candidate
+            self.target = target
+            self.generation = generation
+        }
     }
-    private var screenOtherRound: ScreenOtherRound?
+    private var active: Round?
 
     init(
         voicePort: (any ScreenOtherDictationPort)?,
@@ -41,77 +45,62 @@ final class ScreenOtherDictationCoordinator {
     }
 
     func reset() {
-        screenOtherRound = nil
+        active = nil
     }
 
-    /// The device presses KEY1 on the Other row: the candidate must land on a currently published answerable question, and a round is then opened with `.screenOther`.
-    /// The round-open confirmation writes `0x29` state 2 first; the terminal state waits for it to finish before being written, and on failure the original draft on the device is kept.
-    /// Returns false for another press during an active Other round so the caller can stop the
-    /// existing capture. A rejected candidate is consumed to prevent a generic paste.
+    /// Only a repeated press can stop an existing capture. Consume rejected candidates
+    /// so they can never fall through to a paste into the foreground application.
     func begin(
         _ candidate: USBInputReport.OtherCandidate,
-        generation: EndpointBindingGeneration?,
-        current: @escaping @MainActor () -> Context?
+        generation: EndpointBindingGeneration,
+        current: @escaping @MainActor () -> AgentMonitorSnapshot?
     ) -> Bool {
-        guard screenOtherRound == nil else { return false }
-        guard let port = voicePort, let generation, let context = current(),
-              let taskID = screenOtherTaskID(for: candidate, in: context) else {
+        guard active == nil else { return false }
+        guard let port = voicePort, let snapshot = current(),
+              let target = questionWorkflow.otherTarget(for: candidate, snapshot: snapshot),
+              !hostSessionHandoff.controlsWaitingScroll(taskID: target.taskID) else {
             logHandler("rejected Screen Other candidate: not on the current published question", .warning)
             return true
         }
-        screenOtherRound = ScreenOtherRound(
-            candidate: candidate, taskID: taskID, generation: generation)
+        let round = Round(candidate, target: target, generation: generation)
+        active = round
         do {
             let start = try port.beginScreenOtherDictation { [weak self] completion in
-                self?.finishScreenOtherDictation(candidate, completion: completion, current: current)
+                guard let self, self.active === round else { return }
+                // The port can finish synchronously. Confirm acceptance before sending a result.
+                if round.startSend == nil {
+                    round.earlyCompletion = completion
+                } else {
+                    self.finish(round, completion: completion, current: current)
+                }
             }
+            guard active === round else { return true }
             switch start {
             case .started:
-                sendScreenOtherResult(
-                    candidate, taskID: taskID, status: .captureStarted, text: nil,
-                    generation: generation)
+                round.startSend = send(round, status: .captureStarted)
+                if let completion = round.earlyCompletion {
+                    finish(round, completion: completion, current: current)
+                }
             case .stoppedPrevious:
-                // This press only stopped the old recording and does not confirm a new candidate.
-                screenOtherRound = nil
+                active = nil
             }
         } catch {
-            screenOtherRound = nil
+            guard active === round else { return true }
+            active = nil
             logHandler("Screen Other dictation failed to start: \(error)", .warning)
-            sendScreenOtherResult(
-                candidate, taskID: taskID, status: .failed, text: nil, generation: generation)
+            send(round, status: .failed)
         }
         return true
     }
 
-    /// The candidate must land on an answerable question of some published card and point to the Other option.
-    private func screenOtherTaskID(for candidate: USBInputReport.OtherCandidate, in context: Context) -> UInt64? {
-        let matches = context.snapshot.presences.values.compactMap { presence -> UInt64? in
-            guard presence.currentMainTurn != nil else { return nil }
-            let taskID = TaskCardInteractionIdentifiers.taskID(
-                for: AgentTaskBoardProjection.cardID(for: presence.id))
-            guard let binding = context.bindings.binding(forTaskID: taskID),
-                  binding.kind == .waiting,
-                  !hostSessionHandoff.controlsWaitingScroll(taskID: taskID),
-                  binding.waitingID == candidate.waitingID,
-                  binding.options.contains(where: {
-                      $0.id == candidate.optionID && $0.kind == .other
-                  }) else { return nil }
-            return taskID
-        }
-        return matches.count == 1 ? matches[0] : nil
-    }
-
-    private func finishScreenOtherDictation(
-        _ candidate: USBInputReport.OtherCandidate,
+    private func finish(
+        _ round: Round,
         completion: VoiceSessionCompletion,
-        current: @MainActor () -> Context?
+        current: @MainActor () -> AgentMonitorSnapshot?
     ) {
-        guard let round = screenOtherRound, round.candidate == candidate else { return }
-        screenOtherRound = nil
+        active = nil
         guard case .deliveredToScreen(let result) = completion.kind else {
-            sendScreenOtherResult(
-                candidate, taskID: round.taskID, status: .failed, text: nil,
-                generation: round.generation, awaiting: round.startSend)
+            send(round, status: .failed)
             return
         }
         let text = result.original.replacingOccurrences(of: "\u{0}", with: "")
@@ -120,54 +109,36 @@ final class ScreenOtherDictationCoordinator {
             logHandler(
                 "Screen Other answer is \(byteCount) bytes; the device limit is \(USBOtherDictationResult.maximumTextBytes)",
                 .warning)
-            sendScreenOtherResult(
-                candidate, taskID: round.taskID, status: .failed, text: nil,
-                generation: round.generation, awaiting: round.startSend)
+            send(round, status: .failed)
             return
         }
-        guard let context = current(), screenOtherTaskID(for: candidate, in: context) != nil,
+        guard let snapshot = current(),
+              !hostSessionHandoff.controlsWaitingScroll(taskID: round.target.taskID),
               questionWorkflow.stageOtherDictation(
-                  taskID: round.taskID,
-                  waitingID: candidate.waitingID,
-                  optionID: candidate.optionID,
-                  round: candidate.round,
-                  text: text,
-                  snapshot: context.snapshot) else {
+                  round.candidate, for: round.target, text: text, snapshot: snapshot) else {
             logHandler("dropped Screen Other answer: the question moved on", .warning)
-            sendScreenOtherResult(
-                candidate, taskID: round.taskID, status: .failed, text: nil,
-                generation: round.generation, awaiting: round.startSend)
+            send(round, status: .failed)
             return
         }
-        sendScreenOtherResult(
-            candidate, taskID: round.taskID, status: .finalText, text: text,
-            generation: round.generation, awaiting: round.startSend)
+        send(round, status: .finalText, text: text)
     }
 
-    /// `0x29` belongs only to the connection generation at which the candidate arrived; within the same round the round-open confirmation is written first, and the terminal state waits for it to finish.
-    private func sendScreenOtherResult(
-        _ candidate: USBInputReport.OtherCandidate,
-        taskID: UInt64,
-        status: USBOtherDictationResult.Status,
-        text: String?,
-        generation: EndpointBindingGeneration,
-        awaiting pending: Task<Void, Never>? = nil
-    ) {
+    /// Write the start confirmation before any terminal state on this connection.
+    @discardableResult
+    private func send(
+        _ round: Round, status: USBOtherDictationResult.Status, text: String? = nil
+    ) -> Task<Void, Never> {
+        let candidate = round.candidate
         let result = USBOtherDictationResult(
-            taskID: taskID, waitingID: candidate.waitingID, optionID: candidate.optionID,
+            taskID: round.target.taskID, waitingID: candidate.waitingID, optionID: candidate.optionID,
             round: candidate.round, status: status, text: text)
-        let transport = transport
-        let log = logHandler
-        let task = Task {
+        return Task { [pending = round.startSend, generation = round.generation, transport, logHandler] in
             await pending?.value
             do {
                 try await transport.sendOtherDictationResult(result, expectedGeneration: generation)
             } catch {
-                log("failed to report Screen Other dictation: \(error)", .warning)
+                logHandler("failed to report Screen Other dictation: \(error)", .warning)
             }
-        }
-        if status == .captureStarted {
-            screenOtherRound?.startSend = task
         }
     }
 }

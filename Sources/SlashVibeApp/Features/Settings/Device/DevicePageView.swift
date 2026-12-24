@@ -12,7 +12,7 @@ struct DevicePageView: View {
     @ObservedObject var screenSettings: ScreenSettingsModel
     @ObservedObject var initialization: DeviceInitializationModel
     @ObservedObject var wirelessHall: WirelessHallCalibrationModel
-    let txPower: TXPowerCoordinator
+    let txPower: TXPowerModel
     let boardLED: ScreenLEDCoordinator
 
     var body: some View {

@@ -1,11 +1,21 @@
-import Combine
+import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-@MainActor
-public protocol DeviceEndpointSource: AnyObject {
-    var endpointRegistry: DeviceEndpointRegistry { get }
-    var endpointRegistryPublisher: AnyPublisher<DeviceEndpointRegistry, Never> { get }
+public struct ScreenEndpointState: Sendable, Equatable {
+    public let registry: DeviceEndpointRegistry
+    public let isLoopback: Bool
+
+    public var screen: DeviceEndpointSnapshot? { registry[DeviceEndpointStore.primaryScreenEndpointID] }
+}
+
+public protocol DeviceEndpointSource: AnyObject, Sendable {
+    var endpointState: ScreenEndpointState { get }
+    func makeEndpointStream() -> AsyncStream<ScreenEndpointState>
+}
+
+extension DeviceEndpointSource {
+    public var endpointRegistry: DeviceEndpointRegistry { endpointState.registry }
 }
 
 public struct DeviceEndpointConnectionStateIngestion: Sendable, Equatable {
@@ -22,15 +32,21 @@ public struct DeviceEndpointConnectionStateIngestion: Sendable, Equatable {
     }
 }
 
-@MainActor
-public final class DeviceEndpointStore: ObservableObject, DeviceEndpointSource {
+public final class DeviceEndpointStore: DeviceEndpointSource {
     public nonisolated static let primaryScreenEndpointID = LogicalEndpointID(rawValue: "primary-screen")
 
-    @Published public private(set) var snapshot: DeviceEndpointRegistry
+    // Serialize reduction through publication. A reader sees the entire accepted batch,
+    // including the transport kind that belongs to this binding, or the previous value.
+    private let writer = NSLock()
+    private let states = EndpointStreamFanout<ScreenEndpointState>(retainsLatest: true)
+    public var endpointState: ScreenEndpointState {
+        guard let state = states.retainedValue else { preconditionFailure("Missing initial Screen endpoint") }
+        return state
+    }
+    public var snapshot: DeviceEndpointRegistry { endpointState.registry }
 
-    public var endpointRegistry: DeviceEndpointRegistry { snapshot }
-    public var endpointRegistryPublisher: AnyPublisher<DeviceEndpointRegistry, Never> {
-        $snapshot.eraseToAnyPublisher()
+    public func makeEndpointStream() -> AsyncStream<ScreenEndpointState> {
+        states.subscribe(.bufferingNewest(1))
     }
 
     public init() {
@@ -38,15 +54,20 @@ public final class DeviceEndpointStore: ObservableObject, DeviceEndpointSource {
             logicalEndpointID: Self.primaryScreenEndpointID,
             role: .screen
         )
-        self.snapshot = DeviceEndpointRegistry(endpoints: [
+        let registry = DeviceEndpointRegistry(endpoints: [
             Self.primaryScreenEndpointID: DeviceEndpointSnapshot(descriptor: screenDescriptor),
         ])
+        states.yield(.init(registry: registry, isLoopback: false))
     }
 
     @discardableResult
     public func ingestScreenConnectionState(
         _ state: ScreenConnectionState
     ) -> DeviceEndpointConnectionStateIngestion {
+        writer.withLock { reduce(state) }
+    }
+
+    private func reduce(_ state: ScreenConnectionState) -> DeviceEndpointConnectionStateIngestion {
         let endpointID = Self.primaryScreenEndpointID
         let current = snapshot[endpointID]
         var events: [DeviceEndpointEvent] = []
@@ -109,14 +130,14 @@ public final class DeviceEndpointStore: ObservableObject, DeviceEndpointSource {
             }
         }
 
-        let accepted = apply(events)
+        let accepted = apply(events, state: state)
         return DeviceEndpointConnectionStateIngestion(
             accepted: accepted,
             currentEndpoint: snapshot[endpointID]!
         )
     }
 
-    private func apply(_ events: [DeviceEndpointEvent]) -> Bool {
+    private func apply(_ events: [DeviceEndpointEvent], state: ScreenConnectionState) -> Bool {
         guard !events.isEmpty else { return false }
         var next = snapshot
         for event in events {
@@ -124,9 +145,11 @@ public final class DeviceEndpointStore: ObservableObject, DeviceEndpointSource {
             guard reduction.disposition == .applied else { return false }
             next = reduction.registry
         }
-        if next != snapshot {
-            snapshot = next
-        }
+        let previous = endpointState
+        let sameBinding = previous.screen?.bindingGeneration == state.bindingGeneration
+        let loopback = state.deviceInfo == nil ? sameBinding && previous.isLoopback : state.isLoopback
+        let value = ScreenEndpointState(registry: next, isLoopback: loopback)
+        if value != previous { states.yield(value) }
         return true
     }
 }

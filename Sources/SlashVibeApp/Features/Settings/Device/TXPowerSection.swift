@@ -4,7 +4,7 @@ import SlashVibeDeviceProtocols
 import SwiftUI
 
 struct TXPowerSection: View {
-    @ObservedObject var coordinator: TXPowerCoordinator
+    @ObservedObject var coordinator: TXPowerModel
 
     var body: some View {
         SectionLabel(title: L10n.AppDevice.txPowerTitle, topSpacingAmount: 24, bottomSpacing: 16)
@@ -44,7 +44,7 @@ struct TXPowerSection: View {
 
 /// Compact, live battery readout beside the Dashboard's device icon.
 struct TXPowerIndicator: View {
-    @ObservedObject var coordinator: TXPowerCoordinator
+    @ObservedObject var coordinator: TXPowerModel
 
     var body: some View {
         HStack(spacing: Theme.Spacing.sm) {

@@ -2,8 +2,8 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-/// The endpoint store grants input on MainActor. A link loss can revoke that
-/// grant before the UI catches up. Only the immutable grant crosses executors.
+/// The input reader commits the registry and grant in a single turn. The lock
+/// also fences synchronous tutorial changes, host callbacks and stop against that turn.
 final class ScreenInputBinding: @unchecked Sendable {
     struct Grant: Sendable {
         let id = UUID()
@@ -12,6 +12,14 @@ final class ScreenInputBinding: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    // Only changes are emitted. The last two alternating values retain a disconnect
+    // even if a reconnect arrives while the monitor is releasing a previous approval.
+    private let route = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingNewest(2))
+    private var inputAvailable = false
+    var inputAvailability: AsyncStream<Bool> { route.stream }
+
+    deinit { route.continuation.finish() }
+
     private var current: Grant?
     private var tutorial = false
     private var blockedTask: UInt64?
@@ -40,10 +48,39 @@ final class ScreenInputBinding: @unchecked Sendable {
     var grant: Grant? { lock.withLock { current } }
     var isAwaitingAdmission: Bool { lock.withLock { pendingAdmission != nil } }
 
-    func apply(_ policy: DeviceEndpointPolicy) {
+    struct Change: Sendable {
+        let state: ScreenConnectionState
+        let policy: DeviceEndpointPolicy
+        let replacingGrant: Bool
+    }
+
+    func commit(_ state: ScreenConnectionState, to store: DeviceEndpointStore) -> Change? {
         lock.withLock {
-            current = Grant(policy: policy, tutorial: tutorial)
+            guard !Task.isCancelled else { return nil }
+            let ingestion = store.ingestScreenConnectionState(state)
+            guard ingestion.accepted else { return nil }
+            let policy = DeviceEndpointPolicy(registry: store.endpointRegistry,
+                                              expectedBindingGeneration: state.bindingGeneration)
+            let replacing = current?.policy.isReady != true || !policy.isReady
+                || current?.policy.expectedBindingGeneration != policy.expectedBindingGeneration
+            if replacing {
+                if current != nil { publishAvailabilityLocked(false) }
+                current = Grant(policy: policy, tutorial: tutorial)
+                blockedTask = nil
+                pendingAdmission = nil
+            }
+            publishAvailabilityLocked(policy.isReady && state.deviceInfo?.supportsInputReturn == true)
+            var connection = state
+            connection.phase = ScreenConnectionPhase(status: ingestion.currentEndpoint.status)
+            connection.bindingGeneration = ingestion.currentBindingGeneration == .initial ? nil : ingestion.currentBindingGeneration
+            return Change(state: connection, policy: policy, replacingGrant: replacing)
         }
+    }
+
+    private func publishAvailabilityLocked(_ available: Bool) {
+        guard inputAvailable != available else { return }
+        inputAvailable = available
+        route.continuation.yield(available)
     }
 
     func setTutorial(_ value: Bool) {
@@ -61,7 +98,10 @@ final class ScreenInputBinding: @unchecked Sendable {
     }
 
     func revoke() {
-        lock.withLock { current = nil }
+        lock.withLock {
+            current = nil
+            publishAvailabilityLocked(false)
+        }
     }
 }
 
@@ -71,6 +111,7 @@ final class ScreenInputBinding: @unchecked Sendable {
 final class ScreenInputPipeline {
     nonisolated let binding: ScreenInputBinding
     private let deviceVoice: ScreenVoiceInputCoordinator?
+    private let txBatteryHandler: @Sendable (USBTXBattery, EndpointBindingGeneration) -> Void
     private let keymap: (@Sendable () -> Keymap)?
     private let frontmost: @Sendable () -> String?
     private let clock: any SleepClock
@@ -87,6 +128,7 @@ final class ScreenInputPipeline {
     nonisolated init(
         binding: ScreenInputBinding,
         deviceVoice: ScreenVoiceInputCoordinator?,
+        txBatteryHandler: @escaping @Sendable (USBTXBattery, EndpointBindingGeneration) -> Void,
         keymap: (@Sendable () -> Keymap)?,
         frontmost: @escaping @Sendable () -> String?,
         clock: any SleepClock,
@@ -96,6 +138,7 @@ final class ScreenInputPipeline {
         perform: @escaping @MainActor @Sendable (KeymapAction) -> Void
     ) {
         self.binding = binding
+        self.txBatteryHandler = txBatteryHandler
         self.deviceVoice = deviceVoice
         self.keymap = keymap
         self.frontmost = frontmost
@@ -136,32 +179,28 @@ final class ScreenInputPipeline {
     }
 
     func receiveConnection(
-        _ state: ScreenConnectionState,
-        present: @escaping @MainActor @Sendable (ScreenConnectionState) -> Void
-    ) async {
-        guard let grant = binding.grant, grant.policy.isReady,
-              let previous = grant.policy.expectedBindingGeneration else {
-            await present(state)
-            return
+        _ state: ScreenConnectionState, store: DeviceEndpointStore,
+        screen: ScreenCoordinator, session: UUID
+    ) {
+        guard let change = binding.commit(state, to: store) else { return }
+        if change.replacingGrant {
+            reset(interrupt: true)
+            deviceVoice?.clearPendingConfirmation()
         }
-        guard let next = state.bindingGeneration, next >= previous else { return }
-        if next == previous, state.phase == .ready, state.deviceInfo != nil {
-            // A metadata refresh must leave this reader free to revoke the link.
-            DispatchQueue.main.async { [binding] in
-                guard binding.grant?.id == grant.id else { return }
-                present(state)
-            }
-            return
+        // Mirror connection and input on the same FIFO as contextual host actions.
+        // Neither reader waits for a redraw, even on the first ready of a new binding.
+        DispatchQueue.main.async { [weak screen] in
+            screen?.presentConnection(change, session: session)
         }
-        binding.revoke()
-        reset(interrupt: true)
-        await present(state)
     }
 
-    func receive(_ observation: ScreenInboundObservation,
-                 present: @escaping @MainActor @Sendable (ScreenInboundObservation) -> Void) {
+    func receive(_ observation: ScreenInboundObservation, screen: ScreenCoordinator, session: UUID) {
         guard let grant = binding.grant,
               ScreenCoordinator.acceptsInboundObservation(observation, policy: grant.policy) else { return }
+        if case .txBattery(let battery) = observation.event {
+            txBatteryHandler(battery, observation.bindingGeneration)
+            return
+        }
         if current?.id != grant.id {
             reset(interrupt: false)
             current = grant
@@ -174,10 +213,10 @@ final class ScreenInputPipeline {
             barrier = binding.deferAdmission()
         default: barrier = nil
         }
-        DispatchQueue.main.async { [binding] in
+        DispatchQueue.main.async { [weak screen, binding] in
             defer { if let barrier { binding.finishAdmission(barrier) } }
             guard binding.grant?.policy.expectedBindingGeneration == observation.bindingGeneration else { return }
-            present(observation)
+            screen?.presentObservation(observation, session: session)
         }
         switch observation.event {
         case .physicalInput(let input):
@@ -194,6 +233,7 @@ final class ScreenInputPipeline {
         case .navigationState(let state): onDetail = state.page == .detail
         case .inputStateInvalidated:
             binding.invalidateGestures(grant)
+            deviceVoice?.clearPendingConfirmation()
             reset(interrupt: true, preserveNavigation: true)
             current = binding.grant
         default: break

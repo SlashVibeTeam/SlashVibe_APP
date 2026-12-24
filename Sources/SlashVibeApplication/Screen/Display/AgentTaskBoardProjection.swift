@@ -44,8 +44,7 @@ public struct AgentTaskBoardProjection: Sendable {
         let presences = snapshot.presences.values
             .filter { $0.currentMainTurn != nil && Self.showsOnBoard($0.id.product) }
         // First order all sessions by the chosen policy, then take the first maximumTaskCount (cutting before ordering would cut off fresh-group members).
-        let visible = Array(stableOrder(presences, previousOrder: previousOrder, now: generatedAt)
-            .prefix(Self.maximumTaskCount))
+        let visible = visibleSessions(presences, previousOrder: previousOrder, now: generatedAt)
         let stableSelection = selectedCardID.flatMap { selected in
             visible.contains(where: { Self.cardID(for: $0.id) == selected }) ? selected : nil
         } ?? visible.first.map { Self.cardID(for: $0.id) }
@@ -123,54 +122,56 @@ public struct AgentTaskBoardProjection: Sendable {
         }
     }
 
-    private func stableOrder(
-        _ presences: some Collection<AgentPresence>,
+    /// Each session contributes one key. Comparing two keys must never walk
+    /// either turn's activity log or rebuild its input inbox.
+    private struct RankedSession {
+        let index: Int
+        let cardID: String
+        let previousRank: Int
+        let tier: Int
+        let date: Date
+
+        func precedes(_ other: Self) -> Bool {
+            if tier != other.tier { return tier < other.tier }
+            if date != other.date { return date > other.date }
+            if previousRank != other.previousRank { return previousRank < other.previousRank }
+            return cardID < other.cardID
+        }
+    }
+
+    private func visibleSessions(
+        _ presences: [AgentPresence],
         previousOrder: [String],
         now: Date
     ) -> [AgentPresence] {
         let rank = Dictionary(previousOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        // Same time: keep the previous relative position; if still indistinguishable use the session ID, so the result is deterministic.
-        func tieBreak(_ lhs: AgentPresence, _ rhs: AgentPresence) -> Bool {
-            let left = rank[Self.cardID(for: lhs.id)] ?? Int.max, right = rank[Self.cardID(for: rhs.id)] ?? Int.max
-            if left != right { return left < right }
-            return Self.cardID(for: lhs.id) < Self.cardID(for: rhs.id)
+        var ordered = presences.enumerated().map { index, presence in
+            let cardID = Self.cardID(for: presence.id)
+            let tier: Int
+            let date: Date
+            switch ordering {
+            case .needsYouFirst:
+                tier = attentionTier(of: presence, now: now)
+                date = memory.effectiveActivity(of: presence)
+            case .freshness:
+                let trigger = memory.freshTrigger(cardID: cardID)
+                tier = trigger == nil ? 1 : 0
+                date = trigger ?? memory.effectiveActivity(of: presence)
+            case .newestResponse:
+                tier = 0
+                date = memory.recentKey(of: presence)
+            }
+            return RankedSession(index: index, cardID: cardID, previousRank: rank[cardID] ?? .max, tier: tier, date: date)
         }
-        let ordered: [AgentPresence]
-        switch ordering {
-        case .needsYouFirst:
-            // Fixed tiers: ERROR → WAITING → READY → WORKING → IDLE → UNKNOWN; within a tier by effective activity time, newest first.
-            ordered = presences.sorted { lhs, rhs in
-                let left = attentionTier(of: lhs, now: now), right = attentionTier(of: rhs, now: now)
-                if left != right { return left < right }
-                let leftActivity = memory.effectiveActivity(of: lhs), rightActivity = memory.effectiveActivity(of: rhs)
-                if leftActivity != rightActivity { return leftActivity > rightActivity }
-                return tieBreak(lhs, rhs)
-            }
-        case .freshness:
-            // L1 fresh group (by trigger time, newest first, fixed within the period) → regular group (by effective activity time, newest first).
-            ordered = presences.sorted { lhs, rhs in
-                let left = memory.freshTrigger(cardID: Self.cardID(for: lhs.id))
-                let right = memory.freshTrigger(cardID: Self.cardID(for: rhs.id))
-                switch (left, right) {
-                case let (left?, right?) where left != right: return left > right
-                case (_?, nil): return true
-                case (nil, _?): return false
-                case (_?, _?): return tieBreak(lhs, rhs)
-                case (nil, nil):
-                    let leftActivity = memory.effectiveActivity(of: lhs), rightActivity = memory.effectiveActivity(of: rhs)
-                    if leftActivity != rightActivity { return leftActivity > rightActivity }
-                    return tieBreak(lhs, rhs)
-                }
-            }
-        case .newestResponse:
-            // By most recent effective activity (a session may move forward at most once within 10 seconds).
-            ordered = presences.sorted { lhs, rhs in
-                let left = memory.recentKey(of: lhs), right = memory.recentKey(of: rhs)
-                if left != right { return left > right }
-                return tieBreak(lhs, rhs)
-            }
+        ordered.sort { $0.precedes($1) }
+        if frozen && !previousOrder.isEmpty {
+            // Keep new sessions at their ranked positions. Fill the remaining
+            // slots with surviving rows in the order the user was browsing.
+            let slots = ordered.indices.filter { ordered[$0].previousRank != .max }
+            let held = slots.map { ordered[$0] }.sorted { $0.previousRank < $1.previousRank }
+            for (slot, row) in zip(slots, held) { ordered[slot] = row }
         }
-        return frozen ? Self.holdingPreviousPositions(ordered, previousOrder: previousOrder) : ordered
+        return ordered.prefix(Self.maximumTaskCount).map { presences[$0.index] }
     }
 
     /// Tier: 0 ERROR, 1 WAITING, 2 READY, 3 WORKING, 4 IDLE, 5 UNKNOWN (stopped, result unknown).
@@ -190,17 +191,6 @@ public struct AgentTaskBoardProjection: Sendable {
     private func isViewedOnDevice(_ presence: AgentPresence, now: Date) -> Bool {
         guard let endedAt = Self.completionDate(of: presence) else { return false }
         return memory.isViewedOnDevice(presence, completedAt: endedAt, now: now)
-    }
-
-    /// Safe refresh point: sessions already in the list last time stay in the last order, and new sessions are inserted at their position in the new order.
-    private static func holdingPreviousPositions(_ ordered: [AgentPresence], previousOrder: [String]) -> [AgentPresence] {
-        guard !previousOrder.isEmpty else { return ordered }
-        let known = Set(previousOrder)
-        var held = previousOrder.compactMap { id in ordered.first { cardID(for: $0.id) == id } }
-        for (index, presence) in ordered.enumerated() where !known.contains(cardID(for: presence.id)) {
-            held.insert(presence, at: min(index, held.count))
-        }
-        return held
     }
 
     static func cardID(for id: SessionID) -> String {

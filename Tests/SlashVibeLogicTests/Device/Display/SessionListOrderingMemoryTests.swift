@@ -203,6 +203,20 @@ struct SessionListOrderingMemoryTests {
         #expect(settled.cards.map(\.title) == ["second", "new", "first"])
     }
 
+    @Test(arguments: AgentSessionOrdering.allCases)
+    func aBusyBoardRetainsTiedRowsAndShowsNewSessionsBeforeTheCutoff(ordering: AgentSessionOrdering) {
+        let earlier = launch.addingTimeInterval(-60)
+        let previous = (0..<20).map { presence("old-\($0)", startedAt: earlier) }
+        let newcomers = (0..<100).map { presence("new-\($0)", startedAt: earlier) }
+        let first = presence("latest", startedAt: launch.addingTimeInterval(-1))
+        let sessions = newcomers + previous.reversed() + [first]
+        var memory = SessionListOrderingMemory(startedAt: launch)
+        memory.observe(sessions, now: launch)
+        let board = board(ordering, memory, sessions, now: launch, previous: previous.map(card))
+        #expect(board.cards.map(\.id) == [card(first)] + previous.prefix(19).map(card))
+        #expect(board.hiddenCount == 101)
+    }
+
     // MARK: Helpers
 
     private func titles(_ ordering: AgentSessionOrdering, _ memory: SessionListOrderingMemory,

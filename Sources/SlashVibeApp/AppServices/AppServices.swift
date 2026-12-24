@@ -31,7 +31,7 @@ final class AppServices: ObservableObject {
     let audioInputRoutingDiagnostics: AudioInputRoutingDiagnosticsStore
     let screenCoordinator: ScreenCoordinator
     let screenSettingsCoordinator: ScreenSettingsCoordinator
-    let txPowerCoordinator: TXPowerCoordinator
+    let txPowerCoordinator: TXPowerModel
     let screenBoardLEDCoordinator: ScreenLEDCoordinator
     let wirelessHallCoordinator: WirelessHallCalibrationCoordinator
     let deviceInitializationCoordinator: DeviceInitializationCoordinator
@@ -92,7 +92,7 @@ final class AppServices: ObservableObject {
         audioInputRoutingDiagnostics: AudioInputRoutingDiagnosticsStore,
         screenCoordinator: ScreenCoordinator,
         screenSettingsCoordinator: ScreenSettingsCoordinator,
-        txPowerCoordinator: TXPowerCoordinator,
+        txPowerCoordinator: TXPowerModel,
         screenBoardLEDCoordinator: ScreenLEDCoordinator,
         wirelessHallCoordinator: WirelessHallCalibrationCoordinator,
         deviceInitializationCoordinator: DeviceInitializationCoordinator,

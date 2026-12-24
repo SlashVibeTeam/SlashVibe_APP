@@ -19,7 +19,7 @@ final class HostSessionHandoffCoordinator {
     }
 
     /// An open from the device has a result: `taken` being true means the host has taken over this session.
-    typealias OpenSettledHandler = @MainActor (
+    typealias OpenSettledHandler = @Sendable (
         _ action: ScreenSemanticInteractionAction, _ bindingGeneration: EndpointBindingGeneration, _ taken: Bool
     ) -> Void
 
@@ -28,7 +28,7 @@ final class HostSessionHandoffCoordinator {
     private let externalAppFocus: (any HostApplicationFocusPort)?
     private let jumpPort: (any JumpAnchorExecutionPort)?
     private let log: @Sendable (String, LogLevel) -> Void
-    private let onVoiceBlockChanged: @MainActor (UInt64?) -> Void
+    private let onVoiceBlockChanged: @Sendable (UInt64?) -> Void
     private var pendingReturn: PendingReturn? {
         didSet {
             let blocked = (pendingReturn?.taskID).flatMap { voiceInputTarget(for: $0) == .unresolvedDetail ? $0 : nil }
@@ -41,7 +41,7 @@ final class HostSessionHandoffCoordinator {
         externalAppFocus: (any HostApplicationFocusPort)?,
         jumpPort: (any JumpAnchorExecutionPort)?,
         log: @escaping @Sendable (String, LogLevel) -> Void,
-        onVoiceBlockChanged: @escaping @MainActor (UInt64?) -> Void = { _ in },
+        onVoiceBlockChanged: @escaping @Sendable (UInt64?) -> Void = { _ in },
         onJumpCompleted: @escaping @MainActor (JumpAnchor) -> Void = { _ in },
         onOpenSettled: @escaping OpenSettledHandler = { _, _, _ in }
     ) {

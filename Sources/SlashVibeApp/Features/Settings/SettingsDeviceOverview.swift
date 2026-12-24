@@ -11,7 +11,7 @@ struct SettingsDeviceOverview: View {
     @ObservedObject var device: ScreenCoordinator
     @ObservedObject var updateBadge: UpdateBadgeStore
     @AppStorage(AppPreferenceKeys.Developer.mode, store: AppPreferenceStore.current) private var developerMode = false
-    let power: TXPowerCoordinator
+    let power: TXPowerModel
     let isFirmwarePresented: Bool
     let onFirmware: () -> Void
     let onRepair: () -> Void

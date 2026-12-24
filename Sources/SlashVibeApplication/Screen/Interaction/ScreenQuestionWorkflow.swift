@@ -2,78 +2,83 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-/// Answer progress for a question on the Screen. A synchronous question is staged question by question and submitted as a whole group; an asynchronous question is submitted question by question.
-/// A blocking group is ready when all answers are confirmed, regardless of the current position.
-@MainActor
+/// Owned synchronously by the Screen. A committed board identifies what the user saw,
+/// while the monitor determines whether that question or approval is still writable.
 final class ScreenQuestionWorkflow {
     struct Submission {
-        let cardID: String
-        let request: QuestionRequest
-        let value: QuestionSubmission
-    }
+        enum Value {
+            case question(cardID: String, QuestionSubmission)
+            case approval(ApprovalSubmission)
+        }
 
-    struct Mutation {
-        let rebuildReason: String
-        let message: String?
-        let level: LogLevel
-        let submission: Submission?
+        let attempt: UInt64
+        let action: ScreenSemanticInteractionAction
+        let value: Value
     }
 
     enum Result {
-        /// Explicit failure: the device receives `0x28` result 0, and the simulated screen only logs.
         case rejected(String)
-        /// The Other dictation round referenced by the submission is no longer available: the device receives `0x28` result 2 and stays on this question to dictate again.
+        /// Result 2 keeps the question on the Screen so the user can dictate again.
         case staleDictationRound(String)
-        case mutated(Mutation)
+        case changed(String)
+        case submit(Submission)
     }
 
     private struct Target {
         let cardID: String
-        let presence: AgentPresence
-        let request: QuestionRequest
+        let current: AgentTaskBoardProjection.ScreenAnswerableQuestion
+        var progress: ScreenQuestionProgress
     }
 
-    private var progressByCardID: [String: ScreenQuestionProgress] = [:]
+    private(set) var bindings = PublishedInteractionBindings()
+    private(set) var questionProgressByCardID: [String: ScreenQuestionProgress] = [:]
+    private var pendingApprovals: [UserInputID: UInt64] = [:]
+    private var attempt: UInt64 = 0
 
-    var questionProgressByCardID: [String: ScreenQuestionProgress] { progressByCardID }
+    func applied(_ board: TaskBoardSnapshot?, snapshotNumber: UInt64) {
+        bindings.record(board, sequence: snapshotNumber)
+    }
 
     func reset() {
+        bindings.removeAll()
         // Reconnecting cannot make an upstream write safe to repeat.
-        progressByCardID = progressByCardID.filter { $0.value.submissionInFlight }
-        for key in progressByCardID.keys {
-            progressByCardID[key]?.otherDictation.removeAll()
+        questionProgressByCardID = questionProgressByCardID.filter { $0.value.pending != nil }
+        for key in questionProgressByCardID.keys {
+            questionProgressByCardID[key]?.otherDictation.removeAll()
         }
     }
 
-    /// Retire a resolved request. An asynchronous answer only retires its own write, and previously
-    /// skipped questions remain pending until they are filled or the request expires.
+    /// A source receipt can arrive before the write returns. It settles just that answer.
     func reconcile(with snapshot: AgentMonitorSnapshot) {
-        for (cardID, var progress) in progressByCardID {
+        if !pendingApprovals.isEmpty {
+            pendingApprovals = pendingApprovals.filter { id, _ in
+                snapshot.presences[id.sessionID]?.inputInbox.pendingApprovals.contains { $0.id == id } == true
+            }
+        }
+        for (cardID, var progress) in questionProgressByCardID {
             guard let presence = snapshot.presences[progress.request.id.sessionID],
                   presence.currentMainTurn != nil,
                   presence.inputInbox.nextQuestion == progress.request else {
-                progressByCardID[cardID] = nil
+                questionProgressByCardID[cardID] = nil
                 continue
             }
             let observed = presence.inputInbox.questionAnswers[progress.request.id] ?? [:]
             guard !progress.request.anchor.isBlocking,
-                  let submitted = progress.awaitingAsyncAnswer ?? progress.draftShown?.answer.questionID,
+                  let submitted = progress.pending?.questionID ?? progress.draftShown?.answer.questionID,
                   observed[submitted] != nil else { continue }
-            progress.awaitingAsyncAnswer = nil
-            progress.submissionInFlight = false
+            progress.pending = nil
             progress.stagedAnswers.removeValue(forKey: submitted)
             progress.draftShown = nil
-            progressByCardID[cardID] = progress
+            questionProgressByCardID[cardID] = progress
         }
     }
 
-    func hasSubmissionInFlight(taskID: UInt64) -> Bool {
-        progressByCardID.contains { cardID, progress in
-            progress.submissionInFlight && TaskCardInteractionIdentifiers.taskID(for: cardID) == taskID
+    func hasPendingAnswer(taskID: UInt64) -> Bool {
+        questionProgressByCardID.contains { cardID, progress in
+            progress.pending != nil && TaskCardInteractionIdentifiers.taskID(for: cardID) == taskID
         }
     }
 
-    /// The currently published interaction; compared against the rendering snapshot reported by the device to identify stale actions.
     func currentInteraction(
         forTaskID taskID: UInt64,
         snapshot: AgentMonitorSnapshot,
@@ -82,7 +87,7 @@ final class ScreenQuestionWorkflow {
         let board = AgentTaskBoardProjection().makeTaskBoard(
             from: snapshot,
             previousOrder: previousOrder,
-            questionProgressByCardID: progressByCardID
+            questionProgressByCardID: questionProgressByCardID
         )
         let matches = board.cards.filter {
             TaskCardInteractionIdentifiers.taskID(for: $0.id) == taskID
@@ -91,40 +96,75 @@ final class ScreenQuestionWorkflow {
         return matches[0].interaction
     }
 
-    /// Submit the current question's selection. `selection` is the stable option ID; when Other is chosen, `dictationRound` retrieves the dictation text.
-    func handleWaitingSelection(
-        taskID: UInt64,
-        waitingID: UInt64,
-        selection: Set<UInt64>,
-        dictationRound: UInt32?,
-        renderedInteraction: TaskCardInteractionSnapshot,
+    func handle(
+        _ action: ScreenSemanticInteractionAction,
         snapshot: AgentMonitorSnapshot,
-        previousOrder: [String]
+        canSubmit: Bool
     ) -> Result {
-        guard let target = target(
-            forTaskID: taskID,
-            renderedInteraction: renderedInteraction,
-            snapshot: snapshot,
-            previousOrder: previousOrder
-        ) else {
-            return .rejected("rejected Screen waiting option: rendered interaction is stale")
+        guard let rendered = bindings.binding(for: action), rendered.waitingID == action.waitingID else {
+            return .rejected("rejected Screen answer: no matching applied question")
         }
-        let existing = progressByCardID[target.cardID]
-        guard existing?.request == nil || existing?.request == target.request else {
-            return .rejected("rejected Screen waiting option: stale staged request")
+        if rendered.kind == .approval {
+            guard canSubmit, let approval = ScreenApproval.submission(
+                for: action, rendered: rendered, snapshot: snapshot),
+                pendingApprovals[approval.requestID] == nil else {
+                return .rejected("rejected Screen approval: no matching writable pending decision")
+            }
+            attempt += 1
+            pendingApprovals[approval.requestID] = attempt
+            return .submit(Submission(attempt: attempt, action: action, value: .approval(approval)))
         }
-        guard existing?.submissionInFlight != true else {
-            return .rejected("rejected Screen waiting option: submission awaiting observation")
+        guard var target = target(taskID: action.taskID, rendered: rendered, snapshot: snapshot),
+              target.progress.pending == nil else {
+            return .rejected("rejected Screen answer: question changed or submission awaiting observation")
         }
-        guard renderedInteraction.kind == .waiting,
-              renderedInteraction.waitingID == waitingID,
-              let current = AgentTaskBoardProjection.answerableQuestion(
-                  in: target.request,
-                  inbox: target.presence.inputInbox,
-                  progress: existing, cardID: target.cardID),
-              current.waitingID == waitingID else {
-            return .rejected("rejected Screen waiting option: no matching writable question")
+
+        switch action.kind {
+        case .previousQuestion:
+            return previousQuestion(target, rendered: rendered)
+        case .skipQuestion:
+            guard rendered.waiting?.metadata?.canSkip == true,
+                  let next = target.current.nextUnansweredIndex else {
+                return .rejected("rejected Screen skip: no current skippable question")
+            }
+            // Skip supersedes a confirmation restored by Back or a failed write.
+            let questionID = target.current.question.id
+            target.progress.stagedAnswers.removeValue(forKey: questionID)
+            target.progress.otherDictation.removeValue(forKey: questionID)
+            target.progress.moveCursor(to: next)
+            questionProgressByCardID[target.cardID] = target.progress
+            return .changed("screen-question-skipped")
+        case .submitWaitingOption:
+            if action.optionKind == .navigationBack,
+               rendered.options.contains(where: { $0.id == action.optionID && $0.kind == .navigationBack }) {
+                return previousQuestion(target, rendered: rendered)
+            }
+            guard canSubmit,
+                  let selection = ScreenCoordinator.selection(from: action, rendered: rendered) else {
+                return .rejected("rejected Screen waiting option: no matching writable selection")
+            }
+            return select(selection, for: target, action: action)
+        case .openHostSession, .returnHostSession:
+            return .rejected("rejected Screen answer: unexpected host action")
         }
+    }
+
+    private func previousQuestion(_ target: Target, rendered: TaskCardInteractionSnapshot) -> Result {
+        var progress = target.progress
+        guard progress.request.anchor.isBlocking, progress.cursor > 0,
+              rendered.waiting?.allowsPreviousQuestion == true else {
+            return .rejected("rejected Screen question back: no previous question")
+        }
+        progress.moveCursor(to: progress.cursor - 1)
+        questionProgressByCardID[target.cardID] = progress
+        return .changed("screen-question-back")
+    }
+
+    private func select(
+        _ selection: Set<UInt64>, for target: Target, action: ScreenSemanticInteractionAction
+    ) -> Result {
+        var progress = target.progress
+        let current = target.current
         let selectedOptions = current.options.filter { option in
             selection.contains(TaskCardInteractionIdentifiers.optionID(
                 waitingID: current.waitingID, optionKey: option.id.optionKey))
@@ -132,23 +172,26 @@ final class ScreenQuestionWorkflow {
         guard selectedOptions.count == selection.count, !selectedOptions.isEmpty else {
             return .rejected("rejected Screen waiting option: unknown option")
         }
-        let usesOther = selectedOptions.contains { $0.allowsFreeform }
         let freeformText: String?
-        if usesOther {
-            guard let round = dictationRound else {
-                return .rejected("rejected Screen waiting option: Other requires a dictation round")
+        if let other = selectedOptions.first(where: { $0.allowsFreeform }) {
+            guard let round = action.dictationRound,
+                  selectedOptions.filter(\.allowsFreeform).count == 1 else {
+                return .rejected("rejected Screen waiting option: Other requires one dictation round")
             }
-            let candidate = existing?.otherDictation[current.question.id]
-            let staged = existing?.stagedAnswers[current.question.id]
-            if candidate?.round == round {
-                freeformText = candidate?.text
-            } else if staged?.otherRound == round, let staged {
-                freeformText = Self.freeformText(of: staged.answer)
+            let optionID = TaskCardInteractionIdentifiers.optionID(
+                waitingID: current.waitingID, optionKey: other.id.optionKey)
+            let candidate = progress.otherDictation[current.question.id]
+            let staged = progress.stagedAnswers[current.question.id]
+            if let candidate, candidate.round == round, candidate.optionID == optionID {
+                freeformText = candidate.text
+            } else if let staged, staged.otherRound == round,
+                      let text = staged.freeformText(for: other.id) {
+                freeformText = text
             } else {
                 return .staleDictationRound("rejected Screen waiting option: dictation round is stale")
             }
         } else {
-            guard dictationRound == nil else {
+            guard action.dictationRound == nil else {
                 return .rejected("rejected Screen waiting option: dictation round without Other")
             }
             freeformText = nil
@@ -157,182 +200,111 @@ final class ScreenQuestionWorkflow {
             for: current, selectedOptions: selectedOptions, freeformText: freeformText) else {
             return .rejected("rejected Screen waiting option: invalid answer")
         }
-
-        var progress = existing ?? ScreenQuestionProgress(
-            request: target.request, cursor: 0, stagedAnswers: [:], draftShown: nil)
-        progress.stagedAnswers[current.question.id] = ScreenQuestionProgress.StagedAnswer(
-            answer: answer,
-            otherRound: usesOther ? dictationRound : nil)
+        progress.stagedAnswers[current.question.id] = .init(answer: answer, otherRound: action.dictationRound)
         progress.otherDictation.removeValue(forKey: current.question.id)
-        if target.request.anchor.isBlocking, let next = current.nextUnansweredIndex {
+        if progress.request.anchor.isBlocking, let next = current.nextUnansweredIndex {
             progress.moveCursor(to: next)
-            progressByCardID[target.cardID] = progress
-            return .mutated(Mutation(
-                rebuildReason: "screen-question-next",
-                message: "staged Screen waiting option; advancing to next question",
-                level: .info,
-                submission: nil))
+            questionProgressByCardID[target.cardID] = progress
+            return .changed("screen-question-next")
         }
-        let answers = target.request.anchor.isBlocking ? progress.confirmedAnswers : [answer]
-        guard let submission = try? QuestionSubmission(request: target.request, answers: answers) else {
+        let answers = progress.request.anchor.isBlocking ? progress.confirmedAnswers : [answer]
+        guard let submission = try? QuestionSubmission(request: progress.request, answers: answers) else {
             return .rejected("rejected Screen waiting option: incomplete submission")
         }
-        progress.submissionInFlight = true
-        if !target.request.anchor.isBlocking {
-            progress.awaitingAsyncAnswer = current.question.id
-        }
-        progressByCardID[target.cardID] = progress
-        return .mutated(Mutation(
-            rebuildReason: "screen-question-submit",
-            message: nil,
-            level: .info,
-            submission: Submission(cardID: target.cardID, request: target.request, value: submission)))
+        attempt += 1
+        progress.pending = .init(attempt: attempt, questionID: current.question.id)
+        questionProgressByCardID[target.cardID] = progress
+        return .submit(Submission(
+            attempt: attempt, action: action, value: .question(cardID: target.cardID, submission)))
     }
 
-    /// Skip changes the question cursor and never writes an answer.
-    func handleSkipQuestion(
-        taskID: UInt64,
-        waitingID: UInt64,
-        renderedInteraction: TaskCardInteractionSnapshot,
-        snapshot: AgentMonitorSnapshot,
-        previousOrder: [String]
-    ) -> Result {
-        guard renderedInteraction.waiting?.metadata?.canSkip == true,
-              renderedInteraction.kind == .waiting,
-              renderedInteraction.waitingID == waitingID,
-              let target = target(
-                  forTaskID: taskID, renderedInteraction: renderedInteraction,
-                  snapshot: snapshot, previousOrder: previousOrder) else {
-            return .rejected("rejected Screen skip: no current skippable question")
+    /// Revalidate after the hop to the write task. A source observation or a new board may
+    /// already have superseded the selection, even within the same request.
+    func canDispatch(_ submission: Submission, snapshot: AgentMonitorSnapshot) -> Bool {
+        let action = submission.action
+        guard let rendered = bindings.binding(for: action), rendered.waitingID == action.waitingID else {
+            return false
         }
-        var progress = progressByCardID[target.cardID] ?? ScreenQuestionProgress(
-            request: target.request, cursor: 0, stagedAnswers: [:], draftShown: nil)
-        guard progress.request == target.request,
-              !progress.submissionInFlight,
-              let current = AgentTaskBoardProjection.answerableQuestion(
-                  in: target.request, inbox: target.presence.inputInbox,
-                  progress: progress, cardID: target.cardID),
-              let next = current.nextUnansweredIndex,
-              current.waitingID == waitingID else {
-            return .rejected("rejected Screen skip: question changed")
+        switch submission.value {
+        case .approval(let approval):
+            return pendingApprovals[approval.requestID] == submission.attempt
+                && ScreenApproval.submission(for: action, rendered: rendered, snapshot: snapshot) == approval
+        case .question(let cardID, _):
+            guard let target = target(taskID: action.taskID, rendered: rendered, snapshot: snapshot),
+                  target.cardID == cardID, let pending = target.progress.pending else { return false }
+            return pending.attempt == submission.attempt && pending.questionID == target.current.question.id
         }
-
-        // Skip supersedes an earlier confirmation, including one restored by Back or a failed write.
-        progress.stagedAnswers.removeValue(forKey: current.question.id)
-        progress.otherDictation.removeValue(forKey: current.question.id)
-        progress.moveCursor(to: next)
-        progressByCardID[target.cardID] = progress
-        return .mutated(Mutation(
-            rebuildReason: "screen-question-skipped",
-            message: nil, level: .info, submission: nil))
     }
 
-    /// Go back to the previous modifiable question; the answer is kept as a draft and sent down with field 8.
-    func handlePreviousQuestion(
-        taskID: UInt64,
-        waitingID: UInt64,
-        renderedInteraction: TaskCardInteractionSnapshot,
-        snapshot: AgentMonitorSnapshot,
-        previousOrder: [String]
-    ) -> Result {
-        guard let target = target(
-            forTaskID: taskID,
-            renderedInteraction: renderedInteraction,
-            snapshot: snapshot,
-            previousOrder: previousOrder
-        ) else {
-            return .rejected("rejected Screen question back: rendered interaction is stale")
+    /// Only the matching failed write may restore its draft and unblock a retry.
+    func releaseSubmission(_ submission: Submission) -> Bool {
+        switch submission.value {
+        case .approval(let approval):
+            guard pendingApprovals[approval.requestID] == submission.attempt else { return false }
+            pendingApprovals.removeValue(forKey: approval.requestID)
+        case .question(let cardID, _):
+            guard var progress = questionProgressByCardID[cardID],
+                  let pending = progress.pending, pending.attempt == submission.attempt else { return false }
+            progress.draftShown = progress.stagedAnswers[pending.questionID]
+            progress.pending = nil
+            questionProgressByCardID[cardID] = progress
         }
-        guard target.request.anchor.isBlocking,
-              var progress = progressByCardID[target.cardID],
-              progress.request == target.request,
-              progress.cursor > 0,
-              !progress.submissionInFlight,
-              renderedInteraction.kind == .waiting,
-              renderedInteraction.waitingID == waitingID,
-              renderedInteraction.waiting?.allowsPreviousQuestion == true else {
-            return .rejected("rejected Screen question back: no previous question")
-        }
-        progress.moveCursor(to: progress.cursor - 1)
-        progressByCardID[target.cardID] = progress
-        return .mutated(Mutation(
-            rebuildReason: "screen-question-back",
-            message: "returned to previous Screen question",
-            level: .info,
-            submission: nil))
-    }
-
-    /// Upstream submission failed: keep the whole group's draft and cursor, and allow a retry.
-    func releaseSubmission(cardID: String, request: QuestionRequest) -> Bool {
-        guard var progress = progressByCardID[cardID], progress.request == request,
-              progress.submissionInFlight else { return false }
-        let questionID = progress.awaitingAsyncAnswer ?? request.prompt.questions[progress.cursor].id
-        progress.draftShown = progress.stagedAnswers[questionID]
-        progress.submissionInFlight = false
-        progress.awaitingAsyncAnswer = nil
-        progressByCardID[cardID] = progress
         return true
     }
 
-    /// Record the current question's Other dictation result, taken by round at submission time; returns false when the target is no longer the current question.
-    @discardableResult
+    func otherTarget(
+        for candidate: USBInputReport.OtherCandidate, snapshot: AgentMonitorSnapshot
+    ) -> USBInputReport.Target? {
+        guard let applied = bindings.otherTarget(for: candidate),
+              let rendered = bindings.binding(forTaskID: applied.taskID),
+              let target = target(taskID: applied.taskID, rendered: rendered, snapshot: snapshot),
+              target.progress.pending == nil else { return nil }
+        return applied
+    }
+
     func stageOtherDictation(
-        taskID: UInt64,
-        waitingID: UInt64,
-        optionID: UInt64,
-        round: UInt32,
+        _ candidate: USBInputReport.OtherCandidate,
+        for applied: USBInputReport.Target,
         text: String,
         snapshot: AgentMonitorSnapshot
     ) -> Bool {
-        guard let target = presenceTarget(forTaskID: taskID, in: snapshot),
-              let current = AgentTaskBoardProjection.answerableQuestion(
-                  in: target.request,
-                  inbox: target.presence.inputInbox,
-                  progress: progressByCardID[target.cardID], cardID: target.cardID),
-              current.waitingID == waitingID,
-              current.options.contains(where: {
-                  $0.allowsFreeform
-                      && TaskCardInteractionIdentifiers.optionID(
-                          waitingID: waitingID, optionKey: $0.id.optionKey) == optionID
-              }) else { return false }
-        var progress = progressByCardID[target.cardID] ?? ScreenQuestionProgress(
-            request: target.request, cursor: 0, stagedAnswers: [:], draftShown: nil)
-        guard progress.request == target.request, !progress.submissionInFlight,
-              round != 0, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        progress.otherDictation[current.question.id] = ScreenQuestionProgress.OtherDictation(round: round, text: text)
-        progressByCardID[target.cardID] = progress
+        guard bindings.shows(taskID: applied.taskID, snapshotNumber: applied.snapshotNumber),
+              bindings.otherTarget(for: candidate)?.taskID == applied.taskID,
+              let rendered = bindings.binding(forTaskID: applied.taskID),
+              var target = target(taskID: applied.taskID, rendered: rendered, snapshot: snapshot),
+              target.progress.pending == nil,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        target.progress.otherDictation[target.current.question.id] = .init(
+            optionID: candidate.optionID, round: candidate.round, text: text)
+        questionProgressByCardID[target.cardID] = target.progress
         return true
     }
 
-    // MARK: - Internal
-
     private func target(
-        forTaskID taskID: UInt64,
-        renderedInteraction: TaskCardInteractionSnapshot,
-        snapshot: AgentMonitorSnapshot,
-        previousOrder: [String]
+        taskID: UInt64, rendered: TaskCardInteractionSnapshot, snapshot: AgentMonitorSnapshot
     ) -> Target? {
-        guard let target = presenceTarget(forTaskID: taskID, in: snapshot) else { return nil }
-        guard var current = currentInteraction(
-            forTaskID: taskID, snapshot: snapshot, previousOrder: previousOrder
-        ) else { return nil }
-        // The failure result may arrive before the refreshed draft. Draft values do not
-        // identify an action. Still compare the full question, option order and permissions.
-        current.waiting?.draft = renderedInteraction.waiting?.draft
-        guard current == renderedInteraction else { return nil }
-        return target
-    }
-
-    private func presenceTarget(forTaskID taskID: UInt64, in snapshot: AgentMonitorSnapshot) -> Target? {
-        let matches = snapshot.presences.values.compactMap { presence -> Target? in
-            guard presence.currentMainTurn != nil else { return nil }
-            let cardID = AgentTaskBoardProjection.cardID(for: presence.id)
-            guard TaskCardInteractionIdentifiers.taskID(for: cardID) == taskID,
-                  let request = presence.inputInbox.nextQuestion,
-                  request.responseCapability == .writeBack else { return nil }
-            return Target(cardID: cardID, presence: presence, request: request)
+        guard rendered.kind == .waiting else { return nil }
+        let matches = snapshot.presences.values.filter {
+            $0.currentMainTurn != nil
+                && TaskCardInteractionIdentifiers.taskID(for: AgentTaskBoardProjection.cardID(for: $0.id)) == taskID
         }
-        return matches.count == 1 ? matches[0] : nil
+        guard matches.count == 1, let presence = matches.first,
+              let request = presence.inputInbox.nextQuestion,
+              request.responseCapability == .writeBack else { return nil }
+        let cardID = AgentTaskBoardProjection.cardID(for: presence.id)
+        let progress = questionProgressByCardID[cardID] ?? ScreenQuestionProgress(
+            request: request, cursor: 0, stagedAnswers: [:], draftShown: nil)
+        guard progress.request == request,
+              var current = AgentTaskBoardProjection.interaction(for: presence, questionProgress: progress) else {
+            return nil
+        }
+        // A failed write can reach the Screen before its refreshed draft.
+        current.waiting?.draft = rendered.waiting?.draft
+        guard current == rendered,
+              let question = AgentTaskBoardProjection.answerableQuestion(
+                  in: request, inbox: presence.inputInbox, progress: progress, cardID: cardID),
+              question.waitingID == rendered.waitingID else { return nil }
+        return Target(cardID: cardID, current: question, progress: progress)
     }
 
     private static func answer(
@@ -353,12 +325,4 @@ final class ScreenQuestionWorkflow {
         }
         return try? QuestionAnswer(question: current.question, value: value)
     }
-
-    private static func freeformText(of answer: QuestionAnswer) -> String? {
-        switch answer.value {
-        case .singleChoice(_, let text), .multipleChoice(_, let text): return text
-        case .text: return nil
-        }
-    }
-
 }

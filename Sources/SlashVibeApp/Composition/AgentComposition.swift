@@ -12,7 +12,7 @@ enum AgentComposition {
         let screenCoordinator: ScreenCoordinator
         let deviceEndpoint: ActiveDeviceEndpoint
         let screenSettingsCoordinator: ScreenSettingsCoordinator
-        let txPowerCoordinator: TXPowerCoordinator
+        let txPowerCoordinator: TXPowerModel
         let wirelessHallCoordinator: WirelessHallCalibrationCoordinator
         let deviceInitializationCoordinator: DeviceInitializationCoordinator
         let deviceFirmwareWorkflowCoordinator: DeviceFirmwareWorkflowCoordinator
@@ -57,14 +57,11 @@ enum AgentComposition {
             log: { SlashVibeLog.log($0, category: .voice, level: $1) }
         )
         weak var screenCoordinator: ScreenCoordinator?
-        let txPowerCoordinator = TXPowerCoordinator(
+        let powerCoordinator = TXPowerCoordinator(
             reader: DeviceRuntimeIPCDebugAdapter(transport: debugPort),
-            endpoints: deviceEndpointStore,
-            // The loopback endpoint (simulated device) has no controller to read: do not send reads to the real device's debug port.
-            isSimulatedEndpoint: {
-                screenCoordinator?.connectionState.isLoopback == true
-            }
+            endpoints: deviceEndpointStore
         )
+        let txPowerCoordinator = TXPowerModel(coordinator: powerCoordinator)
         let keymapCoordinator = KeymapComposition.makeCoordinator()
         let screen = ScreenComposition.make(
             monitor: monitor.coordinator,
@@ -95,7 +92,7 @@ enum AgentComposition {
             undoCurrentInputHandler: { voiceCoordinator.undoCurrentInput() },
             deviceVoice: deviceVoice,
             txBatteryHandler: { battery, generation in
-                txPowerCoordinator.receive(battery, bindingGeneration: generation)
+                powerCoordinator.receive(battery, bindingGeneration: generation)
             },
             tokenMetricsObservation: monitor.tokenMetrics,
             externalAppFocus: DeviceHostApplicationFocusAdapter(),
@@ -141,7 +138,7 @@ enum AgentComposition {
             deviceInspector: maintenancePort,
             deviceRestarter: maintenancePort,
             currentScreenEndpoint: { [deviceEndpointStore] in
-                await deviceEndpointStore.endpointRegistry[
+                deviceEndpointStore.endpointRegistry[
                     DeviceEndpointStore.primaryScreenEndpointID
                 ]
             },

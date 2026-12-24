@@ -33,12 +33,12 @@ struct PublishedInteractionBindingsTests {
         #expect(bindings.binding(forTaskID: taskID("codex:b")) == nil)
     }
 
-    @Test
-    func duplicateTaskIDAcrossCardsIsNeverBound() {
+    @Test(arguments: [true, false])
+    func duplicateTaskIDAcrossCardsIsNeverBound(secondIsInteractive: Bool) {
         var bindings = PublishedInteractionBindings()
         bindings.record(TaskBoardSnapshot(cards: [
             card("codex:a", interaction: interaction()),
-            card("codex:a", interaction: interaction(kind: .waiting)),
+            card("codex:a", interaction: secondIsInteractive ? interaction(kind: .waiting) : nil),
         ]))
         #expect(bindings.binding(forTaskID: taskID("codex:a")) == nil)
     }

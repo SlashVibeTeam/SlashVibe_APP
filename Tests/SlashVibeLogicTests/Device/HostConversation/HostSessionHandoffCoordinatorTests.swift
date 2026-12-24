@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import SlashVibeApplication
 import SlashVibeDomain
@@ -55,22 +56,22 @@ struct HostSessionHandoffCoordinatorTests {
         let resolver = VoiceTargetResolver(policy: .presentedDetail)
         resolver.record([1: .codexConversation(id: "thread-1")])
         let input = voiceInput(taskID: 1, sequence: 1)
-        let localRoute = resolver.resolve(input, handoff: coordinator)
+        let localRoute = resolver.resolve(input, handoffTarget: coordinator.voiceInputTarget(for: 1))
         #expect(localRoute == .codexConversation(id: "thread-1"))
 
         coordinator.open(action: action(1), anchor: anchor(1), bindingGeneration: generation)
-        #expect(resolver.resolve(input, handoff: coordinator) == .unresolvedDetail)
+        #expect(resolver.resolve(input, handoffTarget: coordinator.voiceInputTarget(for: 1)) == .unresolvedDetail)
         try await wait { jump.opened.count == 1 }
         jump.finish()
         try await wait { coordinator.voiceInputTarget(for: 1) == .focusedInput }
 
         // The card's snapshot advances with reply text; the remote conversation is still the same.
         coordinator.observeNavigation(navigation(taskID: 1, sequence: 99))
-        #expect(resolver.resolve(voiceInput(taskID: 1, sequence: 99), handoff: coordinator) == .focusedInput)
+        #expect(resolver.resolve(voiceInput(taskID: 1, sequence: 99), handoffTarget: coordinator.voiceInputTarget(for: 1)) == .focusedInput)
         #expect(localRoute == .codexConversation(id: "thread-1"))
         #expect(coordinator.voiceInputTarget(for: 2) == nil)
         coordinator.requestReturn(action(1, returning: true))
-        #expect(resolver.resolve(input, handoff: coordinator) == .codexConversation(id: "thread-1"))
+        #expect(resolver.resolve(input, handoffTarget: coordinator.voiceInputTarget(for: 1)) == .codexConversation(id: "thread-1"))
     }
 
     @Test
@@ -228,14 +229,39 @@ struct HostSessionHandoffCoordinatorTests {
     private let generation = EndpointBindingGeneration(rawValue: 5)
 
     @Test
+    func aSettledOpenReleasesDeviceNavigationWhileTheHostWindowIsBusy() {
+        struct Port: ScreenUserActionResultPort {
+            let sent = DispatchSemaphore(value: 0)
+            let results = OSAllocatedUnfairLock(initialState: [(USBUserActionResult, EndpointBindingGeneration)]())
+
+            func sendUserActionResult(
+                _ result: USBUserActionResult, expectedGeneration: EndpointBindingGeneration
+            ) async throws {
+                results.withLock { $0.append((result, expectedGeneration)) }
+                sent.signal()
+            }
+        }
+
+        let port = Port()
+        port.reportOutcome(action(1, operation: 7), .succeeded, bindingGeneration: generation, log: { _, _ in })
+        #expect(port.sent.wait(timeout: .now() + 2) == .success)
+        let first = port.results.withLock { $0.first }
+        #expect(first?.0 == USBUserActionResult(kind: .openHostSession, operationNumber: 7,
+                                                 taskID: 1, outcome: .succeeded))
+        #expect(first?.1 == generation)
+    }
+
+    @Test
     func aDeviceOpenReportsItsOutcomeWhenTheJumpSettles() async throws {
         let focus = HandoffFocusDouble()
         let jump = HandoffJumpDouble()
-        var outcomes: [(operation: UInt32, task: UInt64, generation: EndpointBindingGeneration, taken: Bool)] = []
+        typealias Outcome = (operation: UInt32, task: UInt64, generation: EndpointBindingGeneration, taken: Bool)
+        let received = OSAllocatedUnfairLock(initialState: [Outcome]())
+        var outcomes: [Outcome] { received.withLock { $0 } }
         let coordinator = HostSessionHandoffCoordinator(
             externalAppFocus: focus, jumpPort: jump, log: { _, _ in },
             onOpenSettled: { action, generation, taken in
-                outcomes.append((action.operationNumber, action.taskID, generation, taken))
+                received.withLock { $0.append((action.operationNumber, action.taskID, generation, taken)) }
             })
 
         // The jump has not finished: the device still keeps local navigation at this point.
@@ -268,10 +294,10 @@ struct HostSessionHandoffCoordinatorTests {
         let focus = HandoffFocusDouble()
         let jump = HandoffJumpDouble()
         var currentQuestion = true
-        var outcome: Bool?
+        let outcome = OSAllocatedUnfairLock<Bool?>(initialState: nil)
         let coordinator = HostSessionHandoffCoordinator(
             externalAppFocus: focus, jumpPort: jump, log: { _, _ in },
-            onOpenSettled: { _, _, taken in outcome = taken })
+            onOpenSettled: { _, _, taken in outcome.withLock { $0 = taken } })
         coordinator.open(
             action: action(1, operation: 7), anchor: anchor(1), bindingGeneration: generation,
             openedFromWaiting: true, stillCurrent: { currentQuestion })
@@ -279,7 +305,7 @@ struct HostSessionHandoffCoordinatorTests {
 
         currentQuestion = false
         jump.finish()
-        try await wait { outcome == false }
+        try await wait { outcome.withLock { $0 == false } }
         #expect(!coordinator.controlsWaitingScroll(taskID: 1))
         #expect(coordinator.voiceInputTarget(for: 1) == nil)
         #expect(focus.restored == [100])

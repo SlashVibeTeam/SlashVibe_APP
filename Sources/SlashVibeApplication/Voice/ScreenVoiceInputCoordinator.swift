@@ -123,7 +123,7 @@ public final class ScreenVoiceInputCoordinator: DisplayVoiceStateSource, ScreenO
         return .started
     }
 
-    func clearPendingConfirmation() {
+    nonisolated func clearPendingConfirmation() {
         control.consumePendingPaste()
     }
 

@@ -192,10 +192,6 @@ public struct TokenMetricsSnapshot: Sendable, Equatable, Codable {
     }
 }
 
-public protocol TokenMetricsSnapshotSource: Sendable {
-    func readSnapshot(now: Date) async throws -> TokenMetricsSnapshot
-}
-
 /// Push-based token metric source. Runtime quota providers publish changes on
 /// their own cadence, so the embedded projection should not add another poller.
 public protocol TokenMetricsStreamSource: Sendable {

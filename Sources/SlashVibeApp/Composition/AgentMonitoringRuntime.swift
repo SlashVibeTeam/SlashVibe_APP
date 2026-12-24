@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeApplication
@@ -55,16 +54,16 @@ final class AgentMonitoringRuntime {
     private let completionAdapter: CompletionNotificationAdapter
     private let diagnosticSetup: Task<[Task<Void, Never>], Never>
 
-    private var screenSubscription: AnyCancellable?
+    private var screenInputTask: Task<Void, Never>?
 
     func observeScreen(_ screen: ScreenCoordinator) {
-        screenSubscription = screen.$connectionState
-            .map { $0.phase == .ready && $0.deviceInfo?.supportsInputReturn == true }
-            .removeDuplicates()
-            .sink { [monitorIngress] available in
-                Task { @MainActor in await monitorIngress.setScreenInputAvailable(available) }
-            }
+        precondition(screenInputTask == nil && !isTerminated)
+        screenInputTask = Self.consume(screen.inputAvailability) { [monitorIngress] available in
+            await monitorIngress.setScreenInputAvailable(available)
+        }
     }
+
+    deinit { screenInputTask?.cancel() }
 
     private var isStarted = false
     private var isTerminated = false
@@ -197,6 +196,9 @@ final class AgentMonitoringRuntime {
     func shutdown() async {
         await suspend()
         isTerminated = true
+        screenInputTask?.cancel()
+        await screenInputTask?.value
+        screenInputTask = nil
         // First finish all producer streams, then reclaim their long-lived consumers. Otherwise
         // an AsyncStream consumer may wait on a stream that never ends during terminal stop.
         for plane in planes {
@@ -453,10 +455,10 @@ final class AgentMonitoringRuntime {
     }
 
     private nonisolated static func consume<Event: Sendable>(
-        _ stream: AsyncStream<Event>, record: @escaping @Sendable (Event) -> Void
+        _ stream: AsyncStream<Event>, record: @escaping @Sendable (Event) async -> Void
     ) -> Task<Void, Never> {
         Task {
-            for await event in stream { record(event) }
+            for await event in stream { await record(event) }
         }
     }
 }

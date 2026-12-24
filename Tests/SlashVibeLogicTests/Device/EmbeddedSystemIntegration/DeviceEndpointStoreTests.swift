@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import os
 @testable import SlashVibeApplication
 import SlashVibeDomain
 import SlashVibeInfrastructure
@@ -61,20 +62,34 @@ struct DeviceEndpointStoreTests {
     }
 
     @Test
-    func readyMappingPublishesOneConsolidatedSnapshot() {
+    func independentReadersSeeCommittedBindingsWithoutWaitingForPresentation() async throws {
         let store = DeviceEndpointStore()
-        var publishCount = 0
-        let observation = store.objectWillChange.sink { publishCount += 1 }
-        defer { observation.cancel() }
+        var fast = store.makeEndpointStream().makeAsyncIterator()
+        var slow = store.makeEndpointStream().makeAsyncIterator()
+        #expect(await fast.next()?.screen?.status == .disconnected)
 
-        store.ingestScreenConnectionState(ScreenConnectionState(
-            phase: .ready,
-            deviceInfo: deviceInfo(),
-            bindingGeneration: EndpointBindingGeneration(rawValue: 1)
-        ))
+        let first = EndpointBindingGeneration(rawValue: 1)
+        var info = deviceInfo()
+        info.transportKind = .loopback
+        let ready = ScreenConnectionState(phase: .ready, deviceInfo: info, bindingGeneration: first)
+        let applied = await Task.detached { store.ingestScreenConnectionState(ready) }.value
+        #expect(applied.accepted)
+        let value = try #require(await fast.next())
+        #expect(value.screen == applied.currentEndpoint)
+        #expect(value.screen?.status == .ready)
+        #expect(value.isLoopback)
 
-        #expect(publishCount == 1)
+        store.ingestScreenConnectionState(.init(phase: .disconnected, bindingGeneration: first))
+        store.ingestScreenConnectionState(.init(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: first.advanced()))
+        #expect(!store.ingestScreenConnectionState(ready).accepted)
+        let latest = try #require(await slow.next())
+        #expect(latest.screen?.bindingGeneration == first.advanced())
+        #expect(!latest.isLoopback)
+        #expect(await fast.next() == latest)
+        var replay = store.makeEndpointStream().makeAsyncIterator()
+        #expect(await replay.next() == latest)
     }
+
     @Test
     func simulatedKeysTravelTheDeviceInboundPathAndStopOnceTheRealDeviceTakesOver() async throws {
         // When the simulated device is the device endpoint, its keys take the same path as the real device's inbound events; once the real device is ready it yields,
@@ -333,6 +348,100 @@ struct DeviceEndpointStoreTests {
         await coordinator.stop()
     }
 
+    @Test(.bug(id: "docs/pitfalls/codex-screen-offline.md", "Disconnect must release approval without waiting for the UI"))
+    func approvalRouteIsRevokedBeforeTheScreenCanRedraw() async throws {
+        let transport = EndpointTransportDouble()
+        let screen = makeScreenCoordinator(transport: transport, store: DeviceEndpointStore(),
+                                           publisher: EndpointProjectionPublisherDouble())
+        let changes = screen.inputAvailability
+        let revoked = DispatchSemaphore(value: 0)
+        let reader = Task.detached {
+            for await available in changes where !available {
+                revoked.signal()
+                return
+            }
+        }
+        defer { reader.cancel() }
+        screen.start()
+        try await eventually { transport.startCallCount == 1 }
+        let generation = EndpointBindingGeneration(rawValue: 1)
+        transport.emit(.init(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: generation))
+        try await eventually { screen.connectionState.phase == .ready }
+        transport.emit(.init(phase: .disconnected, bindingGeneration: generation))
+        #expect(revokedBeforeRedraw(revoked))
+        await screen.stop()
+    }
+
+    @Test
+    func newDeviceCanReconnectAndReportBatteryWhileThePreviousScreenIsStillVisible() async throws {
+        let transport = EndpointTransportDouble()
+        let store = DeviceEndpointStore()
+        let displayed = EndpointBindingGeneration(rawValue: 1)
+        let replacement = displayed.advanced()
+        let received = DispatchSemaphore(value: 0)
+        let samples = OSAllocatedUnfairLock(initialState: [EndpointBindingGeneration]())
+        let coordinator = makeScreenCoordinator(transport: transport, store: store, txBatteryHandler: { _, binding in
+            samples.withLock { $0.append(binding) }
+            received.signal()
+        })
+        coordinator.start()
+        try await eventually { transport.startCallCount == 1 }
+        transport.emit(.init(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: displayed))
+        try await eventually { coordinator.connectionState.phase == .ready }
+        let availability = coordinator.inputAvailability
+        let reader = Task.detached {
+            var sawLoss = false
+            for await available in availability {
+                if !available { sawLoss = true }
+                guard available && sawLoss else { continue }
+                let report = USBTXBattery(freshness: .fresh, isValid: true, percent: 60,
+                                          isCharging: false, hasExternalPower: false, ageMilliseconds: 0)
+                transport.emit(.txBattery(report), generation: displayed)
+                transport.emit(.txBattery(report), generation: replacement)
+                return
+            }
+        }
+        defer { reader.cancel() }
+        transport.emit(.init(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: displayed))
+        transport.emit(.init(phase: .disconnected, bindingGeneration: displayed))
+        transport.emit(.init(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: replacement))
+        #expect(revokedBeforeRedraw(received))
+        #expect(samples.withLock { $0 } == [replacement])
+        #expect(store.endpointState.screen?.bindingGeneration == replacement)
+        #expect(coordinator.connectionState.bindingGeneration == displayed)
+        try await eventually { coordinator.connectionState.bindingGeneration == replacement }
+        await coordinator.stop()
+    }
+
+    private func revokedBeforeRedraw(_ signal: DispatchSemaphore) -> Bool {
+        signal.wait(timeout: .now() + 2) == .success
+    }
+
+    @Test
+    func aSlowApprovalReaderStillSeesLossBeforeReconnect() async throws {
+        let store = DeviceEndpointStore()
+        let generation = EndpointBindingGeneration(rawValue: 1)
+        let changes: AsyncStream<Bool>
+        do {
+            let binding = ScreenInputBinding()
+            changes = binding.inputAvailability
+            var next = generation
+            for _ in 0..<5 {
+                let ready = ScreenConnectionState(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: next)
+                _ = binding.commit(ready, to: store)
+                _ = binding.commit(.init(phase: .disconnected, bindingGeneration: next), to: store)
+                #expect(binding.commit(ready, to: store) == nil)
+                next = next.advanced()
+            }
+            let latest = ScreenConnectionState(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: next)
+            _ = binding.commit(latest, to: store)
+            _ = binding.commit(latest, to: store)
+        }
+        var observer = changes.makeAsyncIterator()
+        #expect(await observer.next() == false)
+        #expect(await observer.next() == true)
+    }
+
     @Test
     func disconnectRejectsLateReadyFromTheClosedBinding() throws {
         let store = DeviceEndpointStore()
@@ -547,6 +656,35 @@ struct DeviceEndpointStoreTests {
         #expect(published.taskBoard?.tokenMetrics != nil)
         #expect(published.tokenMetrics == published.taskBoard?.tokenMetrics)
     }
+    @Test
+    func pushedQuotaReachesTheScreenWithoutAChangeOfSession() async throws {
+        struct Metrics: TokenMetricsStreamSource {
+            let values: AsyncStream<TokenMetricsSnapshot>
+            func makeTokenMetricsStream() async -> AsyncStream<TokenMetricsSnapshot> { values }
+        }
+
+        let updates = AsyncStream.makeStream(of: TokenMetricsSnapshot.self, bufferingPolicy: .bufferingNewest(1))
+        defer { updates.continuation.finish() }
+        let transport = EndpointTransportDouble()
+        let publisher = EndpointProjectionPublisherDouble()
+        let screen = makeScreenCoordinator(transport: transport, store: DeviceEndpointStore(), publisher: publisher,
+                                           tokenMetrics: Metrics(values: updates.stream))
+        screen.start()
+        try await eventually { transport.startCallCount == 1 }
+        transport.emit(.init(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: .init(rawValue: 1)))
+        try await eventually { publisher.lastSnapshot != nil }
+        publisher.commitLatest()
+        try await eventually { screen.lastAppliedSequence == publisher.lastSnapshot?.sequence }
+
+        let metrics = TokenMetricsSnapshot(providers: [
+            TokenProviderMetricSnapshot(tokenID: 1, provider: .codexApp, name: "Codex", collapsedValue: 12,
+                                        expandedPrimaryValue: 12, expandedSecondaryValue: 34, unit: "%", dataSource: "usage")
+        ], selectedIndex: 0)
+        updates.continuation.yield(metrics)
+        try await eventually { publisher.lastSnapshot?.tokenMetrics == metrics }
+        await screen.stop()
+    }
+
     /// Switching the ordering setting reorders with the new strategy right away, in one snapshot: the device never sees an
     /// intermediate board.
     @Test
@@ -554,13 +692,13 @@ struct DeviceEndpointStoreTests {
         let transport = EndpointTransportDouble()
         let observation = AgentMonitorSnapshotObservationDouble()
         let publisher = EndpointProjectionPublisherDouble()
-        var ordering = AgentSessionOrdering.newestResponse
+        let ordering = OSAllocatedUnfairLock(initialState: AgentSessionOrdering.newestResponse)
         let coordinator = makeScreenCoordinator(
             transport: transport,
             store: DeviceEndpointStore(),
             publisher: publisher,
             taskObservation: observation,
-            sessionOrdering: { ordering }
+            sessionOrdering: { ordering.withLock { $0 } }
         )
         let now = Date()
         let done = endedPresence(sessionKey: "done", title: "Done",
@@ -584,7 +722,7 @@ struct DeviceEndpointStoreTests {
         let screenObservation = coordinator.$displayState.dropFirst().sink { _ in screenPublishes += 1 }
         defer { screenObservation.cancel() }
 
-        ordering = .needsYouFirst
+        ordering.withLock { $0 = .needsYouFirst }
         coordinator.sessionOrderingDidChange()
 
         try await eventually { publisher.lastSnapshot?.taskBoard?.cards.map(\.title) == ["Failed", "Done"] }
@@ -1393,6 +1531,7 @@ struct DeviceEndpointStoreTests {
     private func makeScreenCoordinator(
         transport: any ScreenRuntimeTransport,
         store: DeviceEndpointStore,
+        txBatteryHandler: @escaping @Sendable (USBTXBattery, EndpointBindingGeneration) -> Void = { _, _ in },
         publisher: (any DisplayProjectionPort)? = nil,
         taskObservation: (any AgentMonitorSnapshotSource)? = nil,
         responsePort: (any AgentMonitorResponsePort)? = nil,
@@ -1407,7 +1546,8 @@ struct DeviceEndpointStoreTests {
         hostScrollPort: (any HostConversationScrollPort)? = nil,
         sleepClock: any SleepClock = ImmediateSleepClock(),
         snapshotRebuildMinimumInterval: TimeInterval = 0.5,
-        sessionOrdering: @escaping @MainActor () -> AgentSessionOrdering = { .default }
+        tokenMetrics: (any TokenMetricsStreamSource)? = nil,
+        sessionOrdering: @escaping @Sendable () -> AgentSessionOrdering = { .default }
     ) -> ScreenCoordinator {
         ScreenCoordinator(
             voiceCoordinator: makeTestVoiceCoordinator(
@@ -1425,6 +1565,8 @@ struct DeviceEndpointStoreTests {
             voiceRoutingPolicy: voiceRoutingPolicy,
             newConversationChordHandler: newConversationChordHandler,
             undoCurrentInputHandler: undoCurrentInputHandler,
+            txBatteryHandler: txBatteryHandler,
+            tokenMetricsObservation: tokenMetrics,
             sleepClock: sleepClock,
             snapshotRebuildMinimumInterval: snapshotRebuildMinimumInterval,
             externalAppFocus: externalAppFocus,

@@ -12,16 +12,12 @@ struct PublishedInteractionBindings: Equatable {
     private var latestSequence: UInt64?
 
     mutating func record(_ board: TaskBoardSnapshot?, sequence: UInt64? = nil) {
-        var grouped: [UInt64: [TaskCardInteractionSnapshot]] = [:]
-        for card in board?.cards ?? [] {
-            guard let interaction = card.interaction else { continue }
-            grouped[TaskCardInteractionIdentifiers.taskID(for: card.id), default: []].append(interaction)
+        let grouped = Dictionary(grouping: board?.cards ?? []) {
+            TaskCardInteractionIdentifiers.taskID(for: $0.id)
         }
-        let current = Dictionary(
-            uniqueKeysWithValues: grouped.compactMap { taskID, interactions in
-                interactions.count == 1 ? (taskID, interactions[0]) : nil
-            }
-        )
+        let current = grouped.compactMapValues { cards in
+            cards.count == 1 ? cards[0].interaction : nil
+        }
         if let sequence {
             unchangedSince = Dictionary(uniqueKeysWithValues: current.map { taskID, interaction in
                 let prior = interactionsByTaskID[taskID] == interaction ? unchangedSince[taskID] : nil
@@ -40,11 +36,26 @@ struct PublishedInteractionBindings: Equatable {
 
     func binding(for action: ScreenSemanticInteractionAction) -> TaskCardInteractionSnapshot? {
         guard let interaction = binding(forTaskID: action.taskID) else { return nil }
-        guard interaction.waiting?.metadata != nil, action.operationNumber != 0 else { return interaction }
-        guard let first = unchangedSince[action.taskID], let latestSequence,
-              action.snapshotSequence >= first,
-              action.snapshotSequence <= latestSequence else { return nil }
+        // A legacy mirror sends a stable option ID. A bitmap always needs its applied order.
+        guard interaction.waiting?.metadata != nil,
+              action.operationNumber != 0 || action.choices != nil else { return interaction }
+        guard shows(taskID: action.taskID, snapshotNumber: action.snapshotSequence) else { return nil }
         return interaction
+    }
+
+    func otherTarget(for candidate: USBInputReport.OtherCandidate) -> USBInputReport.Target? {
+        guard candidate.round != 0, let latestSequence else { return nil }
+        let matches = interactionsByTaskID.filter { _, interaction in
+            interaction.kind == .waiting && interaction.waitingID == candidate.waitingID
+                && interaction.options.contains { $0.id == candidate.optionID && $0.kind == .other }
+        }
+        guard matches.count == 1, let taskID = matches.first?.key else { return nil }
+        return .init(taskID: taskID, snapshotNumber: latestSequence)
+    }
+
+    func shows(taskID: UInt64, snapshotNumber: UInt64) -> Bool {
+        guard let first = unchangedSince[taskID], let latestSequence else { return false }
+        return snapshotNumber >= first && snapshotNumber <= latestSequence
     }
 
     func hasSelectableWaitingOptions(forTaskID taskID: UInt64) -> Bool {
