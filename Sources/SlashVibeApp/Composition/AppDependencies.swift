@@ -20,7 +20,7 @@ struct AppDependencies {
     let windowSwitchOverlayStore: WindowSwitchOverlayStore
     let coordinator: VoiceSessionCoordinator
     let usageStatsStore: any UsageStatsStore
-    let homeStats: HomeStatsCoordinator
+    let homeStats: HomeStatsStore
     let screenCoordinator: ScreenCoordinator
     let screenSettingsCoordinator: ScreenSettingsCoordinator
     let deviceEndpointStore: DeviceEndpointStore
@@ -154,8 +154,7 @@ struct AppDependencies {
             physicalControls: physicalControls,
             devicePlugins: devicePlugins.coordinator,
             usageStatsStore: usageStatsStore,
-            historyRecorder: records.coordinator,
-            audioRecorder: records.audioRecorder,
+            records: records,
             recordingCue: recordingStateRelay,
             hotWordsProvider: {
                 do {
@@ -178,7 +177,7 @@ struct AppDependencies {
             },
             learnFromCorrection: { [coordinator = dictionary.coordinator, language = dictionary.language, learnedWordToast] correction in
                 do {
-                    let learning = try await coordinator.learn(from: correction, language: language)
+                    let learning = try await coordinator.learn(from: correction, language: language.value)
                     if !learning.added.isEmpty || !learning.demoted.isEmpty || !learning.removed.isEmpty {
                         SlashVibeLog.log("auto-learn added \(learning.added.count), demoted \(learning.demoted.count), "
                                          + "removed \(learning.removed.count) word(s)", category: .voice)
@@ -189,15 +188,13 @@ struct AppDependencies {
                 }
             }
         )
-        // The failed-record manual retry engine depends on speech's WS link; composition order comes after records, so inject it here
-        records.coordinator.attachRetryEngine(speech.dictationRetryEngine)
         let recordsPageModel = RecordsPageModel(
-            coordinator: records.coordinator,
+            coordinator: speech.history,
             audioPlayer: records.audioPlayer,
             waveformReader: records.audioWaveformReader
         )
-        Task { [recordsPageModel] in
-            await recordsPageModel.applyRetention(days: AppPreferenceStore.current.integer(forKey: AppPreferenceKeys.Records.retentionDays))
+        Task { [history = speech.history] in
+            await history.applyRetention(days: AppPreferenceStore.current.integer(forKey: AppPreferenceKeys.Records.retentionDays))
         }
         let agent = AgentComposition.make(
             voiceCoordinator: speech.coordinator,
@@ -272,13 +269,12 @@ struct AppDependencies {
         self.windowSwitchOverlayStore = speech.windowSwitchOverlayStore
         self.coordinator = speech.coordinator
         self.usageStatsStore = usageStatsStore
-        // The home usage snapshot source is assembled after the token derivation consumer: pulses come from the tracker's persistence.
-        let homeStats = HomeStatsCoordinator(
+        let statsCoordinator = HomeStatsCoordinator(
             store: usageStatsStore,
             completions: agent.monitor.sessionTokenUsageTracker.updates,
             log: { SlashVibeLog.log($0, category: .stats) }
         )
-        homeStats.start()
+        let homeStats = HomeStatsStore(coordinator: statsCoordinator, voiceWrites: speech.coordinator.usageDidPersistPublisher)
         self.homeStats = homeStats
         self.screenCoordinator = agent.screenCoordinator
         self.screenSettingsCoordinator = agent.screenSettingsCoordinator
@@ -361,7 +357,7 @@ struct AppDependencies {
             userDictionary: dictionary.coordinator,
             usageStatsStore: usageStatsStore,
             homeStats: homeStats,
-            dictationHistory: records.coordinator,
+            dictationHistory: speech.history,
             recordsPageModel: recordsPageModel,
             audioInputSettings: physicalControls.audioInputSettingsStore,
             audioInputRoutingDiagnostics: physicalControls.audioInputRoutingDiagnosticsStore,
@@ -454,11 +450,12 @@ struct AppDependencies {
         // Disk is the source of truth, with no history cache written to disk. Exit takes the termination path, distinct from the gate's recoverable deactivation.
         applicationShell.onQuit = { [
             activationGate, hostDisplayPowerMonitor, hostDisplayStateRelay, recordingStateRelay,
-            deviceRuntimeSupervisor, deviceRuntime, devicePlugins
+            deviceRuntimeSupervisor, deviceRuntime, devicePlugins, homeStats
         ] in
             hostDisplayPowerMonitor.stop()
             hostDisplayStateRelay.stop()
             recordingStateRelay.stop()
+            await homeStats.shutdown()
             // The plugin subsystem shuts down before gate deactivation: gate deactivation stops the device display runtime, and releasing the on-screen content must reach the device
             // via IPC before the link closes, and the final state must also be hostStopping (the wait limit is the stop
             // timeout; ADR 0007 decision 7).

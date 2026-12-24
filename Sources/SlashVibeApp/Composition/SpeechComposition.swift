@@ -16,7 +16,7 @@ enum SpeechComposition {
         let windowSwitcher: SystemWindowSwitcher
         let focusedTextTranscriptPublisher: FocusedTextTranscriptPublisher
         let authSession: SlashVibeAuthSession
-        let dictationRetryEngine: DictationTranscriptionRetryEngine
+        let history: DictationHistoryCoordinator
         let coordinator: VoiceSessionCoordinator
     }
 
@@ -24,8 +24,7 @@ enum SpeechComposition {
         physicalControls: PhysicalControlComposition.Result,
         devicePlugins: DevicePluginCoordinator,
         usageStatsStore: any UsageStatsStore,
-        historyRecorder: (any DictationSessionRecorder)? = nil,
-        audioRecorder: (any DictationAudioRecorder)? = nil,
+        records: RecordsComposition.Bundle,
         recordingCue: (any DictationRecordingCuePort)? = nil,
         hotWordsProvider: @escaping @Sendable () async -> [String],
         recordDictionaryUse: @escaping @Sendable (String) async -> Void,
@@ -102,6 +101,7 @@ enum SpeechComposition {
             }
         )
 
+        let history = records.makeHistory(retryEngine: dictationRetryEngine)
         let applicationTracker = FrontmostApplicationTracker()
         let windowSwitchOverlayStore = WindowSwitchOverlayStore()
         let windowSwitcher = SystemWindowSwitcher(
@@ -152,8 +152,8 @@ enum SpeechComposition {
                 SlashVibeLog.log(message, category: .voice, level: level)
             },
             usageStatsStore: usageStatsStore,
-            audioRecorder: audioRecorder,
-            historyRecorder: historyRecorder,
+            audioRecorder: records.audioRecorder,
+            historyRecorder: history,
             networkInterfaceStatus: NetworkPathMonitorStatusSource(),
             authTokenProvider: authSession,
             recordingCue: recordingCue
@@ -169,7 +169,7 @@ enum SpeechComposition {
             windowSwitcher: windowSwitcher,
             focusedTextTranscriptPublisher: focusedTextTranscriptPublisher,
             authSession: authSession,
-            dictationRetryEngine: dictationRetryEngine,
+            history: history,
             coordinator: coordinator
         )
     }

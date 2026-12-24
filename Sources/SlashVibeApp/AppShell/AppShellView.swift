@@ -136,7 +136,6 @@ struct AppShellView: View {
             )
         case .records:
             RecordsPageView(
-                coordinator: appServices.dictationHistory,
                 model: appServices.recordsPageModel,
                 contentWidth: contentWidth,
                 requestedRecordID: requestedRecordID

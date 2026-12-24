@@ -166,6 +166,8 @@ public protocol DictationRecordStore: Sendable {
     func deleteAllRecords() async throws
     /// Absolute path of the audio file; returns nil if the file does not exist.
     func audioFileURL(forFileName fileName: String) async -> URL?
+    /// Resolve the persisted recording after destination selection. Leave an existing file intact on failure.
+    func exportAudio(id: UUID, to destination: URL) async throws
     /// Retry transition: updates text, polish execution status, attempt count and server session id (status is derived from content); the audio file is left untouched.
     /// `interrupted` is the marker's value after the transition, passed explicitly by the caller. A successful retry passes false: the retry session's outcome replaces the original one (delivered).
     /// A failed retry passes the record's current value: an interrupted record stays interrupted instead of being derived as delivered from its first-half text.

@@ -54,6 +54,24 @@ struct RecordsPageV8PlaybackTests {
         #expect(fixture.player.stopCount == 1)
     }
 
+    @Test
+    func retentionStopsPlaybackWhenTheRowDisappears() async throws {
+        let record = makeRecord(fileName: "playing.wav")
+        let url = URL(fileURLWithPath: "/tmp/playing.wav")
+        let store = PlaybackRecordStore(records: [record], urls: ["playing.wav": url])
+        let history = DictationHistoryCoordinator(store: store)
+        let player = PlaybackDouble(durations: [url: 10])
+        let model = RecordsPageModel(coordinator: history, audioPlayer: player, waveformReader: StubWaveformReader())
+        await model.load()
+        let observer = Task { await model.observeHistory() }
+        defer { observer.cancel() }
+        await model.togglePlayback(for: record)
+        #expect(model.playback != nil)
+        await history.applyRetention(days: 7, now: record.createdAt.addingTimeInterval(8 * 86_400))
+        try #require(await eventuallyHolds { await MainActor.run { model.playback == nil } })
+        #expect(player.stopCount == 1)
+    }
+
     private func makeFixture() -> (
         record: DictationRecord,
         player: PlaybackDouble,
@@ -178,6 +196,10 @@ actor PlaybackRecordStore: DictationRecordStore {
 
     func deleteAllRecords() {
         records = []
+    }
+
+    func exportAudio(id: UUID, to destination: URL) throws {
+        throw DictationRecordError.persistenceFailed
     }
 
     func audioFileURL(forFileName fileName: String) -> URL? {

@@ -12,6 +12,13 @@ public final class EndpointStreamFanout<Element: Sendable>: @unchecked Sendable 
         self.retainsLatest = retainsLatest
     }
 
+    /// Synchronous readers see the same committed value a new subscription would replay.
+    var retainedValue: Element? { lock.withLock { latest } }
+
+    deinit {
+        for subscriber in continuations.values { subscriber.finish() }
+    }
+
     public func subscribe(
         _ policy: AsyncStream<Element>.Continuation.BufferingPolicy
     ) -> AsyncStream<Element> {

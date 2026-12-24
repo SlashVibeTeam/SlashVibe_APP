@@ -28,6 +28,10 @@ Only playable failed or interrupted takes can retry. Replay at the recorded rate
 
 ## Retention and storage compatibility
 
+At launch and when the user changes retention, remove recordings strictly older than the selected number of 24-hour days. Zero keeps all records. If cleanup stops partway through, show the rows that survived.
+
+Export the recording selected before the save panel opened. Check that it still exists after confirmation. Reject the original file as a destination, including aliases to that file. A failed export leaves the previous destination intact.
+
 Interpret existing records in order. Non-interrupted text wins, then absent audio (too short), then no speech (`no_speech=1`) or a header alone (`audio_bytes` ≤ 44), then interruption (`interrupted=1`), and finally retryable failure. A missing byte count in older data cannot establish that a file is empty.
 
 - Keep local rows in `dictation_records` and mono s16le WAV files in `~/Library/Application Support/SlashVibe/DictationRecords/dictation-<uuid>.wav`. Use the recording rate. Prefer measured audio duration, then capture duration, then elapsed settlement time.

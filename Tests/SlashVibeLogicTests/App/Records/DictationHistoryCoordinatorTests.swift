@@ -41,10 +41,10 @@ struct DictationHistoryCoordinatorTests {
         }
         let stored = await store.appendedRecords
         #expect(stored == [record])
-        await eventuallyHolds { await coordinator.snapshot.records == [record] }
+        #expect(coordinator.snapshot.records == [record])
     }
 
-@Test
+    @Test
     func retentionDeletesOnlyRecordsOlderThanCutoff() async throws {
         let store = MockDictationRecordStore()
         let fresh = makeStoredRecord(text: "New", offset: -3_600)
@@ -57,6 +57,44 @@ struct DictationHistoryCoordinatorTests {
         #expect(coordinator.snapshot.records.map(\.id) == [fresh.id])
         #expect(try await store.latestRecords().map(\.id) == [fresh.id])
         #expect(try await coordinator.deleteRecords(createdBefore: Date().addingTimeInterval(-30 * 86_400)) == 0)
+    }
+
+    @Test
+    func retentionKeepsTheCutoffAndConcurrentTakesWithoutAPage() async throws {
+        let store = MockDictationRecordStore()
+        let expired = makeStoredRecord(text: "old", offset: -40 * 86_400)
+        let boundary = makeStoredRecord(text: "boundary", offset: -30 * 86_400)
+        let now = boundary.createdAt.addingTimeInterval(30 * 86_400)
+        await store.seed([boundary, expired])
+        let history = DictationHistoryCoordinator(store: store)
+        try await history.load()
+        await history.applyRetention(days: 0, now: now)
+        #expect(try await store.latestRecords() == [boundary, expired])
+        await store.holdNextRead()
+        let cleanup = Task { await history.applyRetention(days: 30, now: now) }
+        try #require(await eventuallyHolds { await store.isWaiting })
+        let new = await history.recordSession(completion(duration: 2, kind: .discardedTooShort, startedAt: now))
+        await store.releaseRead()
+        await cleanup.value
+        let saved = try #require(new)
+        #expect(history.snapshot.records == [saved, boundary])
+        #expect(try await store.latestRecords() == history.snapshot.records)
+    }
+
+    @Test(.bug(id: "partial-retention", "Already deleted recordings remained on the page when a later deletion failed"))
+    func partialCleanupPublishesTheSurvivingRows() async throws {
+        let store = MockDictationRecordStore()
+        let first = makeStoredRecord(text: "first", offset: -20 * 86_400)
+        let last = makeStoredRecord(text: "last", offset: -30 * 86_400)
+        await store.seed([first, last])
+        await store.rejectDeletion(of: last.id)
+        let history = DictationHistoryCoordinator(store: store)
+        try await history.load()
+        await history.applyRetention(days: 7)
+        #expect(history.snapshot.records == [last])
+        let reopened = DictationHistoryCoordinator(store: store)
+        try await reopened.load()
+        #expect(history.snapshot == reopened.snapshot)
     }
 
     // MARK: - Terminal state → record mapping
@@ -209,7 +247,7 @@ struct DictationHistoryCoordinatorTests {
             ), startedAt: Date())
         )
 
-        try #require(await eventuallyHolds { await coordinator.snapshot.records.first?.rawText == "New record" })
+        #expect(coordinator.snapshot.records.first?.rawText == "New record")
         #expect(coordinator.snapshot.records.count == DictationRecordLimit.maxRecords)
     }
 
@@ -221,7 +259,47 @@ struct DictationHistoryCoordinatorTests {
             completion(duration: 2, kind: .discardedTooShort, startedAt: Date(timeIntervalSince1970: 110))))
         let older = try #require(await coordinator.recordSession(
             completion(duration: 1, kind: .discardedTooShort, startedAt: Date(timeIntervalSince1970: 100))))
-        await eventuallyHolds { await coordinator.snapshot.records == [newer, older] }
+        #expect(coordinator.snapshot.records == [newer, older])
+    }
+
+    @Test
+    func initialLoadKeepsEarlierHistoryAndATakeThatFinishedDuringTheRead() async throws {
+        let store = MockDictationRecordStore()
+        let earlier = makeStoredRecord(text: "Earlier", offset: -60)
+        await store.seed([earlier])
+        let coordinator = DictationHistoryCoordinator(store: store)
+        await store.holdNextRead()
+        let loading = Task { try await coordinator.load() }
+        try #require(await eventuallyHolds { await store.isWaiting })
+        let take = await coordinator.recordSession(
+            completion(duration: 2, kind: .discardedTooShort, startedAt: Date()))
+        await store.releaseRead()
+        try await loading.value
+        let saved = try #require(take)
+        #expect(coordinator.snapshot.records == [saved, earlier])
+        #expect(!coordinator.snapshot.isLoading)
+    }
+
+    @Test
+    func savedTakeIsAvailableForRetryAndReplayBeforeThePageCanRedraw() async throws {
+        let engine = MockRetryEngine(result: VoiceTranscriptResult(original: "ok", polished: "ok"))
+        let coordinator = DictationHistoryCoordinator(store: MockDictationRecordStore(), retryEngine: engine)
+        var updates = coordinator.makeSnapshotStream().makeAsyncIterator()
+        let failed = completion(duration: 2, kind: .failed(failure: .networkUnavailable),
+                                audio: DictationAudioFile(fileName: "take.wav", byteCount: 32044))
+        let done = DispatchSemaphore(value: 0)
+        let saving = Task.detached {
+            defer { done.signal() }
+            guard let record = await coordinator.recordSession(failed) else { return false }
+            return await coordinator.canRetryRecord(record)
+        }
+        #expect(finishedWhileBusy(done))
+        #expect(await saving.value)
+        #expect(await updates.next()?.records.first?.audioFileName == "take.wav")
+    }
+
+    private func finishedWhileBusy(_ done: DispatchSemaphore) -> Bool {
+        done.wait(timeout: .now() + 2) == .success
     }
 
     // MARK: - Manual retry
@@ -231,11 +309,11 @@ struct DictationHistoryCoordinatorTests {
         let store = MockDictationRecordStore()
         let failed = makeStoredRecord(text: "", audioFileName: "f.wav")
         await store.seed([failed])
-        let coordinator = DictationHistoryCoordinator(store: store)
-        try await coordinator.load()
-        coordinator.attachRetryEngine(MockRetryEngine(
+        let engine = MockRetryEngine(
             result: VoiceTranscriptResult(original: "Retry original", polished: "Retry polished", polishChanged: true)
-        ))
+        )
+        let coordinator = DictationHistoryCoordinator(store: store, retryEngine: engine)
+        try await coordinator.load()
 
         let updated = try await coordinator.retryRecord(id: failed.id)
 
@@ -255,12 +333,12 @@ struct DictationHistoryCoordinatorTests {
         let store = MockDictationRecordStore()
         let failed = makeStoredRecord(text: "", audioFileName: "f.wav")
         await store.seed([failed])
-        let coordinator = DictationHistoryCoordinator(store: store)
-        try await coordinator.load()
-        coordinator.attachRetryEngine(MockRetryEngine(
+        let engine = MockRetryEngine(
             result: nil,
             error: DictationTranscriptionRetryError.speech(.connectionFailed)
-        ))
+        )
+        let coordinator = DictationHistoryCoordinator(store: store, retryEngine: engine)
+        try await coordinator.load()
 
         await #expect(throws: DictationTranscriptionRetryError.speech(.connectionFailed)) {
             try await coordinator.retryRecord(id: failed.id)
@@ -276,11 +354,11 @@ struct DictationHistoryCoordinatorTests {
         let store = MockDictationRecordStore()
         let interrupted = makeStoredRecord(text: "First half", audioFileName: "interrupted.wav", interrupted: true)
         await store.seed([interrupted])
-        let coordinator = DictationHistoryCoordinator(store: store)
-        try await coordinator.load()
-        coordinator.attachRetryEngine(MockRetryEngine(
+        let engine = MockRetryEngine(
             result: VoiceTranscriptResult(original: "First half and the rest", polished: "First half and the rest")
-        ))
+        )
+        let coordinator = DictationHistoryCoordinator(store: store, retryEngine: engine)
+        try await coordinator.load()
 
         #expect(await coordinator.canRetryRecord(interrupted))
         let updated = try await coordinator.retryRecord(id: interrupted.id)
@@ -297,12 +375,12 @@ struct DictationHistoryCoordinatorTests {
         let store = MockDictationRecordStore()
         let interrupted = makeStoredRecord(text: "First half", audioFileName: "interrupted.wav", interrupted: true)
         await store.seed([interrupted])
-        let coordinator = DictationHistoryCoordinator(store: store)
-        try await coordinator.load()
-        coordinator.attachRetryEngine(MockRetryEngine(
+        let engine = MockRetryEngine(
             result: nil,
             error: DictationTranscriptionRetryError.speech(.connectionFailed)
-        ))
+        )
+        let coordinator = DictationHistoryCoordinator(store: store, retryEngine: engine)
+        try await coordinator.load()
 
         await #expect(throws: DictationTranscriptionRetryError.speech(.connectionFailed)) {
             try await coordinator.retryRecord(id: interrupted.id)
@@ -321,9 +399,9 @@ struct DictationHistoryCoordinatorTests {
         await store.setForceMissingAudio(true)
         let failed = makeStoredRecord(text: "", audioFileName: "gone.wav")
         await store.seed([failed])
-        let coordinator = DictationHistoryCoordinator(store: store)
+        let engine = MockRetryEngine(result: VoiceTranscriptResult(original: "x", polished: "x"))
+        let coordinator = DictationHistoryCoordinator(store: store, retryEngine: engine)
         try await coordinator.load()
-        coordinator.attachRetryEngine(MockRetryEngine(result: VoiceTranscriptResult(original: "x", polished: "x")))
 
         await #expect(throws: DictationHistoryRetryError.audioMissing) {
             try await coordinator.retryRecord(id: failed.id)
@@ -362,13 +440,32 @@ actor MockDictationRecordStore: DictationRecordStore {
         return record
     }
 
-    func latestRecords() async throws -> [DictationRecord] {
-        if shouldFail { throw DictationRecordError.persistenceFailed }
-        return records
+    private var holdRead = false
+    private var reader: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { reader != nil }
+
+    func holdNextRead() { holdRead = true }
+
+    func releaseRead() {
+        reader?.resume()
+        reader = nil
     }
 
-    func deleteRecord(id: UUID) async throws {
+    func latestRecords() async throws -> [DictationRecord] {
         if shouldFail { throw DictationRecordError.persistenceFailed }
+        let result = records
+        if holdRead {
+            holdRead = false
+            await withCheckedContinuation { reader = $0 }
+        }
+        return result
+    }
+
+    private var rejectedDeletion: UUID?
+    func rejectDeletion(of id: UUID) { rejectedDeletion = id }
+
+    func deleteRecord(id: UUID) async throws {
+        if rejectedDeletion == id || shouldFail { throw DictationRecordError.persistenceFailed }
         guard let index = records.firstIndex(where: { $0.id == id }) else {
             throw DictationRecordError.recordNotFound
         }
@@ -378,6 +475,10 @@ actor MockDictationRecordStore: DictationRecordStore {
     func deleteAllRecords() async throws {
         if shouldFail { throw DictationRecordError.persistenceFailed }
         records.removeAll()
+    }
+
+    func exportAudio(id: UUID, to destination: URL) throws {
+        throw DictationRecordError.persistenceFailed
     }
 
     func audioFileURL(forFileName fileName: String) async -> URL? {

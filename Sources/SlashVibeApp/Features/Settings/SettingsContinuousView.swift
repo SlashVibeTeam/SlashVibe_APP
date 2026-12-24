@@ -297,7 +297,7 @@ struct SettingsContinuousView: View {
                             SVSelect(values: [("0", AppCopy.retentionForever)] + [90, 30, 7].map { ("\($0)", AppCopy.retentionDays($0)) },
                                      selection: Binding(get: { "\(recordsRetentionDays)" }, set: { value in
                                          recordsRetentionDays = Int(value) ?? 0
-                                         Task { await appServices.recordsPageModel.applyRetention(days: recordsRetentionDays) }
+                                         Task { await appServices.dictationHistory.applyRetention(days: recordsRetentionDays) }
                                      }))
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)

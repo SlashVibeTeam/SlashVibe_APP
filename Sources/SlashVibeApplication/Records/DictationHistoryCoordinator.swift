@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
@@ -27,10 +26,8 @@ public enum DictationHistoryRetryError: Error, Sendable, Equatable {
     case audioMissing
 }
 
-/// Application-layer source-of-truth owner for local dictation records.
-/// The UI only issues commands; this class handles store calls + one consolidated snapshot publish.
-@MainActor
-public final class DictationHistoryCoordinator: ObservableObject {
+/// A single writer commits history for the dashboard and records page after persistence.
+public actor DictationHistoryCoordinator {
     public struct Snapshot: Equatable, Sendable {
         public let records: [DictationRecord]
         public let isLoading: Bool
@@ -38,47 +35,92 @@ public final class DictationHistoryCoordinator: ObservableObject {
         public static let empty = Snapshot(records: [], isLoading: false)
     }
 
-    @Published public private(set) var snapshot: Snapshot = .empty
+    private let snapshots = EndpointStreamFanout<Snapshot>(retainsLatest: true)
+    private var revision: UInt64 = 0
+    private var loadID: UUID?
+    private var state = Snapshot.empty {
+        didSet {
+            revision &+= 1
+            snapshots.yield(state)
+        }
+    }
+
+    public nonisolated var snapshot: Snapshot { snapshots.retainedValue ?? .empty }
 
     private let store: any DictationRecordStore
     private let logHandler: @Sendable (String) -> Void
-    // Injected after the composition root: the retry engine depends on SpeechComposition's starter/caps (built after records in build order)
-    private var retryEngine: (any DictationTranscriptionRetrier)?
+    private let retryEngine: (any DictationTranscriptionRetrier)?
 
     public init(
         store: any DictationRecordStore,
+        retryEngine: (any DictationTranscriptionRetrier)? = nil,
         logHandler: (@Sendable (String) -> Void)? = nil
     ) {
         self.store = store
+        self.retryEngine = retryEngine
         self.logHandler = logHandler ?? { _ in }
+        snapshots.yield(.empty)
     }
 
-    public func attachRetryEngine(_ engine: any DictationTranscriptionRetrier) {
-        retryEngine = engine
+    public nonisolated func makeSnapshotStream() -> AsyncStream<Snapshot> {
+        snapshots.subscribe(.bufferingNewest(1))
     }
 
     public func load() async throws {
-        snapshot = Snapshot(records: snapshot.records, isLoading: true)
+        let id = UUID()
+        loadID = id
+        state = Snapshot(records: state.records, isLoading: true)
         do {
-            let records = try await store.latestRecords()
-            snapshot = Snapshot(records: records, isLoading: false)
+            // A take, deletion or retry can finish during the read. Fetch again to
+            // include both the older rows on disk and the concurrent change.
+            while loadID == id {
+                let reading = revision
+                let records = try await store.latestRecords()
+                guard revision == reading else { continue }
+                loadID = nil
+                state = Snapshot(records: records, isLoading: false)
+            }
         } catch {
-            snapshot = Snapshot(records: snapshot.records, isLoading: false)
+            if loadID == id {
+                loadID = nil
+                state = Snapshot(records: state.records, isLoading: false)
+            }
             throw error
         }
     }
 
     public func deleteRecord(id: UUID) async throws {
         try await store.deleteRecord(id: id)
-        snapshot = Snapshot(
-            records: snapshot.records.filter { $0.id != id },
-            isLoading: snapshot.isLoading
+        state = Snapshot(
+            records: state.records.filter { $0.id != id },
+            isLoading: state.isLoading
         )
     }
 
     public func deleteAllRecords() async throws {
         try await store.deleteAllRecords()
-        snapshot = Snapshot(records: [], isLoading: snapshot.isLoading)
+        state = Snapshot(records: [], isLoading: state.isLoading)
+    }
+
+    /// Zero keeps all history. A retention day is a fixed 24 hours, including across DST.
+    public func applyRetention(days: Int, now: Date = Date()) async {
+        guard days > 0 else { return }
+        do {
+            try await deleteRecords(createdBefore: now.addingTimeInterval(-Double(days) * 86_400))
+        } catch {
+            logHandler("Record retention cleanup failed: \(error)")
+            // A deletion may have committed before its audio cleanup failed.
+            do { try await load() }
+            catch { logHandler("Reload after partial retention cleanup failed: \(error)") }
+        }
+    }
+
+    public nonisolated func exportAudio(id: UUID, to destination: URL) async throws {
+        do { try await store.exportAudio(id: id, to: destination) }
+        catch {
+            logHandler("Recording export failed: \(error)")
+            throw error
+        }
     }
 
     /// Retention period: deletes records whose start time is earlier than `cutoff` (together with their audio), then commits a snapshot once. Returns the number of records deleted.
@@ -86,15 +128,20 @@ public final class DictationHistoryCoordinator: ObservableObject {
     public func deleteRecords(createdBefore cutoff: Date) async throws -> Int {
         let expired = try await store.latestRecords().filter { $0.createdAt < cutoff }
         guard !expired.isEmpty else { return 0 }
+        var removed = Set<UUID>()
+        defer {
+            if !removed.isEmpty {
+                state = Snapshot(records: state.records.filter { !removed.contains($0.id) }, isLoading: state.isLoading)
+            }
+        }
         for record in expired {
             try await store.deleteRecord(id: record.id)
+            removed.insert(record.id)
         }
-        let removed = Set(expired.map(\.id))
-        snapshot = Snapshot(records: snapshot.records.filter { !removed.contains($0.id) }, isLoading: snapshot.isLoading)
-        return expired.count
+        return removed.count
     }
 
-    public func audioFileURL(for record: DictationRecord) async -> URL? {
+    public nonisolated func audioFileURL(for record: DictationRecord) async -> URL? {
         guard let fileName = record.audioFileName else { return nil }
         return await store.audioFileURL(forFileName: fileName)
     }
@@ -206,18 +253,18 @@ public final class DictationHistoryCoordinator: ObservableObject {
             return nil
         }
         // Persistence is complete even if the history window cannot redraw yet.
-        DispatchQueue.main.async { [weak self] in self?.include(record) }
+        await include(record)
         return record
     }
 
     private func include(_ record: DictationRecord) {
-        var records = snapshot.records
+        var records = state.records
         // A concurrent load may already include this row. Independent stores
         // can finish their writes in a different order from the two takes.
         guard !records.contains(where: { $0.id == record.id }) else { return }
         let index = records.firstIndex { $0.createdAt <= record.createdAt } ?? records.endIndex
         records.insert(record, at: index)
-        snapshot = Snapshot(records: Array(records.prefix(DictationRecordLimit.maxRecords)), isLoading: snapshot.isLoading)
+        state = Snapshot(records: Array(records.prefix(DictationRecordLimit.maxRecords)), isLoading: state.isLoading)
     }
 
     public nonisolated func hasSavedRecording(_ record: DictationRecord) async -> Bool {
@@ -241,7 +288,7 @@ public final class DictationHistoryCoordinator: ObservableObject {
     public func canRetryRecord(_ record: DictationRecord) async -> Bool {
         guard retryEngine != nil, Self.retryableStatuses.contains(record.status),
               record.hasPlayableAudio, let fileName = record.audioFileName,
-              snapshot.records.contains(where: { $0.id == record.id }) else { return false }
+              state.records.contains(where: { $0.id == record.id }) else { return false }
         return await store.audioFileURL(forFileName: fileName) != nil
     }
 
@@ -250,10 +297,10 @@ public final class DictationHistoryCoordinator: ObservableObject {
     /// The delivery action on success (copy to clipboard) is performed by the UI layer.
     @discardableResult
     public func retryRecord(id: UUID) async throws -> DictationRecord {
-        guard let index = snapshot.records.firstIndex(where: { $0.id == id }) else {
+        guard let index = state.records.firstIndex(where: { $0.id == id }) else {
             throw DictationHistoryRetryError.recordNotFound
         }
-        let record = snapshot.records[index]
+        let record = state.records[index]
         guard Self.retryableStatuses.contains(record.status) else {
             throw DictationHistoryRetryError.notPendingRetry
         }
@@ -307,10 +354,10 @@ public final class DictationHistoryCoordinator: ObservableObject {
     // MARK: - Internal
 
     private func replaceSnapshotRecord(_ updated: DictationRecord) {
-        guard let index = snapshot.records.firstIndex(where: { $0.id == updated.id }) else { return }
-        var records = snapshot.records
+        guard let index = state.records.firstIndex(where: { $0.id == updated.id }) else { return }
+        var records = state.records
         records[index] = updated
-        snapshot = Snapshot(records: records, isLoading: snapshot.isLoading)
+        state = Snapshot(records: records, isLoading: state.isLoading)
     }
 }
 

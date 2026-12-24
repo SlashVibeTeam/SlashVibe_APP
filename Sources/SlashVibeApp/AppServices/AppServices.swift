@@ -24,7 +24,7 @@ final class AppServices: ObservableObject {
     let capabilitiesProvider: any SpeechCapabilitiesSource
     let userDictionary: UserDictionaryCoordinator
     let usageStatsStore: any UsageStatsStore
-    let homeStats: HomeStatsCoordinator
+    let homeStats: HomeStatsStore
     let dictationHistory: DictationHistoryCoordinator
     let recordsPageModel: RecordsPageModel
     let audioInputSettings: AudioInputSettingsStore
@@ -85,7 +85,7 @@ final class AppServices: ObservableObject {
         capabilitiesProvider: any SpeechCapabilitiesSource,
         userDictionary: UserDictionaryCoordinator,
         usageStatsStore: any UsageStatsStore,
-        homeStats: HomeStatsCoordinator,
+        homeStats: HomeStatsStore,
         dictationHistory: DictationHistoryCoordinator,
         recordsPageModel: RecordsPageModel,
         audioInputSettings: AudioInputSettingsStore,

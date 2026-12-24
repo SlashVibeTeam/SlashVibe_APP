@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
@@ -10,16 +11,18 @@ import SlashVibeDomain
 public actor SQLiteDictationRecordStore: DictationRecordStore {
     private let database: AppSQLiteDatabase
     private let audioDirectoryURL: URL
-    private let fileManager: FileManager
+    private let fileManager = FileManager.default
+    private let copyAudio: @Sendable (URL, URL) throws -> Void
+    private let exports = DispatchQueue(label: "SlashVibe.recording-exports", qos: .utility)
 
     public init(
         database: AppSQLiteDatabase,
         audioDirectoryURL: URL = DictationRecordPaths.audioDirectoryURL(),
-        fileManager: FileManager = .default
+        copyAudio: @escaping @Sendable (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }
     ) {
         self.database = database
         self.audioDirectoryURL = audioDirectoryURL
-        self.fileManager = fileManager
+        self.copyAudio = copyAudio
     }
 
     public func append(_ record: DictationRecord) async throws {
@@ -129,6 +132,49 @@ public actor SQLiteDictationRecordStore: DictationRecordStore {
     public func audioFileURL(forFileName fileName: String) async -> URL? {
         let url = audioDirectoryURL.appendingPathComponent(fileName, isDirectory: false)
         return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
+    public func exportAudio(id: UUID, to destination: URL) async throws {
+        let record = try await record(forID: id)
+        guard let name = record.audioFileName, !name.isEmpty, name == (name as NSString).lastPathComponent,
+              name != ".", name != ".." else { throw DictationRecordError.recordNotFound }
+        let source = audioDirectoryURL.appendingPathComponent(name)
+        // A slow external volume must not hold the record writer or the SQLite connection.
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            exports.async { [copyAudio] in
+                continuation.resume(with: Result {
+                    try Self.export(source, to: destination, copyAudio: copyAudio)
+                })
+            }
+        }
+    }
+
+    private nonisolated static func export(
+        _ source: URL, to destination: URL, copyAudio: (URL, URL) throws -> Void
+    ) throws {
+        let files = FileManager.default
+        guard destination.isFileURL else { throw CocoaError(.fileWriteUnsupportedScheme) }
+        var original = stat()
+        guard lstat(source.path, &original) == 0, original.st_mode & S_IFMT == S_IFREG else {
+            throw DictationRecordError.recordNotFound
+        }
+        var existing = stat()
+        if lstat(destination.resolvingSymlinksInPath().path, &existing) == 0,
+           original.st_dev == existing.st_dev, original.st_ino == existing.st_ino {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".export-\(UUID())")
+        try files.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer {
+            do { try files.removeItem(at: staging) }
+            catch { SlashVibeLog.log("Recording export cleanup failed: \(error)", category: .voice, level: .warning) }
+        }
+        let copy = staging.appendingPathComponent(source.lastPathComponent)
+        try copyAudio(source, copy)
+        // Same-volume rename commits in one step. Never delete the user's existing file first.
+        guard rename(copy.path, destination.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     public func updateRecord(
@@ -322,7 +368,12 @@ public actor SQLiteDictationRecordStore: DictationRecordStore {
         fileManager: FileManager
     ) {
         let url = directoryURL.appendingPathComponent(fileName, isDirectory: false)
-        try? fileManager.removeItem(at: url)
+        do { try fileManager.removeItem(at: url) }
+        catch CocoaError.fileNoSuchFile { return }
+        catch {
+            SlashVibeLog.log("Recording row removed but its audio could not be deleted: \(error)",
+                             category: .voice, level: .error)
+        }
     }
 
     private nonisolated static func removeAllAudioFiles(in directoryURL: URL, fileManager: FileManager) {

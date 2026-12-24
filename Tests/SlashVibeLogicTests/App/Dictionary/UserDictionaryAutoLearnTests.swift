@@ -1,7 +1,7 @@
-import Combine
 import Foundation
 import Testing
-import SlashVibeApplication
+@testable import SlashVibeApplication
+import SlashVibeInfrastructure
 import SlashVibeDomain
 
 /// Adding rules: `docs/modules/VoiceInput/dictionary-auto-learn.md`, the adding step of "Flow", and "Hot-word order".
@@ -15,10 +15,9 @@ struct UserDictionaryAutoLearnTests {
         let store = LearningStore()
         let coordinator = UserDictionaryCoordinator(store: store)
         try await coordinator.addWord("manual")
-        var publishes = 0
-        let cancellable = coordinator.$snapshot.dropFirst().sink { _ in publishes += 1 }
+        let before = await coordinator.revision
         let learned = try await coordinator.learn(from: sinead, language: language).added
-        cancellable.cancel()
+        let publishes = await coordinator.revision - before
         #expect(learned.map(\.word) == ["Sinead"])
         #expect(coordinator.snapshot.entries.map(\.word) == ["Sinead", "manual"])
         #expect(coordinator.snapshot.entries.first?.source == .learned)
@@ -157,10 +156,9 @@ struct UserDictionaryAutoLearnTests {
         try await store.recordUsage(entryIDs: [claude.id], advancingClock: true)
         #expect(try await store.fetchHotWords() == ["Claude", "Grafana"])
         let coordinator = UserDictionaryCoordinator(store: store)
-        var publishes = 0
-        let cancellable = coordinator.$snapshot.dropFirst().sink { _ in publishes += 1 }
+        let before = await coordinator.revision
         let learning = try await coordinator.learn(from: cloud, language: language)
-        cancellable.cancel()
+        let publishes = await coordinator.revision - before
         #expect(learning == UserDictionaryLearning(demoted: [claude]))
         #expect(try await store.fetchHotWords() == ["Grafana", "Claude"])
         #expect(publishes == 0)
@@ -172,10 +170,9 @@ struct UserDictionaryAutoLearnTests {
         let claude = try await store.addLearnedWord("Claude")
         let coordinator = UserDictionaryCoordinator(store: store)
         _ = try await coordinator.learn(from: cloud, language: language)
-        var publishes = 0
-        let cancellable = coordinator.$snapshot.dropFirst().sink { _ in publishes += 1 }
+        let before = await coordinator.revision
         let learning = try await coordinator.learn(from: cloud, language: language)
-        cancellable.cancel()
+        let publishes = await coordinator.revision - before
         #expect(learning == UserDictionaryLearning(removed: [claude]))
         #expect(coordinator.snapshot.entries.isEmpty)
         #expect(publishes == 1)
@@ -220,11 +217,10 @@ struct UserDictionaryAutoLearnTests {
         let claude = try await store.addLearnedWord("Claude")
         let coordinator = UserDictionaryCoordinator(store: store)
         _ = try await coordinator.learn(from: cloud, language: language)
-        var publishes = 0
-        let cancellable = coordinator.$snapshot.dropFirst().sink { _ in publishes += 1 }
+        let before = await coordinator.revision
         let both = DictationCorrection(original: "ask Shunade to check the Claude", corrected: "ask Sinead to check the cloud")
         let learning = try await coordinator.learn(from: both, language: language)
-        cancellable.cancel()
+        let publishes = await coordinator.revision - before
         #expect(learning.added.map(\.word) == ["Sinead"])
         #expect(learning.removed == [claude])
         #expect(coordinator.snapshot.entries.map(\.word) == ["Sinead"])

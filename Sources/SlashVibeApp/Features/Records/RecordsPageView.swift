@@ -10,7 +10,6 @@ struct RecordsPageView: View {
     @ObserveDebugUIHotReload private var uiHotReload
     @Environment(\.locale) private var interfaceLocale
     @EnvironmentObject private var appServices: AppServices
-    private let coordinator: DictationHistoryCoordinator
     private let contentWidth: CGFloat
     private let requestedRecordID: UUID?
     @ObservedObject private var model: RecordsPageModel
@@ -30,12 +29,10 @@ struct RecordsPageView: View {
     @State private var feedViewportSize = CGSize.zero
 
     init(
-        coordinator: DictationHistoryCoordinator,
         model: RecordsPageModel,
         contentWidth: CGFloat,
         requestedRecordID: UUID? = nil
     ) {
-        self.coordinator = coordinator
         self.model = model
         self.contentWidth = contentWidth
         self.requestedRecordID = requestedRecordID
@@ -113,9 +110,7 @@ struct RecordsPageView: View {
                     } else { model.presentMissingRouteToast() }
                 }
             }
-            .onReceive(coordinator.objectWillChange) { _ in
-                Task { await model.syncFromSnapshot() }
-            }
+            .task { await model.observeHistory() }
             .onChange(of: model.playback?.recordID) { recordID in
                 playingCardFrame = nil
                 hasMeasuredPlayingCard = false

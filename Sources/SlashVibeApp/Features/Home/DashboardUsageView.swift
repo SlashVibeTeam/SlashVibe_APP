@@ -1,11 +1,11 @@
-import SlashVibeApplication
+import SlashVibeDomain
 import SwiftUI
 
 /// The existing monthly usage snapshot remains the source of truth. Its period
 /// is independent of the review's 7/14/30-day record filter.
 struct DashboardUsageView: View {
     @Environment(\.locale) private var interfaceLocale
-    @ObservedObject var coordinator: HomeStatsCoordinator
+    @ObservedObject var homeStats: HomeStatsStore
     /// nil = records cannot be read, show "—".
     let completedCount: Int?
     let reviewDays: Int
@@ -13,7 +13,7 @@ struct DashboardUsageView: View {
     private func n(_ value: CGFloat) -> CGFloat { Theme.Layout.night(value) }
 
     private var speedValue: String {
-        guard let stats = coordinator.monthlyStats, stats.voiceTotalDuration > 0 else { return "—" }
+        guard let stats = homeStats.monthlyStats, stats.voiceTotalDuration > 0 else { return "—" }
         return Int(Double(stats.voiceTotalWords) * 60 / stats.voiceTotalDuration)
             .formatted(.number.locale(interfaceLocale))
     }

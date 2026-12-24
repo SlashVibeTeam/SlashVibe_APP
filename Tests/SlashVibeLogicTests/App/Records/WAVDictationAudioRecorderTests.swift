@@ -19,7 +19,10 @@ struct WAVDictationAudioRecorderTests {
         let recorder = WAVDictationAudioRecorder(directoryURL: fixture.directory)
         let session = recorder.startRecording(sampleRate: 16_000)
         let pcm = Data((0..<3_200).map { UInt8(truncatingIfNeeded: $0 &* 7) })
-        session.append(pcm)
+        // Finishing immediately after a burst must commit every pending block in capture order.
+        for offset in stride(from: 0, to: pcm.count, by: 32) {
+            session.append(pcm.subdata(in: offset..<(offset + 32)))
+        }
 
         let file = await session.finish(retention: .full)
         #expect(file != nil)
@@ -40,6 +43,17 @@ struct WAVDictationAudioRecorderTests {
         #expect(data.readLittleEndianUInt32(at: 24) == 16_000)
         #expect(data.readLittleEndianUInt16(at: 34) == 16)
         #expect(data.subdata(in: 44..<data.count) == pcm)
+    }
+
+    @Test
+    func anUnavailableDirectoryDoesNotProduceAPlayableRecord() async throws {
+        let fixture = makeFixture()
+        defer { fixture.tearDown() }
+        try Data().write(to: fixture.root)
+        let recorder = WAVDictationAudioRecorder(directoryURL: fixture.directory)
+        let session = recorder.startRecording(sampleRate: 16_000)
+        session.append(Data([0, 0]))
+        #expect(await session.finish(retention: .full) == nil)
     }
 
     /// Retention policy matrix when there is no capture data: full deletes the empty file and returns nil;
