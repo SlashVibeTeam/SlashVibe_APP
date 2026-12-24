@@ -7,28 +7,28 @@ public final class ClaudeConversationScrollAdapter: HostConversationScrollPort {
     private var session: (cli: String, gui: String)?
     private var target: ConversationScrollTarget?
     private var observation: (any ConversationScrollWindowSubscription)?
+    private var revision: UInt64 = 0
     nonisolated(unsafe) private var activationObserver: NSObjectProtocol?
-    private let resolve: (String) throws -> ConversationScrollTarget
-    private let current: (ConversationScrollTarget, String) -> Bool
-    private let send: (Int, CGPoint) throws -> Void
-    private let trusted: () -> Bool
-    private let observe: (ConversationScrollTarget, @escaping @MainActor () -> Void) throws -> any ConversationScrollWindowSubscription
+    private let foregroundPID: () throws -> pid_t
+    private let resolve: @Sendable (pid_t, String) async throws -> ConversationScrollTarget
+    private let current: @Sendable (ConversationScrollTarget, String) async -> Bool
+    private let isForeground: @MainActor (pid_t) -> Bool
+    private let send: @MainActor (Int, CGPoint) throws -> Void
+    private let trusted: @Sendable () -> Bool
+    private let observe: @MainActor (ConversationScrollTarget, @escaping @MainActor () -> Void) async throws -> any ConversationScrollWindowSubscription
 
     public convenience init() {
-        self.init(resolve: { try ClaudeConversationScrollTargetResolver().resolve(guiSessionID: $0) },
-                  current: { ClaudeConversationScrollTargetResolver().isCurrent($0, guiSessionID: $1) },
-                  send: { pixels, point in
-            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                      wheel1: Int32(clamping: -pixels), wheel2: 0, wheel3: 0) else {
-                throw HostConversationScrollError.eventCreationFailed
+        self.init(
+            foregroundPID: { try ConversationScrollTarget.foregroundPID(bundleID: "com.anthropic.claudefordesktop") },
+            resolve: { try await ConversationScrollTargetResolver.shared.resolveClaude(pid: $0, guiSessionID: $1) },
+            current: { await ConversationScrollTargetResolver.shared.isCurrent($0, guiSessionID: $1) },
+            isForeground: { NSWorkspace.shared.frontmostApplication?.processIdentifier == $0 },
+            send: ConversationScrollTarget.send,
+            trusted: { AXIsProcessTrusted() },
+            observe: { target, changed in
+                try await ConversationScrollWindowObserver(target: target) { _ in changed() }
             }
-            event.location = point
-            event.flags = []
-            event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-            event.post(tap: .cgSessionEventTap)
-        }, trusted: { AXIsProcessTrusted() }, observe: { target, changed in
-            try ConversationScrollWindowObserver(target: target) { _ in changed() }
-        })
+        )
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -36,12 +36,16 @@ public final class ClaudeConversationScrollAdapter: HostConversationScrollPort {
         }
     }
 
-    init(resolve: @escaping (String) throws -> ConversationScrollTarget,
-         current: @escaping (ConversationScrollTarget, String) -> Bool,
-         send: @escaping (Int, CGPoint) throws -> Void, trusted: @escaping () -> Bool,
-         observe: @escaping (ConversationScrollTarget, @escaping @MainActor () -> Void) throws -> any ConversationScrollWindowSubscription) {
+    init(foregroundPID: @escaping () throws -> pid_t,
+         resolve: @escaping @Sendable (pid_t, String) async throws -> ConversationScrollTarget,
+         current: @escaping @Sendable (ConversationScrollTarget, String) async -> Bool,
+         isForeground: @escaping @MainActor (pid_t) -> Bool,
+         send: @escaping @MainActor (Int, CGPoint) throws -> Void, trusted: @escaping @Sendable () -> Bool,
+         observe: @escaping @MainActor (ConversationScrollTarget, @escaping @MainActor () -> Void) async throws -> any ConversationScrollWindowSubscription) {
+        self.foregroundPID = foregroundPID
         self.resolve = resolve
         self.current = current
+        self.isForeground = isForeground
         self.send = send
         self.trusted = trusted
         self.observe = observe
@@ -52,37 +56,57 @@ public final class ClaudeConversationScrollAdapter: HostConversationScrollPort {
         session = (cliSessionID, guiSessionID)
     }
 
-    public func prepare(for anchor: JumpAnchor) throws(HostConversationScrollError) {
+    public func prepare(for anchor: JumpAnchor) async throws(HostConversationScrollError) {
         resetTarget()
         guard case .application(.claudeDesktopSession(let id)) = anchor else { throw .unsupportedHost }
         guard trusted() else { throw .permissionMissing }
         guard let session, session.cli == id, !session.gui.isEmpty else { throw .targetUnavailable }
+        let request = revision
         do {
-            let target = try resolve(session.gui)
-            guard current(target, session.gui) else { throw HostConversationScrollError.targetChanged }
-            self.target = target
-            observation = try observe(target) { [weak self] in
-                self?.resetTarget()
+            let pid = try foregroundPID()
+            let target = try await resolve(pid, session.gui)
+            guard target.pid == pid, valid(request, target) else { throw HostConversationScrollError.targetChanged }
+            let next = try await observe(target) { [weak self] in
+                guard let self, self.revision == request else { return }
+                self.resetTarget()
             }
+            guard valid(request, target) else {
+                next.cancel()
+                throw HostConversationScrollError.targetChanged
+            }
+            observation = next
+            guard await current(target, session.gui), valid(request, target) else {
+                throw HostConversationScrollError.targetChanged
+            }
+            self.target = target
         } catch {
+            guard request == revision else { throw .targetChanged }
             resetTarget()
             throw .targetUnavailable
         }
     }
 
-    public func scroll(pixels: Int) throws(HostConversationScrollError) {
+    public func scroll(pixels: Int, stillCurrent: @MainActor () -> Bool = { true }) async throws(HostConversationScrollError) {
         guard pixels != 0 else { return }
-        guard let target, let session, trusted(), current(target, session.gui) else {
-            resetTarget()
+        let request = revision
+        guard let target, let session, valid(request, target),
+              await current(target, session.gui), valid(request, target) else {
+            if revision == request { resetTarget() }
             throw .targetChanged
         }
+        guard stillCurrent() else { throw .targetChanged }
         do { try send(pixels, target.point) }
         catch { resetTarget(); throw .eventCreationFailed }
+    }
+
+    private func valid(_ request: UInt64, _ target: ConversationScrollTarget) -> Bool {
+        request == revision && !Task.isCancelled && trusted() && isForeground(target.pid)
     }
 
     public func clearTarget() { resetTarget() }
 
     public func resetTarget() {
+        revision &+= 1
         target = nil
         observation?.cancel()
         observation = nil

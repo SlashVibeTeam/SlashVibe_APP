@@ -1771,7 +1771,7 @@ private final class AgentMonitorSnapshotObservationDouble: AgentMonitorSnapshotS
 }
 
 /// Records the published content; tests use `commitLatest` to let the device acknowledge the most recently published content.
-private final class EndpointProjectionPublisherDouble: DisplayProjectionPort, @unchecked Sendable {
+final class EndpointProjectionPublisherDouble: DisplayProjectionPort, @unchecked Sendable {
     private let lock = NSLock()
     private let commitContinuation: AsyncStream<DisplayProjectionCommit>.Continuation
     private var storedEnvelopes: [DisplayProjectionEnvelope] = []
@@ -1871,7 +1871,9 @@ private final class EndpointScrollDouble: HostConversationScrollPort {
     var pixels: [Int] = []
     var resets = 0
     func prepare(for anchor: JumpAnchor) throws(HostConversationScrollError) { preparations += 1 }
-    func scroll(pixels: Int) throws(HostConversationScrollError) { self.pixels.append(pixels) }
+    func scroll(pixels: Int, stillCurrent: @MainActor () -> Bool) throws(HostConversationScrollError) {
+        if stillCurrent() { self.pixels.append(pixels) }
+    }
     func clearTarget() {}
     func resetTarget() { resets += 1 }
 }

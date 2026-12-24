@@ -139,18 +139,12 @@ public final class ScreenCoordinator: ObservableObject {
         )
         let resolvedLogHandler = logHandler ?? { _, _ in }
         self.logHandler = resolvedLogHandler
+        weak var handoffScroll: HostConversationScrollCoordinator?
         let hostSessionHandoff = HostSessionHandoffCoordinator(
             externalAppFocus: externalAppFocus,
             jumpPort: jumpPort,
             log: resolvedLogHandler,
-            onJumpCompleted: { anchor in
-                do {
-                    try hostScrollPort?.prepare(for: anchor)
-                    resolvedLogHandler("host scroll calibrated after handoff", .info)
-                } catch {
-                    resolvedLogHandler("host scroll calibration unavailable after handoff: \(error)", .warning)
-                }
-            },
+            onJumpCompleted: { handoffScroll?.calibrateAfterHandoff(for: $0) },
             onOpenSettled: { action, generation, taken in
                 Self.sendOutcome(
                     .openHostSession,
@@ -216,6 +210,7 @@ public final class ScreenCoordinator: ObservableObject {
                 },
                 log: resolvedLogHandler
             )
+            handoffScroll = self.hostScroll
         }
 
     }

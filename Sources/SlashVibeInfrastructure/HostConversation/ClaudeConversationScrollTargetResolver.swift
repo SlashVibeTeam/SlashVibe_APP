@@ -13,15 +13,14 @@ enum ClaudeConversationHistory {
     }
 }
 
-@MainActor
 struct ClaudeConversationScrollTargetResolver {
-    private let attribute: @MainActor (AXUIElement, String) -> CFTypeRef?
-    private let frame: @MainActor (AXUIElement) -> CGRect?
-    private let valueIsSettable: @MainActor (AXUIElement) -> Bool
+    private let attribute: (AXUIElement, String) -> CFTypeRef?
+    private let frame: (AXUIElement) -> CGRect?
+    private let valueIsSettable: (AXUIElement) -> Bool
 
-    init(attribute: @escaping @MainActor (AXUIElement, String) -> CFTypeRef? = { Self.readAttribute($0, $1) },
-         frame: @escaping @MainActor (AXUIElement) -> CGRect? = { ConversationScrollTargetResolver.frame($0) },
-         valueIsSettable: @escaping @MainActor (AXUIElement) -> Bool = { node in
+    init(attribute: @escaping (AXUIElement, String) -> CFTypeRef? = { Self.readAttribute($0, $1) },
+         frame: @escaping (AXUIElement) -> CGRect? = { ConversationScrollTargetResolver.frame($0) },
+         valueIsSettable: @escaping (AXUIElement) -> Bool = { node in
              var settable = DarwinBoolean(false)
              return AXUIElementIsAttributeSettable(node, kAXValueAttribute as CFString, &settable) == .success
                  && settable.boolValue
@@ -31,10 +30,9 @@ struct ClaudeConversationScrollTargetResolver {
         self.valueIsSettable = valueIsSettable
     }
 
-    func resolve(guiSessionID: String) throws -> ConversationScrollTarget {
-        guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
-              app.bundleIdentifier == "com.anthropic.claudefordesktop" else { throw HostConversationScrollError.targetUnavailable }
-        let root = AXUIElementCreateApplication(app.processIdentifier)
+    func resolve(pid: pid_t, guiSessionID: String) throws -> ConversationScrollTarget {
+        guard AXIsProcessTrusted() else { throw HostConversationScrollError.targetUnavailable }
+        let root = AXUIElementCreateApplication(pid)
         guard let window = element(root, kAXFocusedWindowAttribute),
               let windowFrame = frame(window) else { throw HostConversationScrollError.targetUnavailable }
         let location = try locateBody(window: window, windowFrame: windowFrame, guiSessionID: guiSessionID)
@@ -42,7 +40,7 @@ struct ClaudeConversationScrollTargetResolver {
               belongsToBody(hit, window: window, guiSessionID: guiSessionID) else {
             throw HostConversationScrollError.targetUnavailable
         }
-        return ConversationScrollTarget(pid: app.processIdentifier, window: window, windowFrame: windowFrame,
+        return ConversationScrollTarget(pid: pid, window: window, windowFrame: windowFrame,
             relativePoint: CGPoint(x: location.point.x - windowFrame.minX, y: location.point.y - windowFrame.minY),
             context: location.context)
     }
@@ -56,6 +54,7 @@ struct ClaudeConversationScrollTargetResolver {
         var areas: [CGRect] = []
         var context: AXUIElement?
         while let (node, inSession, parentBody) = queue.popLast() {
+            try Task.checkCancellation()
             guard ContinuousClock.now < deadline, visited.count < 1600 else { throw HostConversationScrollError.targetUnavailable }
             if visited.contains(where: { CFEqual($0, node) }) { continue }
             visited.append(node)
@@ -96,8 +95,7 @@ struct ClaudeConversationScrollTargetResolver {
     }
 
     func isCurrent(_ target: ConversationScrollTarget, guiSessionID: String) -> Bool {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
-              AXIsProcessTrusted(), let context = target.context,
+        guard AXIsProcessTrusted(), let context = target.context,
               let window = element(AXUIElementCreateApplication(target.pid), kAXFocusedWindowAttribute),
               CFEqual(window, target.window) else { return false }
         let raw = attribute(context, kAXURLAttribute)
@@ -119,7 +117,7 @@ struct ClaudeConversationScrollTargetResolver {
         var session = false
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(80))
         for _ in 0..<64 {
-            guard ContinuousClock.now < deadline, let current = node else { return false }
+            guard !Task.isCancelled, ContinuousClock.now < deadline, let current = node else { return false }
             let role = attribute(current, kAXRoleAttribute) as? String
             if role == kAXTextAreaRole || role == kAXTextFieldRole || role == kAXButtonRole { return false }
             if (attribute(current, "AXDOMClassList") as? [String] ?? []).contains(ClaudeConversationHistory.bodyClass) { body = true }
@@ -135,6 +133,7 @@ struct ClaudeConversationScrollTargetResolver {
     }
 
     private func hit(_ root: AXUIElement, point: CGPoint) -> AXUIElement? {
+        AXUIElementSetMessagingTimeout(root, 0.05)
         var value: AXUIElement?
         guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &value) == .success else { return nil }
         return value

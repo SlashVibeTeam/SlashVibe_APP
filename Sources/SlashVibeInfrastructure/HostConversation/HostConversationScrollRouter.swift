@@ -5,14 +5,16 @@ import SlashVibeDeviceProtocols
 public final class HostConversationScrollRouter: HostConversationScrollPort {
     private let codex: any HostConversationScrollPort
     private let claude: any HostConversationScrollPort
-    private var active: (any HostConversationScrollPort)?
+    private var selected: (any HostConversationScrollPort)?
+    private var ready = false
+    private var revision: UInt64 = 0
 
     public init(codex: any HostConversationScrollPort, claude: any HostConversationScrollPort) {
         self.codex = codex
         self.claude = claude
     }
 
-    public func prepare(for anchor: JumpAnchor) throws(HostConversationScrollError) {
+    public func prepare(for anchor: JumpAnchor) async throws(HostConversationScrollError) {
         let next: any HostConversationScrollPort
         switch anchor {
         case .application(.codexThread): next = codex
@@ -21,27 +23,38 @@ public final class HostConversationScrollRouter: HostConversationScrollPort {
             resetTarget()
             throw .unsupportedHost
         }
-        if let active, active !== next { active.resetTarget() }
-        active = nil
+        if let selected, selected !== next { selected.resetTarget() }
+        selected = next
+        ready = false
+        revision &+= 1
+        let request = revision
         do {
-            try next.prepare(for: anchor)
-            active = next
+            try await next.prepare(for: anchor)
         } catch {
+            guard request == revision else { throw .targetChanged }
             next.resetTarget()
             throw error
         }
+        guard request == revision else { throw .targetChanged }
+        ready = true
     }
 
-    public func scroll(pixels: Int) throws(HostConversationScrollError) {
-        guard let active else { throw .targetChanged }
-        try active.scroll(pixels: pixels)
+    public func scroll(pixels: Int, stillCurrent: @MainActor () -> Bool = { true }) async throws(HostConversationScrollError) {
+        guard ready, let selected else { throw .targetChanged }
+        try await selected.scroll(pixels: pixels, stillCurrent: stillCurrent)
     }
 
-    public func clearTarget() { active?.clearTarget() }
+    public func clearTarget() {
+        revision &+= 1
+        ready = false
+        selected?.clearTarget()
+    }
 
     public func resetTarget() {
+        revision &+= 1
+        ready = false
         codex.resetTarget()
         claude.resetTarget()
-        active = nil
+        selected = nil
     }
 }

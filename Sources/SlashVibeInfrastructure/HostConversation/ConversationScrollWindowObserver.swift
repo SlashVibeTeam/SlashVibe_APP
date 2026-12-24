@@ -1,66 +1,36 @@
 import AppKit
 import SlashVibeDeviceProtocols
 
-/// Notifications maintain geometry outside the pixel-delivery path.
 enum ConversationScrollWindowChange {
-    case moved(CGRect)
+    case moved
     case resized
     case focusChanged
     case destroyed
 }
 
+@MainActor
 protocol ConversationScrollWindowSubscription: AnyObject {
     func cancel()
 }
 
+@MainActor
 final class ConversationScrollWindowObserver: ConversationScrollWindowSubscription {
-    private var observer: AXObserver?
-    private let window: AXUIElement
+    private var registration: WindowRegistration?
     private let onChange: @MainActor (ConversationScrollWindowChange) -> Void
 
-    @MainActor
     init(target: ConversationScrollTarget,
-         onChange: @escaping @MainActor (ConversationScrollWindowChange) -> Void) throws {
-        window = target.window
+         onChange: @escaping @MainActor (ConversationScrollWindowChange) -> Void) async throws {
         self.onChange = onChange
-        var created: AXObserver?
-        let result = AXObserverCreate(target.pid, { _, _, notification, context in
-            guard let context else { return }
-            let owner = Unmanaged<ConversationScrollWindowObserver>.fromOpaque(context).takeUnretainedValue()
-            // The source is installed only on the main run loop.
-            MainActor.assumeIsolated { owner.receive(notification as String) }
-        }, &created)
-        guard result == .success, let created else {
-            throw ConversationScrollTargetResolver.ProbeError.unavailable("Window observation is unavailable")
-        }
-        observer = created
-        let app = AXUIElementCreateApplication(target.pid)
-        let context = Unmanaged.passUnretained(self).toOpaque()
-        for (element, notification) in [
-            (window, kAXWindowMovedNotification),
-            (window, kAXWindowResizedNotification),
-            (app, kAXFocusedWindowChangedNotification)
-        ] {
-            guard AXObserverAddNotification(created, element, notification as CFString, context) == .success else {
-                cancel()
-                throw ConversationScrollTargetResolver.ProbeError.unavailable("Window change notifications are unavailable")
-            }
-        }
-        // Destruction is additionally observed where the target supports it.
-        _ = AXObserverAddNotification(created, window, kAXUIElementDestroyedNotification as CFString, context)
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
+        let registration = try await ConversationScrollTargetResolver.shared.register(target, owner: self)
+        try Task.checkCancellation()
+        self.registration = registration
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(registration.observer), .commonModes)
     }
 
-    @MainActor
-    private func receive(_ notification: String) {
-        guard observer != nil else { return }
+    fileprivate func receive(_ notification: String) {
+        guard registration != nil else { return }
         switch notification {
-        case kAXWindowMovedNotification:
-            guard let frame = ConversationScrollTargetResolver.frame(window) else {
-                onChange(.destroyed)
-                return
-            }
-            onChange(.moved(frame))
+        case kAXWindowMovedNotification: onChange(.moved)
         case kAXWindowResizedNotification: onChange(.resized)
         case kAXFocusedWindowChangedNotification: onChange(.focusChanged)
         case kAXUIElementDestroyedNotification: onChange(.destroyed)
@@ -69,10 +39,51 @@ final class ConversationScrollWindowObserver: ConversationScrollWindowSubscripti
     }
 
     func cancel() {
-        guard let observer else { return }
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
-        self.observer = nil
+        registration?.removeSource()
+        registration = nil
     }
 
-    deinit { cancel() }
+    deinit { registration?.removeSource() }
+}
+
+/// Registration finishes before the main run loop takes sole ownership of the observer.
+private struct WindowRegistration: @unchecked Sendable {
+    let observer: AXObserver
+
+    func removeSource() {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    }
+}
+
+fileprivate extension ConversationScrollTargetResolver {
+    func register(_ target: ConversationScrollTarget, owner: ConversationScrollWindowObserver) throws -> WindowRegistration {
+        try Task.checkCancellation()
+        guard AXIsProcessTrusted() else { throw HostConversationScrollError.permissionMissing }
+        var created: AXObserver?
+        let result = AXObserverCreate(target.pid, { @Sendable _, _, notification, context in
+            guard let context else { return }
+            let owner = Unmanaged<ConversationScrollWindowObserver>.fromOpaque(context).takeUnretainedValue()
+            let name = notification as String
+            // The source is installed only on the main run loop.
+            MainActor.assumeIsolated { owner.receive(name) }
+        }, &created)
+        guard result == .success, let created else {
+            throw ProbeError.unavailable("Window observation is unavailable")
+        }
+        let app = AXUIElementCreateApplication(target.pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        let context = Unmanaged.passUnretained(owner).toOpaque()
+        for (element, notification) in [
+            (target.window, kAXWindowMovedNotification),
+            (target.window, kAXWindowResizedNotification),
+            (app, kAXFocusedWindowChangedNotification)
+        ] {
+            guard AXObserverAddNotification(created, element, notification as CFString, context) == .success else {
+                throw ProbeError.unavailable("Window change notifications are unavailable")
+            }
+        }
+        // Destruction is additionally observed where the target supports it.
+        _ = AXObserverAddNotification(created, target.window, kAXUIElementDestroyedNotification as CFString, context)
+        return WindowRegistration(observer: created)
+    }
 }

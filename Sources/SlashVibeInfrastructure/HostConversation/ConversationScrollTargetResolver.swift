@@ -2,7 +2,9 @@ import AppKit
 import Foundation
 import SlashVibeDeviceProtocols
 
-struct ConversationScrollTarget {
+/// The main actor holds geometry and opaque identities. Only the shared resolver sends
+/// AX messages through these handles, including observer registration.
+struct ConversationScrollTarget: @unchecked Sendable {
     let pid: pid_t
     let window: AXUIElement
     var windowFrame: CGRect
@@ -12,18 +14,53 @@ struct ConversationScrollTarget {
     var point: CGPoint {
         CGPoint(x: windowFrame.minX + relativePoint.x, y: windowFrame.minY + relativePoint.y)
     }
+
+    @MainActor
+    static func foregroundPID(bundleID: String) throws -> pid_t {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == bundleID else {
+            throw HostConversationScrollError.targetUnavailable
+        }
+        return app.processIdentifier
+    }
+
+    @MainActor
+    static func send(pixels: Int, at point: CGPoint) throws {
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                  wheel1: Int32(clamping: -pixels), wheel2: 0, wheel3: 0) else {
+            throw HostConversationScrollError.eventCreationFailed
+        }
+        event.location = point
+        event.flags = []
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.post(tap: .cgSessionEventTap)
+    }
 }
 
-@MainActor
-struct ConversationScrollTargetResolver {
-    func resolve() throws -> ConversationScrollTarget {
+actor ConversationScrollTargetResolver {
+    static let shared = ConversationScrollTargetResolver()
+
+    private init() {}
+
+    func resolveClaude(pid: pid_t, guiSessionID: String) throws -> ConversationScrollTarget {
+        try Task.checkCancellation()
+        return try ClaudeConversationScrollTargetResolver().resolve(pid: pid, guiSessionID: guiSessionID)
+    }
+
+    func isCurrent(_ target: ConversationScrollTarget, guiSessionID: String) -> Bool {
+        !Task.isCancelled && ClaudeConversationScrollTargetResolver().isCurrent(target, guiSessionID: guiSessionID)
+    }
+
+    func focusedFrame(_ target: ConversationScrollTarget) -> CGRect? {
+        guard !Task.isCancelled, AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(target.pid)
+        guard let window = element(app, kAXFocusedWindowAttribute), CFEqual(window, target.window) else { return nil }
+        return Self.frame(window)
+    }
+
+    func resolve(pid: pid_t) throws -> ConversationScrollTarget {
+        try Task.checkCancellation()
         guard AXIsProcessTrusted() else { throw ProbeError.unavailable("Accessibility permission is missing") }
-        guard let frontmost = NSWorkspace.shared.frontmostApplication,
-              frontmost.bundleIdentifier == "com.openai.codex" else {
-            throw ProbeError.unavailable("Put Codex in front before scrolling")
-        }
-        let app = AXUIElementCreateApplication(frontmost.processIdentifier)
-        AXUIElementSetMessagingTimeout(app, 0.1)
+        let app = AXUIElementCreateApplication(pid)
         guard let window = element(app, kAXFocusedWindowAttribute), let windowFrame = Self.frame(window) else {
             throw ProbeError.unavailable("Codex did not expose a focused window")
         }
@@ -35,6 +72,7 @@ struct ConversationScrollTargetResolver {
         var visited: [AXUIElement] = []
         var composers: [CGRect] = []
         while let node = stack.popLast() {
+            try Task.checkCancellation()
             guard ContinuousClock.now < deadline, visited.count < 1200 else {
                 throw ProbeError.unavailable("Automatic calibration search limit reached; no scroll sent")
             }
@@ -66,6 +104,7 @@ struct ConversationScrollTargetResolver {
         var area: AXUIElement?
         var belongsToWindow = false
         for _ in 0..<64 {
+            try Task.checkCancellation()
             guard let node = current else { break }
             let role = Self.attribute(node, kAXRoleAttribute) as? String ?? "unknown"
             guard role != kAXTextAreaRole, role != kAXTextFieldRole else {
@@ -78,11 +117,12 @@ struct ConversationScrollTargetResolver {
         guard belongsToWindow, area != nil else {
             throw ProbeError.unavailable("Inferred point is not inside this window's accessible scroll area")
         }
-        return ConversationScrollTarget(pid: frontmost.processIdentifier, window: window, windowFrame: windowFrame,
+        return ConversationScrollTarget(pid: pid, window: window, windowFrame: windowFrame,
             relativePoint: CGPoint(x: point.x - windowFrame.minX, y: point.y - windowFrame.minY))
     }
 
     nonisolated private static func attribute(_ node: AXUIElement, _ name: String) -> CFTypeRef? {
+        AXUIElementSetMessagingTimeout(node, 0.1)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(node, name as CFString, &value) == .success else { return nil }
         return value
