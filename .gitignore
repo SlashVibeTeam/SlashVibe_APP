@@ -25,6 +25,7 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 .swiftpm/
+/.plans/
 .worktrees/
 .superpowers/
 .zcode/

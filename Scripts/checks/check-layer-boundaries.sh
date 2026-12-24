@@ -253,6 +253,7 @@ check_layer SlashVibeApp deny "$ROOT_DIR/Sources/SlashVibeApp" SlashVibeDeviceRu
 check_pbxproj_target_deps "$ROOT_DIR/SlashVibe.xcodeproj/project.pbxproj"
 check_defaults_hygiene "$ROOT_DIR/Sources"
 check_device_runtime_core_test_imports "$ROOT_DIR/Tests"
+python3 "$ROOT_DIR/Scripts/checks/check_main_actor.py"
 
 if [[ "$violations" -gt 0 ]]; then
   echo "Found $violations layer boundary violation(s)." >&2
