@@ -149,7 +149,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         case .rejected: return .rejected
         case .applied:
             guard let acceptedSnapshotNumber else { preconditionFailure("Applied mirror has no snapshot number") }
-            commitHub.yield(.applied(snapshotNumber: acceptedSnapshotNumber, snapshot: envelope.snapshot))
+            commitHub.yield(.applied(binding: envelope.bindingGeneration, snapshotNumber: acceptedSnapshotNumber, snapshot: envelope.snapshot))
             return .submitted
         }
     }

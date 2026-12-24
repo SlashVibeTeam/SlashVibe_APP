@@ -82,7 +82,13 @@ Field schemas are authoritatively the `Codable` representations of the reference
 
 Capability properties (`supportsFragmentation`, `supportsBidirectionalEvents`, `hasCurrentProjectionBinding`) have no polling op: they initialize from `helloAck.capabilities` and update via the `capabilities` event stream.
 
-The wire `context` of `projection.*` carries only `sessionID + generation + deviceInfo` without in-process `CDCSessionBinding.source`: the client reconstructs a local binding with its connection proxy identity, and the server validates `sessionID + generation` against its live `currentProjectionContext` on `projection.publishProjection`, returning `.unavailable` on any mismatch (including contexts predating a helper restart). In-flight snapshots, pending content, and the confirmed baseline live exclusively in the host publisher.
+The wire `context` of `projection.*` carries only `sessionID + generation + deviceInfo` without in-process `CDCSessionBinding.source`. The client reconstructs a local binding with its connection proxy identity. The server validates `sessionID + generation` against its live `currentProjectionContext` on `projection.publishProjection`, returning `.unavailable` on any mismatch (including contexts predating a helper restart). In-flight snapshots, pending content and the confirmed baseline live exclusively in the host publisher.
+
+Some host events carry only a generation. The production helper therefore starts each generation sequence from system uptime so a restart cannot reuse the previous helper's first binding. A disconnect reports the binding it invalidated. A display acknowledgement keeps the binding of the published frame even if the active endpoint changes while the frame is in flight.
+
+A request belongs to one socket session. Cancellation, timeout, a reply and connection loss compete to settle it once. Cancellation ends the wait without promising to undo a command already written. A late reply or I/O failure from the old socket cannot settle requests or close the next connection.
+
+Cancelling a TX check must return exclusive maintenance access before another check or the command to hide the OTA page. The host keeps tracking an interrupted acquisition for one general request timeout and releases any late grant by its session ID. Release has its own general timeout and survives caller cancellation. If ownership remains unknown or release is unconfirmed, the host logs the failure and closes that connection for normal helper recovery. The helper returns grants even when acquisition finishes after disconnect.
 
 ## events Channel: Stream Events
 

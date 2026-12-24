@@ -48,7 +48,9 @@ final class SessionLifecycle: @unchecked Sendable {
 }
 
 let lifecycle = SessionLifecycle()
-let transport = CDCTransport()
+// A replacement helper must issue higher binding numbers than its predecessor while
+// the host and its endpoint registry remain alive. Uptime spans helper launches.
+let transport = CDCTransport(generationBase: DispatchTime.now().uptimeNanoseconds)
 
 func makeInputDiagnosticsBridge() -> AsyncStream<ScreenDebugInputDiagnosticsObservation> {
     let (stream, continuation) = AsyncStream<ScreenDebugInputDiagnosticsObservation>.makeStream()

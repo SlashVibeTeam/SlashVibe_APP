@@ -79,7 +79,7 @@ struct ActiveDeviceEndpointTests {
         #expect(await endpoint.publish(envelope(2)) == .submitted)
         #expect(simulated.published.map(\.bindingGeneration) == [generation(2)])
         #expect(realPublisher.generations.isEmpty)
-        simulated.commitSource.continuation.yield(.applied(snapshotNumber: 9, snapshot: snapshot(9)))
+        simulated.commitSource.continuation.yield(.applied(binding: generation(2), snapshotNumber: 9, snapshot: snapshot(9)))
         real.inbound.continuation.yield(ScreenInboundObservation(
             event: .physicalInput(keyEdge(.key2Down, sequence: 1)), bindingGeneration: generation(2)))
         try await eventually { commits.values.count == 1 }
@@ -89,6 +89,14 @@ struct ActiveDeviceEndpointTests {
         // The real device is the endpoint: the generation of upstream events is shifted up, and snapshots and operation results sent back to the real device are converted back to the runtime's own numbers.
         arbitration.continuation.yield(.physicalDevice)
         try await eventually { simulated.bindingGeneration == nil }
+        try await eventually { states.values.last?.phase == .disconnected }
+        #expect(await endpoint.publish(envelope(2)) == .superseded)
+        try await endpoint.sendUserActionResult(userActionResult, expectedGeneration: generation(2))
+        realPublisher.source.continuation.yield(.rejected(binding: generation(1), sequence: 8, reason: 1))
+        let applied = snapshot(10)
+        realPublisher.source.continuation.yield(.applied(binding: generation(2), snapshotNumber: 10, snapshot: applied))
+        try await eventually { commits.values.last == .applied(binding: generation(3), snapshotNumber: 10, snapshot: applied) }
+        #expect(commits.values.count == 2)
         real.inbound.continuation.yield(ScreenInboundObservation(
             event: .physicalInput(keyEdge(.key2Up, sequence: 2)), bindingGeneration: generation(2)))
         try await eventually { inbound.values.count == 1 }
@@ -291,7 +299,8 @@ private final class RealTransportStub: ScreenRuntimeTransport, ScreenInputDiagno
 private final class RealPublisherStub: DisplayProjectionPort, @unchecked Sendable {
     private let lock = NSLock()
     private var storedGenerations: [UInt64] = []
-    let commits = AsyncStream<DisplayProjectionCommit>.makeStream().stream
+    let source = AsyncStream<DisplayProjectionCommit>.makeStream()
+    var commits: AsyncStream<DisplayProjectionCommit> { source.stream }
     var generations: [UInt64] { lock.withLock { storedGenerations } }
 
     func publish(_ envelope: DisplayProjectionEnvelope) async -> DisplayProjectionReceipt {

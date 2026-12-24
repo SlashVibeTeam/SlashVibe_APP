@@ -30,11 +30,12 @@ public enum DisplayProjectionReceipt: Sendable, Equatable, Codable {
     case screenUnavailable
 }
 
+/// Keep the publishing binding through the host queues, including simulator handoffs.
 /// A device echoes the USB transaction number. The application sequence on the snapshot
 /// can differ after coalescing, an unchanged publication, resync, or a new connection.
 public enum DisplayProjectionCommit: Sendable, Equatable {
-    case applied(snapshotNumber: UInt64, snapshot: DisplaySnapshot)
-    case rejected(sequence: UInt64, reason: UInt8)
+    case applied(binding: EndpointBindingGeneration, snapshotNumber: UInt64, snapshot: DisplaySnapshot)
+    case rejected(binding: EndpointBindingGeneration, sequence: UInt64, reason: UInt8)
 }
 
 public protocol DisplayProjectionPort: Sendable {

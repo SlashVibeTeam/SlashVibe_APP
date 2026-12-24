@@ -170,7 +170,7 @@ final class CDCCommitRecorder: @unchecked Sendable {
 
     /// Sequence numbers of committed snapshots, in acknowledgement order.
     var appliedSequences: [UInt64] {
-        values.compactMap { if case .applied(_, let snapshot) = $0 { snapshot.sequence } else { nil } }
+        values.compactMap { if case .applied(_, _, let snapshot) = $0 { snapshot.sequence } else { nil } }
     }
 }
 

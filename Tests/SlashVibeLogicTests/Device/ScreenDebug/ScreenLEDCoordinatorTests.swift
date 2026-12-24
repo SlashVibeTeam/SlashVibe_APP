@@ -8,6 +8,25 @@ import Testing
 @Suite
 @MainActor
 struct ScreenLEDCoordinatorTests {
+    @Test
+    func switchingBeforeAQueuedWriteStartsOnlyReadsTheNewDevice() async throws {
+        let port = LEDPortDouble()
+        let endpoints = LEDEndpoints()
+        let coordinator = ScreenLEDCoordinator(port: port, endpoints: endpoints)
+        coordinator.appear()
+        try await ledCoordinatorEventually { await port.requests.count == 1 }
+        await port.complete(.success(.init(enabled: false, bindingGeneration: .init(rawValue: 1))))
+        try await ledCoordinatorEventually { coordinator.snapshot.state == .available }
+        coordinator.setEnabled(true)
+        endpoints.set(generation: 2)
+        coordinator.connectionChanged()
+        try await ledCoordinatorEventually { await port.requests.count >= 2 }
+        await port.complete(.success(.init(enabled: false, bindingGeneration: .init(rawValue: 2))))
+        try await ledCoordinatorEventually { coordinator.snapshot.state == .available }
+        #expect(await port.requests == [nil, nil])
+        coordinator.disappear()
+    }
+
     @Test func failedSetClearsConfirmedValueWithoutOptimisticSuccess() async throws {
         let port = LEDPortDouble()
         let coordinator = ScreenLEDCoordinator(port: port, endpoints: LEDEndpoints())

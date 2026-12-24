@@ -171,7 +171,7 @@ struct ScreenCompositionTests {
 
     nonisolated private static func latestApplied(_ commits: [DisplayProjectionCommit]) -> DisplaySnapshot? {
         for commit in commits.reversed() {
-            if case .applied(_, let snapshot) = commit { return snapshot }
+            if case .applied(_, _, let snapshot) = commit { return snapshot }
         }
         return nil
     }

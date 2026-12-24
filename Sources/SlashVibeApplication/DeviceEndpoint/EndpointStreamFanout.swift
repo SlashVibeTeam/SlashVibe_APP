@@ -17,11 +17,10 @@ public final class EndpointStreamFanout<Element: Sendable>: @unchecked Sendable 
     ) -> AsyncStream<Element> {
         let id = UUID()
         return AsyncStream(bufferingPolicy: policy) { continuation in
-            let replay = lock.withLock { () -> Element? in
+            lock.withLock {
                 continuations[id] = continuation
-                return retainsLatest ? latest : nil
+                if retainsLatest, let latest { continuation.yield(latest) }
             }
-            if let replay { continuation.yield(replay) }
             continuation.onTermination = { [weak self] _ in
                 guard let self else { return }
                 self.lock.withLock { self.continuations.removeValue(forKey: id) }

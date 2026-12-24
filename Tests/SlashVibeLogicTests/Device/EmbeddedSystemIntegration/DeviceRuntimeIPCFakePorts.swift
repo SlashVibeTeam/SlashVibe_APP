@@ -112,6 +112,8 @@ final class FakeSettingsTransport: ScreenSettingsTransport, @unchecked Sendable 
     private let lock = NSLock()
     private(set) var commands: [ScreenSettingsCommand] = []
     /// Suspends `sendSettingsCommand` until resumed so tests can simulate a disconnect or timeout.
+    let commandStarted = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let resumeCommand = AsyncStream<Void>.makeStream()
     var hangCommands = false
 
     func emit(_ response: ScreenSettingsResponse) {
@@ -120,10 +122,9 @@ final class FakeSettingsTransport: ScreenSettingsTransport, @unchecked Sendable 
 
     func sendSettingsCommand(_ command: ScreenSettingsCommand) async throws {
         if hangCommands {
-            // wait-exempt: holds the request open until cancellation to simulate a hung device command.
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-            }
+            commandStarted.continuation.yield(())
+            for await _ in resumeCommand.stream { break }
+            try Task.checkCancellation()
         }
         lock.withLock { commands.append(command) }
     }
@@ -179,6 +180,11 @@ final class FakeFirmwareUpdateSession: FirmwareMaintenanceSession, @unchecked Se
     private var storedRequests: [USBMaintenanceRequest] = []
     private var storedDebugCommands: [String] = []
     private var storedReleaseCount = 0
+    private let releaseGate: AsyncStream<Void>?
+
+    init(releaseGate: AsyncStream<Void>?) {
+        self.releaseGate = releaseGate
+    }
 
     var requests: [USBMaintenanceRequest] { lock.withLock { storedRequests } }
     var debugCommands: [String] { lock.withLock { storedDebugCommands } }
@@ -198,21 +204,40 @@ final class FakeFirmwareUpdateSession: FirmwareMaintenanceSession, @unchecked Se
 
     func release() async {
         lock.withLock { storedReleaseCount += 1 }
+        if let releaseGate {
+            for await _ in releaseGate { break }
+        }
     }
 }
 
 final class FakeMaintenanceTransport:
     FirmwareMaintenanceSessionStarter, ScreenFirmwareDeviceInspector, ScreenFirmwareDeviceRestartPort,
     DeviceLightMaintenanceSource, @unchecked Sendable {
-    let session = FakeFirmwareUpdateSession()
+    private let acquisitionGate: AsyncStream<Void>?
+    private let releaseGate: AsyncStream<Void>?
     private let lock = NSLock()
-    private(set) var acquireCount = 0
+    private var reserved: FakeFirmwareUpdateSession?
+    var session: FakeFirmwareUpdateSession { lock.withLock { reserved! } }
+    var hasReservation: Bool { lock.withLock { reserved?.releaseCount == 0 } }
     private(set) var inspectionCount = 0
     private(set) var restartCount = 0
     var restartError: Error?
 
+    init(acquisitionGate: AsyncStream<Void>?, releaseGate: AsyncStream<Void>?) {
+        self.acquisitionGate = acquisitionGate
+        self.releaseGate = releaseGate
+    }
+
     func acquireFirmwareUpdateSession() async throws -> any FirmwareMaintenanceSession {
-        lock.withLock { acquireCount += 1 }
+        let session = try lock.withLock {
+            guard reserved?.releaseCount != 0 else { throw CDCTransportError.maintenanceSessionBusy }
+            let acquired = FakeFirmwareUpdateSession(releaseGate: releaseGate)
+            reserved = acquired
+            return acquired
+        }
+        if let acquisitionGate {
+            for await _ in acquisitionGate { break }
+        }
         return session
     }
 
@@ -301,7 +326,7 @@ struct DeviceRuntimeIPCContractHarness: Sendable {
     let projection = FakeProjectionTransport()
     let settings = FakeSettingsTransport()
     let debug = FakeDebugTransport()
-    let maintenance = FakeMaintenanceTransport()
+    let maintenance: FakeMaintenanceTransport
     let pluginDisplay = FakePluginDisplayService()
     let hostDisplayStates = DeviceRuntimeIPCRecordedHostDisplayStates()
     let recordingStates = DeviceRuntimeIPCRecordedRecordingStates()
@@ -312,8 +337,11 @@ struct DeviceRuntimeIPCContractHarness: Sendable {
 
     init(
         senderLimits: DeviceRuntimeIPCSender.Limits = .default,
+        acquisitionGate: AsyncStream<Void>? = nil,
+        releaseGate: AsyncStream<Void>? = nil,
         log: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
     ) {
+        maintenance = FakeMaintenanceTransport(acquisitionGate: acquisitionGate, releaseGate: releaseGate)
         let directory = URL(fileURLWithPath: "/tmp", isDirectory: true)
             .appendingPathComponent("dr-ipc-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(

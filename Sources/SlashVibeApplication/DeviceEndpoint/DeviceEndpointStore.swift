@@ -24,7 +24,7 @@ public struct DeviceEndpointConnectionStateIngestion: Sendable, Equatable {
 
 @MainActor
 public final class DeviceEndpointStore: ObservableObject, DeviceEndpointSource {
-    public static let primaryScreenEndpointID = LogicalEndpointID(rawValue: "primary-screen")
+    public nonisolated static let primaryScreenEndpointID = LogicalEndpointID(rawValue: "primary-screen")
 
     @Published public private(set) var snapshot: DeviceEndpointRegistry
 

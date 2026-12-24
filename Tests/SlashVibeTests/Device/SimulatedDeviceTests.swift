@@ -106,7 +106,7 @@ struct SimulatedDeviceTests {
         let first = await device.publish(envelope(sequence: 1, board: board(ordering: .freshness), generation: generation))
         #expect(first == .submitted)
         try #require(await eventuallyHolds { commits.values.count >= 1 })
-        #expect(commits.values == [.applied(snapshotNumber: 1, snapshot: snapshot(sequence: 1, board: board(ordering: .freshness)))])
+        #expect(commits.values == [.applied(binding: generation, snapshotNumber: 1, snapshot: snapshot(sequence: 1, board: board(ordering: .freshness)))])
 
         // A firmware intent carries the transaction number it is based on.
         renderer.intent = openHostSession(taskID: 1007, snapshotSequence: 1)

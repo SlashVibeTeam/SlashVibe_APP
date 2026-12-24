@@ -51,10 +51,13 @@ public final class ScreenLEDCoordinator: ObservableObject {
     private func enqueue(enabled: Bool?) {
         guard activeRequest == nil else { return }
         let id = UUID()
+        let binding = observedBinding
         activeRequest = id
         requestTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.request(enabled: enabled)
+            guard let self, !Task.isCancelled, self.activeRequest == id else { return }
+            if self.endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]?.bindingGeneration == binding {
+                await self.request(enabled: enabled)
+            }
             if self.activeRequest == id { self.activeRequest = nil; self.requestTask = nil }
         }
     }

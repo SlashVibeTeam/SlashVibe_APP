@@ -153,6 +153,8 @@ struct DeviceEndpointStoreTests {
         await coordinator.stop()
         coordinator.start()
         try await eventually { transport.startCallCount == 2 }
+        #expect(coordinator.connectionState.phase != .ready)
+        #expect(coordinator.lastAppliedSequence == nil)
         let generation2 = EndpointBindingGeneration(rawValue: 2)
         transport.emit(ScreenConnectionState(
             phase: .ready,
@@ -1038,7 +1040,8 @@ struct DeviceEndpointStoreTests {
         ))
         observation.emit(AgentMonitorSnapshot(presences: [presence.id: presence]))
         try await eventually { publisher.lastSnapshot?.taskBoard?.cards.first?.interaction != nil }
-        let oldSequence = try #require(publisher.lastSnapshot?.sequence)
+        let oldEnvelope = try #require(publisher.lastEnvelope)
+        let oldSequence = oldEnvelope.snapshot.sequence
         transport.emit(ScreenConnectionState(
             phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: currentGeneration
         ))
@@ -1059,12 +1062,15 @@ struct DeviceEndpointStoreTests {
             waitingID: currentInteraction.waitingID,
             optionID: currentOption.id
         )
+        // A delayed commit follows the new board on the same FIFO. The current option must stay actionable.
+        publisher.commit(oldEnvelope, snapshotNumber: currentSnapshot.sequence + 1)
         transport.emit(.semanticInteraction(action), generation: oldGeneration)
         // wait-exempt: a quiet period: previous-generation option submit produces no submission for 30 ms.
         for _ in 0..<30 where responsePort.submissions.isEmpty {
             try await Task.sleep(for: .milliseconds(1))
         }
         #expect(responsePort.submissions.isEmpty)
+        #expect(coordinator.lastAppliedSequence == currentSnapshot.sequence)
         transport.emit(.semanticInteraction(action), generation: currentGeneration)
         try await eventually { responsePort.submissions.count == 1 }
         let expectedOptionID = try #require(writableQuestionOptionID(for: presence, optionKey: "second"))
@@ -1792,8 +1798,12 @@ private final class EndpointProjectionPublisherDouble: DisplayProjectionPort, @u
     /// publications or rebuilt one that changed nothing.
     func commitLatest(snapshotNumber: UInt64? = nil) {
         guard let envelope = envelopes.last else { return }
+        commit(envelope, snapshotNumber: snapshotNumber)
+    }
+
+    func commit(_ envelope: DisplayProjectionEnvelope, snapshotNumber: UInt64? = nil) {
         commitContinuation.yield(.applied(
-            snapshotNumber: snapshotNumber ?? envelope.snapshot.sequence, snapshot: envelope.snapshot))
+            binding: envelope.bindingGeneration, snapshotNumber: snapshotNumber ?? envelope.snapshot.sequence, snapshot: envelope.snapshot))
     }
 }
 

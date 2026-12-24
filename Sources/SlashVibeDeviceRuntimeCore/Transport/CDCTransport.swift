@@ -24,9 +24,7 @@ public final class CDCTransport: @unchecked Sendable {
     typealias SessionBinding = CDCSessionBinding
     typealias ProjectionContext = CDCProjectionContext
 
-    public var inboundEvents: AsyncStream<ScreenInboundObservation> {
-        inboundChannel.makeEventsStream()
-    }
+    public var inboundEvents: AsyncStream<ScreenInboundObservation> { inboundChannel.makeEventsStream() }
     /// The device's result for an already-sent snapshot, carrying the generation of the binding it belongs to.
     public var snapshotResults: AsyncStream<DisplaySnapshotResult> {
         snapshotResultBroadcaster.makeStream()
@@ -90,7 +88,7 @@ public final class CDCTransport: @unchecked Sendable {
     private var running = false
     private var lifecycleEpoch: UInt64 = 0
     private var reconnectInProgressEpoch: UInt64?
-    private var connectionGeneration: UInt64 = 0
+    private var connectionGeneration: UInt64
     private var ownershipEpoch: UInt64 = 0
     private var sessionID: UInt64 = 0
 
@@ -277,11 +275,13 @@ public final class CDCTransport: @unchecked Sendable {
 
     public init(
         serialPath: String? = nil,
+        generationBase: UInt64 = 0,
         firmwareInspectionTimeout: Duration = .seconds(2),
         helloAttemptInterval: Duration = .milliseconds(500),
         discoverPaths: @escaping @Sendable () -> [String] = { CDCPortDiscovery.discoverCandidatePaths() },
         makeConnection: @escaping @Sendable (String) -> any CDCConnection = { POSIXCDCConnection(path: $0) }
     ) {
+        connectionGeneration = generationBase
         configuredPath = serialPath
         self.firmwareInspectionTimeout = firmwareInspectionTimeout
         self.helloAttemptInterval = helloAttemptInterval

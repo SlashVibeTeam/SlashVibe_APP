@@ -276,7 +276,7 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
                 "Display snapshot rejected by device sequence=\(sequence) snapshot=\(flight.transaction.snapshotNumber) reason=\(reasonText, privacy: .public)")
             // Handle first, then notify: publishes arriving after the notification see the handled state, and are queued after the re-registered one.
             let followUp = recover(flight, reason: reason)
-            commitContinuation.yield(.rejected(sequence: sequence, reason: reason))
+            commitContinuation.yield(.rejected(binding: flight.generation, sequence: sequence, reason: reason))
             if let next = followUp { _ = await send(next) }
         }
     }
@@ -297,7 +297,7 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
         // Register the pending one first, then notify: publishes arriving after the notification are queued behind it and do not jump ahead of it.
         let followUp = takePending()
         commitContinuation.yield(
-            .applied(snapshotNumber: flight.transaction.snapshotNumber, snapshot: flight.envelope.snapshot))
+            .applied(binding: flight.generation, snapshotNumber: flight.transaction.snapshotNumber, snapshot: flight.envelope.snapshot))
         if let next = followUp { _ = await send(next) }
     }
 

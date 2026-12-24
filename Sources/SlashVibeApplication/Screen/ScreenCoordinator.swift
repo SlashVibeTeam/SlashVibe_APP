@@ -240,8 +240,9 @@ public final class ScreenCoordinator: ObservableObject {
             taskObservationTask = Task { [weak self] in
                 let snapshots = await taskObservation.makeSnapshotStream()
                 for await snapshot in snapshots {
-                    guard let self else { return }
+                    guard let self, !Task.isCancelled else { return }
                     self.agentMonitorSnapshot = snapshot
+                    if let timing = snapshot.livenessTiming { self.logHandler(timing.displayLogLine(), .debug) }
                     let activeApprovals = snapshot.presences.values.flatMap {
                         $0.inputInbox.pendingApprovals.map(\.id)
                     }
@@ -256,6 +257,7 @@ public final class ScreenCoordinator: ObservableObject {
             guard let self else { return }
             await transport.start()
             for await state in transport.connectionStates {
+                guard !Task.isCancelled else { return }
                 self.handleConnectionState(state)
             }
         }
@@ -263,15 +265,20 @@ public final class ScreenCoordinator: ObservableObject {
         inboundTask = Task { [weak self] in
             guard let self else { return }
             for await observation in transport.inboundEvents {
+                guard !Task.isCancelled else { return }
                 self.handleInboundObservation(observation)
             }
         }
 
-        let publisher = projectionPublisher
-        commitTask = Task { [weak self] in
-            let commits = await publisher.commits
-            for await commit in commits {
-                self?.handleProjectionCommit(commit)
+        // A publisher may vend a single stream for its whole lifetime. Keep one reader
+        // across preview/normal handoff and reject receipts while routing is stopped.
+        if commitTask == nil {
+            let commits = projectionPublisher.commits
+            commitTask = Task { [weak self] in
+                for await commit in commits {
+                    guard let self else { return }
+                    if self.hasStarted { self.handleProjectionCommit(commit) }
+                }
             }
         }
 
@@ -329,6 +336,13 @@ public final class ScreenCoordinator: ObservableObject {
     public func stop() async {
         guard hasStarted else { return }
         hasStarted = false
+        // The next activation cannot accept input on a cached binding before its first connection report.
+        screenEndpointPolicy = DeviceEndpointPolicy(registry: endpointStore.endpointRegistry, expectedBindingGeneration: nil)
+        connectionState = .disconnected
+        publishedInteractionBindings.removeAll()
+        storedLastAppliedSequence = nil
+        lastPublishedContent = nil
+        questionWorkflow.reset()
         readyCompletionAfter = .distantFuture
         orderingWakeTask?.cancel()
         orderingWakeTask = nil
@@ -651,15 +665,16 @@ public final class ScreenCoordinator: ObservableObject {
     /// The device's commit result for a sent snapshot. Content that has been committed counts as shown on the device: it updates the send dedup baseline and registers interaction bindings.
     private func handleProjectionCommit(_ commit: DisplayProjectionCommit) {
         switch commit {
-        case .applied(let snapshotNumber, let snapshot):
-            guard snapshot.taskBoard != nil else { return }
+        case .applied(let binding, let snapshotNumber, let snapshot):
+            guard screenEndpointPolicy.permitsDisplay(binding), snapshot.taskBoard != nil else { return }
             storedLastAppliedSequence = snapshot.sequence
             lastPublishedContent = Self.contentComparableSnapshot(snapshot)
             recordPublishedTaskBindings(snapshot, snapshotNumber: snapshotNumber)
             storedLastSentAt = Date()
             consecutiveTransportFailures = 0
             logHandler("device applied display snapshot sequence=\(snapshot.sequence)", .debug)
-        case .rejected(let sequence, let reason):
+        case .rejected(let binding, let sequence, let reason):
+            guard screenEndpointPolicy.permitsDisplay(binding) else { return }
             consecutiveTransportFailures += 1
             logHandler(
                 "device rejected display snapshot sequence=\(sequence) reason=\(reason) failureCount=\(consecutiveTransportFailures)",
@@ -1071,39 +1086,23 @@ public final class ScreenCoordinator: ObservableObject {
             return
         }
         Task { [weak self] in
+            guard let self else { return }
+            guard self.hasStarted, let bindingGeneration, self.screenEndpointPolicy.permitsDisplay(bindingGeneration),
+                  self.pendingApprovals.contains(submission.requestID),
+                  self.publishedInteractionBindings.binding(for: action) == rendered,
+                  ScreenApproval.submission(taskID: action.taskID, selectedOptionID: option,
+                                            rendered: rendered, snapshot: self.agentMonitorSnapshot) == submission else {
+                self.pendingApprovals.remove(submission.requestID)
+                return
+            }
             do {
                 try await responsePort.submit(submission)
             } catch {
-                guard let self else { return }
                 self.pendingApprovals.remove(submission.requestID)
                 self.logHandler("failed to submit Screen approval: \(error)", .warning)
                 self.reportActionOutcome(action, .failed, bindingGeneration: bindingGeneration)
             }
         }
-    }
-
-    /// The device's checkbox bitmap is resolved into stable option IDs by the send order of the published answer options; the simulated screen gives stable IDs directly.
-    /// Returns nil when the bitmap is zero or references a position beyond the option count.
-    static func selection(
-        from action: ScreenSemanticInteractionAction,
-        rendered: TaskCardInteractionSnapshot
-    ) -> Set<UInt64>? {
-        let answerOptions = rendered.options.filter { $0.kind != .navigationBack }
-        if let bitmap = action.choices {
-            guard bitmap != 0 else { return nil }
-            let allowedBits: UInt8 = answerOptions.count >= 8
-                ? .max
-                : (1 << UInt8(answerOptions.count)) - 1
-            guard bitmap & ~allowedBits == 0 else { return nil }
-            var selected: Set<UInt64> = []
-            for (index, option) in answerOptions.enumerated() where bitmap & (1 << UInt8(index)) != 0 {
-                selected.insert(option.id)
-            }
-            return selected.isEmpty ? nil : selected
-        }
-        guard action.optionID != 0,
-              answerOptions.contains(where: { $0.id == action.optionID }) else { return nil }
-        return [action.optionID]
     }
 
     private func performQuestionMutation(
@@ -1125,6 +1124,12 @@ public final class ScreenCoordinator: ObservableObject {
             guard let submission = mutation.submission,
                   let responsePort else { return }
             Task {
+                guard hasStarted, let bindingGeneration, screenEndpointPolicy.permitsDisplay(bindingGeneration),
+                      questionWorkflow.questionProgressByCardID[submission.cardID]?.request == submission.request,
+                      publishedInteractionBindings.binding(for: action) != nil else {
+                    _ = questionWorkflow.releaseSubmission(cardID: submission.cardID, request: submission.request)
+                    return
+                }
                 do {
                     try await responsePort.submit(submission.value)
                     logHandler("submitted Screen question response", .info)
@@ -1202,15 +1207,5 @@ public final class ScreenCoordinator: ObservableObject {
             guard let self else { return nil }
             return .init(snapshot: self.agentMonitorSnapshot, bindings: self.publishedInteractionBindings)
         }
-    }
-
-    static func acceptsInboundObservation(
-        _ observation: ScreenInboundObservation,
-        policy: DeviceEndpointPolicy
-    ) -> Bool {
-        policy.expectedBindingGeneration == observation.bindingGeneration
-            && policy.endpoint?.bindingGeneration == observation.bindingGeneration
-            && policy.status != .disconnected
-            && policy.status != .failed
     }
 }
