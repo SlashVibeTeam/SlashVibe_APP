@@ -4,6 +4,7 @@ import Testing
 @testable import SlashVibeInfrastructure
 
 @Suite
+@MainActor
 struct GlobalRightCommandPushToTalkSourceTests {
     private func rightCommand(down: Bool) throws -> CGEvent {
         let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 54, keyDown: down))
@@ -13,8 +14,8 @@ struct GlobalRightCommandPushToTalkSourceTests {
     }
 
     private func press(_ source: GlobalRightCommandPushToTalkSource) throws {
-        _ = source.handleEventTap(type: .flagsChanged, event: try rightCommand(down: true))
-        _ = source.handleEventTap(type: .flagsChanged, event: try rightCommand(down: false))
+        source.handleFlagsChanged(try rightCommand(down: true))
+        source.handleFlagsChanged(try rightCommand(down: false))
     }
 
     private func emittedKeys(_ input: (GlobalRightCommandPushToTalkSource) throws -> Void) async rethrows -> [PhysicalControlEventKind] {
@@ -32,7 +33,7 @@ struct GlobalRightCommandPushToTalkSourceTests {
     @Test
     func eachDistinctPressRequestsOneToggle() async throws {
         let keys = try await emittedKeys { source in
-            _ = source.handleEventTap(type: .flagsChanged, event: try rightCommand(down: true))
+            source.handleFlagsChanged(try rightCommand(down: true))
             try press(source)
             try press(source)
         }
@@ -44,8 +45,9 @@ struct GlobalRightCommandPushToTalkSourceTests {
     func rightCommandPressedWhileRecordingAShortcutDoesNotToggleDictation() async throws {
         let keys = try await emittedKeys { source in
             source.setPaused(true)
-            try press(source)
+            source.handleFlagsChanged(try rightCommand(down: true))
             source.setPaused(false)
+            try press(source) // Still held when the recorder closed.
             try press(source)
         }
         #expect(keys == [.toggleDictation])
@@ -57,7 +59,7 @@ struct GlobalRightCommandPushToTalkSourceTests {
         let keys = try await emittedKeys { source in
             let down = try rightCommand(down: true)
             down.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
-            _ = source.handleEventTap(type: .flagsChanged, event: down)
+            source.handleFlagsChanged(down)
         }
         #expect(keys.isEmpty)
     }

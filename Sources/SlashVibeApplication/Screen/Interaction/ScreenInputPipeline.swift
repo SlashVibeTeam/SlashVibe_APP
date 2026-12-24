@@ -21,12 +21,47 @@ final class ScreenInputBinding: @unchecked Sendable {
     private var inputAvailable = false
     var inputAvailability: AsyncStream<Bool> { route.stream }
 
-    deinit { route.continuation.finish() }
+    deinit {
+        stepSubmission?.cancel()
+        route.continuation.finish()
+    }
 
     private var current: Grant?
     private var tutorial = false
     private var blockedTask: UInt64?
     private var pendingAdmission: UUID?
+
+    private var stepSubmission: Task<Void, Never>?
+
+    // A tutorial can take over while a mapped wait is sleeping, with no
+    // subsequent key edge. Revoke at the change of grant itself. Cancellation
+    // handlers can run synchronously, so never invoke them under the lock.
+    private func changingGrant<Result>(_ update: () -> Result) -> Result {
+        var expired: Task<Void, Never>?
+        let result = lock.withLock {
+            let previous = current?.id
+            let result = update()
+            if previous != current?.id {
+                expired = stepSubmission
+                stepSubmission = nil
+            }
+            return result
+        }
+        expired?.cancel()
+        return result
+    }
+
+    @VoiceCaptureActor
+    func submit(_ steps: [KeymapStep], to runner: KeymapStepRunner, for grant: Grant) {
+        // The input reader is the only submitter. A revocation can race it
+        // between cancelling the previous chain and registering the next.
+        let previous = lock.withLock { current?.id == grant.id ? stepSubmission : nil }
+        previous?.cancel()
+        lock.withLock {
+            guard current?.id == grant.id else { return }
+            stepSubmission = runner.submit(steps, replacing: nil)
+        }
+    }
 
     func setBlockedTask(_ id: UInt64?) {
         lock.withLock { blockedTask = id }
@@ -58,7 +93,7 @@ final class ScreenInputBinding: @unchecked Sendable {
     }
 
     func commit(_ state: ScreenConnectionState, to store: DeviceEndpointStore) -> Change? {
-        lock.withLock {
+        changingGrant {
             guard !Task.isCancelled else { return nil }
             let ingestion = store.ingestScreenConnectionState(state)
             guard ingestion.accepted else { return nil }
@@ -87,7 +122,7 @@ final class ScreenInputBinding: @unchecked Sendable {
     }
 
     func setTutorial(_ value: Bool) {
-        lock.withLock {
+        changingGrant {
             tutorial = value
             if let current {
                 self.current = Grant(connectionID: current.connectionID, policy: current.policy, tutorial: value)
@@ -96,14 +131,14 @@ final class ScreenInputBinding: @unchecked Sendable {
     }
 
     func invalidateGestures(_ grant: Grant) {
-        lock.withLock {
+        changingGrant {
             guard current?.id == grant.id else { return }
             current = Grant(connectionID: grant.connectionID, policy: grant.policy, tutorial: tutorial)
         }
     }
 
     func revoke() {
-        lock.withLock {
+        changingGrant {
             current = nil
             publishAvailabilityLocked(false)
         }
@@ -120,10 +155,17 @@ final class ScreenInputPipeline {
     private let keymap: (@Sendable () -> Keymap)?
     private let frontmost: @Sendable () -> String?
     private let clock: any SleepClock
-    private let handle: @MainActor @Sendable (PhysicalControlEventKind, ScreenInputEvent?) -> Void
-    private let chord: (@MainActor @Sendable (Bool) -> Void)?
-    private let undo: @MainActor @Sendable () -> Void
-    private let perform: @MainActor @Sendable (KeymapAction) -> Void
+    enum Intent: Sendable {
+        case control(PhysicalControlEventKind, ScreenInputEvent?, requiresIdle: Bool = false)
+        case chord(Bool)
+        case undo
+        case builtin(KeymapBuiltin)
+    }
+
+    private weak var screen: ScreenCoordinator?
+    private let supportsChord: Bool
+    private let stepRunner: KeymapStepRunner?
+    private let log: @Sendable (String, LogLevel) -> Void
     private var current: ScreenInputBinding.Grant?
     private var onDetail = false
     private var mapping = Keymap()
@@ -137,10 +179,9 @@ final class ScreenInputPipeline {
         keymap: (@Sendable () -> Keymap)?,
         frontmost: @escaping @Sendable () -> String?,
         clock: any SleepClock,
-        handle: @escaping @MainActor @Sendable (PhysicalControlEventKind, ScreenInputEvent?) -> Void,
-        chord: (@MainActor @Sendable (Bool) -> Void)?,
-        undo: @escaping @MainActor @Sendable () -> Void,
-        perform: @escaping @MainActor @Sendable (KeymapAction) -> Void
+        supportsChord: Bool,
+        stepRunner: KeymapStepRunner?,
+        log: @escaping @Sendable (String, LogLevel) -> Void
     ) {
         self.binding = binding
         self.txBatteryHandler = txBatteryHandler
@@ -148,22 +189,20 @@ final class ScreenInputPipeline {
         self.keymap = keymap
         self.frontmost = frontmost
         self.clock = clock
-        self.handle = handle
-        self.chord = chord
-        self.undo = undo
-        self.perform = perform
+        self.supportsChord = supportsChord
+        self.stepRunner = stepRunner
+        self.log = log
     }
 
     private lazy var router: ScreenInputRouter = {
         var chordHandler: (@VoiceCaptureActor (Bool) -> Void)?
-        if let chord {
-            chordHandler = { [weak self] pressed in self?.post { chord(pressed) } }
+        if supportsChord {
+            chordHandler = { [weak self] pressed in self?.post(.chord(pressed)) }
         }
         return ScreenInputRouter(contextualHandler: { [weak self] kind, event in
             self?.route(kind, input: event)
         }, newConversationChordHandler: chordHandler, key3DoubleClickHandler: { [weak self] in
-            guard let self else { return }
-            self.post(self.undo)
+            self?.post(.undo)
         })
     }()
 
@@ -179,7 +218,16 @@ final class ScreenInputPipeline {
         case .forward(let input): router.handle(input)
         case .dispatch(let kind, let input): router.dispatch(kind, input: input)
         case .undo: router.undo()
-        case .perform(let action): post { [perform] in perform(action) }
+        case .perform(.builtin(let builtin)): post(.builtin(builtin))
+        case .perform(.steps(let steps)):
+            // Admit at the input edge, including delayed holds. A replaced
+            // gesture must never cancel a newer chain or run on another binding.
+            guard let current, !resetting, binding.grant?.id == current.id else { return }
+            guard let stepRunner else {
+                log("Cannot run mapped steps without a keymap runner", .warning)
+                return
+            }
+            binding.submit(steps, to: stepRunner, for: current)
         }
     }
 
@@ -206,6 +254,7 @@ final class ScreenInputPipeline {
             txBatteryHandler(battery, observation.bindingGeneration)
             return
         }
+        self.screen = screen
         if current?.id != grant.id {
             reset(interrupt: false)
             current = grant
@@ -267,7 +316,7 @@ final class ScreenInputPipeline {
                     deviceVoice.beginOrdinaryInput()
                 } else {
                     let id = binding.deferAdmission()
-                    post(completion: { [binding] in binding.finishAdmission(id) }) { [handle] in handle(kind, input) }
+                    post(.control(kind, input), admission: id)
                 }
                 return
             }
@@ -276,24 +325,26 @@ final class ScreenInputPipeline {
             if !binding.isAwaitingAdmission {
                 if kind == .pushToTalkReleased { return }
                 if kind == .dismissSelected {
-                    post { [handle] in
-                        guard deviceVoice.activeCaptureID == nil else { return }
-                        handle(kind, input)
-                    }
+                    post(.control(kind, input, requiresIdle: true))
                     return
                 }
             }
         }
-        post { [handle] in handle(kind, input) }
+        post(.control(kind, input))
     }
 
-    private func post(completion: (@Sendable () -> Void)? = nil, _ action: @escaping @MainActor @Sendable () -> Void) {
-        guard let current else { return }
+    // This is the same FIFO as connection changes and semantic replies.
+    // A reset still balances the old press. It cannot grant a new one.
+    private func post(_ intent: Intent, admission: UUID? = nil) {
+        guard let current else {
+            if let admission { binding.finishAdmission(admission) }
+            return
+        }
         let balancing = resetting
-        DispatchQueue.main.async { [binding] in
-            defer { completion?() }
+        DispatchQueue.main.async { [weak screen, binding] in
+            defer { if let admission { binding.finishAdmission(admission) } }
             guard balancing || binding.grant?.id == current.id else { return }
-            action()
+            screen?.presentInput(intent)
         }
     }
 }

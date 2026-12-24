@@ -171,7 +171,7 @@ struct SettingsContinuousView: View {
                 if let review = pendingKeymapImport {
                     KeymapImportReviewDialog(review: review, onCancel: { pendingKeymapImport = nil }) {
                         pendingKeymapImport = nil
-                        if let problem = appServices.keymap.importFile(review.data) {
+                        if let problem = appServices.keymap.importFile(review.document) {
                             SlashVibeLog.log("keymap import after review failed: \(problem)", category: .display, level: .warning)
                         }
                     }

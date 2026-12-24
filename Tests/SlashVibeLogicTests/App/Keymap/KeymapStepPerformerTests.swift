@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import SlashVibeInfrastructure
 
@@ -37,5 +38,38 @@ struct KeymapStepPerformerTests {
             #expect(event.getIntegerValueField(.eventSourceUserData) == SyntheticInputMarker.value)
             #expect(event.flags.contains([.maskCommand, .maskShift]))
         }
+    }
+
+    @Test
+    func applicationNameLookupKeepsSearchFolderOrderAndAppSuffix() {
+        let folders = [URL(fileURLWithPath: "/local"), URL(fileURLWithPath: "/user"), URL(fileURLWithPath: "/system")]
+        var searchedPaths: [String] = []
+        let result = KeymapStepPerformer.firstApplicationURL(name: "Notes", folders: folders) { path in
+            searchedPaths.append(path)
+            return path == "/user/Notes.app"
+        }
+        #expect(result == URL(fileURLWithPath: "/user/Notes.app"))
+        #expect(searchedPaths == ["/local/Notes.app", "/user/Notes.app"])
+    }
+
+    @Test
+    func switchingApplicationsStopsTheRemainingTextBeforeTheNextPair() {
+        let prepared = KeymapStepPerformer.PreparedText(String(repeating: "a", count: 19) + "😀" + "b")
+        var foreground: pid_t = 1
+        var sent: [String] = []
+        let outcome = prepared.send(to: 1, foreground: { foreground }) { chunk in
+            sent.append(String(decoding: chunk, as: UTF16.self))
+            foreground = 2
+            return true
+        }
+        #expect(sent == [String(repeating: "a", count: 19)])
+        #expect(outcome == .failed("text target changed"))
+    }
+
+    @Test
+    func textIsChunkedAtUtf16LimitWithoutSplittingSurrogatePairs() {
+        let chunks = KeymapStepPerformer.PreparedText(String(repeating: "a", count: 19) + "😀" + "b").chunks
+        #expect(chunks.map(\.count) == [19, 3])
+        #expect(chunks.flatMap { $0 } == Array((String(repeating: "a", count: 19) + "😀" + "b").utf16))
     }
 }

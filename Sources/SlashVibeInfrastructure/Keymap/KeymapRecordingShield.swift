@@ -26,6 +26,12 @@ public final class KeymapRecordingShield {
         case secureInput
         /// The system refused the tap, or it was disabled from outside.
         case unavailable
+
+        static func restriction(trusted: Bool, voiceOver: Bool, secureInput: Bool) -> Self? {
+            if !trusted { return .needsAccessibility }
+            if voiceOver { return .voiceOver }
+            return secureInput ? .secureInput : nil
+        }
     }
 
     /// What the recorder hears from the shield.
@@ -48,21 +54,22 @@ public final class KeymapRecordingShield {
 
     /// One `begin`, ended by `end` or by the next `begin`.
     public struct Session: Equatable, Sendable {
-        fileprivate let id: Int
+        fileprivate let id = UUID()
         public let mode: Mode
     }
 
     /// The parts that need a trusted process and a live window server. The real tap needs Accessibility, which test
     /// runners do not have, so the session lifecycle (at most one tap, everything restored on end) is verified with a double.
+    @MainActor
     struct System {
-        var isTrusted: @MainActor () -> Bool
-        var isSecureInputOn: @MainActor () -> Bool
-        var isVoiceOverOn: @MainActor () -> Bool
+        var isTrusted: () -> Bool
+        var isSecureInputOn: () -> Bool
+        var isVoiceOverOn: () -> Bool
         /// Whether SlashVibe is active with its key window on screen: a minimized window or another Space keeps the app
         /// active while no recorder is visible, and keys must then reach whatever the user turns to.
-        var isRecorderInFront: @MainActor () -> Bool
+        var isRecorderInFront: () -> Bool
         /// Switches the system shortcuts off while SlashVibe is frontmost; returns the call that switches them back on.
-        var suspendSystemShortcuts: @MainActor () -> @MainActor () -> Void
+        var suspendSystemShortcuts: () -> () -> Void
         /// Creates and enables the tap that calls `handleTap`; nil when the system refuses it.
         var installTap: @MainActor (KeymapRecordingShield) -> Tap?
     }
@@ -74,12 +81,10 @@ public final class KeymapRecordingShield {
 
     private let setDictationKeyPaused: (Bool) -> Void
     private let system: System
-    private var onInput: (@MainActor (Input) -> Void)?
-    /// The open session's id; nil when none is open.
-    private var openSession: Int?
-    private var lastSession = 0
-    private var tap: Tap?
-    private var restoreSystemShortcuts: (@MainActor () -> Void)?
+    // A recorder can remain open locally after losing interception. Only a live
+    // tap owns the corresponding suspension of system shortcuts.
+    private var recording: (session: Session, onInput: @MainActor (Input) -> Void)?
+    private var interception: (tap: Tap, restore: () -> Void)?
 
     public convenience init(setDictationKeyPaused: @escaping (Bool) -> Void) {
         self.init(setDictationKeyPaused: setDictationKeyPaused, system: .live)
@@ -93,33 +98,26 @@ public final class KeymapRecordingShield {
     /// Starts a session that hands keys to `onInput` until it ends. A session still open is ended first, so there is never
     /// a second tap.
     public func begin(onInput: @escaping @MainActor (Input) -> Void) -> Session {
-        if let openSession { close(openSession) }
-        lastSession += 1
-        openSession = lastSession
-        self.onInput = onInput
+        if let recording { end(recording.session) }
         // Right Command is SlashVibe's own dictation key; while recording, pressing it records it instead.
         setDictationKeyPaused(true)
-        return Session(id: lastSession, mode: shield())
+        let session = Session(mode: shield())
+        recording = (session, onInput)
+        return session
     }
 
     /// Removes the tap, switches system shortcuts back on and resumes the dictation key. Ending a session that already
     /// ended, or that a later `begin` replaced, does nothing: a recorder leaving the screen late cannot end its successor.
     public func end(_ session: Session) {
-        close(session.id)
-    }
-
-    private func close(_ id: Int) {
-        guard openSession == id else { return }
+        guard recording?.session == session else { return }
+        recording = nil
         dropShield()
-        onInput = nil
-        openSession = nil
         setDictationKeyPaused(false)
     }
 
     private func shield() -> Mode {
-        guard system.isTrusted() else { return .needsAccessibility }
-        guard !system.isVoiceOverOn() else { return .voiceOver }
-        guard !system.isSecureInputOn() else { return .secureInput }
+        if let reason = Mode.restriction(trusted: system.isTrusted(), voiceOver: system.isVoiceOverOn(),
+                                         secureInput: system.isSecureInputOn()) { return reason }
         let restore = system.suspendSystemShortcuts()
         guard let tap = system.installTap(self) else {
             restore()
@@ -127,8 +125,7 @@ public final class KeymapRecordingShield {
                              category: .display, level: .error)
             return .unavailable
         }
-        self.tap = tap
-        restoreSystemShortcuts = restore
+        interception = (tap, restore)
         return .shielded
     }
 
@@ -139,40 +136,32 @@ public final class KeymapRecordingShield {
     }
 
     private func dropShield() {
-        tap?.remove()
-        tap = nil
-        restoreSystemShortcuts?()
-        restoreSystemShortcuts = nil
+        guard let interception else { return }
+        self.interception = nil
+        interception.tap.remove()
+        interception.restore()
     }
 
     /// Returns whether the event goes on to the rest of the system.
     func handleTap(type: CGEventType, event: CGEvent) -> Bool {
-        // VoiceOver came on while recording (its Command-F5 passes below): from now on its keys must reach it, so the
-        // shield ends as if `begin` had found VoiceOver on, and this event goes on.
-        if tap != nil, system.isVoiceOverOn() {
-            SlashVibeLog.log("VoiceOver turned on while recording a shortcut; recording continues without holding keys back",
-                             category: .display, level: .info)
-            dropShield()
-            onInput?(.shieldLost(.voiceOver))
-            return true
-        }
-        switch Self.verdict(type: type, event: event, recorderInFront: system.isRecorderInFront()) {
+        guard let interception, let recording else { return true }
+        switch Self.verdict(type: type, event: event, recorderInFront: system.isRecorderInFront(),
+                            voiceOver: system.isVoiceOverOn()) {
         case .pass(let input):
-            if let input { onInput?(input) }
+            if let input { recording.onInput(input) }
             return true
         case .swallow(let input):
-            if let input { onInput?(input) }
+            if let input { recording.onInput(input) }
             return false
         case .reenableTap:
-            tap?.reenable()
-            onInput?(.tapResumed)
+            interception.tap.reenable()
+            recording.onInput(.tapResumed)
             return true
-        case .dropShield:
-            // A tap the user disabled is never re-enabled: the recorder falls back to what reaches SlashVibe itself.
-            SlashVibeLog.log("keymap recording tap disabled by user input; recording continues without it",
-                             category: .display, level: .warning)
+        case .dropShield(let reason):
+            SlashVibeLog.log("keymap recording continues without interception: \(reason)",
+                             category: .display, level: reason == .voiceOver ? .info : .warning)
             dropShield()
-            onInput?(.shieldLost(.unavailable))
+            recording.onInput(.shieldLost(reason))
             return true
         }
     }
@@ -183,7 +172,7 @@ public final class KeymapRecordingShield {
         /// The event is discarded; the input, if any, is recorded.
         case swallow(Input?)
         case reenableTap
-        case dropShield
+        case dropShield(Mode)
     }
 
     nonisolated static let escapeKeyCode: UInt16 = 53
@@ -194,10 +183,14 @@ public final class KeymapRecordingShield {
     /// Key state in bits 8-15 of an aux control button's `data1`: 0x0A down, 0x0B up (IOKit `ev_keymap.h`).
     nonisolated private static let auxKeyDownState = 0x0A
 
-    nonisolated static func verdict(type: CGEventType, event: CGEvent, recorderInFront: Bool) -> Verdict {
+    nonisolated static func verdict(
+        type: CGEventType, event: CGEvent, recorderInFront: Bool, voiceOver: Bool = false
+    ) -> Verdict {
+        // VoiceOver's keys must pass through even if the tap just timed out.
+        if voiceOver { return .dropShield(.voiceOver) }
         switch type {
         case .tapDisabledByTimeout: return .reenableTap
-        case .tapDisabledByUserInput: return .dropShield
+        case .tapDisabledByUserInput: return .dropShield(.unavailable)
         default: break
         }
         // SlashVibe's own posted keys, and every key while the recorder is not in front, are none of the recorder's business:
@@ -300,7 +293,7 @@ extension KeymapRecordingShield.System {
     /// The tap runs on the main run loop: it exists only while SlashVibe is frontmost with the recorder open, so every key
     /// it delays was bound for SlashVibe's own main thread anyway. A HID head tap runs before every session tap, every
     /// Carbon hotkey and the system shortcut matcher, and may discard events (`CGEvent.h`, "CGEventTapCreate").
-    @MainActor private static func installHIDHeadTap(_ shield: KeymapRecordingShield) -> KeymapRecordingShield.Tap? {
+    private static func installHIDHeadTap(_ shield: KeymapRecordingShield) -> KeymapRecordingShield.Tap? {
         let types = [CGEventType.keyDown.rawValue, CGEventType.keyUp.rawValue, CGEventType.flagsChanged.rawValue,
                      KeymapRecordingShield.systemDefinedType]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << CGEventMask($1)) }

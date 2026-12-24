@@ -108,7 +108,8 @@ enum AgentComposition {
             },
             keymap: { keymapCoordinator.inputMapping },
             frontmostApplication: { KeymapComposition.frontmostApplication() },
-            keymapActionHandler: KeymapComposition.actionHandler(voiceCoordinator: voiceCoordinator)
+            keymapStepRunner: KeymapComposition.stepRunner,
+            keymapBuiltinHandler: KeymapComposition.builtinHandler(voiceCoordinator: voiceCoordinator)
         )
         screenCoordinator = screen.screenCoordinator
         monitorRuntime.observeScreen(screen.screenCoordinator)

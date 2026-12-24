@@ -147,7 +147,7 @@ enum SpeechComposition {
             windowSwitcher: windowSwitcher,
             returnKeyHandler: CGEventInputAdapter.returnKey,
             undoTextInputHandler: CGEventInputAdapter.undoTextInput,
-            stopSessionHandler: { Task { @MainActor in await CGEventInputAdapter.stopFocusedAgentTask() } },
+            stopSessionHandler: { Task { await CGEventInputAdapter.stopFocusedAgentTask() } },
             logHandler: { message, level in
                 SlashVibeLog.log(message, category: .voice, level: level)
             },

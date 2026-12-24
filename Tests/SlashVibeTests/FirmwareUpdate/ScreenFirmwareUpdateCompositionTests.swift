@@ -154,11 +154,34 @@ struct ScreenFirmwareUpdateCompositionTests {
         #expect(artifact.metadata.buildDate == "Aug 13 2026 16:32:02")
     }
 
+    @Test @MainActor
+    func stoppingWhileBindingsLoadCannotStartDeviceInputLater() async {
+        let waiting = AsyncStream.makeStream(of: Void.self)
+        let ready = AsyncStream.makeStream(of: Void.self)
+        var events: [String] = []
+        let lifecycle = ScreenRuntimeLifecycle(
+            waitForInput: {
+                waiting.continuation.yield(())
+                for await _ in ready.stream { return }
+            },
+            startDisplayRuntime: { events.append("started") },
+            stopDisplayRuntime: { events.append("stopped") }
+        )
+        lifecycle.start()
+        var iterator = waiting.stream.makeAsyncIterator()
+        _ = await iterator.next()
+        await lifecycle.stop()
+        ready.continuation.finish()
+        waiting.continuation.finish()
+        #expect(events == ["stopped"])
+    }
+
     @Test
     @MainActor
     func shutdownStopsDisplayRuntime() async {
         var events: [String] = []
         let lifecycle = ScreenRuntimeLifecycle(
+            waitForInput: {},
             startDisplayRuntime: { events.append("display-start") },
             stopDisplayRuntime: { events.append("display-stop") }
         )

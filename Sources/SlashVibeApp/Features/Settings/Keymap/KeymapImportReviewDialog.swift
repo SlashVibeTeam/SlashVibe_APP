@@ -2,7 +2,6 @@ import SlashVibeApplication
 import SwiftUI
 
 struct KeymapImportReview {
-    let data: Data
     let document: KeymapDocument
 }
 

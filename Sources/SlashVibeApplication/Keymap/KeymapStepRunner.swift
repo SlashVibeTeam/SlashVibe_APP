@@ -4,30 +4,37 @@ import Foundation
 /// and the new one starts after it stops following its current step, so key presses and input from the two chains never interleave.
 /// A step that needs Accessibility permission (`KeymapStep.needsAccessibility`) checks it only when it is reached:
 /// without the permission the chain stops at that step and logs it, and the steps before it run as usual.
-@MainActor
-public final class KeymapStepRunner {
+public actor KeymapStepRunner {
     /// Execute one step; returning nil means done, otherwise it is the reason it stopped (this chain ends here).
-    public typealias Perform = @MainActor (KeymapStep) async -> String?
+    public typealias Perform = @Sendable (KeymapStep) async -> String?
 
     private let perform: Perform
-    private let isAccessibilityTrusted: @MainActor () -> Bool
-    private let log: @MainActor (String) -> Void
+    private let isAccessibilityTrusted: @Sendable () -> Bool
+    private let log: @Sendable (String) -> Void
     private var current: Task<Void, Never>?
 
     public init(perform: @escaping Perform,
-                isAccessibilityTrusted: @escaping @MainActor () -> Bool,
-                log: @escaping @MainActor (String) -> Void = { _ in }) {
+                isAccessibilityTrusted: @escaping @Sendable () -> Bool,
+                log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.perform = perform
         self.isAccessibilityTrusted = isAccessibilityTrusted
         self.log = log
     }
 
-    /// Returns the task for this chain; the caller can await its completion.
-    @discardableResult
-    public func run(_ steps: [KeymapStep]) -> Task<Void, Never> {
+    /// The synchronous input owner revokes its last submission before starting another one.
+    /// Launch here so the first step can proceed even when presentation immediately becomes busy.
+    public nonisolated func submit(_ steps: [KeymapStep], replacing previous: Task<Void, Never>?) -> Task<Void, Never> {
+        previous?.cancel()
+        return Task { await run(steps) }
+    }
+
+    /// A superseded input may reach the actor after its replacement.
+    func run(_ steps: [KeymapStep]) async {
+        guard !Task.isCancelled else { return }
         let previous = current
         previous?.cancel()
-        let task = Task { @MainActor [perform, isAccessibilityTrusted, log] in
+        let task = Task {
+            // Even a cancelled middle chain must wait for its predecessor to exit.
             await previous?.value
             for (index, step) in steps.enumerated() {
                 guard !Task.isCancelled else {
@@ -45,6 +52,10 @@ public final class KeymapStepRunner {
             }
         }
         current = task
-        return task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 }

@@ -137,6 +137,52 @@ struct DeviceEndpointStoreTests {
         await coordinator.stop()
     }
 
+    enum MappingRevocation: CaseIterable, Sendable { case newBaseline, tutorial }
+
+    @Test(arguments: MappingRevocation.allCases)
+    func aMappedChainStopsOnRevocationWithoutAnotherKeyPress(_ reason: MappingRevocation) async throws {
+        let transport = EndpointTransportDouble()
+        let started = DispatchSemaphore(value: 0)
+        let stopped = DispatchSemaphore(value: 0)
+        let runner = KeymapStepRunner(perform: { step in
+            #expect(step == .wait(1))
+            started.signal()
+            do { try await Task.sleep(for: .seconds(10)) }
+            catch { stopped.signal() }
+            return nil
+        }, isAccessibilityTrusted: { true })
+        let coordinator = ScreenCoordinator(
+            voiceCoordinator: makeTestVoiceCoordinator(),
+            transport: transport,
+            projectionPublisher: EndpointProjectionPublisherDouble(),
+            endpointStore: DeviceEndpointStore(),
+            keymap: {
+                var mapping = Keymap()
+                mapping.set(.steps([.wait(1), .text("stale")]), for: .single(.key2, .tap), app: nil)
+                return mapping
+            },
+            keymapStepRunner: runner
+        )
+        let generation = EndpointBindingGeneration(rawValue: 1)
+        coordinator.start()
+        try await eventually { transport.startCallCount == 1 }
+        transport.emit(.init(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: generation))
+        try await eventually { coordinator.connectionState.phase == .ready }
+        transport.emit(.physicalInput(physicalInput(.key2Down)), generation: generation)
+        transport.emit(.physicalInput(physicalInput(.key2Up, sequence: 2, sampleMilliseconds: 2)), generation: generation)
+        #expect(receivedBeforeRedraw(started))
+        switch reason {
+        case .newBaseline: transport.emit(.inputStateInvalidated, generation: generation)
+        case .tutorial: coordinator.tutorial = DeviceTutorialCoordinator()
+        }
+        #expect(receivedBeforeRedraw(stopped))
+        await coordinator.stop()
+    }
+
+    private func receivedBeforeRedraw(_ signal: DispatchSemaphore) -> Bool {
+        signal.wait(timeout: .now() + 2) == .success
+    }
+
     @Test
     func displayCoordinatorStillIngestsInboundEventsAfterStopStartCycle() async throws {
         // Gate deactivation guard (logout → re-login): stop cancels inbound consumption and start resubscribes;
@@ -1593,10 +1639,10 @@ struct DeviceEndpointStoreTests {
         publisher: (any DisplayProjectionPort)? = nil,
         taskObservation: (any AgentMonitorSnapshotSource)? = nil,
         responsePort: (any AgentMonitorResponsePort)? = nil,
-        physicalControlEventHandler: @escaping @MainActor (PhysicalControlEventKind) -> Void = { _ in },
-        newConversationChordHandler: (@MainActor (Bool) -> Void)? = nil,
-        undoCurrentInputHandler: @escaping @MainActor () -> Void = {},
-        voiceInputHandler: (@MainActor (PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)? = nil,
+        physicalControlEventHandler: @escaping (PhysicalControlEventKind) -> Void = { _ in },
+        newConversationChordHandler: ((Bool) -> Void)? = nil,
+        undoCurrentInputHandler: @escaping () -> Void = {},
+        voiceInputHandler: ((PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)? = nil,
         screenOtherDictation: (any ScreenOtherDictationPort)? = nil,
         voiceRoutingPolicy: VoiceRoutingPolicy = .presentedDetail,
         externalAppFocus: (any HostApplicationFocusPort)? = nil,

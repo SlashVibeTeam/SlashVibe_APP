@@ -20,23 +20,14 @@ public enum CGEventInputAdapter {
         return [down, up]
     }
 
-    @MainActor
+    @concurrent
     public static func stopFocusedAgentTask() async {
-        guard let app = NSWorkspace.shared.frontmostApplication,
+        guard !Task.isCancelled, let app = NSWorkspace.shared.frontmostApplication,
               let bundleIdentifier = app.bundleIdentifier,
-              bundleIdentifier == "com.openai.codex" || bundleIdentifier == "com.anthropic.claudefordesktop" else { return }
+              let policy = FocusedAgentTaskStopPolicy(rawValue: bundleIdentifier) else { return }
         let pid = app.processIdentifier
-        let presses = await Task.detached {
-            focusedStopPressCount(pid: pid, bundleIdentifier: bundleIdentifier)
-        }.value
-        guard let presses, !Task.isCancelled,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+        guard let presses = focusedStopPressCount(pid: pid, policy: policy) else {
             SlashVibeLog.log("Agent stop skipped: focus a supported Code conversation input", category: .display, level: .warning)
-            return
-        }
-        guard let source = CGEventSource(stateID: .hidSystemState),
-              let events = shortcutEvents(keyCode: 53, flags: [], source: source) else {
-            SlashVibeLog.log("Agent stop failed: cannot create Escape events", category: .display, level: .error)
             return
         }
         for index in 0..<presses {
@@ -44,14 +35,29 @@ public enum CGEventInputAdapter {
                 do { try await Task.sleep(for: .milliseconds(100)) }
                 catch { return }
             }
-            guard !Task.isCancelled,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
-            events.forEach { $0.postToPid(pid) }
+            guard await postEscape(to: pid) else { return }
         }
         SlashVibeLog.log("Agent stop shortcut dispatched to \(bundleIdentifier)", category: .display, level: .info)
     }
 
-    private static func focusedStopPressCount(pid: pid_t, bundleIdentifier: String) -> Int? {
+    /// Keep the last focus check and both key edges together with the app's other keyboard actions.
+    @MainActor
+    private static func postEscape(to pid: pid_t) -> Bool {
+        guard !Task.isCancelled else { return false }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            SlashVibeLog.log("Agent stop skipped: foreground application changed", category: .display, level: .warning)
+            return false
+        }
+        guard let source = CGEventSource(stateID: .hidSystemState),
+              let events = shortcutEvents(keyCode: 53, flags: [], source: source) else {
+            SlashVibeLog.log("Agent stop failed: cannot create Escape events", category: .display, level: .error)
+            return false
+        }
+        events.forEach { $0.postToPid(pid) }
+        return true
+    }
+
+    private static func focusedStopPressCount(pid: pid_t, policy: FocusedAgentTaskStopPolicy) -> Int? {
         let application = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(application, 0.1)
         func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -66,14 +72,15 @@ public enum CGEventInputAdapter {
         let role = attribute(element, kAXRoleAttribute) as? String
         let isTextInput = role == kAXTextAreaRole || role == kAXTextFieldRole
         guard isTextInput else { return nil }
-        if bundleIdentifier == "com.openai.codex" { return 2 }
+        if let count = policy.escapePressCount(isTextInput: isTextInput) { return count }
         for _ in 0..<24 {
+            guard !Task.isCancelled else { return nil }
             if attribute(element, kAXRoleAttribute) as? String == "AXWebArea" {
                 let urlValue = attribute(element, kAXURLAttribute)
                 let url = (urlValue as? URL)?.absoluteString ?? (urlValue as? String)
                 let title = attribute(element, kAXTitleAttribute) as? String
-                if let count = FocusedAgentTaskStopPolicy.escapePressCount(
-                    bundleIdentifier: bundleIdentifier, isTextInput: isTextInput,
+                if let count = policy.escapePressCount(
+                    isTextInput: isTextInput,
                     contextURL: url, contextTitle: title
                 ) { return count }
             }

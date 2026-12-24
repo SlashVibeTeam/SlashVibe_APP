@@ -39,9 +39,10 @@ public enum AccessibilityPermissionManager {
         return AXIsProcessTrustedWithOptions(options)
     }
 
-    @MainActor
     public static func openSystemSettings() {
-        NSWorkspace.shared.open(settingsURL)
+        if !NSWorkspace.shared.open(settingsURL) {
+            SlashVibeLog.log("Could not open Accessibility settings", category: .ui, level: .error)
+        }
     }
 
     /// Electron/Chromium lazy activation: set AXEnhancedUserInterface=true on the target app,

@@ -17,6 +17,7 @@ struct KeymapRecordingShieldTests {
         var marked = false
         var autorepeat = false
         var recorderInFront = true
+        var voiceOver = false
         let expected: Verdict
         var testDescription: String { name }
     }
@@ -55,11 +56,14 @@ struct KeymapRecordingShieldTests {
         Row(name: "a key while the recorder is not in front passes unrecorded", keyCode: 21, flags: .maskCommand, recorderInFront: false,
             expected: .pass(nil)),
         Row(name: "a tap timed out is re-enabled", type: .tapDisabledByTimeout, expected: .reenableTap),
-        Row(name: "a tap the user disabled ends the shield", type: .tapDisabledByUserInput, expected: .dropShield),
+        Row(name: "a tap the user disabled ends the shield", type: .tapDisabledByUserInput, expected: .dropShield(.unavailable)),
+        Row(name: "VoiceOver wins over a tap timeout", type: .tapDisabledByTimeout, voiceOver: true,
+            expected: .dropShield(.voiceOver)),
     ])
     func keysWhileRecordingAreTakenOrPassedOn(_ row: Row) throws {
         let event = try Self.keyEvent(row)
-        #expect(KeymapRecordingShield.verdict(type: row.type, event: event, recorderInFront: row.recorderInFront) == row.expected)
+        #expect(KeymapRecordingShield.verdict(type: row.type, event: event, recorderInFront: row.recorderInFront,
+                                             voiceOver: row.voiceOver) == row.expected)
     }
 
     /// Volume, brightness and media keys are system-defined events: shown as unrecordable, never swallowed. A mouse click
@@ -128,15 +132,21 @@ struct KeymapRecordingShieldTests {
     }
 
     @Test @MainActor
-    func endingASessionRemovesTheTapAndRestoresShortcutsAndTheDictationKey() {
+    func endingASessionRemovesTheTapAndRestoresShortcutsAndTheDictationKey() throws {
         let fake = FakeSystem()
         let shield = fake.makeShield()
-        let session = shield.begin { _ in }
+        var heard: [KeymapRecordingShield.Input] = []
+        let session = shield.begin { heard.append($0) }
         #expect(session.mode == .shielded)
         #expect(fake.liveTaps == 1 && fake.shortcutsSuspended == 1 && fake.dictationPaused == [true])
         shield.end(session)
         shield.end(session)
-        #expect(fake.liveTaps == 0 && fake.shortcutsSuspended == 0 && fake.dictationPaused == [true, false])
+        let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true))
+        #expect(shield.handleTap(type: .keyDown, event: event))
+        #expect(shield.handleTap(type: .tapDisabledByTimeout, event: event))
+        #expect(heard.isEmpty)
+        #expect(fake.liveTaps == 0 && fake.tapsReenabled == 0 && fake.shortcutsSuspended == 0)
+        #expect(fake.dictationPaused == [true, false])
     }
 
     @Test @MainActor
@@ -186,6 +196,10 @@ struct KeymapRecordingShieldTests {
         #expect(shield.handleTap(type: .tapDisabledByUserInput, event: event))
         #expect(heard == [.shieldLost(.unavailable)])
         #expect(fake.liveTaps == 0 && fake.tapsReenabled == 0 && fake.shortcutsSuspended == 0 && fake.dictationPaused == [true])
+        #expect(shield.handleTap(type: .keyDown, event: event))
+        #expect(shield.handleTap(type: .tapDisabledByTimeout, event: event))
+        #expect(heard == [.shieldLost(.unavailable)])
+        #expect(fake.liveTaps == 0 && fake.tapsReenabled == 0 && fake.shortcutsSuspended == 0)
         shield.end(session)
         #expect(fake.liveTaps == 0 && fake.dictationPaused == [true, false])
     }

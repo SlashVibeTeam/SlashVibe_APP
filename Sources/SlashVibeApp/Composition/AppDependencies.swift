@@ -284,6 +284,7 @@ struct AppDependencies {
         self.screenFirmwareUpdateCoordinator = agent.screenFirmwareUpdateCoordinator
         self.screenFirmwareImageInspector = agent.screenFirmwareImageInspector
         let screenRuntimeLifecycle = ScreenRuntimeLifecycle(
+            waitForInput: { [keymap = agent.keymapCoordinator] in await keymap.waitUntilLoaded() },
             startDisplayRuntime: { agent.screenCoordinator.start() },
             stopDisplayRuntime: {
                 // The on-screen session is released before the display runtime: the release hands the picture back to the dashboard via the device link, which cannot deliver once the link is closed.
@@ -448,11 +449,12 @@ struct AppDependencies {
         // Disk is the source of truth, with no history cache written to disk. Exit takes the termination path, distinct from the gate's recoverable deactivation.
         applicationShell.onQuit = { [
             activationGate, hostDisplayPowerMonitor, hostDisplayStateRelay, recordingStateRelay,
-            deviceRuntimeSupervisor, deviceRuntime, devicePlugins, homeStats
+            deviceRuntimeSupervisor, deviceRuntime, devicePlugins, homeStats, keymap = agent.keymapCoordinator
         ] in
             hostDisplayPowerMonitor.stop()
             hostDisplayStateRelay.stop()
             recordingStateRelay.stop()
+            await keymap.stop()
             await homeStats.shutdown()
             // The plugin subsystem shuts down before gate deactivation: gate deactivation stops the device display runtime, and releasing the on-screen content must reach the device
             // via IPC before the link closes, and the final state must also be hostStopping (the wait limit is the stop

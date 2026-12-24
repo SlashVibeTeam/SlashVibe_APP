@@ -37,8 +37,13 @@ public final class ScreenCoordinator: ObservableObject {
     private let projectionPublisher: any DisplayProjectionPort
     private let endpointStore: DeviceEndpointStore
     private let inputs: ScreenInputPipeline
+    private let physicalControlEventHandler: (PhysicalControlEventKind) -> Void
+    private let voiceInputHandler: ((PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)?
+    private let newConversationChordHandler: ((Bool) -> Void)?
+    private let undoCurrentInputHandler: () -> Void
+    private let keymapBuiltinHandler: (KeymapBuiltin) -> Void
     /// One consumer across suspend/resume. Unavailable until the first input-capable grant.
-    public var inputAvailability: AsyncStream<Bool> { inputs.binding.inputAvailability }
+    public nonisolated var inputAvailability: AsyncStream<Bool> { inputs.binding.inputAvailability }
     private let deviceVoice: ScreenVoiceInputCoordinator?
     private let voiceTargetResolver: VoiceTargetResolver
     private var hostScroll: HostConversationScrollCoordinator?
@@ -85,12 +90,12 @@ public final class ScreenCoordinator: ObservableObject {
         transport: any ScreenRuntimeTransport,
         projectionPublisher: any DisplayProjectionPort,
         endpointStore: DeviceEndpointStore,
-        physicalControlEventHandler: @escaping @MainActor (PhysicalControlEventKind) -> Void = { _ in },
-        voiceInputHandler: (@MainActor (PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)? = nil,
+        physicalControlEventHandler: @escaping (PhysicalControlEventKind) -> Void = { _ in },
+        voiceInputHandler: ((PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)? = nil,
         screenOtherDictation: (any ScreenOtherDictationPort)? = nil,
         voiceRoutingPolicy: VoiceRoutingPolicy = .presentedDetail,
-        newConversationChordHandler: (@MainActor (Bool) -> Void)? = nil,
-        undoCurrentInputHandler: @escaping @MainActor () -> Void = {},
+        newConversationChordHandler: ((Bool) -> Void)? = nil,
+        undoCurrentInputHandler: @escaping () -> Void = {},
         deviceVoice: ScreenVoiceInputCoordinator? = nil,
         txBatteryHandler: @escaping @Sendable (USBTXBattery, EndpointBindingGeneration) -> Void = { _, _ in },
         projector: any DisplayProjector = DefaultDisplayProjector(),
@@ -106,7 +111,8 @@ public final class ScreenCoordinator: ObservableObject {
         sessionOrdering: @escaping @Sendable () -> AgentSessionOrdering = { .default },
         keymap: (@Sendable () -> Keymap)? = nil,
         frontmostApplication: @escaping @Sendable () -> String? = { nil },
-        keymapActionHandler: @escaping @MainActor (KeymapAction) -> Void = { _ in },
+        keymapStepRunner: KeymapStepRunner? = nil,
+        keymapBuiltinHandler: @escaping (KeymapBuiltin) -> Void = { _ in },
         keymapClock: any SleepClock = ContinuousSleepClock()
     ) {
         self.sessionOrdering = sessionOrdering
@@ -119,8 +125,7 @@ public final class ScreenCoordinator: ObservableObject {
         self.endpointStore = endpointStore
         let questionWorkflow = ScreenQuestionWorkflow()
         self.questionWorkflow = questionWorkflow
-        let voiceTargetResolver = VoiceTargetResolver(policy: voiceRoutingPolicy)
-        self.voiceTargetResolver = voiceTargetResolver
+        self.voiceTargetResolver = VoiceTargetResolver(policy: voiceRoutingPolicy)
         self.screenEndpointPolicy = DeviceEndpointPolicy(
             registry: endpointStore.endpointRegistry,
             expectedBindingGeneration: nil
@@ -153,36 +158,16 @@ public final class ScreenCoordinator: ObservableObject {
         self.otherVoice = screenOtherDictation
         self.screenOtherDictation = ScreenOtherDictationCoordinator(
             transport: transport, questionWorkflow: questionWorkflow, logHandler: resolvedLogHandler)
+        self.physicalControlEventHandler = physicalControlEventHandler
+        self.voiceInputHandler = voiceInputHandler
+        self.newConversationChordHandler = newConversationChordHandler
+        self.undoCurrentInputHandler = undoCurrentInputHandler
+        self.keymapBuiltinHandler = keymapBuiltinHandler
         self.inputs = ScreenInputPipeline(
             binding: inputBinding, deviceVoice: deviceVoice, txBatteryHandler: txBatteryHandler,
             keymap: keymap, frontmost: frontmostApplication, clock: keymapClock,
-            handle: { kind, input in
-                // Inline Other is validated against the published question and never pastes into the previous app.
-                let inlineOther = input?.otherCandidate != nil && voiceInputHandler != nil
-                if kind == .pushToTalkPressed, !inlineOther,
-                   hostSessionHandoff.shouldBlockVoiceStart(
-                       taskID: input?.target?.taskID, activity: voiceCoordinator.voiceActivity
-                   ) {
-                    resolvedLogHandler("Device voice capture rejected: host session handoff is not ready", .warning)
-                    return
-                }
-                if let voiceInputHandler {
-                    if kind == .pushToTalkPressed, let candidate = input?.otherCandidate {
-                        guard let target = input?.target,
-                              questionWorkflow.bindings.shows(
-                                  taskID: target.taskID, snapshotNumber: target.snapshotNumber),
-                              questionWorkflow.bindings.otherTarget(for: candidate)?.taskID == target.taskID else {
-                            resolvedLogHandler("rejected Screen Other press: task or board changed", .warning)
-                            return
-                        }
-                    }
-                    let handoff = input?.target.flatMap { hostSessionHandoff.voiceInputTarget(for: $0.taskID) }
-                    voiceInputHandler(
-                        kind, voiceTargetResolver.resolve(input, handoffTarget: handoff), input?.otherCandidate)
-                } else {
-                    physicalControlEventHandler(kind)
-                }
-            }, chord: newConversationChordHandler, undo: undoCurrentInputHandler, perform: keymapActionHandler)
+            supportsChord: newConversationChordHandler != nil, stepRunner: keymapStepRunner, log: resolvedLogHandler
+        )
         if let hostScrollPort {
             let handoff = self.hostSessionHandoff
             self.hostScroll = HostConversationScrollCoordinator(
@@ -603,6 +588,41 @@ public final class ScreenCoordinator: ObservableObject {
 
     /// The first joystick direction after input state is invalidated comes from the re-established input source.
     private var inputSourceWasInvalidated = false
+
+    func presentInput(_ intent: ScreenInputPipeline.Intent) {
+        switch intent {
+        case .chord(let pressed): newConversationChordHandler?(pressed)
+        case .undo: undoCurrentInputHandler()
+        case .builtin(let action): keymapBuiltinHandler(action)
+        case .control(let kind, let input, let requiresIdle):
+            guard !requiresIdle || deviceVoice?.activeCaptureID == nil else { return }
+            // Inline Other is validated against the published question and never pastes into the previous app.
+            let inlineOther = input?.otherCandidate != nil && voiceInputHandler != nil
+            if kind == .pushToTalkPressed, !inlineOther,
+               hostSessionHandoff.shouldBlockVoiceStart(
+                   taskID: input?.target?.taskID, activity: voiceCoordinator.voiceActivity
+               ) {
+                logHandler("Device voice capture rejected: host session handoff is not ready", .warning)
+                return
+            }
+            if let voiceInputHandler {
+                if kind == .pushToTalkPressed, let candidate = input?.otherCandidate {
+                    guard let target = input?.target,
+                          questionWorkflow.bindings.shows(
+                              taskID: target.taskID, snapshotNumber: target.snapshotNumber),
+                          questionWorkflow.bindings.otherTarget(for: candidate)?.taskID == target.taskID else {
+                        logHandler("rejected Screen Other press: task or board changed", .warning)
+                        return
+                    }
+                }
+                let handoff = input?.target.flatMap { hostSessionHandoff.voiceInputTarget(for: $0.taskID) }
+                voiceInputHandler(
+                    kind, voiceTargetResolver.resolve(input, handoffTarget: handoff), input?.otherCandidate)
+            } else {
+                physicalControlEventHandler(kind)
+            }
+        }
+    }
 
     func presentObservation(_ observation: ScreenInboundObservation, session: UUID) {
         guard hasStarted, session == presentationSession else { return }

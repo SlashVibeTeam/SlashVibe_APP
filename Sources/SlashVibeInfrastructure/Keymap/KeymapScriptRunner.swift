@@ -46,17 +46,21 @@ public enum KeymapScriptRunner {
         } catch {
             return .failedToLaunch(error.localizedDescription)
         }
-        let timedOut = await withTaskGroup(of: Bool.self) { group in
-            group.addTask { for await _ in finished { return false }; return false }
-            group.addTask { try? await Task.sleep(for: timeout); return true }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
-        }
-        if timedOut, process.isRunning {
+        // Superseding the chain cancels later steps. Only the script's own deadline may stop
+        // the launched process, and the next chain must wait for its termination callback.
+        let deadline = Task {
+            do { try await Task.sleep(for: timeout) } catch { return false }
+            guard process.isRunning else { return false }
             process.terminate()
-            return .timedOut
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return true }
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            return true
         }
+        await Task {
+            for await _ in finished { break }
+        }.value
+        deadline.cancel()
+        if await deadline.value { return .timedOut }
         let data = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
         let output = String(decoding: data.prefix(outputLimit), as: UTF8.self)
         return .finished(status: process.terminationStatus, output: output)
