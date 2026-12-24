@@ -291,7 +291,7 @@ struct PluginsPageView: View {
 
     /// Minimum width of the detail panel: enough for the three tabs Overview / Settings / Output and two columns of metrics.
     private static let detailMinWidth = nightScaled(340)
-    /// Inner padding of the detail card; `PluginDetailBody` runs its scroll thumb in it.
+    /// Inner padding of the detail card; the scroll thumb of a scrolling tab runs in it.
     private static let detailPadding = Theme.Spacing.xxl
     /// When the detail panel is narrower than this width, the four metric blocks become two columns by two rows, so the labels are not truncated.
     private static let statTilesOneRowMinWidth = nightScaled(480)
@@ -450,7 +450,7 @@ struct PluginsPageView: View {
                 StatusLabel(text: AppCopy.pluginsStatusCantStart, tone: .error)
             }
         case .onDemand:
-            // The engine could not be resolved on the speech recognition plugin's most recent key press: honestly write the reason; once the environment is fixed the next dictation recovers.
+            // The engine could not be resolved on the speech recognition plugin's most recent key press: honestly write the reason; it stays until a dictation finds the engine.
             if let issue = store.status(id)?.engineIssue {
                 StatusLabel(text: "\(AppCopy.pluginsStatusCantStart) · \(PluginFailureCopy.reason(.engineNotReady(issue)))", tone: .error)
             } else {
@@ -466,23 +466,23 @@ struct PluginsPageView: View {
         let status = store.status(plugin.pluginID)
         return VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
             detailHeader(plugin, status: status)
-            PluginDetailBody(scrollCorner: .container(radius: Theme.Radius.card, trailingOutset: Self.detailPadding)) {
+            PluginDetailBody {
                 // A plugin whose kind does not take over the device screen has no device screen preview.
                 if status?.manifest.kind.attributes.showsOnDeviceScreen != false {
                     devicePreview(plugin)
                 }
+            } tabs: {
+                PluginDetailTabs(selection: $detailTab, titles: [
+                    (.overview, AppCopy.pluginsTabOverview),
+                    (.settings, AppCopy.pluginsTabSettings),
+                    (.output, AppCopy.pluginsTabOutput),
+                ])
             } content: {
-                VStack(alignment: .leading, spacing: Theme.Spacing.lg) {
-                    PluginDetailTabs(selection: $detailTab, titles: [
-                        (.overview, AppCopy.pluginsTabOverview),
-                        (.settings, AppCopy.pluginsTabSettings),
-                        (.output, AppCopy.pluginsTabOutput),
-                    ])
-                    switch detailTab {
-                    case .overview: overview(plugin, status: status, statTilesPerRow: statTilesPerRow)
-                    case .settings: settingsTab(plugin)
-                    case .output: outputTab(plugin)
-                    }
+                // Overview and Settings have a scroll area each, so either opens at its top however far the other was scrolled.
+                switch detailTab {
+                case .overview: scrollingTab { overview(plugin, status: status, statTilesPerRow: statTilesPerRow) }
+                case .settings: scrollingTab { settingsTab(plugin) }
+                case .output: outputTab(plugin)
                 }
             }
             detailFooter(plugin, status: status)
@@ -490,6 +490,13 @@ struct PluginsPageView: View {
         .padding(Self.detailPadding)
         .background(Theme.Colors.cardFill, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).stroke(Theme.Colors.cardBorder, lineWidth: 1))
+    }
+
+    /// A tab whose whole content scrolls; the scroll thumb runs in the detail card's padding, at its corner's radius.
+    private func scrollingTab<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        SVScrollView(corner: .container(radius: Theme.Radius.card, trailingOutset: Self.detailPadding)) {
+            content().frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private func detailHeader(_ plugin: DevicePluginConfigInput, status: DevicePluginStatus?) -> some View {
@@ -671,7 +678,7 @@ struct PluginsPageView: View {
             if let outputModel, outputModel.pluginID == plugin.pluginID {
                 PluginOutputTail(model: outputModel) { openLog(plugin) }
             } else {
-                Color.clear.frame(height: nightScaled(200))
+                Color.clear
             }
         }
         .task(id: plugin.pluginID) {

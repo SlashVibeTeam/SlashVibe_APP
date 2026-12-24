@@ -184,4 +184,37 @@ struct DevicePluginEngineResolverTests {
 
         #expect(resolution == .resolved(executablePath: rcBin.appendingPathComponent("node").path))
     }
+
+    /// nvm, fnm and volta install into a directory of their own and add it to PATH in the rc file. `missedBefore`: the plugin
+    /// already failed to start; otherwise only another plugin harvested the PATH before the engine was installed.
+    @Test(.bug(id: "engine-installed-while-the-app-runs-not-found",
+               "An engine installed into a new PATH directory was reported missing until the app was relaunched"),
+          arguments: [true, false])
+    func engineInADirectoryNewlyAddedToTheRcIsFoundOnceTheUserTriesAgain(missedBefore: Bool) async throws {
+        let newBin = try makeBinDirectory(scripts: ["node": "echo v22.14.0"])
+        let rc = newBin.appendingPathComponent("rc-path")
+        try "/var/empty".write(to: rc, atomically: true, encoding: .utf8)
+        let shell = try makeShell(interactive: "PATH=$(/bin/cat '\(rc.path)')", login: "PATH=/var/empty")
+        defer {
+            try? FileManager.default.removeItem(at: newBin)
+            try? FileManager.default.removeItem(at: shell.deletingLastPathComponent())
+        }
+        let resolver = DevicePluginEngineResolver(fallbackDirectories: [], shellPath: shell.path)
+        let requirement = DevicePluginEngineRequirement(kind: .node)
+        let found = DevicePluginEngineResolution.resolved(executablePath: newBin.appendingPathComponent("node").path)
+        #expect(await resolver.pathEnvironment() == "/var/empty")
+
+        try newBin.path.write(to: rc, atomically: true, encoding: .utf8)
+        if missedBefore {
+            // A launch the user did not ask for keeps the cached PATH: the rc file does not run again.
+            #expect(await resolver.resolve(requirement) == .failed(.notFound(requirement: requirement)))
+        }
+        await resolver.discardPathIfUnresolved(requirement)
+        #expect(await resolver.resolve(requirement) == found)
+
+        // Restarting a plugin whose engine was found does not run the rc file again.
+        try "/var/empty".write(to: rc, atomically: true, encoding: .utf8)
+        await resolver.discardPathIfUnresolved(requirement)
+        #expect(await resolver.resolve(requirement) == found)
+    }
 }

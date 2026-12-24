@@ -9,24 +9,31 @@ import SwiftUI
 /// and the `SVScrollView` falls back to the system scrollers for that surface.
 struct SVScrollMetricsMarker: NSViewRepresentable {
     let metrics: SVScrollMetrics
+    let pinsToEnd: Bool
     let onMissingScrollView: () -> Void
 
     func makeNSView(context: Context) -> SVScrollMetricsMarkerView {
         let view = SVScrollMetricsMarkerView()
         view.metrics = metrics
+        view.pinsToEnd = pinsToEnd
         view.onMissingScrollView = onMissingScrollView
         return view
     }
 
     func updateNSView(_ view: SVScrollMetricsMarkerView, context: Context) {
         view.metrics = metrics
+        view.pinsToEnd = pinsToEnd
         view.onMissingScrollView = onMissingScrollView
     }
 }
 
 final class SVScrollMetricsMarkerView: NSView {
     weak var metrics: SVScrollMetrics?
+    /// `read()` keeps the end of the content in view (`SVScrollMetrics.shouldMoveToEnd`).
+    var pinsToEnd = false
     var onMissingScrollView: (() -> Void)?
+    /// How long after a wheel event a bounds change still counts as the user's scroll.
+    private static let wheelScrollWindow: TimeInterval = 0.1
     private weak var observed: NSScrollView?
     private var reportedMissing = false
     private var pendingRead = false
@@ -72,11 +79,16 @@ final class SVScrollMetricsMarkerView: NSView {
     }
 
     /// A scroll the user drives (wheel, trackpad, or a thumb drag) is read at once, so the thumb moves in the same frame
-    /// as the content. Any other bounds change (AppKit clamping the offset after the content shrinks, a window resize,
-    /// `ScrollViewReader.scrollTo`) can arrive during SwiftUI's layout pass and is read like a size change.
+    /// as the content, and never pins to the end: the user's offset becomes the reference even when a size change is
+    /// still waiting to be read. Any other bounds change (AppKit clamping the offset after the content shrinks, a window
+    /// resize, `ScrollViewReader.scrollTo`) can arrive during SwiftUI's layout pass and is read like a size change.
+    /// `NSApp.currentEvent` stays set after the event is handled, so only a recent wheel event counts as the user's scroll.
     @objc private func clipBoundsChanged() {
-        if NSApp.currentEvent?.type == .scrollWheel || metrics?.isScrollingFromThumb == true {
-            read()
+        let isWheelScroll = NSApp.currentEvent.map {
+            $0.type == .scrollWheel && ProcessInfo.processInfo.systemUptime - $0.timestamp < Self.wheelScrollWindow
+        } ?? false
+        if isWheelScroll || metrics?.isMovingClipView == true {
+            read(pins: false)
         } else {
             scheduleRead()
         }
@@ -98,12 +110,21 @@ final class SVScrollMetricsMarkerView: NSView {
         }
     }
 
-    private func read() {
-        guard let scrollView = observed, let document = scrollView.documentView else { return }
+    private func read(pins: Bool = true) {
+        guard let scrollView = observed, var next = measure(scrollView) else { return }
+        if pins, pinsToEnd, let metrics, metrics.shouldMoveToEnd(next) {
+            metrics.scroll(toOffset: next.endOffset)
+            next = measure(scrollView) ?? next
+        }
+        metrics?.update(next)
+    }
+
+    private func measure(_ scrollView: NSScrollView) -> SVScrollMetrics.Snapshot? {
+        guard let document = scrollView.documentView else { return nil }
         let visible = scrollView.documentVisibleRect
         let contentLength = document.frame.height
         let offset = document.isFlipped ? visible.minY : contentLength - visible.maxY
-        metrics?.update(.init(contentLength: contentLength, viewportLength: visible.height, offset: offset))
+        return .init(contentLength: contentLength, viewportLength: visible.height, offset: offset)
     }
 
     private func reportMissingScrollView() {

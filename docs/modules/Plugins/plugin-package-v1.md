@@ -72,8 +72,8 @@ clicking "Restart plugin" again recovers it, with no need to re-import at any po
 - **Same-id replacement = upgrade path**: when the manifest `id` is already installed, replacement is done by directory swap — the old directory is first
   moved to a hidden side location, and if the new directory fails to land it is rolled back as it was; the original directory name is kept (an upgrade does not change the drop path);
   the managed config file is not touched by replacement, and stored values converge by merging per plugin-link-v1 "Config injection and effect" at
-  manifest upgrade. Replacement proceeds silently by default with no confirmation overlay; the host does not compare versions,
-  and importing a lower-version package also replaces silently. A plugin that was enabled before replacement
+  manifest upgrade. The app asks the user to confirm every import that replaces an installed plugin and shows both versions; a lower
+  version gets its own downgrade wording. Declining keeps the installed version. A plugin that was enabled before replacement
   is not interrupted by the upgrade: on commit success the new version continues running immediately (if the engine is not ready it lands "start failed" at that moment
   with a diagnosis, so environment problems surface with the upgrade); on commit failure the old directory is rolled back and the old version is pulled back up.
   A new install is enabled by default: it is launched on successful import, and a directory dropped by pasting is launched at the next host startup
@@ -92,10 +92,12 @@ A plugin is a self-contained executable (a compiled artifact or a script with a 
 - manifest `engine`: `type` is a closed set (current values `node` / `python`), and `version` is the minimum
   version as a dotted numeric string (`"22"`, `"22.4"`), unlimited by default. Comparison has dedicated semantics: segment-by-segment numbers,
   missing segments padded with zero, and a higher earlier segment is already satisfied (22.11 covers `22.4`).
-- **Candidate order**: the PATH harvested from the user's shell (sentinel-clamped, harvested once per host run and cached)
+- **Candidate order**: the PATH harvested from the user's shell (sentinel-clamped, harvested once and cached for the host run)
   → common install directories (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`).
   Harvesting is the standard practice for aligning with the terminal environment (isomorphic with VS Code): the PATH inherited by a GUI app does not include the
   Homebrew location, and resolving `PATH` directly would miss the engines most users installed.
+  Unless the plugin's engine was found when last looked for, the user turning the plugin on or restarting it drops the cache and
+  starts a new harvest, so the next launch or dictation finds an engine whose installer added a new directory to the rc file (nvm, fnm, volta).
 - **Harvest steps**: `$SHELL -i -l -c` (10 s) → `$SHELL -l -c` (3 s) → the host PATH, each step down logged with its reason.
   The interactive shell comes first because nvm, fnm, volta, conda and the Node tarball's `~/.local/bin` are usually added in
   `~/.zshrc`, which a non-interactive zsh never reads. The shell runs in a new session with stdin and stderr on `/dev/null`:
@@ -128,9 +130,12 @@ Each plugin's enablement state persists across host restarts, and new installs a
 - If the file does not exist, or an id is not in the list, it is enabled. A new install (import or paste) does not write the file.
 - It is rewritten atomically on enable and disable; on uninstall that id is removed from the list — reinstalling the same id is treated as a new install.
   Same-id replacement does not touch it.
+- Every SlashVibe build run by the same macOS user shares the file, so each write rereads it and changes only the record of the plugin being toggled or
+  uninstalled; records another build wrote are kept. A running host follows another build's change only from its next startup, and two builds
+  writing at the same moment can still lose one of the changes.
 - When the file cannot be read (a case other than missing), the original file is kept, no plugin is launched automatically in this host run,
-  and the plugin page reports an error; it is rewritten at the user's next enable or disable. In that run where it could not be read, all installed
-  plugins are presented as disabled (the rewritten list is based on that), and plugins newly installed afterwards are still enabled by default.
+  and the plugin page reports an error; it is rewritten at the user's next enable, disable or uninstall. In that run all installed
+  plugins are presented as disabled (if the file still cannot be read at that write, the rewritten list is based on that view), and plugins newly installed afterwards are still enabled by default.
 
 > [!NOTE]
 > **Why only the disabled list is stored**: enabled by default means most plugins have no record to write, and neither new installs nor replacement
@@ -144,8 +149,8 @@ Each plugin's enablement state persists across host restarts, and new installs a
   [plugin-process-lifecycle](plugin-process-lifecycle.md) "Removal and upgrade".
 - The server is always up (including runs with zero plugins): runtime import is the normal install path, so the access point must be able to
   host at any time; a removed plugin's token is invalidated and active connections are dropped in place.
-- Replacement does not change the crash backoff count: when commit fails the old registration is kept as is, and a plugin that was enabled before replacement
-  is pulled back to the old version.
+- Replacement resets the crash backoff count of an enabled plugin, both when the new version is placed and when the old one is rolled back.
+  When commit fails the old registration is kept as is, and a plugin that was enabled before replacement is pulled back to the old version.
 - A directory dropped by pasting is scanned at the next host startup. A bad manifest and a duplicate id enter the snapshot's failure surface,
   and the plugin page presents them by directory name: the paste path has no import gate, and the snapshot is its only error surface.
 - **Export** (per-plugin entry on the plugin page): the install directory is zipped with ditto `--keepParent`, matching the import side's
@@ -161,11 +166,12 @@ Each plugin's enablement state persists across host restarts, and new installs a
 - Engine resolver: `DevicePluginEngineResolverTests` (PATH-ordered candidates, no probing without
   a version declaration, version satisfied/too low, successor after a hung probe times out; with a stand-in shell: an engine
   added only by the interactive rc is found, a broken interactive rc falls back to the login PATH, the harvest shell has no
-  controlling terminal).
+  controlling terminal, an engine in a directory newly added to the rc is found once the user tries again).
 - Enablement state store: `DevicePluginEnablementStoreTests` (a missing file means all enabled, list
   read/write and file form, bad file errors and keeps the original file); runtime truth: `DevicePluginAssetCoordinatorTests`
   (disable/enable lands on disk first, write failure leaves state unchanged, uninstall removes from the list, and when unreadable all are disabled for this run and
-  rewritten at the user's next action).
+  rewritten at the user's next action); two builds sharing one directory: `DevicePluginSharedStateTests` (a toggle or uninstall
+  keeps the records the other build wrote).
 - Coordinator install/uninstall: `DevicePluginCoordinatorTests` (import registration and token sync, same-id replacement
   keeps config and continues running, commit failure keeps the old registration and pulls back the old version, uninstall clears state, cuts the token, and removes from the enablement list,
   uninstall collects microphone subscriptions via the side-channel hook, engine not ready lands "start failed" with a diagnosis, retry after repair clears the diagnosis,

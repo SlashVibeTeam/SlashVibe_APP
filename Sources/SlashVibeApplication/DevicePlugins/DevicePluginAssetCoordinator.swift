@@ -158,19 +158,37 @@ public actor DevicePluginAssetCoordinator {
     }
 
     /// Write to disk first, then update memory: if the write fails the enablement state is unchanged and the caller reports the error to the user.
+    /// Every SlashVibe build run by the same macOS user shares the file, so the list written is the one on disk now with only this plugin's record changed.
+    /// In memory only this plugin changes: the other plugins' states match the processes this run already started or stopped.
     public func setEnabled(_ pluginID: String, _ enabled: Bool) async throws(DevicePluginEnablementStoreError) {
-        var next = enablement.disabled
+        var next = await disabledIDsToRewrite(pluginID)
         if enabled {
             next.remove(pluginID)
         } else {
             next.insert(pluginID)
         }
         try await enablementStore.saveDisabledPluginIDs(next)
-        enablement.replace(with: next)
+        var current = enablement.disabled
+        if enabled {
+            current.remove(pluginID)
+        } else {
+            current.insert(pluginID)
+        }
+        enablement.replace(with: current)
         enablementLoadFailed = false
         logHandler("plugin.enablement saved id=\(pluginID) enabled=\(enabled)", .info)
         // The read-failure marker is delivered with the manifest: after a successful rewrite the error on the page must be withdrawn.
         publish()
+    }
+
+    /// The list on disk now. When the file cannot be read, this run's view is the base (plugin-package-v1 "Enablement State").
+    private func disabledIDsToRewrite(_ pluginID: String) async -> Set<String> {
+        do {
+            return try await enablementStore.loadDisabledPluginIDs()
+        } catch {
+            logHandler("plugin.enablement reread failed id=\(pluginID) error=\(error) — rewriting from this run's view", .error)
+            return enablement.disabled
+        }
     }
 
     // MARK: - Install and uninstall
@@ -210,17 +228,20 @@ public actor DevicePluginAssetCoordinator {
 
     /// Uninstall removes the id from the disabled list: reinstalling the same id is treated as a new install, enabled by default. A write failure does not block
     /// uninstall; a record left in the file only makes a reinstalled plugin appear disabled, which the user can fix by enabling it on the plugins page.
+    /// Like setEnabled, the list is reread and only this id is removed.
     private func forgetEnablement(pluginID: String) async {
-        guard enablement.disabled.contains(pluginID) else { return }
-        var next = enablement.disabled
-        next.remove(pluginID)
-        do {
-            try await enablementStore.saveDisabledPluginIDs(next)
-        } catch {
-            logHandler("plugin.enablement forget failed id=\(pluginID) error=\(error)", .error)
-            return
+        var next = await disabledIDsToRewrite(pluginID)
+        if next.remove(pluginID) != nil {
+            do {
+                try await enablementStore.saveDisabledPluginIDs(next)
+            } catch {
+                logHandler("plugin.enablement forget failed id=\(pluginID) error=\(error)", .error)
+                return
+            }
         }
-        enablement.replace(with: next)
+        var current = enablement.disabled
+        current.remove(pluginID)
+        enablement.replace(with: current)
     }
 
     /// Only remove the registration (the process record is cleaned up by orchestration after stop returns).
@@ -315,8 +336,10 @@ public actor DevicePluginAssetCoordinator {
             }
     }
 
-    /// Single-field write: validate the key and value, merge into the current effective values, and atomically write the whole table to disk via configStore.
-    /// Effect semantics belong to the running plugin: it decides whether to read once at startup or watch the file (plugin-link-v1
+    /// Single-field write: validate the key and value, merge into the values on disk now, and atomically write the whole table via configStore.
+    /// Every SlashVibe build run by the same macOS user shares the file, so the other fields are taken from the disk, not from this run's memory: a field
+    /// another build changed since this run started is kept. When the file is missing or unreadable the merge base is this run's effective
+    /// values. Effect semantics belong to the running plugin: it decides whether to read once at startup or watch the file (plugin-link-v1
     /// "config injection and effect"). Logs carry only the plugin id and key, never the value. An unreadable
     /// original file is rewritten by this, and the read-failure marker is cleared with it.
     public func setConfigValue(
@@ -341,8 +364,16 @@ public actor DevicePluginAssetCoordinator {
             }
             value = .string(trimmed)
         }
-        var merged = configValuesByPlugin[pluginID]
+        let current = configValuesByPlugin[pluginID]
             ?? Self.effectiveValues(fields: plugin.manifest.config, stored: [:])
+        var merged: [String: DevicePluginConfigValue]
+        do {
+            merged = try await configStore.load(pluginID: pluginID)
+                .map { Self.effectiveValues(fields: plugin.manifest.config, stored: $0) } ?? current
+        } catch {
+            logHandler("plugin.config reread failed id=\(pluginID) key=\(key) error=\(error) — merging into this run's values", .error)
+            merged = current
+        }
         merged[key] = value
         do {
             try await configStore.save(pluginID: pluginID, values: merged)
