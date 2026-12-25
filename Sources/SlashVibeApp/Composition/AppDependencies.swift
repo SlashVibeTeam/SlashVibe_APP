@@ -375,8 +375,8 @@ struct AppDependencies {
             screenSettingsCoordinator: agent.screenSettingsCoordinator,
             txPowerCoordinator: agent.txPowerCoordinator,
             screenBoardLEDCoordinator: ScreenLEDCoordinator(
-                port: deviceRuntime.boardLED, endpoints: deviceEndpointStore
-            ),
+                port: deviceRuntime.boardLED, endpoints: deviceEndpointStore,
+                currentScreenEndpoint: agent.currentScreenEndpoint),
             wirelessHallCoordinator: agent.wirelessHallCoordinator,
             deviceInitializationCoordinator: agent.deviceInitializationCoordinator,
             deviceFirmwareWorkflowCoordinator: agent.deviceFirmwareWorkflowCoordinator,
