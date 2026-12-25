@@ -302,6 +302,41 @@ import SlashVibeInfrastructure
         #expect(!FileManager.default.fileExists(atPath: codex.configPath))
     }
 
+    /// Hooks turned off in `config.toml` after Codex was connected: Codex runs none of them although `hooks.json` is complete.
+    /// The check must not read as healthy, or the row says connected while no event arrives. The repair gives the reason and leaves
+    /// the user's file alone; the next round after the line is removed connects again.
+    @Test(.bug(id: "codex-hooks-turned-off-after-connecting-reads-as-healthy", "the check compared hooks.json only"))
+    func hooksTurnedOffAfterConnectingAreReportedUntilTheUserRemovesTheLine() async throws {
+        let flagURL = dir.appendingPathComponent("codex-config.toml")
+        let codex = codexSpec(featureFlagPath: flagURL.path, managesHookTrust: true)
+        let coordinator = makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+        _ = try await coordinator.installProvider(named: "codex")
+        let connected = try String(contentsOf: flagURL, encoding: .utf8)
+        let turnedOff = connected.replacingOccurrences(of: "hooks = true", with: "hooks = false")
+        #expect(turnedOff != connected)
+        try turnedOff.write(to: flagURL, atomically: true, encoding: .utf8)
+
+        let report = await coordinator.startupHealthCheck(consentedProviders: ["codex"])
+        let refused = try await coordinator.reconcileHealthReport(report)
+
+        guard case .failed(HookInstaller.InstallError.userDisabledCodexHooks) = try #require(refused.providers["codex"]) else {
+            Issue.record("expected userDisabledCodexHooks, got \(String(describing: refused.providers["codex"]))")
+            return
+        }
+        #expect(try String(contentsOf: flagURL, encoding: .utf8) == turnedOff)
+
+        try connected.replacingOccurrences(of: "hooks = true\n", with: "").write(to: flagURL, atomically: true, encoding: .utf8)
+        let retried = try await coordinator.reconcileHealthReport(
+            await coordinator.startupHealthCheck(consentedProviders: ["codex"])
+        )
+
+        guard case .connected(trustPending: nil) = try #require(retried.providers["codex"]) else {
+            Issue.record("expected a connection, got \(String(describing: retried.providers["codex"]))")
+            return
+        }
+        #expect(try String(contentsOf: flagURL, encoding: .utf8).contains("hooks = true"))
+    }
+
     /// The flag goes into the user's own `[features]` table, also when its header carries a comment: a second `[features]` would
     /// make Codex reject the whole file. The `hooks` keys the user has in other tables stay; only the flag misplaced in
     /// `[hooks.state]` goes.

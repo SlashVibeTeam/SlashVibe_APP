@@ -84,6 +84,16 @@ enum CodexHooksFeatureFlag {
         return Data((cleaned.joined(separator: lineEnd) + lineEnd).utf8)
     }
 
+    /// Whether the user wrote `hooks = false`. A file that is missing or cannot be edited does not say so.
+    static func isTurnedOff(in data: Data?) -> Bool {
+        do {
+            _ = try applied(to: data, at: "")
+            return false
+        } catch {
+            return error as? HookInstaller.InstallError == .userDisabledCodexHooks
+        }
+    }
+
     /// The line without its trailing comment: a `#` inside a quoted key or value does not start one.
     private static func withoutComment(_ line: String) -> String {
         var quote: Character?

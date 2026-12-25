@@ -199,12 +199,14 @@ public actor HookInstaller {
             }
             // Codex trust drift (hooks.json in place, config.toml missing an entry with a matching hash) and
             // hooks drift both go through drift → the reconcile reinstall branch (reinstall includes trust write-back).
-            if spec.managesHookTrust,
-               !trustPendingProviders.contains(health.provider),
-               hasMissingCodexTrust(spec: spec) {
+            // Hooks turned off in config.toml are drift too: Codex runs none of them however complete hooks.json is, and the
+            // reinstall refuses with `userDisabledCodexHooks`, which gives the user the reason. A pending trust does not exempt them.
+            let hooksTurnedOff = CodexHooksFeatureFlag.isTurnedOff(in: spec.featureFlagPath.flatMap { try? readConfig(at: $0) })
+            if hooksTurnedOff || (spec.managesHookTrust && !trustPendingProviders.contains(health.provider)
+                && hasMissingCodexTrust(spec: spec)) {
                 return HookHealthInspector.Report.ProviderHealth(
                     provider: health.provider,
-                    status: .drift(.init(missingEvents: ["codexTrust"], staleCommand: false, relayBinaryMissing: false))
+                    status: .drift(.init(missingEvents: [hooksTurnedOff ? "codexHooksFlag" : "codexTrust"], staleCommand: false, relayBinaryMissing: false))
                 )
             }
             return health
