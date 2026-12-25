@@ -3,7 +3,7 @@ import Foundation
 /// Process identity kind: determines the rebind semantics when the identity changes. Orthogonal to signal reliability (`ProbeSignalReliability`),
 /// and declared by each channel itself.
 public enum AgentProcessKind: Sendable, Equatable, Hashable {
-    /// The CLI window-holder process (`lsof` + TTY filter). A change of the window PID does not override the binding.
+    /// The CLI window-holder process (`lsof` + TTY filter). A change of the window PID does not override a binding whose hold has not lapsed.
     case cliWindow
 
     /// The agent desktop app (GUI mode). Identity change = the agent program was restarted (a new process instance); accept it and rebind.

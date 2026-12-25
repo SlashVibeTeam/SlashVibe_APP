@@ -30,7 +30,7 @@ While the card is visible, a probe periodically checks whether a program still h
 |---|---|
 | Persisted work | Merge history only. Neither replay nor a file that stops growing establishes liveness or death. |
 | Live turn or activity | Update contact only for a later fact. A start declaration, approval policy or surface alone supplies no contact. |
-| Probe finds a holder | Renew the hold for that session. Rebind a restarted desktop host. A different CLI window PID alone cannot replace the binding. |
+| Probe finds a holder | Renew the hold for that session. Rebind a restarted desktop host at once. A different CLI window takes the binding only once the bound window's hold has lapsed, even during a freeze. |
 | Absent or omitted from a batch | Let existing contact age. Retain an unconfirmed candidate until it ages out or explicitly ends. |
 | No holder and incomplete coverage | Freeze the hold clock at the first inconclusive check. Resume on a definite result or at the freeze limit. Activity and freshness still age. |
 | Source reports end, archive, disappearance or a conversation moving to another ID | Discard a never-confirmed candidate. Otherwise seal the session if the end is newer than its latest contact. Repetition is harmless. |
