@@ -22,7 +22,7 @@ public enum ClaudeObservationAdapter: HookObservationAdapter {
         do {
             decoded = try ClaudeHookPayloadParser.decode(payload)
         } catch {
-            return .failure(HookAdapterRejection(frameID: frameID, reason: "undecodable payload: \(error)"))
+            return .failure(HookAdapterRejection(frameID: frameID, reason: "undecodable payload: \(error)", logReason: "undecodable payload: \(LogErrorLabel.describe(error))"))
         }
 
         guard let sessionID = sanitized(decoded.sessionID) else {
@@ -58,7 +58,7 @@ public enum ClaudeObservationAdapter: HookObservationAdapter {
         case "StopFailure":
             return withApprovalPolicy(turnFailed(id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, frameID: frameID), id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence)
         default:
-            return .failure(HookAdapterRejection(frameID: frameID, reason: "unknown hook_event_name: \(decoded.hookEventName)"))
+            return .failure(.unknownEvent(frameID: frameID, name: decoded.hookEventName))
         }
     }
 
@@ -203,7 +203,7 @@ public enum ClaudeObservationAdapter: HookObservationAdapter {
             return .failure(HookAdapterRejection(frameID: frameID, reason: "PreToolUse missing tool_name"))
         }
         guard let operation = ClaudeToolOperation.operation(toolName: toolName, toolInput: payload.toolInput) else {
-            return .failure(HookAdapterRejection(frameID: frameID, reason: "PreToolUse unresolved operation for tool_name=\(toolName)"))
+            return .failure(HookAdapterRejection(frameID: frameID, reason: "PreToolUse unresolved operation for tool_name=\(toolName)", logReason: "PreToolUse unresolved operation"))
         }
         let observation = ToolActivityObservation(
             activityKey: activityKey,
@@ -384,7 +384,7 @@ public enum ClaudeObservationAdapter: HookObservationAdapter {
             )
         } else {
             guard let prompt = ClaudeApprovalPrompt.prompt(toolName: toolName, toolInput: payload.toolInput) else {
-                return .failure(HookAdapterRejection(frameID: frameID, reason: "PermissionRequest unresolved operation for tool_name=\(toolName)"))
+                return .failure(HookAdapterRejection(frameID: frameID, reason: "PermissionRequest unresolved operation for tool_name=\(toolName)", logReason: "PermissionRequest unresolved operation"))
             }
             request = .approval(
                 ApprovalRequestObservation(

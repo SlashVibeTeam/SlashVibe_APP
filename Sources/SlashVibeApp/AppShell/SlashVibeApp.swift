@@ -68,9 +68,11 @@ struct SlashVibeApp: App {
             #if DEBUG
             DebugUIHotReloadComposition.start()
             #endif
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
             SlashVibeLog.log(
-                "bundlePath=\(Bundle.main.bundlePath) bundleID=\(Bundle.main.bundleIdentifier ?? "nil") trusted=\(AccessibilityPermissionManager.isTrusted()) packaged=\(AppBundleIdentity.isPackagedApp)",
-                category: .ui
+                "version=\(version) bundlePath=\(Bundle.main.bundlePath) bundleID=\(Bundle.main.bundleIdentifier ?? "nil") trusted=\(AccessibilityPermissionManager.isTrusted()) packaged=\(AppBundleIdentity.isPackagedApp)",
+                category: .ui,
+                level: .notice
             )
         case .testHost:
             break

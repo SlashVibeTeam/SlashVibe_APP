@@ -285,7 +285,7 @@ public final class DictationHistoryCoordinator: ObservableObject {
             ) {
                 replaceSnapshotRecord(updated)
             } else {
-                logHandler("dictation record retry-attempt accounting failed: \(error)")
+                logHandler("dictation record retry-attempt accounting failed: \(LogErrorLabel.describe(error))")
             }
             throw error
         }

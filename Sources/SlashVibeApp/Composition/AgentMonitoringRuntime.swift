@@ -448,7 +448,7 @@ final class AgentMonitoringRuntime {
             let rejections = await monitorIngress.rejections
             for await rejection in rejections {
                 SlashVibeLog.log(
-                    "ingress.rejected frame=\(String(rejection.frameID.prefix(8))) reason=\(rejection.reason)",
+                    "ingress.rejected frame=\(String(rejection.frameID.prefix(8))) reason=\(rejection.logReason)",
                     category: .agent,
                     level: .warning
                 )

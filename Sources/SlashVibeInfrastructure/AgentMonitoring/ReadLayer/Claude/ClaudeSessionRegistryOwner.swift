@@ -314,7 +314,7 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
                 firstAttributionBySession[entry.productSessionID] = driver
                 attributionCounts[driver, default: 0] += 1
                 SlashVibeLog.log(
-                    "registry.discover session=\(entry.productSessionID) via=\(driver.rawValue)",
+                    "registry.discover session=\(entry.productSessionID.prefix(12)) via=\(driver.rawValue)",
                     category: .agent,
                     level: .info
                 )

@@ -256,11 +256,11 @@ public actor HookInstaller {
                         try ensureCodexHookTrust(spec: spec, marker: "# slashvibe-\(spec.provider)-managed")
                         trustPendingReason = nil
                     } catch {
-                        trustPendingReason = codexTrustPendingReason(from: error).diagnosticText
+                        let reason = codexTrustPendingReason(from: error)
+                        trustPendingReason = reason.diagnosticText
                         SlashVibeLog.log(
-                            "codex hook trust self-heal failed: \(error)",
-                            category: .agent,
-                            level: .warning
+                            "codex hook trust self-heal failed: \(reason == .trustWriteFailed ? "\(error)" : reason.logLabel)",
+                            category: .agent, level: .warning
                         )
                     }
                 }
@@ -276,7 +276,7 @@ public actor HookInstaller {
                     }
                     entries.append(install.entry)
                     if let reason = install.trustPendingReason {
-                        outcomes.append("\(health.provider)=installed(trustPending:\(reason.diagnosticText))")
+                        outcomes.append("\(health.provider)=installed(trustPending:\(reason.logLabel))")
                     } else {
                         outcomes.append("\(health.provider)=installed")
                     }
@@ -351,7 +351,7 @@ public actor HookInstaller {
         guard let install else { return .trusted }
         if let reason = install.trustPendingReason {
             SlashVibeLog.log(
-                "hook install ok provider=\(name) trustPending=\(reason.diagnosticText)",
+                "hook install ok provider=\(name) trustPending=\(reason.logLabel)",
                 category: .agent,
                 level: .info
             )
