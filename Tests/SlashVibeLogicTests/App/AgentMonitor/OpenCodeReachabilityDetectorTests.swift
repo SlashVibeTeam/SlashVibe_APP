@@ -96,6 +96,7 @@ import Testing
         viewers: [(pid: Int32, sessionID: String?, updatedAtMS: Double)],
         serviceRunning: Bool,
         serviceOutput: String? = "4242\n",
+        processCommandLine: String? = nil,
         directory: ViewersDirectory = .present
     ) async throws -> [MergedLiveness] {
         let dirs = try OpenCodeReadLayerHarness.makeDirs()
@@ -115,15 +116,29 @@ import Testing
                 try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dirs.viewersDir.path)
             }
         }
+        var pgrep: ProcessToolRunner.Executor = { _, _ in serviceOutput }
+        if let processCommandLine { pgrep = Self.pgrep(over: processCommandLine) }
         let detector = OpenCodeReachabilityDetector(
             viewers: OpenCodeViewerRegistry(
                 directoryURL: dirs.viewersDir,
                 launchTime: OpenCodeReadLayerHarness.launchTimeFake()
             ),
-            serviceDetector: OpenCodeServiceDetector(runExecutable: { _, _ in serviceOutput})
+            serviceDetector: OpenCodeServiceDetector(runExecutable: pgrep)
         )
         let targets = [sessionA, sessionB].map { LivenessProbeTarget(sessionID: $0, recordURL: nil) }
         return await detector.probe(targets).map(\.liveness)
+    }
+
+    /// Answers as `pgrep -f` does on a machine whose only process has this command line: the pattern in the arguments is an
+    /// extended regular expression searched in it.
+    private static func pgrep(over commandLine: String) -> ProcessToolRunner.Executor {
+        { _, arguments in
+            guard arguments.count == 2, arguments[0] == "-f",
+                  let pattern = try? NSRegularExpression(pattern: arguments[1])
+            else { return nil }
+            let range = NSRange(commandLine.startIndex..., in: commandLine)
+            return pattern.firstMatch(in: commandLine, range: range) == nil ? "" : "4242\n"
+        }
     }
 
     private func tuiHold(pid: Int32) -> MergedLiveness {
@@ -154,6 +169,27 @@ import Testing
             serviceRunning: true)
 
         #expect(results == [tuiHold(pid: 202), tuiHold(pid: 201)])
+    }
+
+    @Test(arguments: [
+        "opencode serve --service",
+        "/Applications/OpenCode.app/Contents/Resources/opencode-cli serve --service",
+    ])
+    func terminalKeepsItsSessionsWhicheverBinaryStartedTheService(_ commandLine: String) async throws {
+        let results = try await verdicts(
+            viewers: [(pid: 101, sessionID: nil, updatedAtMS: 1_783_000_999_000)], serviceRunning: true,
+            processCommandLine: commandLine)
+
+        #expect(results == [tuiHold(pid: 101), tuiHold(pid: 101)])
+    }
+
+    @Test(arguments: ["opencode", "opencode run hi", "opencode-cli --prompt x"])
+    func sessionsAreGoneWhenOnlyAnOpenCodeClientRuns(_ commandLine: String) async throws {
+        let results = try await verdicts(
+            viewers: [(pid: 101, sessionID: nil, updatedAtMS: 1_783_000_999_000)], serviceRunning: false,
+            processCommandLine: commandLine)
+
+        #expect(results == [.absent(.authoritative), .absent(.authoritative)])
     }
 
     enum ServiceState: Sendable, CaseIterable {

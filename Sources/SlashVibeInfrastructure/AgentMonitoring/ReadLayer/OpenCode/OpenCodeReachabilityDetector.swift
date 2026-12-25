@@ -14,7 +14,7 @@ public actor OpenCodeReachabilityDetector: ChannelProbe {
 
     /// The process facts of one round.
     public struct Snapshot: Sendable, Equatable {
-        /// Whether the background service `opencode serve` runs.
+        /// Whether the background service runs, started by the terminal or by the desktop app.
         public let serviceRunning: Bool
         /// The TUI holder records whose process is live, not ordered, with how the read ended.
         public let viewers: AgentRead<[OpenCodeViewerRecord]>
