@@ -101,9 +101,12 @@ Yield means releasing the blocking connection without a decision. A request the 
 |---|---|---|
 | Always yield | Yield | Yield |
 | Manual window | Keep only for a human reviewer with a known manual policy while Screen can take input, until the deadline | Yield |
+| Auto-decided only | Keep request | Yield |
 | Never or unspecified | Keep request | Keep request |
 
-Apply this only to approvals. On switching to auto, release eligible pending hooks unless submission has already begun. Switching back or losing the native channel cannot recreate them. An unreadable frame or missing answer route also returns no decision.
+[Codex](agents/codex.md#yield-rule) combines the first two policies by surface. [Claude](agents/claude.md#yield-rule) yields auto-decided approvals only, on every surface. A request can be the first news of its session's policy, so the policy its own event reports counts.
+
+Apply this only to approvals. On switching to auto, release eligible pending hooks unless submission has already begun. A request released under Always yield or Manual window in an auto-decided session closes as resolved at source. Under Auto-decided only it stays pending and read-only, because its source can still be waiting. Switching back or losing the native channel cannot recreate them. An unreadable frame or missing answer route also returns no decision.
 
 ### Dual-source lifecycle (hook + persisted)
 

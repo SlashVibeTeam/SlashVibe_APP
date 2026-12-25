@@ -112,20 +112,147 @@ import Testing
         }
     }
 
-    @Test func claudeBypassPermissionsSessionDoesNotYield() async throws {
-        // Yield scope is codex only: claude does not yield even with approvalsAutoDecided.
+    @Test(arguments: [SessionSurface.gui, .cli, .daemonCLI, .unknown])
+    func aBypassPermissionsClaudeApprovalGoesStraightBackToClaude(surface: SessionSurface) async throws {
         let harness = await makeHarness()
-        await seedClaudeSession(in: harness.coordinator)
+        await seedClaudeSession(in: harness.coordinator, mode: "bypassPermissions", surface: surface)
 
         let connection = HookTransportConnectionID()
-        harness.probe.emit(claudePermissionFrame(), on: connection)
+        harness.probe.emit(claudePermissionFrame(mode: "bypassPermissions"), on: connection)
+
+        try #require(await eventuallyHolds { await harness.probe.closed == [connection] })
+        #expect(await harness.probe.responses.isEmpty, "released without a decision")
+        let snapshot = await harness.coordinator.latestSnapshot()
+        #expect(userInput(in: snapshot, sessionID: claudeSessionID) == nil)
+        #expect(snapshot?.presences[claudeSessionID]?.status == .working)
+        try #require(await eventuallyHolds { harness.yieldEvents.all.count == 1 })
+        #expect(harness.yieldEvents.all.first?.surface == surface)
+    }
+
+    @Test(arguments: ["default", "acceptEdits", "auto", "plan", "dontAsk"], [true, false])
+    func aClaudeApprovalThatMayNeedAPersonStaysAnswerable(mode: String, screenInput: Bool) async throws {
+        let harness = await makeHarness()
+        await harness.ingress.setScreenInputAvailable(screenInput)
+        await seedClaudeSession(in: harness.coordinator, mode: mode)
+
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(claudePermissionFrame(mode: mode), on: connection)
 
         let snapshot = try await pollSnapshot(of: harness.coordinator) { snapshot in
-            snapshot.presences[claudeSessionID]?.approvalMode == .autoAll
+            self.pendingApproval(in: snapshot, sessionID: self.claudeSessionID)?.responseCapability == .writeBack
         }
-        #expect(snapshot.presences[claudeSessionID]?.approvalsAutoDecided == true)
+        #expect(await harness.probe.closed.isEmpty)
+        #expect(harness.yieldEvents.all.isEmpty)
+        let approval = try #require(pendingApproval(in: snapshot, sessionID: claudeSessionID))
+        try await harness.coordinator.submit(ApprovalSubmission(request: approval, decision: .approve))
+        #expect(await harness.probe.responses.count == 1)
+    }
+
+    /// The mode can change between two events, so the request itself can be the first to report it.
+    @Test func aClaudeRequestThatIsTheFirstNewsOfBypassNeverShowsACard() async throws {
+        let harness = await makeHarness()
+        await seedClaudeSession(in: harness.coordinator, mode: "default")
+
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(claudePermissionFrame(mode: "bypassPermissions"), on: connection)
+
+        try #require(await eventuallyHolds { await harness.probe.closed == [connection] })
+        let snapshot = await harness.coordinator.latestSnapshot()
+        #expect(userInput(in: snapshot, sessionID: claudeSessionID) == nil)
+        #expect(snapshot?.presences[claudeSessionID]?.approvalMode == .autoAll)
+    }
+
+    @Test func aClaudeRequestThatIsTheFirstNewsOfLeavingBypassStaysAnswerable() async throws {
+        let harness = await makeHarness()
+        await seedClaudeSession(in: harness.coordinator, mode: "bypassPermissions")
+
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(claudePermissionFrame(mode: "default"), on: connection)
+
         _ = try await pollSnapshot(of: harness.coordinator) { snapshot in
             self.pendingApproval(in: snapshot, sessionID: self.claudeSessionID)?.responseCapability == .writeBack
+        }
+        #expect(await harness.probe.closed.isEmpty)
+        #expect(harness.yieldEvents.all.isEmpty)
+    }
+
+    /// Other sessions publish while the request arrives, so a sweep can run on a snapshot that still says bypass.
+    @Test func leavingBypassKeepsTheFirstRequestAnswerableWhileOtherSessionsAreBusy() async throws {
+        for _ in 0..<30 {
+            let harness = await makeHarness()
+            await seedClaudeSession(in: harness.coordinator, mode: "bypassPermissions")
+            let busy = Task { [baseTime] in
+                var count = 0
+                while !Task.isCancelled {
+                    count += 1
+                    await harness.coordinator.ingest([AgentObservation(
+                        sessionID: SessionID(product: .claudeCode, productSessionID: "claude-busy-\(count % 8)"),
+                        occurredAt: baseTime.addingTimeInterval(Double(count)),
+                        observedAt: baseTime.addingTimeInterval(Double(count)),
+                        evidence: .directEvent, payload: .session(.started)
+                    )])
+                    await Task.yield()
+                }
+            }
+            harness.probe.emit(claudePermissionFrame(mode: "default"), on: HookTransportConnectionID())
+            _ = try? await pollSnapshot(of: harness.coordinator) { snapshot in
+                self.pendingApproval(in: snapshot, sessionID: self.claudeSessionID) != nil
+            }
+            busy.cancel()
+            await busy.value
+
+            let snapshot = await harness.coordinator.latestSnapshot()
+            try #require(harness.yieldEvents.all.isEmpty)
+            try #require(await harness.probe.closed.isEmpty)
+            try #require(pendingApproval(in: snapshot, sessionID: claudeSessionID)?.responseCapability == .writeBack)
+        }
+    }
+
+    @Test func switchingAClaudeSessionIntoBypassLeavesItsPendingApprovalOnTheCardReadOnly() async throws {
+        let harness = await makeHarness()
+        await seedClaudeSession(in: harness.coordinator, mode: "default")
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(claudePermissionFrame(mode: "default"), on: connection)
+        _ = try await pollSnapshot(of: harness.coordinator) { snapshot in
+            self.pendingApproval(in: snapshot, sessionID: self.claudeSessionID) != nil
+        }
+
+        await harness.coordinator.ingest([AgentObservation(
+            sessionID: claudeSessionID,
+            occurredAt: baseTime.addingTimeInterval(20), observedAt: baseTime.addingTimeInterval(20),
+            evidence: .directEvent,
+            payload: .session(.approvalPolicy(
+                .autoAll, raw: RawApprovalPolicy(approvalPolicy: "bypassPermissions"), reviewer: .unknown
+            ))
+        )])
+
+        try #require(await eventuallyHolds { await harness.probe.closed == [connection] })
+        _ = try await pollSnapshot(of: harness.coordinator) { snapshot in
+            self.pendingApproval(in: snapshot, sessionID: self.claudeSessionID)?.responseCapability == .sourceOnly
+        }
+        #expect(await harness.probe.responses.isEmpty)
+    }
+
+    /// Only approvals are decided by the permission mode; a question or a plan still waits for the person.
+    @Test(arguments: ["AskUserQuestion", "ExitPlanMode"])
+    func aBypassPermissionsClaudeQuestionOrPlanStaysAnswerable(tool: String) async throws {
+        let harness = await makeHarness()
+        await seedClaudeSession(in: harness.coordinator, mode: "bypassPermissions")
+
+        let connection = HookTransportConnectionID()
+        let input = tool == "AskUserQuestion"
+            ? #"{"questions": [{"question": "Which one?", "options": [{"label": "A"}, {"label": "B"}]}]}"#
+            : "{}"
+        harness.probe.emit(
+            claudePermissionFrame(mode: "bypassPermissions", tool: tool, input: input), on: connection
+        )
+
+        _ = try await pollSnapshot(of: harness.coordinator) { snapshot in
+            switch self.pendingUserInput(in: snapshot, sessionID: self.claudeSessionID)?.request {
+            case .question(let request)?: request.responseCapability == .writeBack
+            case .planApproval(let request)?: request.responseCapability == .writeBack
+            case .approval?, .userAction?, nil: false
+            }
         }
         #expect(await harness.probe.closed.isEmpty)
         #expect(harness.yieldEvents.all.isEmpty)
@@ -208,7 +335,7 @@ import Testing
     @Test(.bug(id: "unshown-approval-hook-stays-blocked", "A request refused by an ended turn left Claude waiting unseen"))
     func aTerminalSubagentsApprovalAfterItsParentCompletedIsReleasedWithoutADecision() async throws {
         let harness = await makeHarness()
-        await seedClaudeSession(in: harness.coordinator)
+        await seedClaudeSession(in: harness.coordinator, mode: "default")
         await harness.coordinator.ingest([
             AgentObservation(
                 sessionID: claudeSessionID,
@@ -226,7 +353,7 @@ import Testing
         ])
 
         let connection = HookTransportConnectionID()
-        harness.probe.emit(claudePermissionFrame(agentID: "agent-1"), on: connection)
+        harness.probe.emit(claudePermissionFrame(mode: "default", agentID: "agent-1"), on: connection)
 
         try #require(await eventuallyHolds { await harness.probe.closed == [connection] })
         #expect(await harness.probe.responses.isEmpty, "released without a decision")
@@ -394,7 +521,10 @@ import Testing
         #expect(await harness.probe.closed == [first])
     }
 
-    @Test func submissionAlreadyInFlightWinsOverModeChangeAndDuplicateClick() async throws {
+    /// Every agent whose lane can yield: Codex and Claude.
+    @Test(arguments: [AgentProduct.codex, .claudeCode])
+    func submissionAlreadyInFlightWinsOverModeChangeAndDuplicateClick(product: AgentProduct) async throws {
+        let sessionID = SessionID(product: product, productSessionID: "in-flight")
         let probe = HookTransportProbe()
         await probe.holdResponses()
         let runtime = AgentWritebackCoordinator(transport: probe)
@@ -446,6 +576,7 @@ import Testing
                 ),
                 .claudeCode: HookLaneConfiguration(
                     adapter: ClaudeObservationAdapter.self,
+                    policy: .claudeCode(),
                     pairingMechanisms: [.toolPermission]
                 ),
             ]
@@ -520,9 +651,13 @@ import Testing
         )])
     }
 
-    /// claude session seed + bypassPermissions policy (presence goes first, autoDecided).
-    private func seedClaudeSession(in coordinator: AgentMonitorCoordinator) async {
-        await coordinator.ingest([
+    /// claude session seed in one permission mode; `surface` `.unknown` casts no attribution, as for a terminal session.
+    private func seedClaudeSession(
+        in coordinator: AgentMonitorCoordinator,
+        mode: String,
+        surface: SessionSurface = .unknown
+    ) async {
+        var observations = [
             AgentObservation(
                 sessionID: claudeSessionID, occurredAt: baseTime, observedAt: baseTime,
                 evidence: .directEvent, payload: .session(.started)
@@ -533,8 +668,8 @@ import Testing
                 observedAt: baseTime.addingTimeInterval(1),
                 evidence: .directEvent,
                 payload: .session(.approvalPolicy(
-                    .autoAll,
-                    raw: RawApprovalPolicy(approvalPolicy: "bypassPermissions", sandboxPolicy: nil),
+                    ClaudeObservationAdapter.approvalMode(permissionMode: mode),
+                    raw: RawApprovalPolicy(approvalPolicy: mode),
                     reviewer: .unknown
                 ))
             ),
@@ -548,7 +683,17 @@ import Testing
                     observation: .started(TurnStartObservation())
                 )
             ),
-        ])
+        ]
+        if surface != .unknown {
+            observations.append(AgentObservation(
+                sessionID: claudeSessionID,
+                occurredAt: baseTime.addingTimeInterval(2.5),
+                observedAt: baseTime.addingTimeInterval(2.5),
+                evidence: .persistedRecord,
+                payload: .session(.surface(surface))
+            ))
+        }
+        await coordinator.ingest(observations)
         await coordinator.ingest([SessionLivenessEvent(
             sessionID: claudeSessionID, liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp), reliability: .authoritative),
             checkedAt: baseTime.addingTimeInterval(3)
@@ -588,7 +733,12 @@ import Testing
         )
     }
 
-    private func claudePermissionFrame(agentID: String? = nil) -> HookIngestFrame {
+    private func claudePermissionFrame(
+        mode: String,
+        agentID: String? = nil,
+        tool: String = "Bash",
+        input: String = #"{"command": "echo claude", "description": "run echo"}"#
+    ) -> HookIngestFrame {
         let subagent = agentID.map { #""agent_id": "\#($0)","# } ?? ""
         let payload = """
         {
@@ -597,9 +747,9 @@ import Testing
           "session_id": "claude-1",
           "transcript_path": "/tmp/claude-1.jsonl",
           "prompt_id": "turn-1",
-          "permission_mode": "bypassPermissions",
-          "tool_name": "Bash",
-          "tool_input": {"command": "echo claude", "description": "run echo"}
+          "permission_mode": "\(mode)",
+          "tool_name": "\(tool)",
+          "tool_input": \(input)
         }
         """
         return HookIngestFrame(
