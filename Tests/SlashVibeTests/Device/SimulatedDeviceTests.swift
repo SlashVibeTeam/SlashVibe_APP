@@ -78,15 +78,30 @@ struct SimulatedDeviceTests {
         renderer.intent = ScreenSemanticInteractionAction(
             kind: .openHostSession, taskID: 1007, snapshotSequence: 1, waitingID: 501, operationNumber: 7)
         device.pollRenderer()
+        // A stale success for the same task cannot grant host control to a different operation.
+        try await device.sendUserActionResult(.init(kind: .openHostSession, operationNumber: 6,
+                                                    taskID: 1007, outcome: .succeeded), expectedGeneration: generation)
+        device.sendJoystick(.down)
+        device.sendJoystick(.center)
         try await device.sendUserActionResult(.init(kind: .openHostSession, operationNumber: 7,
                                                     taskID: 1007, outcome: .succeeded), expectedGeneration: generation)
         device.sendJoystick(.down)
         device.sendJoystick(.center)
         device.sendJoystick(.left)
-        #expect(renderer.joysticks.isEmpty)
-        await eventuallyHolds { semanticInteractions(inbound.values).count == 2 }
+        try #require(await eventuallyHolds { semanticInteractions(inbound.values).count == 2 })
         let released = try #require(semanticInteractions(inbound.values).last)
         #expect(released.kind == .returnHostSession && released.operationNumber == 7)
+
+        // The return event is the stream-order barrier for all inputs emitted above.
+        let hostScrolls = inbound.values.compactMap { observation -> HostScrollDirective? in
+            guard case .hostScroll(let directive) = observation.event else { return nil }
+            return directive
+        }
+        #expect(hostScrolls == [
+            HostScrollDirective(direction: .down, target: .init(taskID: 1007, snapshotNumber: 1)),
+            HostScrollDirective(direction: .none, target: nil),
+        ])
+        #expect(renderer.joysticks.isEmpty)
         device.sendJoystick(.center)
         device.sendJoystick(.left)
         #expect(renderer.joysticks.last == .left)
@@ -248,7 +263,7 @@ struct SimulatedDeviceTests {
 
         // Onboarding stays on the detail page of the practice task, waiting for the user to open a session on the screen.
         let tutorial = DeviceTutorialCoordinator()
-        tutorial.boardChanged = { [weak coordinator] in coordinator?.setTutorialBoard($0) }
+        tutorial.setPracticeHandlers { [weak coordinator] in coordinator?.setTutorialBoard($0) }
         tutorial.boardIsAcknowledged = { [weak coordinator] in coordinator?.tutorialBoardAcknowledged == true }
         tutorial.practiceTargetIsFocused = { true }
         let focusRequests = FocusCounter()

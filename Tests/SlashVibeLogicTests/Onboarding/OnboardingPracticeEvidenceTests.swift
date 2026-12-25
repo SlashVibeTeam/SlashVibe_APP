@@ -95,6 +95,19 @@ struct OnboardingPracticeEvidenceTests {
         #expect(subject.snapshot.scrollCount == 3)
     }
 
+    @Test nonisolated func joystickPracticeInputIgnoresOutOfOrderSamplesAndRestartsOnSourceChange() {
+        var input = TutorialPracticeInput()
+        let first = input.joystick(.switchBoardNext, sourceChanged: false, visible: true, count: 0, now: 10)
+        let outOfOrderCenter = input.joystick(nil, sourceChanged: false, visible: true, count: 1, now: 9)
+        let restarted = input.joystick(.switchBoardNext, sourceChanged: true, visible: true, count: 2, now: 10.5)
+        let centered = input.joystick(nil, sourceChanged: false, visible: true, count: 1, now: 10.7)
+
+        #expect(first == .scrollCount(1))
+        #expect(outOfOrderCenter == .ignored)
+        #expect(restarted == .scrollCount(1))
+        #expect(centered == .consumed)
+    }
+
     @Test func reconnectDoesNotReuseThePreviousGestureCount() {
         let subject = practiceSubject()
         defer { subject.stop() }

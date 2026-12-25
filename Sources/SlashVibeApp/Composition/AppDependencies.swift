@@ -387,14 +387,14 @@ struct AppDependencies {
                 prepareTutorial: { [activationGate, speech, agent] tutorial in
                     tutorial.boardIsAcknowledged = { [weak display = agent.screenCoordinator] in display?.tutorialBoardAcknowledged == true }
                     tutorial.voiceIsRecording = { [weak coordinator = speech.coordinator] in coordinator?.snapshot.state == .recording }
-                    tutorial.cancelVoice = { [weak coordinator = speech.coordinator] in coordinator?.cancelCaptureFromOverlay() }
-                    tutorial.boardChanged = { [weak display = agent.screenCoordinator] board in
-                        display?.setTutorialBoard(board)
-                    }
-                    // The host presses left on the user's behalf: sent down via the current device endpoint, and the list is likewise returned to when the simulated device takes over.
-                    tutorial.returnToList = { [weak endpoint = agent.deviceEndpoint] in
-                        Task { try? await endpoint?.sendInputCommand(.switchBoardPrevious) }
-                    }
+                    tutorial.setPracticeHandlers(
+                        boardChanged: { [weak display = agent.screenCoordinator] board in
+                            display?.setTutorialBoard(board)
+                        },
+                        cancelVoice: { [weak coordinator = speech.coordinator] in
+                            coordinator?.cancelCaptureFromOverlay()
+                        }
+                    )
                     agent.screenCoordinator.tutorial = tutorial
                     speech.coordinator.setPhysicalControlEventInterceptor {
                         [weak screenCoordinator = agent.screenCoordinator] event in

@@ -56,10 +56,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         pluginInputHub.subscribe(.bufferingOldest(256))
     }
     public nonisolated var deviceInfo: ScreenDeviceInfo { Self.facts }
-    private var openedQuestion: ScreenSemanticInteractionAction?
-    private var hostHasControl = false
-    private enum KeyOwner { case waiting, voice }
-    private var releaseOwners: [ScreenPhysicalInputKind: KeyOwner] = [:]
+    private var question = SimulatedQuestionInput()
     public nonisolated let supportsFragmentation = false
     public nonisolated let supportsBidirectionalEvents = true
 
@@ -92,7 +89,6 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     /// Transaction number of the most recent transaction accepted by the rendering library. A firmware intent carries the transaction number it is based on, from which it judges whether the intent is stale.
     private var acceptedSnapshotNumber: UInt64?
     private var navigation = DisplayNavigationState(page: .list)
-    private var lastDetailTaskID: UInt64 = 0
     private var latest: DisplaySnapshot?
     private var ownsRenderer = false
     private var subscriptions = Set<AnyCancellable>()
@@ -117,7 +113,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         // The input destination and generation are built from scratch with the new binding: inputs held when yielding in the previous round are no longer continuous and do not count as held.
         inputDispatch = DeviceInputDispatch()
         isStreaming = false
-        releaseOwners = [:]
+        question = SimulatedQuestionInput()
         heldKeys = []
         heldJoystickDirection = .center
         connectionHub.yield(ScreenConnectionState(
@@ -182,7 +178,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         }
         chain.acknowledge(transaction)
         acceptedSnapshotNumber = transaction.snapshotNumber
-        if let opened = openedQuestion, !snapshot.taskBoardHasQuestion(opened) { returnToQuestion() }
+        if let opened = question.opened, !snapshot.taskBoardHasQuestion(opened) { returnToQuestion() }
         return .applied
     }
 
@@ -199,14 +195,13 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         case .key3Up: heldKeys.remove(.key3Down)
         case .key1Down:
             if bindingGeneration != nil, ownsRenderer, !isStreaming, let renderer, renderer.ownsWaitingKeys {
-                if let opened = openedQuestion, hostHasControl {
-                    voiceTarget = .init(taskID: opened.taskID,
-                                        snapshotNumber: acceptedSnapshotNumber ?? opened.snapshotSequence)
+                if let target = question.hostTarget(snapshot: acceptedSnapshotNumber) {
+                    voiceTarget = target
                 } else {
-                    guard openedQuestion == nil,
+                    guard question.opened == nil,
                           let report = renderer.waitingVoicePress(sampleMilliseconds: sampled),
                           let target = report.keyTarget else {
-                        releaseOwners[.key1Up] = .waiting
+                        question.rejectVoicePress()
                         log("simulated waiting voice press unavailable", .warning)
                         return
                     }
@@ -215,7 +210,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
                 }
             }
         case .key1Up:
-            if releaseOwners.removeValue(forKey: .key1Up) != nil { return }
+            if question.consumeRejectedRelease() { return }
         }
         inputSequence &+= 1
         dispatch(.physicalInput(ScreenInputEvent(
@@ -263,7 +258,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     /// on entering streaming a reset is sent to the plugin, and in both directions the host's input state is invalidated.
     public func displayModeChanged(enteringStreaming: Bool) {
         if enteringStreaming { returnToQuestion() }
-        releaseOwners.removeAll()
+        question.resetKeys()
         isStreaming = enteringStreaming
         if !enteringStreaming { releaseBoardPageJoystick() }
         guard let bindingGeneration else { return }
@@ -310,8 +305,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
             return
         }
         if intent.kind == .openHostSession, intent.operationNumber != 0, renderer.ownsWaitingKeys {
-            openedQuestion = intent
-            hostHasControl = false
+            question.open(intent)
         }
         report(.semanticInteraction(intent))
     }
@@ -320,7 +314,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         guard let renderer else { return }
         let detail = renderer.isShowingDetail()
         let focused = renderer.focusedTaskID()
-        let wasDetail = navigation.page == .detail
+        let previous = navigation
         let page: DisplayNavigationState.Page = detail ? .detail : .list
         if page != navigation.page || (detail && focused != navigation.detailTaskID) {
             // The list page carries no detail task or seen snapshot number.
@@ -331,11 +325,10 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
             report(.navigationState(navigation))
         }
         // Returning from detail to the list: switch the Mac back to the foreground app from before the session was opened, the same path as the device's back.
-        if wasDetail, !detail, lastDetailTaskID != 0, let accepted = acceptedSnapshotNumber {
+        if previous.page == .detail, !detail, previous.detailTaskID != 0, let accepted = acceptedSnapshotNumber {
             report(.semanticInteraction(ScreenSemanticInteractionAction(
-                kind: .returnHostSession, taskID: lastDetailTaskID, snapshotSequence: accepted)))
+                kind: .returnHostSession, taskID: previous.detailTaskID, snapshotSequence: accepted)))
         }
-        if detail { lastDetailTaskID = focused }
     }
 
     /// Device business events sent upstream (navigation, on-screen intents). When not the current device endpoint the window is read-only: input and intents are not sent upstream.
@@ -350,37 +343,20 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
         guard bindingGeneration != nil else { return }
         switch inputDispatch.dispatch(event, streaming: isStreaming) {
         case .host(let hostEvent):
-            // Voice owns send/cancel until the firmware accepts a terminal result or drops
-            // the question. A release follows the owner of its press across either change.
             if case .physicalInput(let input) = hostEvent {
-                let release = input.kind.released
-                if ownsRenderer, let renderer, input.kind == .key2Down || input.kind == .key3Down {
-                    guard releaseOwners[release] == nil else { return }
-                    if renderer.otherDictationActive { releaseOwners[release] = .voice }
-                    else if renderer.ownsWaitingKeys && !hostHasControl { releaseOwners[release] = .waiting }
+                let mirror = ownsRenderer && (input.kind == .key2Down || input.kind == .key3Down) ? renderer : nil
+                switch question.route(input.kind, waiting: mirror?.ownsWaitingKeys == true,
+                                      dictating: mirror?.otherDictationActive == true) {
+                case .firmware: driveFirmware(hostEvent); return
+                case .host: break
+                case .neither: return
+                case .both: driveFirmware(hostEvent)
                 }
-                if let owner = releaseOwners[release] {
-                    if release == input.kind { releaseOwners.removeValue(forKey: release) }
-                    if owner == .voice { report(hostEvent) }
-                    else if openedQuestion == nil { driveFirmware(hostEvent) }
-                    return
-                }
-            }
-            if let opened = openedQuestion, case .joystickDirection(let change) = hostEvent {
-                if change.direction == .left {
-                    returnToQuestion()
-                } else if hostHasControl {
-                    let scroll: USBInputReport.HostScroll = switch change.direction {
-                    case .up: .up
-                    case .down: .down
-                    default: .none
-                    }
-                    let target = USBInputReport.Target(taskID: opened.taskID,
-                        snapshotNumber: acceptedSnapshotNumber ?? opened.snapshotSequence)
-                    report(.hostScroll(.init(direction: scroll, target: scroll == .none ? nil : target)))
-                }
-            } else if openedQuestion == nil {
+            } else if question.opened == nil {
                 driveFirmware(hostEvent)
+            } else if case .joystickDirection(let change) = hostEvent,
+                      let intent = question.joystick(change.direction, snapshot: acceptedSnapshotNumber) {
+                report(intent)
             }
             report(hostEvent)
         case .plugin(let pluginEvent):
@@ -410,12 +386,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     // MARK: - Session and action results
 
     private func returnToQuestion() {
-        guard let opened = openedQuestion else { return }
-        openedQuestion = nil
-        hostHasControl = false
-        report(.semanticInteraction(.init(
-            kind: .returnHostSession, taskID: opened.taskID, snapshotSequence: opened.snapshotSequence,
-            operationNumber: opened.operationNumber)))
+        if let event = question.returnToQuestion() { report(event) }
     }
 
     public func sendUserActionResult(
@@ -423,10 +394,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     ) async throws {
         guard expectedGeneration == bindingGeneration, ownsRenderer else { return }
         if result.kind == .openHostSession {
-            guard openedQuestion?.operationNumber == result.operationNumber,
-                  openedQuestion?.taskID == result.taskID else { return }
-            hostHasControl = result.outcome == .succeeded
-            if !hostHasControl { openedQuestion = nil }
+            question.settle(result)
         } else if result.outcome != .succeeded {
             renderer?.rejectWaitingAction(result)
         }

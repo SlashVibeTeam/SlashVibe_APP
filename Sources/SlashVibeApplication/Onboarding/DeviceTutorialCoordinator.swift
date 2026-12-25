@@ -121,35 +121,13 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     public var finishRequested: (() -> Void)?
     public var voiceIsRecording: () -> Bool = { false }
     public var boardIsAcknowledged: () -> Bool = { false }
-    private var physicalPressAt: Date?
-    private var captureSource: PhysicalControlSourceKind?
-    private var captureMode: VoiceExercise?
+    private var voiceCapture: TutorialVoiceCapture?
     private var pendingDraftMode: VoiceExercise?
-    private var cancelRequested = false
     private var returnArmedAt: Date?
     private var openRequested = false
     private var introVisible = false
     private var splitVisible = false
-    private static let requiredVerticalInputs = 3
-    private var lastVerticalPhysicalControl: PhysicalControlEvent?
-    private struct ScrollGesture {
-        let direction: USBInputReport.HostScroll
-        let beganAt: TimeInterval
-    }
-    private var scrollGesture: ScrollGesture?
-    private var previousInputDiagnostics: ScreenDebugInputDiagnostics?
-    private var rawInputHold: (direction: UInt32, beganAt: TimeInterval, lastAlive: TimeInterval)?
-    private var lastDiagnosticDirection: UInt32?
-    private var lastDiagnosticSampleAt: TimeInterval?
-    private var joystickHold: (direction: PhysicalControlEventKind, beganAt: TimeInterval, lastAlive: TimeInterval)?
-    // Leaving the practice page does not mean the joystick has re-centered; direction evidence must be kept separate from the long-press timing.
-    private var lastJoystickDirection: PhysicalControlEventKind?
-    private var lastJoystickSampleAt: TimeInterval?
-    private enum VerticalInputPath { case physicalControl, hostScroll, diagnostics, joystick }
-    private var verticalInputPath: VerticalInputPath?
-    private var scenarioInputHold: (direction: UInt32, lastAlive: TimeInterval)?
-
-
+    private var practiceInput = TutorialPracticeInput()
 
     private static func isPhysical(_ source: PhysicalControlSourceKind) -> Bool {
         source == .screen
@@ -166,7 +144,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
 
     public func practiceFocusLost() {
         returnArmedAt = nil
-        if captureStartedAt != nil {
+        if voiceCapture != nil {
             clearTransientInput()
             cancelVoice?()
         }
@@ -178,7 +156,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
               let armed = returnArmedAt, Date().timeIntervalSince(armed) < 1 else { return }
         returnArmedAt = nil
         if snapshot.step == .voice, voiceExercise == .submit, snapshot.requestID != nil,
-           captureStartedAt == nil, !snapshot.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+           voiceCapture == nil, !snapshot.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var next = snapshot
             next.submitted = next.draft
             var proof = evidence; proof.entered = true; next.practice = proof
@@ -202,24 +180,15 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     }
 
     private func finishScrollIfReady() {
-        guard snapshot.step == .scroll, snapshot.scrollCount >= Self.requiredVerticalInputs else { return }
+        guard snapshot.step == .scroll, snapshot.scrollCount >= TutorialPracticeInput.requiredScrolls else { return }
         move(.openConversation)
     }
     private func clearTransientInput() {
-        captureStartedAt = nil; physicalPressAt = nil; captureMode = nil; captureSource = nil
-        pendingDraftMode = nil; cancelRequested = false; returnArmedAt = nil
+        voiceCapture = nil
+        pendingDraftMode = nil
+        returnArmedAt = nil
         openRequested = false
-        lastVerticalPhysicalControl = nil
-        scrollGesture = nil
-        previousInputDiagnostics = nil
-        rawInputHold = nil
-        lastDiagnosticDirection = nil
-        lastDiagnosticSampleAt = nil
-        joystickHold = nil
-        lastJoystickDirection = nil
-        lastJoystickSampleAt = nil
-        verticalInputPath = nil
-        scenarioInputHold = nil
+        practiceInput = TutorialPracticeInput()
     }
     @Published public private(set) var snapshot = Snapshot()
     @Published public private(set) var replayToken = 0
@@ -235,9 +204,16 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     @Published public private(set) var displayedMotion: String?
     @Published public private(set) var isRecoveringPath = false
     public var guidanceHold: Duration = .milliseconds(600)
-    public var boardChanged: (@MainActor (TaskBoardSnapshot?) -> Void)?
-    public var cancelVoice: (@MainActor () -> Void)?
-    public var returnToList: (@MainActor () -> Void)?
+    private var boardChanged: ((TaskBoardSnapshot?) -> Void)?
+    private var cancelVoice: (() -> Void)?
+
+    public func setPracticeHandlers(
+        boardChanged: @escaping (TaskBoardSnapshot?) -> Void,
+        cancelVoice: @escaping () -> Void = {}
+    ) {
+        self.boardChanged = boardChanged
+        self.cancelVoice = cancelVoice
+    }
     public var responseHold: Duration = .milliseconds(400)
     public var isHoldingResponse: Bool {
         snapshot.step == .voice && !snapshot.submitted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -260,7 +236,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     private var pendingGuidance: Guidance?
     private var lastGuidanceStep: Step?
     private var active = false
-    private var captureStartedAt: Date?
     private var ignorePhysicalControlUntil: Date?
     private var ignoredStartKind: PhysicalControlEventKind?
     @Published public private(set) var practiceContent = OnboardingPracticeContent.english
@@ -354,7 +329,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         generatingTask?.cancel()
         guidanceTask?.cancel()
         pendingGuidance = nil
-        captureStartedAt = nil
         snapshot = Snapshot()
         resetPackingIntro()
         boardChanged?(nil)
@@ -401,16 +375,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         observedNavigation = nil
         navigationNeedsSynchronization = false
         lastListFocus = -1
-        lastVerticalPhysicalControl = nil
-        scrollGesture = nil
-        previousInputDiagnostics = nil
-        rawInputHold = nil
-        lastDiagnosticDirection = nil
-        lastDiagnosticSampleAt = nil
-        joystickHold = nil
-        lastJoystickDirection = nil
-        lastJoystickSampleAt = nil
-        verticalInputPath = nil
+        practiceInput = TutorialPracticeInput()
     }
     /// Setup starts only after permission admission and verified device communication.
     public func continueAfterPermissions(granted: Bool, deviceReady: Bool) {
@@ -499,7 +464,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         guard active, snapshot.step != .preparation, snapshot.step != .complete else { return }
         generatingTask?.cancel()
         clearTransientInput()
-        captureStartedAt = nil
         cancelVoice?()
         previousNavigation = nil
         observedNavigation = nil
@@ -566,7 +530,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     }
     public func undoCurrentInput() {
         guard active, snapshot.ready, snapshot.step == .voice,
-              captureStartedAt == nil, !isHoldingResponse, !snapshot.draft.isEmpty else { return }
+              voiceCapture == nil, !isHoldingResponse, !snapshot.draft.isEmpty else { return }
         var next = snapshot
         next.original = ""; next.draft = ""; next.requestID = nil; next.failure = false
         var proof = evidence
@@ -620,35 +584,34 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             if snapshot.step == .statuses { move(.select); return true }
             if snapshot.step == .result { move(.scenarios); return true }
             guard snapshot.step == .voice, practiceTargetIsFocused(),
-                  captureStartedAt == nil, !isHoldingResponse,
+                  voiceCapture == nil, !isHoldingResponse,
                   voiceExercise == .submit, snapshot.requestID != nil else { return true }
             returnArmedAt = Date()
             return false // KEY2 types Return; only the focused practice editor can confirm it arrived.
         case .dismissSelected:
-            if snapshot.step == .voice, captureStartedAt != nil {
+            if snapshot.step == .voice, voiceCapture != nil {
                 // Always stop preparing/connecting capture. Only observed active
                 // recording qualifies for the cancellation exercise.
-                cancelRequested = voiceIsRecording()
+                voiceCapture?.cancelRequested = voiceIsRecording()
                 cancelVoice?()
             }
             return true
         case .pushToTalkPressed:
             guard snapshot.step == .voice, practiceTargetIsFocused(), !isHoldingResponse else { return true }
-            if captureStartedAt == nil {
-                captureStartedAt = event.occurredAt
-                physicalPressAt = event.occurredAt
-                captureSource = event.source
-                captureMode = nil; pendingDraftMode = nil; cancelRequested = false
-                var next = snapshot; next.failure = false; next.requestID = nil; snapshot = next
-            } else if captureSource == event.source && physicalPressAt == nil {
-                captureMode = .tap
+            if voiceCapture == nil {
+                voiceCapture = TutorialVoiceCapture(event)
+                pendingDraftMode = nil
+                var next = snapshot
+                next.failure = false
+                next.requestID = nil
+                snapshot = next
+            } else {
+                voiceCapture?.pressAgain(event)
             }
             return false
         case .pushToTalkReleased:
-            guard snapshot.step == .voice, captureSource == event.source else { return true }
-            if let pressed = physicalPressAt, event.occurredAt.timeIntervalSince(pressed) >= 0.4 { captureMode = .hold }
-            physicalPressAt = nil
-            return false
+            guard snapshot.step == .voice else { return true }
+            return voiceCapture?.release(event) != true
         case .pressPrimary:
             // A joystick click opens the selected device card/action. Progress
             // still requires the resulting navigation or semantic report.
@@ -657,10 +620,8 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             // The Screen's joystick left/right is handled locally on the device and produces no physical-control events; evidence for opening a session and switching examples comes from `inputDiagnostics`.
             if snapshot.step == .openConversation { return false }
             if snapshot.step == .scroll {
-                if let previous = lastVerticalPhysicalControl,
-                   event.occurredAt.timeIntervalSince(previous.occurredAt) < 0.08 { return false }
-                lastVerticalPhysicalControl = event
-                recordVerticalInput(path: .physicalControl)
+                apply(practiceInput.physicalPress(at: event.occurredAt, visible: isPracticeDetailVisible,
+                                                  count: snapshot.scrollCount))
                 return false
             }
             if snapshot.step == .scenarios { return true }
@@ -669,55 +630,35 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         }
     }
     public func receive(_ completion: VoiceSessionCompletion) {
-        guard active, snapshot.step == .voice, let start = captureStartedAt,
-              completion.startedAt >= start.addingTimeInterval(-0.1) else { return }
-        captureStartedAt = nil
+        guard active, snapshot.step == .voice, let capture = voiceCapture,
+              let outcome = capture.outcome(completion) else { return }
+        voiceCapture = nil
         var next = snapshot
-        if cancelRequested {
-            cancelRequested = false
-            if completion.kind == .cancelled {
-                var proof = evidence; proof.cancelled = true; next.practice = proof
-                next.failure = false
-            } else { next.failure = true }
-        } else if let result = completion.result,
-                  (completion.recordingDuration ?? completion.sessionDuration) >= 0.5,
-                  !result.original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !result.polished.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  practiceTargetIsFocused(), snapshot.ready, captureMode != nil {
+        switch outcome {
+        case .cancelled:
+            var proof = evidence
+            proof.cancelled = true
+            next.practice = proof
+            next.failure = false
+        case .draft(let result, let mode):
+            guard snapshot.ready, practiceTargetIsFocused() else { next.failure = true; break }
             next.original = result.original
             next.draft = result.polished
             next.requestID = UUID()
             next.failure = false
-            pendingDraftMode = captureMode
-        } else if completion.kind != .cancelled { next.failure = true }
-        captureSource = nil; captureMode = nil; physicalPressAt = nil
+            pendingDraftMode = mode
+        case .failed: next.failure = true
+        case .dismissed: break
+        }
         snapshot = next
     }
+
     /// The device raises or ends one host session scroll. Three distinct scrolls, or one scroll lasting 600 ms, pass the practice.
     /// The device does not report while held, so the duration of a scroll is only known when it re-centers.
     public func hostScroll(_ directive: HostScrollDirective,
                            now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard active, snapshot.ready, boardIsAcknowledged(), snapshot.step == .scroll,
-              isPracticeDetailVisible else {
-            scrollGesture = nil
-            return
-        }
-        switch directive.direction {
-        case .up, .down:
-            guard let target = directive.target,
-                  target.taskID == TaskCardInteractionIdentifiers.taskID(for: "onboarding-A") else {
-                scrollGesture = nil
-                return
-            }
-            if scrollGesture == nil { recordVerticalInput(path: .hostScroll) }
-            scrollGesture = ScrollGesture(direction: directive.direction, beganAt: now)
-        case .none:
-            guard let gesture = scrollGesture else { return }
-            scrollGesture = nil
-            if now >= gesture.beganAt, now - gesture.beganAt >= 0.6 {
-                recordVerticalInput(path: .hostScroll, completedHold: true)
-            }
-        }
+        let visible = active && snapshot.ready && boardIsAcknowledged() && snapshot.step == .scroll && isPracticeDetailVisible
+        apply(practiceInput.hostScroll(directive, visible: visible, count: snapshot.scrollCount, now: now))
     }
     /// The raw direction is used only as practice evidence and does not execute device navigation or computer scrolling again.
     @discardableResult
@@ -729,110 +670,28 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     ) -> Bool {
         if active, snapshot.ready, isAnsweringOnDevice {
             // The device reports a direction once per deflection; centering ends it.
-            if let direction, direction != lastJoystickDirection {
+            if practiceInput.movedCursor(direction) {
                 moveClarificationSelection(down: direction == .switchBoardNext)
             }
-            lastJoystickDirection = direction
             return true
         }
-        let context = navigation ?? previousNavigation
         guard active, snapshot.ready, boardIsAcknowledged(), snapshot.step == .scroll,
-              let context, isPracticeDetail(context) else {
-            joystickHold = nil
+              let context = navigation ?? previousNavigation, isPracticeDetail(context) else {
+            practiceInput.interruptJoystick()
             return false
         }
-        guard now.isFinite, lastJoystickSampleAt.map({ now >= $0 }) ?? true else { return false }
-        if sourceChanged {
-            joystickHold = nil
-            lastJoystickDirection = nil
-        }
-        lastJoystickSampleAt = now
-        guard let direction, direction == .switchBoardPrevious || direction == .switchBoardNext else {
-            // Re-center: how long this deflection lasted is only known now; the device does not report while held.
-            if let hold = joystickHold, now >= hold.beganAt, now - hold.beganAt >= 0.6 {
-                recordVerticalInput(path: .joystick, completedHold: true)
-            }
-            joystickHold = nil
-            lastJoystickDirection = nil
-            if verticalInputPath == .diagnostics || (sourceChanged && verticalInputPath == .joystick) {
-                verticalInputPath = .joystick
-                var next = snapshot
-                next.scrollCount = 0
-                snapshot = next
-            } else if verticalInputPath == nil {
-                verticalInputPath = .joystick
-            }
-            return true
-        }
-        // The device reports only when the direction changes, so each deflection is a new one.
-        joystickHold = (direction, now, now)
-        if lastJoystickDirection != direction || sourceChanged || verticalInputPath == .diagnostics {
-            recordVerticalInput(path: .joystick, resetPrevious: sourceChanged)
-        }
-        lastJoystickDirection = direction
-        return true
+        let action = practiceInput.joystick(direction, sourceChanged: sourceChanged, visible: isPracticeDetailVisible,
+                                            count: snapshot.scrollCount, now: now)
+        apply(action)
+        return action != .ignored
     }
 
-    /// UI INPUT reports the accepted input queue, independent of page/focus/scroll.
-    /// Firmware slashvibe_action_input_t: LEFT=1, RIGHT=2, UP=3, DOWN=4, STOP=6.
-    /// Each fresh counter observation exposes only the latest submitted action.
     public func inputDiagnostics(_ input: ScreenDebugInputDiagnostics,
                                  now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard active, snapshot.ready, boardIsAcknowledged(),
               [.scroll, .scenarios, .openConversation].contains(snapshot.step) else { return }
-        if snapshot.step == .scroll {
-            guard now.isFinite, lastDiagnosticSampleAt.map({ now >= $0 }) ?? true else { return }
-            lastDiagnosticSampleAt = now
-        }
-        guard let previous = previousInputDiagnostics, previous.ready, input.ready,
-              previous.resets == input.resets else {
-            previousInputDiagnostics = input
-            rawInputHold = nil
-            lastDiagnosticDirection = nil
-            scenarioInputHold = nil
-            return
-        }
-        guard input.submitted > previous.submitted else { return }
-        previousInputDiagnostics = input
-        if snapshot.step == .openConversation {
-            if input.lastSubmitted == 2 && isPracticeDetailVisible { openPracticeConversation() }
-            return
-        }
-        if snapshot.step == .scenarios {
-            guard input.lastSubmitted == 1 || input.lastSubmitted == 2 else {
-                scenarioInputHold = nil
-                return
-            }
-            let repeatsHold = scenarioInputHold.map {
-                $0.direction == input.lastSubmitted && now >= $0.lastAlive && now - $0.lastAlive < 0.65
-            } ?? false
-            scenarioInputHold = (input.lastSubmitted, now)
-            guard !repeatsHold else { return }
-            cycleScenario(input.lastSubmitted == 2 ? 1 : -1)
-            return
-        }
-        guard isPracticeDetailVisible else {
-            rawInputHold = nil
-            return
-        }
-        guard input.lastSubmitted == 3 || input.lastSubmitted == 4 else {
-            rawInputHold = nil
-            lastDiagnosticDirection = nil
-            return
-        }
-        if let hold = rawInputHold, hold.direction == input.lastSubmitted {
-            let beganAt = now - hold.lastAlive < 0.65 ? hold.beganAt : now
-            rawInputHold = (hold.direction, beganAt, now)
-            if now - beganAt >= 0.6 {
-                recordVerticalInput(path: .diagnostics, completedHold: true)
-            }
-        } else {
-            rawInputHold = (input.lastSubmitted, now, now)
-            if lastDiagnosticDirection != input.lastSubmitted {
-                recordVerticalInput(path: .diagnostics)
-            }
-        }
-        lastDiagnosticDirection = input.lastSubmitted
+        apply(practiceInput.diagnostics(input, step: snapshot.step, visible: isPracticeDetailVisible,
+                                        count: snapshot.scrollCount, now: now))
     }
 
     public func navigation(_ state: DisplayNavigationState) {
@@ -840,10 +699,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         observedNavigation = state
         if previousNavigation?.page != state.page || previousNavigation?.detailTaskID != state.detailTaskID {
             pressedKeyTwoOnList = false
-            joystickHold = nil
-            scrollGesture = nil
-            rawInputHold = nil
-            lastVerticalPhysicalControl = nil
+            practiceInput.pageChanged()
         }
         if snapshot.step == .request, clarificationPhase == .answer, !snapshot.confirmedRequest,
            !(state.page == .detail && state.detailTaskID == TaskCardInteractionIdentifiers.taskID(for: "onboarding-B")) {
@@ -889,22 +745,21 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         }
         previousNavigation = state
     }
-    private func recordVerticalInput(path: VerticalInputPath, completedHold: Bool = false,
-                                     resetPrevious: Bool = false) {
-        guard snapshot.step == .scroll, isPracticeDetailVisible else { return }
-        let replacesDiagnostics = path == .joystick && verticalInputPath == .diagnostics
-        guard verticalInputPath == nil || verticalInputPath == path || replacesDiagnostics else { return }
-        // The same joystick action both reports an input event and appears in the UI INPUT diagnostics: count it on only one channel, with the input event taking precedence.
-        verticalInputPath = path
-        var next = snapshot
-        if replacesDiagnostics || resetPrevious { next.scrollCount = 0 }
-        next.scrollCount = completedHold ? Self.requiredVerticalInputs : next.scrollCount + 1
-        if next.scrollCount >= Self.requiredVerticalInputs {
-            next.step = .openConversation
-            next.hostConversationOpened = nil
+    private func apply(_ action: TutorialPracticeInput.Action) {
+        switch action {
+        case .ignored, .consumed: break
+        case .openConversation: openPracticeConversation()
+        case .cycleScenario(let delta): cycleScenario(delta)
+        case .scrollCount(let count):
+            var next = snapshot
+            next.scrollCount = count
+            if count >= TutorialPracticeInput.requiredScrolls {
+                next.step = .openConversation
+                next.hostConversationOpened = nil
+            }
+            snapshot = next
+            if next.step == .openConversation { commitGuidance(immediate: true) }
         }
-        snapshot = next
-        if next.step == .openConversation { commitGuidance(immediate: true) }
     }
     public func completeHeldResponse() {
         generatingTask?.cancel()
@@ -918,7 +773,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             enterRequest()
             return
         }
-        generatingTask = Task { @MainActor in
+        generatingTask = Task {
             try? await Task.sleep(for: responseHold)
             guard !Task.isCancelled, active, snapshot.ready, snapshot.step == .voice else { return }
             enterRequest()
@@ -1064,55 +919,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         // The device does not report focus on the list page, so staying in the list cannot show whether it deviated; only leaving the list and the detail counts as deviation.
         return state.page != .list && state.page != .detail
     }
-    /// Only a detail page can be off the path: its task is reported, a list row is not.
-    public static func isOffPath(
-        step: Step,
-        pageName: String,
-        lastListFocus: Int
-    ) -> Bool {
-        guard pageName.lowercased().contains("detail") else { return false }
-        switch step {
-        case .select:
-            return true
-        case .detail, .scroll, .openConversation, .voice:
-            return lastListFocus != 1
-        case .request:
-            return lastListFocus != 0
-        default:
-            return false
-        }
-    }
-
-    /// `scroll` on a list stands for finding the session: move up or down to it, then right to open it.
-    public static func guidanceMotion(
-        step: Step,
-        pageName: String,
-        lastListFocus: Int,
-        voiceButton: Int = 1,
-        recovering: Bool = false
-    ) -> String? {
-        let detail = pageName.lowercased().contains("detail")
-        if recovering { return "left" }
-        switch step {
-        case .select:
-            return detail ? "left" : "scroll"
-        case .detail, .scroll:
-            return "scroll"
-        case .openConversation:
-            return detail ? "right" : "scroll"
-        case .voice:
-            return "button\(min(max(voiceButton, 1), 3))"
-        case .request:
-            if detail { return lastListFocus == 0 ? "button2" : "left" }
-            return "scroll"
-        case .result:
-            return "button2"
-        case .scenarios:
-            return "right"
-        default:
-            return nil
-        }
-    }
     private func noteDevice(_ state: DisplayNavigationState) {
         devicePage = state.page.name.uppercased()
         switch state.page {
@@ -1168,7 +974,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         guard pendingGuidance != pending else { return }
         guidanceTask?.cancel()
         pendingGuidance = pending
-        guidanceTask = Task { @MainActor in
+        guidanceTask = Task {
             try? await Task.sleep(for: guidanceHold)
             guard !Task.isCancelled, pendingGuidance == pending else { return }
             pendingGuidance = nil
@@ -1197,12 +1003,8 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     private func move(_ step: Step, selectedIndex: Int? = nil) {
         pressedKeyTwoOnList = false
         let resolved = step
-        if resolved == .openConversation, snapshot.step != .openConversation {
-            previousInputDiagnostics = nil
-        }
-        if resolved == .scenarios, snapshot.step != .scenarios {
-            previousInputDiagnostics = nil
-            scenarioInputHold = nil
+        if resolved != snapshot.step, resolved == .openConversation || resolved == .scenarios {
+            practiceInput.resetDiagnostics()
         }
         var next = snapshot
         next.step = resolved
