@@ -18,6 +18,7 @@ enum AgentComposition {
         let deviceFirmwareWorkflowCoordinator: DeviceFirmwareWorkflowCoordinator
         let deviceFirmwareUpdateCoordinator: DeviceFirmwareUpdateCoordinator
         let screenFirmwareUpdateCoordinator: ScreenFirmwareUpdateCoordinator
+        let screenFirmwareReconnectCoordinator: ScreenFirmwareReconnectCoordinator
         let screenFirmwareImageInspector: any ScreenFirmwareImageInspector
         let screenOTAControlHandler: ScreenFirmwareUpdateControlHandler
         let screenDebugControlHandler: ScreenDebugCoordinator
@@ -38,7 +39,8 @@ enum AgentComposition {
         settingsPort: any ScreenSettingsTransport,
         speakerRouteChanged: @escaping @Sendable (UInt64?, ScreenSettingsCoordinator.SpeakerGainOwner) -> Void,
         debugPort: any ScreenDebugTransport,
-        maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector & ScreenFirmwareDeviceRestartPort,
+        maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector
+            & ScreenFirmwareDeviceRestartPort & DeviceLightMaintenanceSource,
         providerTokenUsageReader: any ProviderTokenUsageSource,
         usageStatsStore: any UsageStatsStore
     ) -> Result {
@@ -136,16 +138,20 @@ enum AgentComposition {
             speakerRouteChanged: speakerRouteChanged,
             log: { SlashVibeLog.log($0, category: .display, level: $1) }
         )
+        // A device inspection reports the runtime's generation; the registry holds the endpoint's.
+        let currentScreenEndpoint: @Sendable () async -> DeviceEndpointSnapshot? = {
+            [deviceEndpointStore, deviceEndpoint = screen.deviceEndpoint] in
+            await deviceEndpoint.runtimeScreenEndpoint(
+                await deviceEndpointStore.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID])
+        }
+        let isVoiceBusy: @Sendable () async -> Bool = { await voiceCoordinator.isBusyForDeviceMaintenance }
         let screenFirmwareUpdate = ScreenFirmwareUpdateComposition.make(
             provider: maintenancePort,
             deviceInspector: maintenancePort,
             deviceRestarter: maintenancePort,
-            currentScreenEndpoint: { [deviceEndpointStore] in
-                await deviceEndpointStore.endpointRegistry[
-                    DeviceEndpointStore.primaryScreenEndpointID
-                ]
-            },
-            isVoiceBusy: { await voiceCoordinator.isBusyForDeviceMaintenance }
+            lightQueries: maintenancePort,
+            currentScreenEndpoint: currentScreenEndpoint,
+            isVoiceBusy: isVoiceBusy
         )
         let screenDebugControlHandler = ScreenDebugComposition.make(
             transport: debugPort,
@@ -163,6 +169,9 @@ enum AgentComposition {
             deviceFirmwareWorkflowCoordinator: screenFirmwareUpdate.workflowCoordinator,
             deviceFirmwareUpdateCoordinator: screenFirmwareUpdate.deviceCoordinator,
             screenFirmwareUpdateCoordinator: screenFirmwareUpdate.coordinator,
+            screenFirmwareReconnectCoordinator: ScreenFirmwareReconnectCoordinator(
+                endpoints: deviceEndpointStore, currentScreenEndpoint: currentScreenEndpoint,
+                workflow: screenFirmwareUpdate.workflowCoordinator, isVoiceBusy: isVoiceBusy),
             screenFirmwareImageInspector: screenFirmwareUpdate.imageInspector,
             screenOTAControlHandler: screenFirmwareUpdate.controlHandler,
             screenDebugControlHandler: screenDebugControlHandler,

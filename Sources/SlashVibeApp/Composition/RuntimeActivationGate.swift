@@ -22,7 +22,6 @@ final class RuntimeActivationGate {
     private let rotaryTestSource: GlobalRotaryKeyTestSource
     private let screenRuntimeLifecycle: ScreenRuntimeLifecycle
     private let screenSettingsCoordinator: ScreenSettingsCoordinator
-    private let screenFirmwareUpdateCoordinator: ScreenFirmwareUpdateCoordinator
     private let agentMonitoring: AgentMonitoringRuntime
     private let capabilitiesClient: SpeechCapabilitiesClient
     private let transcriptPublisher: FocusedTextTranscriptPublisher
@@ -50,7 +49,6 @@ final class RuntimeActivationGate {
         rotaryTestSource: GlobalRotaryKeyTestSource,
         screenRuntimeLifecycle: ScreenRuntimeLifecycle,
         screenSettingsCoordinator: ScreenSettingsCoordinator,
-        screenFirmwareUpdateCoordinator: ScreenFirmwareUpdateCoordinator,
         agentMonitoring: AgentMonitoringRuntime,
         capabilitiesClient: SpeechCapabilitiesClient,
         transcriptPublisher: FocusedTextTranscriptPublisher,
@@ -66,7 +64,6 @@ final class RuntimeActivationGate {
         self.rotaryTestSource = rotaryTestSource
         self.screenRuntimeLifecycle = screenRuntimeLifecycle
         self.screenSettingsCoordinator = screenSettingsCoordinator
-        self.screenFirmwareUpdateCoordinator = screenFirmwareUpdateCoordinator
         self.agentMonitoring = agentMonitoring
         self.capabilitiesClient = capabilitiesClient
         self.transcriptPublisher = transcriptPublisher
@@ -179,10 +176,6 @@ final class RuntimeActivationGate {
         rightCommandSource.activate()
         rotaryTestSource.activate()
         coordinator.start()
-
-        Task {
-            await screenFirmwareUpdateCoordinator.refreshActivationStatus()
-        }
 
         RuntimeBootstrap.start(
             launchRole: launchRole,
