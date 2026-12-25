@@ -35,7 +35,7 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
 
     /// The GUI store source is one per subscription-form root (official `Claude` / custom-3p `Claude-3p` /
     /// dev variants, see `AgentMonitorPaths.claudeGuiSessionStoreDirectoryURLs`);
-    /// the manifest streams are subscribed per source, and session-level reverse lookup takes the first hit in order.
+    /// the manifest streams are subscribed per source, and session-level reverse lookup takes the newest copy among them.
     private let guiManifests: [ClaudeGUISessionStoreOwner]
     private let registryManifest: ClaudeSessionRegistryOwner
     private let tailPool: FileTailPool
@@ -174,15 +174,10 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
 
     // MARK: - Discovery (manifest stream consumption)
 
-    /// Multi-store-root session-level reverse lookup: a session record exists only in the store corresponding to the subscription form that created it
-    /// (the same cliSessionID is not duplicated across stores), and the first hit in candidate-root order is the owning store.
+    /// Multi-store-root session-level reverse lookup: the same session can be listed under more than one root, and the entry
+    /// that stands for it is the one the union of the roots takes.
     private func guiSessionEntry(forCliSessionID cliSessionID: String) async -> ClaudeCodeGUISessionEntry? {
-        for guiManifest in guiManifests {
-            if let entry = await guiManifest.guiSessionEntry(forCliSessionID: cliSessionID) {
-                return entry
-            }
-        }
-        return nil
+        await ClaudeGUISessionStoreOwner.guiSessionEntry(forCliSessionID: cliSessionID, in: guiManifests)
     }
 
     /// internal (not private): driven directly by tests.
@@ -226,26 +221,29 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         _ entry: SessionManifestEntry, sessionKey: String, origin: ManifestOrigin, now: Date
     ) async {
         guard var existing = tracked[sessionKey] else { return }
-            if let title = entry.title, title != existing.title {
-                existing.title = title
-                emitTitleUpdate(sessionID: entry.sessionID, title: title, now: now)
-            }
-            if origin == .gui, !entry.isArchived, !existing.hasEmittedJumpAnchor,
-               await reachability.snapshot().guiRunning {
-                let sessionID = SessionID(product: .claudeCode, productSessionID: sessionKey)
-                batchesContinuation.yield([
-                    AgentPresenceClaim.persistedJumpAnchorObservation(
-                        sessionID: sessionID,
-                        anchor: .application(.claudeDesktopSession(sessionID: sessionKey)),
-                        observedAt: now
-                    )
-                ])
-                existing.hasEmittedJumpAnchor = true
-            }
-            if let activity = entry.lastActivityAt {
-                existing.lastActivityAt = max(existing.lastActivityAt ?? .distantPast, activity)
-            }
+        if let title = entry.title, title != existing.title {
+            existing.title = title
+            emitTitleUpdate(sessionID: entry.sessionID, title: title, now: now)
+        }
+        if let activity = entry.lastActivityAt {
+            existing.lastActivityAt = max(existing.lastActivityAt ?? .distantPast, activity)
+        }
         tracked[sessionKey] = existing
+
+        // The tail can advance the entry and eviction can drop it while the process facts are read, so no copy taken
+        // before this suspension is written back.
+        guard origin == .gui, !entry.isArchived, !existing.hasEmittedJumpAnchor,
+              await reachability.snapshot().guiRunning,
+              tracked[sessionKey]?.hasEmittedJumpAnchor == false else { return }
+        tracked[sessionKey]?.hasEmittedJumpAnchor = true
+        let sessionID = SessionID(product: .claudeCode, productSessionID: sessionKey)
+        batchesContinuation.yield([
+            AgentPresenceClaim.persistedJumpAnchorObservation(
+                sessionID: sessionID,
+                anchor: .application(.claudeDesktopSession(sessionID: sessionKey)),
+                observedAt: now
+            )
+        ])
     }
 
     /// The agent's own discovery condition below the gate (design/agents/claude.md "Discovery"): the registry holds the session,
@@ -294,8 +292,8 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
                     now: now)
             } else if trackedGuiOnly[sessionKey] == nil {
                 await discoverGuiOnly(sessionKey: sessionKey, manifestEntry: entry, now: now)
-            } else if var guiOnly = trackedGuiOnly[sessionKey],
-                      let guiEntry = await guiSessionEntry(forCliSessionID: sessionKey) {
+            } else if let guiEntry = await guiSessionEntry(forCliSessionID: sessionKey),
+                      var guiOnly = trackedGuiOnly[sessionKey] {
                 // Already tracked GUI-only session: the account/org directory may change, so refresh the file path;
                 // title changes land as descriptor observations under the same rule as transcript sessions.
                 guiOnly.fileURL = guiEntry.fileURL

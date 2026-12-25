@@ -111,14 +111,19 @@ enum AgentMonitorComposition {
         let claudeGuiSessionStoreOwners = claudeGuiSessionStores.map(\.owner)
         let claudeScroll = ClaudeConversationScrollAdapter()
         let claudeGuiSessionID: @Sendable (String) async -> String? = { [claudeGuiSessionStoreOwners, claudeScroll] cliSessionID in
-            // A session record exists only in the store of the subscription form that created it; the first hit in candidate-root order wins.
-            for owner in claudeGuiSessionStoreOwners {
-                if let sessionID = await owner.guiFireSessionID(forCliSessionID: cliSessionID) {
-                    await claudeScroll.bind(cliSessionID: cliSessionID, guiSessionID: sessionID)
-                    return sessionID
-                }
+            // The same session can be listed under more than one root or account folder; the newest copy stands for it.
+            let lookup = await ClaudeGUISessionStoreOwner.lookUpSession(
+                cliSessionID: cliSessionID, in: claudeGuiSessionStoreOwners)
+            guard case .found(let sessionID) = lookup else {
+                SlashVibeLog.log(
+                    "claudeGuiStore lookup missed session=claudeCode/\(String(cliSessionID.prefix(12))) reason=\(lookup)",
+                    category: .agent,
+                    level: .warning
+                )
+                return nil
             }
-            return nil
+            await claudeScroll.bind(cliSessionID: cliSessionID, guiSessionID: sessionID)
+            return sessionID
         }
         // OpenCode TUI holder records: jump (anchor and TUI selection), persisted discovery, and holder evidence share one read surface;
         // jump reads only holder records and goes through the session store.

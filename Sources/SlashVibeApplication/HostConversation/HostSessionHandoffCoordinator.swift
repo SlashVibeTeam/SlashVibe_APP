@@ -97,13 +97,15 @@ final class HostSessionHandoffCoordinator {
                 }
                 if let opened = self.completeJump(id) {
                     self.settleOpen(opened, taken: true)
-                    self.log("opened host session from Screen detail", .info)
+                    self.log("opened host session from Screen detail: task=\(action.taskID) target=\(anchor.kindName)", .info)
                 }
             } catch {
                 if let opened = self.cancel(id) {
                     self.settleOpen(opened, taken: false)
                 }
-                self.log("failed to open host session from Screen detail: \(error)", .warning)
+                self.log(
+                    "failed to open host session from Screen detail: task=\(action.taskID) target=\(anchor.kindName) \(error)",
+                    .warning)
             }
         }
     }

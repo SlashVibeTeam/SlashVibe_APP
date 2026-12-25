@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import SlashVibeApplication
 import SlashVibeDomain
@@ -119,6 +120,27 @@ struct HostSessionHandoffCoordinatorTests {
         coordinator.reset()
         #expect(coordinator.voiceInputTarget(for: 1) == nil)
     }
+    @Test
+    func aFailedOpenIsLoggedWithItsCardAndKindOfTargetButNoneOfTheTargetsIDs() async throws {
+        let jump = HandoffJumpDouble()
+        let logged = OSAllocatedUnfairLock(initialState: [String]())
+        let coordinator = HostSessionHandoffCoordinator(
+            externalAppFocus: HandoffFocusDouble(), jumpPort: jump,
+            log: { line, level in
+                guard level == .warning else { return }
+                logged.withLock { $0.append(line) }
+            })
+        coordinator.open(
+            action: action(7), anchor: .terminal(.appleTerminalTab(tty: "/dev/ttys042")), bindingGeneration: generation)
+        try await wait { jump.opened.count == 1 }
+        jump.finish(failing: true)
+        try await wait { !logged.withLock { $0.isEmpty } }
+
+        let line = try #require(logged.withLock { $0.first })
+        #expect(line.contains("task=7 target=terminalTab"))
+        #expect(!line.contains("ttys042"))
+    }
+
     @Test
     func failedJumpAndResetDoNotRestoreAnUnrelatedApp() async throws {
         let focus = HandoffFocusDouble()
