@@ -80,7 +80,7 @@ public struct ProblemReportUploadClient: ProblemReportUploadPort {
         field("app_version", report.environment.appVersion)
         field("os_version", report.environment.osVersion)
         if let firmware = report.environment.firmwareVersion { field("firmware_version", firmware) }
-        field("log_scope", report.log.scope.rawValue)
+        field("log_scope", Self.wireScope(report.log.scope))
         if !report.userDescription.allSatisfy(\.isWhitespace) { field("description", report.userDescription) }
         // The file is the content itself: a `Content-Encoding` header would make the backend unpack it on arrival.
         part("name=\"log\"; filename=\"slashvibe-log.txt.gz\"", type: "application/gzip", report.log.gzip)
@@ -94,6 +94,15 @@ public struct ProblemReportUploadClient: ProblemReportUploadPort {
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         return request
+    }
+
+    /// The backend refuses a report whose `log_scope` is not `last_24h` or `current_run`. A report with no readable log
+    /// claims the narrower one; its log text says `unavailable` and why.
+    private static func wireScope(_ scope: ProblemReportLog.Scope) -> String {
+        switch scope {
+        case .last24Hours, .currentRun: scope.rawValue
+        case .unavailable: ProblemReportLog.Scope.currentRun.rawValue
+        }
     }
 
     private static func failure(status: Int, response: HTTPURLResponse) -> ProblemReportUploadError {
