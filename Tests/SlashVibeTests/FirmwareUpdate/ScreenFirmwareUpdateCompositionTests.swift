@@ -18,6 +18,7 @@ struct ScreenFirmwareUpdateCompositionTests {
         let provider = OfflineFirmwareSessionStarter()
         let composition = ScreenFirmwareUpdateComposition.make(provider: provider,
             deviceInspector: OfflineFirmwareDeviceInspector(), deviceRestarter: OfflineFirmwareDeviceRestarter(),
+            lightQueries: OfflineLightQueries(),
             currentScreenEndpoint: { nil }, isVoiceBusy: { false },
             journalURL: directory.appendingPathComponent("screen-activation.json"))
         // The package is passed in, the same way the install workflow hands each target its package.
@@ -58,7 +59,8 @@ struct ScreenFirmwareUpdateCompositionTests {
             byteCount: 1, sha256: String(repeating: "a", count: 64)))
         if pendingActivation { try await micJournal.reserve(pending) }
         let composition = ScreenFirmwareUpdateComposition.make(provider: provider, deviceInspector: inspector,
-            deviceRestarter: OfflineFirmwareDeviceRestarter(), currentScreenEndpoint: { nil }, isVoiceBusy: { false },
+            deviceRestarter: OfflineFirmwareDeviceRestarter(), lightQueries: OfflineLightQueries(),
+            currentScreenEndpoint: { nil }, isVoiceBusy: { false },
             journalURL: journalURL)
 
         if entry == "restart" {
@@ -98,6 +100,7 @@ struct ScreenFirmwareUpdateCompositionTests {
             provider: provider,
             deviceInspector: deviceInspector,
             deviceRestarter: OfflineFirmwareDeviceRestarter(),
+            lightQueries: OfflineLightQueries(),
             currentScreenEndpoint: { nil }, isVoiceBusy: { false },
             journalURL: journalURL
         )
@@ -119,7 +122,8 @@ struct ScreenFirmwareUpdateCompositionTests {
         let provider = OfflineFirmwareSessionStarter()
         let composition = ScreenFirmwareUpdateComposition.make(
             provider: provider, deviceInspector: OfflineFirmwareDeviceInspector(),
-            deviceRestarter: OfflineFirmwareDeviceRestarter(), currentScreenEndpoint: { nil }, isVoiceBusy: { false })
+            deviceRestarter: OfflineFirmwareDeviceRestarter(), lightQueries: OfflineLightQueries(),
+            currentScreenEndpoint: { nil }, isVoiceBusy: { false })
         let handler = ScreenFirmwareUpdateControlHandler(coordinator: composition.coordinator,
             deviceCoordinator: composition.deviceCoordinator, imageInspector: composition.imageInspector)
         for target in [DeviceFirmwareTarget.p4, .tx, .rx] {
@@ -139,6 +143,7 @@ struct ScreenFirmwareUpdateCompositionTests {
             provider: OfflineFirmwareSessionStarter(),
             deviceInspector: OfflineFirmwareDeviceInspector(),
             deviceRestarter: OfflineFirmwareDeviceRestarter(),
+            lightQueries: OfflineLightQueries(),
             currentScreenEndpoint: { nil }, isVoiceBusy: { false },
             journalURL: ScreenFirmwareUpdateComposition.activationJournalURL(
                 applicationSupportDirectory: applicationSupport
@@ -258,6 +263,14 @@ private final class OfflineFirmwareDeviceInspector: ScreenFirmwareDeviceInspecto
     }
 
     func queryRunningFirmwareVersion() throws -> String { throw error }
+}
+
+private struct OfflineLightQueries: DeviceLightMaintenanceSource {
+    func queryRunningFirmwareVersion() throws -> String { throw ScreenFirmwareDeviceInspectionError.deviceNotReady }
+    func queryControllerUSBStatus() throws -> ControllerUSBObservation { throw ControllerUSBCheckError.notConnected }
+    func queryMicFirmwareStatus(target: DeviceFirmwareTarget) throws -> MicFirmwareObservation {
+        throw MicFirmwareTransportError.unavailable("Offline test transport")
+    }
 }
 
 private struct OfflineFirmwareDeviceRestarter: ScreenFirmwareDeviceRestartPort {

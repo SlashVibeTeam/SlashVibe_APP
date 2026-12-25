@@ -736,6 +736,7 @@ actor MicSessionDouble: MicFirmwareSession, MicFirmwareSessionStarter {
     var offset = 0
     var state: UInt8 = 0
     var endCount = 0
+    var acquires = 0
     var releases = 0
     var queryCount = 0
     var firstPostGapGoodAt: ContinuousClock.Instant?
@@ -768,6 +769,7 @@ actor MicSessionDouble: MicFirmwareSession, MicFirmwareSessionStarter {
     func rebootIntoOldFirmware() { state = 0; offset = 0; revision = 1 }
     func acquire(target: DeviceFirmwareTarget) throws -> any MicFirmwareSession {
         transportDisconnected = false
+        acquires += 1
         try inject("acquire")
         return self
     }
@@ -838,6 +840,7 @@ actor MicJournalDouble: MicFirmwareActivationJournalStore {
     var pending: MicFirmwareActivationRecord?
     var archived: [MicFirmwareActivationRecord] = []
     func archiveFailedUpdate() async throws {
+        if faultPoint == "archive" { throw MicFirmwareJournalError.writeFailed("archive") }
         if let pending { archived.append(pending) }
         pending = nil
     }
@@ -878,19 +881,25 @@ private struct EmptyScreenJournal: ScreenFirmwareActivationJournalStore {
     func reserve(_ record: ScreenFirmwareActivationRecord) async throws -> ScreenFirmwareActivationReservation { .reserved }
     func resolve(operationID: UUID) async throws -> Bool { true }
 }
-private func makeCoordinator(session: MicSessionDouble, journal: MicJournalDouble, timeout: Duration = .seconds(2), stableDuration: Duration = .zero,
+func makeCoordinator(session: MicSessionDouble, journal: MicJournalDouble, timeout: Duration = .seconds(2), stableDuration: Duration = .zero,
     pollInterval: Duration = .milliseconds(10),
     controller: any ControllerUSBSource = ReadyController(),
-    screenInspector: any ScreenFirmwareImageInspector = ESP32P4FirmwareImageInspector(policy: .init(maximumImageSize: 5 * 1024 * 1024, allowedProjectNames: ["lvgl_demo_v9"])))
+    screenInspector: any ScreenFirmwareImageInspector = ESP32P4FirmwareImageInspector(policy: .init(maximumImageSize: 5 * 1024 * 1024, allowedProjectNames: ["lvgl_demo_v9"])),
+    lightQueries: any DeviceLightMaintenanceSource = LightQueriesDouble(),
+    isVoiceBusy: @escaping @Sendable () async -> Bool = { false },
+    settleTimeout: Duration = .seconds(5),
+    log: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in },
+    screenJournal: (any ScreenFirmwareActivationJournalStore)? = nil)
     -> (device: DeviceFirmwareUpdateCoordinator, screen: ScreenFirmwareUpdateCoordinator) {
     let screen = ScreenFirmwareUpdateCoordinator(transfer: UnusedScreenTransfer(), deviceInspector: UnusedScreenInspector(),
-        activationJournal: EmptyScreenJournal(), validatePeripheralActivation: {
+        activationJournal: screenJournal ?? EmptyScreenJournal(), validatePeripheralActivation: {
             guard try await journal.load() == nil else { throw DeviceFirmwareUpdateError.unresolvedActivation }
         })
     let device = DeviceFirmwareUpdateCoordinator(screen: screen, controller: controller, screenInspector: screenInspector,
         micInspector: TXRXFirmwareImageInspector(), provider: session,
-        journal: journal, stableDuration: stableDuration,
-        confirmationTimeout: { _ in timeout }, confirmationPollInterval: pollInterval)
+        journal: journal, lightQueries: lightQueries, isVoiceBusy: isVoiceBusy, stableDuration: stableDuration,
+        confirmationTimeout: { _ in timeout }, confirmationPollInterval: pollInterval,
+        pendingCheckSettleTimeout: settleTimeout, log: log)
     return (device, screen)
 }
 

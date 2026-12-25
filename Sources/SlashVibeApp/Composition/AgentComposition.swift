@@ -39,7 +39,8 @@ enum AgentComposition {
         settingsPort: any ScreenSettingsTransport,
         speakerRouteChanged: @escaping @Sendable (UInt64?, ScreenSettingsCoordinator.SpeakerGainOwner) -> Void,
         debugPort: any ScreenDebugTransport,
-        maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector & ScreenFirmwareDeviceRestartPort,
+        maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector
+            & ScreenFirmwareDeviceRestartPort & DeviceLightMaintenanceSource,
         providerTokenUsageReader: any ProviderTokenUsageSource,
         usageStatsStore: any UsageStatsStore
     ) -> Result {
@@ -148,6 +149,7 @@ enum AgentComposition {
             provider: maintenancePort,
             deviceInspector: maintenancePort,
             deviceRestarter: maintenancePort,
+            lightQueries: maintenancePort,
             currentScreenEndpoint: currentScreenEndpoint,
             isVoiceBusy: isVoiceBusy
         )
