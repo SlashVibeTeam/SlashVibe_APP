@@ -212,6 +212,7 @@ struct FirmwarePageContent: View {
         switch kind {
         case .rejected: CreatorCopy.firmwareFailureRejected
         case .disconnected: CreatorCopy.firmwareFailureDisconnected
+        case .resultUnknown: CreatorCopy.firmwareFailureResultUnknown
         case .incomplete: CreatorCopy.firmwareFailureIncomplete
         }
     }
@@ -278,7 +279,9 @@ struct FirmwarePageContent: View {
         case .verifying: CreatorCopy.firmwareVerify
         case .succeeded: CreatorCopy.firmwareSuccess
         case .pendingRestart: CreatorCopy.firmwarePendingRestart
-        case .failed: CreatorCopy.firmwareUpdateFailed
+        case .failed:
+            diagnostics?.kind == .resultUnknown
+                ? CreatorCopy.firmwareResultUnknownTitle : CreatorCopy.firmwareUpdateFailed
         }
     }
     private var statusHint: String {

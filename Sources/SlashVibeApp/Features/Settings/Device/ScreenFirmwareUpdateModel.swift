@@ -134,11 +134,17 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
     /// based on the await returning.
     private func runCheck(resetFailure: Bool = false) async {
         guard !uiState.isBusy else { return }
+        let wasShowingFailure = uiState.snapshot.phase == .failed
         // Same source as page open: first re-read the workflow source of truth, so pending intents (waiting for device restart) converge at this step,
         // otherwise "Re-check" can never break through the pending presentation left by the previous round.
         await coordinator.refresh()
-        // Reset only the batches that explicitly failed this round; pending intents wait for a device observation to conclude, and a refresh must not archive them.
-        let shouldResetFailure = resetFailure && uiState.snapshot.phase == .failed
+        // Reset only a failure the page was already showing and that still stands: pending intents wait for a device
+        // observation to conclude, and a failure this re-read has just found is shown before anything is archived.
+        // The coordinator is asked directly because uiState follows a stream and may lag.
+        var shouldResetFailure = false
+        if resetFailure, wasShowingFailure {
+            shouldResetFailure = await coordinator.snapshot().phase == .failed
+        }
         // A re-check revokes the authority of the old error: the copy of the previous round's action failure does not survive across checks,
         // otherwise red text would still hang on the page after the success state is restored (the remote verdict stream does not clear action errors).
         if uiState.actionErrorMessage != nil {

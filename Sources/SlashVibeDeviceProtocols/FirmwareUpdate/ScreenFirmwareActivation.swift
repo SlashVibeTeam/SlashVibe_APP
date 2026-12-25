@@ -169,6 +169,8 @@ public enum ScreenFirmwareActivationError: Error, Sendable, Equatable, Localized
     case activationAwaitingRestart(targetPartition: String)
     /// The device is still running the original image; this install did not take effect; it can be reinstalled directly.
     case activationNotApplied(targetPartition: String, reasons: [String])
+    /// The device can never answer for this record. The journal is kept until the user ends the task.
+    case activationUnverifiable(imageVersion: String, reasons: [String])
 
     public var errorDescription: String? {
         switch self {
@@ -195,6 +197,8 @@ public enum ScreenFirmwareActivationError: Error, Sendable, Equatable, Localized
             return "Screen firmware is written to \(targetPartition) and takes effect after a restart."
         case .activationNotApplied(let targetPartition, let reasons):
             return "Screen firmware \(targetPartition) did not take effect: \(reasons.joined(separator: "; "))."
+        case .activationUnverifiable(let imageVersion, let reasons):
+            return "The result of the earlier Screen update to \(imageVersion) is unknown and cannot be checked on this device: \(reasons.joined(separator: "; ")). Ending the task archives the record."
         }
     }
 

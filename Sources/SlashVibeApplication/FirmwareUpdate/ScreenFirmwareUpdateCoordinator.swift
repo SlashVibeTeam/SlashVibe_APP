@@ -120,7 +120,7 @@ public actor ScreenFirmwareUpdateCoordinator {
             throw ScreenFirmwareUpdateError.installationAlreadyInProgress
         }
         defer { releaseOperation(reservation) }
-        try await activationCoordinator.archiveFailedUpdate()
+        try await activationCoordinator.archiveFailedUpdate(shown: currentSnapshot)
         currentSnapshot = .idle
     }
 
@@ -155,16 +155,19 @@ public actor ScreenFirmwareUpdateCoordinator {
             return currentSnapshot
         }
 
-        let status = await convergePendingActivation(
+        let convergence = await convergePendingActivation(
             status: await activationCoordinator.status(), reservation: reservation)
-        switch status {
+        switch convergence.status {
         case .clear:
             if currentSnapshot.phase == .outcomeUnknown {
                 currentSnapshot = .idle
             }
         case .outcomeUnknown(let record):
             // When the device cannot be observed, keep the intent and the UI presents it as "incomplete"; after reconnecting, the next refresh converges automatically.
-            currentSnapshot = unresolvedSnapshot(record: record)
+            // An unverifiable record already published its terminal failure in this pass.
+            if !convergence.unverifiable {
+                currentSnapshot = unresolvedSnapshot(record: record)
+            }
         case .journalUnreadable(let detail):
             await discardUnreadableJournal(detail: detail)
         }
@@ -256,7 +259,7 @@ public actor ScreenFirmwareUpdateCoordinator {
             // Release the exclusive transport first, then query the real device state; an ordinary transport failure does not lock upgrades permanently.
             await transfer.release()
             let activationStatus = await convergePendingActivation(
-                status: await activationCoordinator.status(), reservation: reservation)
+                status: await activationCoordinator.status(), reservation: reservation).status
             let requiresReconciliation = activationStatus.blocksInstallation
             // When reconciliation has already given a device-side conclusion (not in effect / rollback / abort), keep that description
             // and do not overwrite it with the transport layer's "commit result unknown".
@@ -451,8 +454,8 @@ public actor ScreenFirmwareUpdateCoordinator {
     /// The conclusion always comes from device facts and does not wait for human confirmation.
     private func convergePendingActivation(
         status: ScreenFirmwareActivationStatus, reservation: OperationReservation
-    ) async -> ScreenFirmwareActivationStatus {
-        guard case .outcomeUnknown = status else { return status }
+    ) async -> (status: ScreenFirmwareActivationStatus, unverifiable: Bool) {
+        guard case .outcomeUnknown = status else { return (status, false) }
         var restarts = 0
         for attempt in 0..<activationConvergenceAttempts {
             if attempt > 0 {
@@ -464,24 +467,26 @@ public actor ScreenFirmwareUpdateCoordinator {
                     reservation: reservation,
                     publishesPendingOutcome: false
                 )
-                return await activationCoordinator.status()
+                return (await activationCoordinator.status(), false)
             } catch is CancellationError {
-                return await activationCoordinator.status()
+                return (await activationCoordinator.status(), false)
             } catch ScreenFirmwareActivationError.activationAwaitingRestart {
                 guard let next = await attemptCommittedRestart(restarts) else {
-                    return await activationCoordinator.status()
+                    return (await activationCoordinator.status(), false)
                 }
                 restarts = next
             } catch ScreenFirmwareActivationError.reconciliationInconclusive {
                 // While the device is still self-verifying (pending verify) there is briefly no answer; re-read once before concluding.
                 if attempt + 1 >= activationConvergenceAttempts {
-                    return await activationCoordinator.status()
+                    return (await activationCoordinator.status(), false)
                 }
+            } catch ScreenFirmwareActivationError.activationUnverifiable {
+                return (await activationCoordinator.status(), true)
             } catch {
-                return await activationCoordinator.status()
+                return (await activationCoordinator.status(), false)
             }
         }
-        return await activationCoordinator.status()
+        return (await activationCoordinator.status(), false)
     }
 
     /// END was committed but the device did not reboot: reboot once more and then observe again. The count cap is shared by the two loops;
@@ -559,11 +564,22 @@ public actor ScreenFirmwareUpdateCoordinator {
                     }
                     return nil
                 }()
-                currentSnapshot = blockedSnapshot(
-                    targetPartition: pendingRecord?.targetPartition,
-                    error: error,
-                    preservingCurrentDetails: pendingRecord.map(snapshotRepresents) ?? false
-                )
+                if case ScreenFirmwareActivationError.activationUnverifiable = error {
+                    // Terminal although the journal stays: installs remain blocked until the user ends the task.
+                    currentSnapshot = failedSnapshot(
+                        image: nil,
+                        progress: nil,
+                        targetPartition: pendingRecord?.targetPartition,
+                        error: error,
+                        requiresReconciliation: false
+                    )
+                } else {
+                    currentSnapshot = blockedSnapshot(
+                        targetPartition: pendingRecord?.targetPartition,
+                        error: error,
+                        preservingCurrentDetails: pendingRecord.map(snapshotRepresents) ?? false
+                    )
+                }
             } else {
                 switch error {
                 case ScreenFirmwareActivationError.activationRolledBack(let targetPartition),
@@ -631,7 +647,7 @@ public actor ScreenFirmwareUpdateCoordinator {
     }
 
     private func failedSnapshot(
-        image: ScreenFirmwareImageMetadata,
+        image: ScreenFirmwareImageMetadata?,
         progress: ScreenFirmwareTransferProgress?,
         targetPartition: String?,
         error: any Error,

@@ -11,6 +11,8 @@ struct FirmwareFailureDiagnostics: Equatable {
         case rejected
         /// The connection was interrupted during transfer, or the device could not be read.
         case disconnected
+        /// An earlier update left a record whose result cannot be learned.
+        case resultUnknown
         /// Other failures that did not take effect.
         case incomplete
 
@@ -78,6 +80,14 @@ enum FirmwareFailureDiagnosticsBuilder {
     static func classify(
         diagnostics: [String]
     ) -> FirmwareFailureDiagnostics.Kind {
+        // The unreadable Screen record is matched from the start of the diagnostic: the same error reflected with its
+        // type name means this attempt could not write its own record.
+        if diagnostics.contains(where: {
+            $0.contains("activationUnverifiable") || $0.hasPrefix("activationJournalUnreadable(")
+                || $0.contains("MicFirmwareJournalError.unreadable")
+        }) {
+            return .resultUnknown
+        }
         if diagnostics.contains(where: { $0.contains("deviceRejected") }) { return .rejected }
         if diagnostics.contains(where: {
             $0.contains("disconnected") || $0.contains("responseStreamEnded")
