@@ -37,7 +37,7 @@ Reject a malformed frame, unknown envelope, missing identity or invalid required
 
 A first work event can precede the start notice. Ignore policy, surface and end for an unknown session. Repeated starts fill missing context without resetting current work. Merge only supplied descriptor fields, independently by fact time. Surface follows the last report. [Return targets](perception.md#returning-to-the-session-jumpanchor) have their own priority.
 
-A session end seals the record. Ending a turn separately releases its reply routes. See [when the session can return](perception.md#revoking-an-end).
+A session end seals the record. A direct end is final: a session hook, a live archive or delete event, or the user turning the provider off. It closes the pending requests and releases their reply routes, except in a turn run by a known [process](#sender-process-ancestor-chain) other than the known one ending: two processes can hold one session. An end read from persisted records may be temporary and keeps them. An end for a session already ended or expired is ignored as stale, and turning the provider off ends only the sessions on screen. Ending a turn separately releases its reply routes. See [when the session can return](perception.md#revoking-an-end).
 
 ## Turn
 
@@ -51,7 +51,7 @@ When a turn ends, close its pending inputs and release their reply routes. A pla
 
 | Outcome | Plan approval | Work still in progress |
 |---|---|---|
-| Completed | May remain until replacement or session end | Preserve tool state for late results. |
+| Completed | May remain until replacement or a direct [session end](#session) | Preserve tool state for late results. |
 | Failed | Close it | Preserve tool state for late results. |
 | Interrupted | Close it | Force-close running tools and preserve confirmed successes and failures. |
 

@@ -159,9 +159,8 @@ extension AgentObservationReducer {
         // permission request.
         var drainIDs: Set<UserInputID> = []
         if tool.state.isTerminal {
-            for request in log.inputInbox.requests where request.gatingToolActivityKey == tool.id.activityKey {
-                log.resolveUserInput(id: request.id, resolution: .resolvedAtSource(at: observation.occurredAt))
-                drainIDs.insert(request.id)
+            drainIDs = log.resolvePendingUserInputs(at: observation.occurredAt) {
+                $0.gatingToolActivityKey == tool.id.activityKey
             }
         }
 

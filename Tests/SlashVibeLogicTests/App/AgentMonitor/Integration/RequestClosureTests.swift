@@ -5,12 +5,13 @@ import SlashVibeDomain
 @testable import SlashVibeInfrastructure
 import Testing
 
-/// A finished tool closes the requests it gates, and only those (design/reduction.md "Requests"). Waiting comes from the
-/// pending requests of the running turn, so a request that outlives its tool keeps the card waiting for nobody.
+/// A request that is over stops the card waiting, and only that one (design/reduction.md "Requests" and "Session").
+/// Waiting comes from the pending requests of the current main turn, so a request that outlives its tool or its session
+/// keeps the card waiting for nobody.
 ///
 /// Entry: each agent's own records — Claude transcript lines and hook frames, Codex rollout lines, OpenCode events —
 /// through its parser or adapter. Exit: the status or card the reduced session gives the device.
-@Suite struct ToolEndClosesRequestTests {
+@Suite struct RequestClosureTests {
 
     private static let now = Date(timeIntervalSince1970: 1_783_000_000)
     private static let turnKey = "p1"
@@ -171,12 +172,72 @@ import Testing
         #expect(session.status == .working)
     }
 
+    // MARK: - Session end
+
+    @Test(.bug(id: "ended-session-returns-waiting", "A card brought back after its session ended showed the old plan"))
+    func aPlanLeftOpenByAnEndedSessionIsGoneWhenTheCardReturns() throws {
+        var session = Session(id: Self.claude)
+        session.read(transcript: Self.prompt(at: 0))
+        try session.requestPlan("toolu_plan", at: 1)
+        session.read(transcript: Self.endTurn(at: 2))
+        #expect(session.status == .needsApproval)
+
+        try session.receive(#"{"hook_event_name":"SessionEnd","session_id":"\#(Self.claude.productSessionID)"}"#, at: 3)
+        #expect(session.shownStatus == nil)
+        #expect(session.drainedRequestKeys == ["toolu_plan"], "the reply route of the plan is released")
+        session.heldByDesktopApp(at: 4)
+
+        #expect(session.shownStatus == .completed)
+    }
+
+    /// A session resumed twice is held by two processes.
+    @Test(.bug(id: "session-end-closes-another-process", "Leaving one of two processes dismissed what the other still asked"))
+    func oneOfTwoProcessesLeavingKeepsTheOtherOnesApprovalWaiting() throws {
+        var session = Session(id: Self.claude)
+        let id = Self.claude.productSessionID
+        let end = #"{"hook_event_name":"SessionEnd","session_id":"\#(id)"}"#
+        let prompt = #"{"hook_event_name":"UserPromptSubmit","session_id":"\#(id)","prompt_id":"\#(Self.turnKey)"}"#
+        try session.receive(prompt, at: 0, from: 6101)
+        let input = #"{"command":"make"}"#
+        try session.receive(Self.hookFrame("PreToolUse", tool: "Bash", id: "toolu_bash", input: input), at: 1, from: 6101)
+        try session.receive(Self.hookFrame("PermissionRequest", tool: "Bash", input: input),
+                            at: 1, blocking: true, from: 6101)
+
+        try session.receive(end, at: 2, from: 6202)
+        session.heldByDesktopApp(at: 3)
+        #expect(session.shownStatus == .needsApproval)
+
+        try session.receive(end, at: 4, from: 6101)
+        session.heldByDesktopApp(at: 5)
+        #expect(session.shownStatus == .working, "the process that asked left")
+    }
+
+    /// A rollout that vanishes can be a rename during compaction, so its end is read from records and is not final.
+    @Test
+    func aQuestionSurvivesARolloutThatVanishesAndReturns() {
+        let thread = SessionID(product: .codex, productSessionID: "codex-thread")
+        var session = Session(id: thread)
+        session.read(rollout: "event_msg", ["type": "task_started", "turn_id": Self.turnKey])
+        session.read(rollout: "event_msg", ["type": "item_completed", "item": [
+            "type": "AgentMessage", "id": "call_ask", "delivery": "async",
+            "content": [["type": "Text", "text": "Which one?"]], "questions": [["title": "Which one?"]]]])
+        session.heldByDesktopApp(at: 1)
+        #expect(session.shownStatus == .needsAnswer)
+
+        session.recordVanished(at: 2)
+        #expect(session.shownStatus == nil)
+        session.heldByDesktopApp(at: 3)
+
+        #expect(session.shownStatus == .needsAnswer)
+    }
+
     // MARK: - One session, fed as the bridge feeds it
 
     private struct Session {
         let id: SessionID
         private var registry = AgentPresenceIndex()
         private var binder = HookToolPermissionBinder()
+        private(set) var drainedRequestKeys: [String] = []
 
         init(id: SessionID) {
             self.id = id
@@ -190,6 +251,9 @@ import Testing
         }
 
         var status: PresenceStatus? { registry.allPresences[id]?.status }
+
+        /// The status of the card on screen; nil while the session has none.
+        var shownStatus: PresenceStatus? { registry.shownPresences[id]?.status }
 
         var pendingRequestKeys: [String] {
             registry.allPresences[id]?.inputInbox.requests.map(\.id.requestKey) ?? []
@@ -214,14 +278,40 @@ import Testing
                 observedAt: now, currentTurnKey: turnKey).observations)
         }
 
-        mutating func receive(_ payload: String, at offset: TimeInterval, blocking: Bool = false) throws {
+        /// `from` is the agent process the bridge finds behind the hook relay.
+        mutating func receive(
+            _ payload: String, at offset: TimeInterval, blocking: Bool = false, from pid: Int32? = nil
+        ) throws {
             let capturedAt = now.addingTimeInterval(offset)
             let context = HookInvocationContext(
                 bundleIdentifier: "com.apple.Terminal", capturedAt: capturedAt, cwd: "/tmp/proj",
                 parentPid: 6001, termProgram: nil, termSessionId: nil, tmuxPane: nil, tty: nil)
-            apply(binder.apply(try ClaudeObservationAdapter.observations(
+            var observations = binder.apply(try ClaudeObservationAdapter.observations(
                 frameID: UUID().uuidString, payload: Data(payload.utf8), context: context,
-                deliveryMode: blocking ? .blocking : .fireAndForget, observedAt: capturedAt).get()))
+                deliveryMode: blocking ? .blocking : .fireAndForget, observedAt: capturedAt).get())
+            if let pid {
+                let process = AncestorProcess(pid: pid, launchTime: now, executable: "claude", command: "claude")
+                observations = observations.map { $0.withExecutor(process) }
+            }
+            apply(observations)
+        }
+
+        /// The liveness probe of a session the desktop app lists.
+        mutating func heldByDesktopApp(at offset: TimeInterval) {
+            registry = LivenessReducer.reduce(
+                SessionLivenessEvent(
+                    sessionID: id,
+                    liveness: .alive(
+                        AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp), reliability: .authoritative),
+                    checkedAt: now.addingTimeInterval(offset)),
+                in: registry).registry
+        }
+
+        /// The end a read layer sends when the session's record file is gone.
+        mutating func recordVanished(at offset: TimeInterval) {
+            let at = now.addingTimeInterval(offset)
+            apply([AgentObservation(
+                sessionID: id, occurredAt: at, observedAt: at, evidence: .persistedRecord, payload: .session(.ended))])
         }
 
         mutating func requestPlan(_ toolUseID: String, at offset: TimeInterval) throws {
@@ -244,7 +334,11 @@ import Testing
 
         private mutating func apply(_ observations: [AgentObservation]) {
             for observation in observations {
-                registry = AgentObservationReducer.reduce(observation, in: registry).registry
+                let reduction = AgentObservationReducer.reduce(observation, in: registry)
+                registry = reduction.registry
+                for case .drainResponseRoutes(let requestIDs) in reduction.effects {
+                    drainedRequestKeys += requestIDs.map(\.requestKey)
+                }
             }
         }
     }
