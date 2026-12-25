@@ -36,7 +36,7 @@ enum ZombieTurnReducer {
         for turn in record.presence.turns.values {
             guard case .working(let lastActivityAt) = turn.state,
                   let executor = turn.executor,
-                  isDead(executor, launchTimeOf: launchTimeOf),
+                  isRunning(executor, launchTimeOf: launchTimeOf) == false,
                   let result = TurnTerminationReducer.terminalize(
                       turnID: turn.id,
                       outcome: .aborted,
@@ -72,18 +72,20 @@ enum ZombieTurnReducer {
         return AgentMonitorReduction(registry: next, effects: effects)
     }
 
-    private static func isDead(
+    /// Whether the process recorded on a turn still runs; nil when that cannot be told (no recorded launch time, or a failed
+    /// query). A pid now used by another process is not running.
+    static func isRunning(
         _ executor: AncestorProcess,
         launchTimeOf: (Int32) -> ProcessLaunchTimeQuery
-    ) -> Bool {
-        guard let stamped = executor.launchTime else { return false }
+    ) -> Bool? {
+        guard let stamped = executor.launchTime else { return nil }
         switch launchTimeOf(executor.pid) {
         case .alive(let current):
-            return current != stamped
+            return current == stamped
         case .unknown:
-            return false
+            return nil
         case .gone:
-            return true
+            return false
         }
     }
 }
