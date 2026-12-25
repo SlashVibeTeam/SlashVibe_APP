@@ -121,7 +121,7 @@ public actor ScreenFirmwareUpdateCoordinator {
             throw ScreenFirmwareUpdateError.installationAlreadyInProgress
         }
         defer { releaseOperation(reservation) }
-        try await activationCoordinator.archiveFailedUpdate(shown: currentSnapshot)
+        try await activationCoordinator.archiveFailedUpdate()
         currentSnapshot = .idle
     }
 
@@ -165,8 +165,8 @@ public actor ScreenFirmwareUpdateCoordinator {
             }
         case .outcomeUnknown(let record):
             // When the device cannot be observed, keep the intent and the UI presents it as "incomplete"; after reconnecting, the next refresh converges automatically.
-            // An unverifiable record already published its terminal failure in this pass.
-            if !convergence.unverifiable {
+            // A record that could not be ended has published why; the generic wording would hide it.
+            if !convergence.endFailed {
                 currentSnapshot = unresolvedSnapshot(record: record)
             }
         case .journalUnreadable(let detail):
@@ -450,7 +450,7 @@ public actor ScreenFirmwareUpdateCoordinator {
     /// The conclusion always comes from device facts and does not wait for human confirmation.
     private func convergePendingActivation(
         status: ScreenFirmwareActivationStatus, reservation: OperationReservation
-    ) async -> (status: ScreenFirmwareActivationStatus, unverifiable: Bool) {
+    ) async -> (status: ScreenFirmwareActivationStatus, endFailed: Bool) {
         guard case .outcomeUnknown(let record) = status else { return (status, false) }
         for attempt in 0..<activationConvergenceAttempts {
             if attempt > 0 {
@@ -474,7 +474,7 @@ public actor ScreenFirmwareUpdateCoordinator {
                 if attempt + 1 >= activationConvergenceAttempts {
                     return (await activationCoordinator.status(), false)
                 }
-            } catch ScreenFirmwareActivationError.activationUnverifiable {
+            } catch ScreenFirmwareActivationError.activationOutcomeUnknown {
                 return (await activationCoordinator.status(), true)
             } catch {
                 return (await activationCoordinator.status(), false)
@@ -546,24 +546,16 @@ public actor ScreenFirmwareUpdateCoordinator {
                     }
                     return nil
                 }()
-                if case ScreenFirmwareActivationError.activationUnverifiable = error {
-                    // Terminal although the journal stays: installs remain blocked until the user ends the task.
-                    currentSnapshot = failedSnapshot(
-                        image: nil,
-                        progress: nil,
-                        targetPartition: pendingRecord?.targetPartition,
-                        error: error,
-                        requiresReconciliation: false
-                    )
-                } else {
-                    currentSnapshot = blockedSnapshot(
-                        targetPartition: pendingRecord?.targetPartition,
-                        error: error,
-                        preservingCurrentDetails: pendingRecord.map(snapshotRepresents) ?? false
-                    )
-                }
+                currentSnapshot = blockedSnapshot(
+                    targetPartition: pendingRecord?.targetPartition,
+                    error: error,
+                    preservingCurrentDetails: pendingRecord.map(snapshotRepresents) ?? false
+                )
             } else {
                 switch error {
+                case ScreenFirmwareActivationError.activationUnverifiable:
+                    // The record is gone and there is nothing for the user to do: publish no failure.
+                    currentSnapshot = .idle
                 case ScreenFirmwareActivationError.activationRolledBack(let targetPartition),
                      ScreenFirmwareActivationError.activationAborted(let targetPartition),
                      ScreenFirmwareActivationError.activationNotApplied(let targetPartition, _):

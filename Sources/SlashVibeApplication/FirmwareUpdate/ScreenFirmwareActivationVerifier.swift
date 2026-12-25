@@ -19,7 +19,7 @@ public enum ScreenFirmwareActivationVerdict: Sendable, Equatable {
     /// The device is still self-verifying (pending verify) or the evidence is self-contradictory; re-read later.
     case inconclusive(reasons: [String])
     /// A bundle record on a settled device that reports no UI resource evidence at all: single-image firmware cannot
-    /// answer for the record, now or later, so the outcome stays unknown until the user ends the task.
+    /// answer for the record, now or later, so it is archived with its outcome unknown.
     case unverifiable(reasons: [String])
 }
 

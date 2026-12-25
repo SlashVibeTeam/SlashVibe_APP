@@ -873,7 +873,7 @@ struct UnusedScreenInspector: ScreenFirmwareDeviceInspector {
     func inspectCurrentDevice() async throws -> ScreenFirmwareDeviceObservation { throw DeviceFirmwareUpdateError.invalidRequest("unused") }
 }
 private struct EmptyScreenJournal: ScreenFirmwareActivationJournalStore {
-    func archiveFailedUpdate() async throws {}
+    func archiveFailedUpdate(reasons: [String]) async throws {}
     func load() async throws -> ScreenFirmwareActivationRecord? { nil }
     func reserve(_ record: ScreenFirmwareActivationRecord) async throws -> ScreenFirmwareActivationReservation { .reserved }
     func resolve(operationID: UUID) async throws -> Bool { true }

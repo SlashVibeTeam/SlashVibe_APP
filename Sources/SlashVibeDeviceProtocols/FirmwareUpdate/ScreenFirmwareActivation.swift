@@ -134,11 +134,12 @@ public protocol ScreenFirmwareActivationJournalStore: Sendable {
         _ record: ScreenFirmwareActivationRecord
     ) async throws -> ScreenFirmwareActivationReservation
     func resolve(operationID: UUID) async throws -> Bool
-    func archiveFailedUpdate() async throws
+    /// `reasons` say why the App ends a record by itself; a user's request has none.
+    func archiveFailedUpdate(reasons: [String]) async throws
 }
 
 public extension ScreenFirmwareActivationJournalStore {
-    func archiveFailedUpdate() async throws {
+    func archiveFailedUpdate(reasons: [String]) async throws {
         throw ScreenFirmwareActivationError.activationJournalUnreadable("The activation journal does not support archiving.")
     }
 }
@@ -169,7 +170,7 @@ public enum ScreenFirmwareActivationError: Error, Sendable, Equatable, Localized
     case activationAwaitingRestart(targetPartition: String)
     /// The device is still running the original image; this install did not take effect; it can be reinstalled directly.
     case activationNotApplied(targetPartition: String, reasons: [String])
-    /// The device can never answer for this record. The journal is kept until the user ends the task.
+    /// The device can never answer for this record. It has been archived, and its result stays unknown.
     case activationUnverifiable(imageVersion: String, reasons: [String])
 
     public var errorDescription: String? {
@@ -198,7 +199,7 @@ public enum ScreenFirmwareActivationError: Error, Sendable, Equatable, Localized
         case .activationNotApplied(let targetPartition, let reasons):
             return "Screen firmware \(targetPartition) did not take effect: \(reasons.joined(separator: "; "))."
         case .activationUnverifiable(let imageVersion, let reasons):
-            return "The result of the earlier Screen update to \(imageVersion) is unknown and cannot be checked on this device: \(reasons.joined(separator: "; ")). Ending the task archives the record."
+            return "The result of the earlier Screen update to \(imageVersion) is unknown and cannot be checked on this device: \(reasons.joined(separator: "; ")). The record has been archived."
         }
     }
 

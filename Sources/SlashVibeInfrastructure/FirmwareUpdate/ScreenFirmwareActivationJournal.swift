@@ -10,6 +10,7 @@ public actor ScreenFirmwareActivationJournal: ScreenFirmwareActivationJournalSto
     private let synchronizeFile: @Sendable (FileHandle) throws -> Void
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private var reportedArchiveFailure: String?
 
     public init(
         fileURL: URL,
@@ -32,9 +33,21 @@ public actor ScreenFirmwareActivationJournal: ScreenFirmwareActivationJournalSto
         }
     }
 
-    public func archiveFailedUpdate() async throws {
-        do { try FirmwareActivationArchive.move(fileURL) }
-        catch { throw ScreenFirmwareActivationError.activationJournalUnreadable(error.localizedDescription) }
+    public func archiveFailedUpdate(reasons: [String] = []) async throws {
+        // An unreadable record has nothing to name, and is archived all the same.
+        let record = try? load()
+        do { try FirmwareActivationArchive.move(fileURL, imageVersion: record?.imageVersion, reasons: reasons) }
+        catch {
+            let operation = record?.operationID.uuidString ?? "unreadable"
+            // Reconnect checks retry a failing archive; one line per record is enough.
+            if reportedArchiveFailure != operation {
+                reportedArchiveFailure = operation
+                SlashVibeLog.log("Could not archive firmware update record (operation \(operation)): \(error.localizedDescription)",
+                                 category: .update, level: .error)
+            }
+            throw ScreenFirmwareActivationError.activationOutcomeUnknown(
+                "The update record could not be archived: \(error.localizedDescription)")
+        }
     }
 
     public func reserve(
