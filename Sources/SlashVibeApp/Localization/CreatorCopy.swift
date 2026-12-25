@@ -87,6 +87,8 @@ enum CreatorCopy {
     static var firmwareFailureDisconnected: String { L10n.string("creator.firmwareFailureDisconnected", table: "CreatorUI") }
     static var firmwareFailureIncomplete: String { L10n.string("creator.firmwareFailureIncomplete", table: "CreatorUI") }
     static var firmwareFailureRejected: String { L10n.string("creator.firmwareFailureRejected", table: "CreatorUI") }
+    static var firmwareFailureResultUnknown: String { L10n.string("creator.firmwareFailureResultUnknown", table: "CreatorUI") }
+    static var firmwareResultUnknownTitle: String { L10n.string("creator.firmwareResultUnknownTitle", table: "CreatorUI") }
     static var firmwareRetry: String { L10n.string("creator.firmwareRetry", table: "CreatorUI") }
     static var firmwareFailureHint: String { L10n.string("creator.firmwareFailureHint", table: "CreatorUI") }
     static var firmwareHistoryHint: String { L10n.string("creator.firmwareHistoryHint", table: "CreatorUI") }

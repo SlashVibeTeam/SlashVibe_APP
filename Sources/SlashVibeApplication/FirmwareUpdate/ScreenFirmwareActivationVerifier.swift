@@ -18,6 +18,9 @@ public enum ScreenFirmwareActivationVerdict: Sendable, Equatable {
     case notApplied(targetPartition: String, reasons: [String])
     /// The device is still self-verifying (pending verify) or the evidence is self-contradictory; re-read later.
     case inconclusive(reasons: [String])
+    /// A bundle record on a settled device that reports no UI resource evidence at all: single-image firmware cannot
+    /// answer for the record, now or later, so the outcome stays unknown until the user ends the task.
+    case unverifiable(reasons: [String])
 }
 
 /// Pure function from device facts to install conclusion. No I/O, no host state.
@@ -32,6 +35,12 @@ public enum ScreenFirmwareActivationVerifier {
         // Wait for the bootloader to settle before deciding the outcome of a pending self-verification.
         if observation.health?.pendingVerify == true {
             return .inconclusive(reasons: ["OTA health is still pending verification"])
+        }
+        // The inspection completes only after its closing text line, so missing evidence here was never sent.
+        if record.bundle != nil, observation.uiAssets == nil, observation.uiOTASlots == nil,
+           observation.health?.state.lowercased() == "valid",
+           observation.runningPartition == observation.configuredPartition {
+            return .unverifiable(reasons: ["the device reports no UI resource evidence"])
         }
 
         let failures = evidenceFailures(record: record, observation: observation)

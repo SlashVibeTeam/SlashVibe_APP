@@ -38,7 +38,8 @@ Before downloading each package, fetch the manifest again. The same URL and SHA-
 | Network or server error during download | Retry download. Withdrawal, checksum mismatch or rejected layout requires a fresh check. |
 | Installing | Download and installation each occupy half the progress range. Cancel only while waiting for controller enumeration. |
 | Restart or verification pending | Close or reconnect and recheck. Reconcile the journal against device facts. |
-| Failed | Offer diagnostics if available. Retry rechecks the plan and requires fresh user confirmation before writing. |
+| Failed | Offer diagnostics if available. Retry ends the task, rechecks the plan and requires fresh user confirmation before writing. It ends only a failure already on screen: one that the recheck itself discovers is shown first. |
+| Earlier result unknown | The failure page, titled as an unknown result. Retry [archives the old record](device-firmware-update.md#observation-driven-convergence) and writes nothing to the device. |
 | Successful batch | Record completed targets only. Recompute against the latest manifest and identify skipped targets. |
 
 ## Software updates and reminders

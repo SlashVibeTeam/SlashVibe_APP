@@ -287,6 +287,45 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(await remote.stageStarts == 0)
     }
 
+    /// A refresh that finds the failure shows it and archives nothing; only the next Retry ends the task.
+    @Test
+    func retryEndsAFailureOnlyAfterThePageHasShownIt() async {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown, requiresReconciliation: true)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { false })
+        await model.start()
+        await waitUntil { model.uiState.phase == .pendingRestart }
+        await workflow.findOnNextRefresh(.failed) { [model] in
+            await eventuallyHolds { await model.uiState.snapshot.phase == .failed }
+        }
+
+        await model.execute(.refresh)
+
+        #expect(await workflow.resets == 0)
+        #expect(model.uiState.phase == .failed)
+        await model.execute(.refresh)
+        #expect(await workflow.resets == 1)
+        #expect(await remote.stageStarts == 0)
+    }
+
+    /// The page still shows the old failure while the coordinator already knows the result is pending again.
+    @Test
+    func retryCannotArchiveAFailureThatNoLongerStands() async {
+        let workflow = WorkflowModelDouble(phase: .failed)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { false })
+        await model.start()
+        await waitUntil { model.uiState.snapshot.phase == .failed }
+        await workflow.findOnNextRefresh(.outcomeUnknown)
+
+        await model.execute(.refresh)
+
+        #expect(await workflow.resets == 0)
+        #expect(await remote.stageStarts == 0)
+    }
+
     private func onlineProbes() -> DeviceFirmwareProbes {
         .init(p4: .connected(P4FirmwareVersion(string: "1.2.0")),
               tx: .connected(TXFirmwareVersion(string: "1.1.0.100")),
@@ -322,6 +361,7 @@ actor WorkflowModelDouble: DeviceFirmwareWorkflowCoordination {
     private let resetThrows: Bool
     private var holdingReset = false
     private var resetGate: CheckedContinuation<Void, Never>?
+    private var finding: (phase: DeviceFirmwareWorkflowPhase, delivered: (@Sendable () async -> Void)?)?
     init(targets: [DeviceFirmwareTarget] = [.rx], phase: DeviceFirmwareWorkflowPhase = .idle, resetFails: Bool = false, resetThrows: Bool = true, requiresReconciliation: Bool = false) {
         self.resetFails = resetFails
         self.resetThrows = resetThrows
@@ -331,7 +371,22 @@ actor WorkflowModelDouble: DeviceFirmwareWorkflowCoordination {
         }
     }
     func snapshot() -> DeviceFirmwareWorkflowSnapshot { value }
-    func refresh() {}
+    func refresh() async {
+        guard let finding else { return }
+        self.finding = nil
+        value.phase = finding.phase
+        value.failure = .init(description: "Found by refresh",
+            requiresReconciliation: finding.phase == .outcomeUnknown)
+        guard let delivered = finding.delivered else { return }
+        continuation?.yield(value)
+        await delivered()
+    }
+    /// What the next refresh finds. With `delivered` the page receives it before refresh returns; without it the page
+    /// is left behind the coordinator, as a lagging stream leaves it.
+    func findOnNextRefresh(_ phase: DeviceFirmwareWorkflowPhase,
+                           delivered: (@Sendable () async -> Void)? = nil) {
+        finding = (phase, delivered)
+    }
     func makeSnapshotStream() -> AsyncStream<DeviceFirmwareWorkflowSnapshot> {
         AsyncStream { continuation in self.continuation = continuation; continuation.yield(value) }
     }

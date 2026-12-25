@@ -13,6 +13,10 @@ enum FirmwareActivationArchive {
         guard rename(source.path, destination.path) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
+        // A resolved journal is archived through here too, so the line states what archiving proves, not what was known.
+        SlashVibeLog.log(
+            "Archived firmware update record \(source.lastPathComponent) as \(destination.lastPathComponent); archiving does not confirm its result.",
+            category: .update, level: .warning)
         for url in [directory, source.deletingLastPathComponent()] {
             let fd = open(url.path, O_RDONLY | O_CLOEXEC)
             guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }

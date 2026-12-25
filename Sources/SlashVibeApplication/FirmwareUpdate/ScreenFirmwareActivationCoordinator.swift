@@ -37,13 +37,16 @@ public actor ScreenFirmwareActivationCoordinator {
         }
     }
 
-    public func archiveFailedUpdate() async throws {
+    /// Ends the pending record. A legacy bundle record can still be confirmed by a device that reports resource evidence, so it is
+    /// ended only when `shown` is the settled failure published for a device that was read and can never answer for it.
+    public func archiveFailedUpdate(shown: ScreenFirmwareUpdateSnapshot = .idle) async throws {
         guard !activationInProgress, !reconciliationInProgress else {
             throw ScreenFirmwareActivationError.activationAlreadyInProgress
         }
         reconciliationInProgress = true
         defer { reconciliationInProgress = false }
-        if let record = try? await journal.load(), record.bundle != nil {
+        let settled = shown.phase == .failed && shown.failure?.requiresReconciliation == false
+        if !settled, let record = try? await journal.load(), record.bundle != nil {
             throw ScreenFirmwareActivationError.pendingActivationRequiresReconciliation(record.operationID)
         }
         try await journal.archiveFailedUpdate()
@@ -154,6 +157,12 @@ public actor ScreenFirmwareActivationCoordinator {
             )
         case .inconclusive(let reasons):
             throw ScreenFirmwareActivationError.reconciliationInconclusive(reasons)
+        case .unverifiable(let reasons):
+            // The journal stays: only the user ends a task whose outcome is unknown.
+            throw ScreenFirmwareActivationError.activationUnverifiable(
+                imageVersion: record.imageVersion,
+                reasons: reasons
+            )
         }
     }
 
