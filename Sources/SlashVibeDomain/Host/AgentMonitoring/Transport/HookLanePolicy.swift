@@ -10,6 +10,8 @@ public struct HookLanePolicy: Sendable, Equatable {
         case always
         /// Only a known human reviewer may hold the hook. Give the agent back control at the deadline.
         case manualFor(Duration)
+        /// Yield only while the session's policy decides approvals without a person; every other approval keeps its card.
+        case whenAutoDecided
         /// Do not yield: the hook card works as before.
         case never
     }
@@ -27,14 +29,30 @@ public struct HookLanePolicy: Sendable, Equatable {
         ])
     }
 
+    /// In `bypassPermissions` Claude still asks its hook for the actions that mode does not approve. The session is
+    /// treated as unattended, so the Screen does not take them: Claude prompts on the Mac, or denies where it cannot.
+    /// `.unknown` follows the same rule: a terminal session states no surface.
+    public static func claudeCode() -> Self {
+        Self(approvalYield: [
+            .gui: .whenAutoDecided, .cli: .whenAutoDecided, .daemonCLI: .whenAutoDecided, .unknown: .whenAutoDecided
+        ])
+    }
+
     public func yieldsApproval(for presence: AgentPresence?, screenInputAvailable: Bool) -> Bool {
         switch approvalYield[presence?.surface ?? .unknown] ?? .never {
         case .always: return true
         case .manualFor:
             guard screenInputAvailable, let presence, presence.approvalsReviewer == .user else { return true }
             return presence.approvalMode != .askAlways && presence.approvalMode != .autoWithExceptions
+        case .whenAutoDecided: return presence?.approvalsAutoDecided == true
         case .never: return false
         }
+    }
+
+    /// Whether a card released from its hook is also closed as decided at its source. Under `.whenAutoDecided` it stays
+    /// pending and read-only: that source can still be waiting for an answer.
+    public func releaseClosesApproval(for presence: AgentPresence) -> Bool {
+        approvalYield[presence.surface] != .whenAutoDecided && presence.approvalsAutoDecided
     }
 
     /// A policy of all `.never` can skip the yield filter for the whole frame (including snapshot reads and sweeps).

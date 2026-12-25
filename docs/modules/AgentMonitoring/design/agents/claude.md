@@ -87,7 +87,13 @@ Show the prompt unchanged: injected context was removed at [intake](#record-read
 
 ### User actions
 
-See [supported actions](../../support-status.md#capability-by-agent). Claude keeps blocking approvals on the hook connection. Nonblocking plan requests carry no options.
+See [supported actions](../../support-status.md#capability-by-agent). Claude keeps blocking approvals on the hook connection unless the [yield rule](#yield-rule) returns them. Nonblocking plan requests carry no options.
+
+#### Yield rule
+
+[Yield](../reduction.md#hook-lane-yielding) a tool approval only in `bypassPermissions`, on every surface, a terminal session that states none included. Claude still asks in that mode for the [actions no mode approves](https://code.claude.com/docs/en/permission-modes#actions-no-mode-auto-approves), such as a matching `ask` rule or a removal of a critical path. Each of those needs a decision. SlashVibe treats the session as unattended and does not take it, because a hook held where Claude shows no prompt stops the session until the timeout. The Screen therefore cannot allow these actions. Every other mode, `plan`, `dontAsk` and an unread one included, keeps the request on the Screen whether or not the Screen can take input. Questions, plan approvals and forms are never yielded.
+
+Returning no decision allows nothing. Claude then handles the request as it would without SlashVibe. Its documentation says a terminal prompts for a critical-path removal, while the desktop app and VS Code [deny it unless a hook allows it](https://code.claude.com/docs/en/permission-modes#time-limits-and-denials-in-auto-and-bypasspermissions-modes). This behavior is not covered by our captures.
 
 #### Permission dialogs
 

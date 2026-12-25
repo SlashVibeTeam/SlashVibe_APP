@@ -42,6 +42,9 @@ public actor AgentMonitorBridgeIngress {
     private var isStopped = false
     private var lifecycleGeneration: UInt64 = 0
     private var inFlightHandlers = 0
+    /// The session whose request has a route but is not in a published snapshot yet. The snapshot still shows the approval
+    /// policy from before the request's frame, so `releaseIneligibleHooks` leaves the session to the sweep that ends the frame.
+    private var publishingSession: SessionID?
 
     public init(
         routeRuntime: AgentWritebackCoordinator,
@@ -140,7 +143,10 @@ public actor AgentMonitorBridgeIngress {
     ) async {
         guard isCurrent(generation) else { return }
         inFlightHandlers += 1
-        defer { inFlightHandlers -= 1 }
+        defer {
+            inFlightHandlers -= 1
+            publishingSession = nil
+        }
         let activation = await coordinator?.activation(for: frame.provider)
         if let activation, !activation.isValid || connectionID.acceptedAt < activation.beganAt {
             if frame.deliveryMode == .blocking { await routeRuntime.abandonConnection(on: connectionID) }
@@ -203,6 +209,7 @@ public actor AgentMonitorBridgeIngress {
             }
             let writeBackIDs = observations.compactMap(\.requestedWriteBackID)
             if !writeBackIDs.isEmpty {
+                publishingSession = writeBackIDs.first?.sessionID
                 let registered = await routeRuntime.registerBatch(writeBackIDs, on: connectionID)
                 guard registered else {
                     rejectionContinuation.yield(
@@ -224,6 +231,7 @@ public actor AgentMonitorBridgeIngress {
                 if frame.deliveryMode == .blocking { await routeRuntime.abandonConnection(on: connectionID) }
                 return
             }
+            publishingSession = nil
             if let id = writeBackIDs.first, id.kind == .approval,
                let surface = snapshot?.presences[id.sessionID]?.surface,
                case .manualFor(let duration) = lane.policy.approvalYield[surface] {
@@ -316,7 +324,8 @@ public actor AgentMonitorBridgeIngress {
 
     /// Filter before binding/publishing so a yielded approval cannot flash a hook card.
     /// Yield follows the lane policy: surface rules declared per provider; a missing
-    /// presence counts as `.unknown` until registration.
+    /// presence counts as `.unknown` until registration. A frame can be the first news of its
+    /// session's approval policy, so the policy it carries is applied before it is judged.
     private func filteringYieldedApprovals(
         _ observations: [AgentObservation],
         snapshot: AgentMonitorSnapshot?,
@@ -328,7 +337,7 @@ public actor AgentMonitorBridgeIngress {
         var surface = SessionSurface.unknown
         var requestKeys: [String] = []
         for observation in observations {
-            let presence = snapshot?.presences[observation.sessionID]
+            let presence = Self.presence(of: observation.sessionID, in: snapshot, updatedBy: observations)
             guard
                 case .activity(_, .userInput(let uiObs)) = observation.payload,
                 case .requested(.approval) = uiObs.update,
@@ -346,10 +355,28 @@ public actor AgentMonitorBridgeIngress {
         return (rewritten, sessionID, requestKeys, surface)
     }
 
+    /// The session with the approval policy this frame reports; a session not yet published gets one to carry it.
+    private static func presence(
+        of sessionID: SessionID,
+        in snapshot: AgentMonitorSnapshot?,
+        updatedBy observations: [AgentObservation]
+    ) -> AgentPresence? {
+        var presence = snapshot?.presences[sessionID]
+        for observation in observations where observation.sessionID == sessionID {
+            guard case .session(.approvalPolicy(let mode, _, let reviewer)) = observation.payload else { continue }
+            var updated = presence ?? AgentPresence(session: SessionDescriptor(id: sessionID))
+            updated.approvalMode = mode
+            updated.approvalsReviewer = reviewer
+            presence = updated
+        }
+        return presence
+    }
+
     private func releaseIneligibleHooks() async {
         guard isActive, !isStopped, let snapshot = await coordinator?.latestSnapshot() else { return }
         for presence in snapshot.presences.values {
-            guard let lane = lanes[presence.id.product],
+            guard presence.id != publishingSession,
+                  let lane = lanes[presence.id.product],
                   lane.policy.yieldsApproval(for: presence, screenInputAvailable: screenInputAvailable)
             else { continue }
             let removed = await routeRuntime.yieldHookApprovals(sessionID: presence.id)
@@ -357,7 +384,7 @@ public actor AgentMonitorBridgeIngress {
             yieldContinuation.yield(HookLaneYieldEvent(
                 sessionID: presence.id, requestKeys: removed.map(\.requestKey), surface: presence.surface
             ))
-            guard presence.approvalsAutoDecided else {
+            guard lane.policy.releaseClosesApproval(for: presence) else {
                 await reportUnavailable(removed)
                 continue
             }

@@ -155,13 +155,7 @@ public actor AgentWritebackCoordinator: UserInputWritebackPort, UserInputRouteDr
     ) async throws(UserInputWritebackError) {
         guard activation?.isValid != false else { throw .routeUnavailable }
         let id = submission.requestID
-        if id.sessionID.product != .codex {
-            let connectionID = try resolveHookConnection(for: id)
-            guard await transport.sendResponse(WritebackSerializer.serialize(submission), on: connectionID) else {
-                throw .transportFailed
-            }
-            return
-        }
+        // Every agent's hook approval takes the guarded path: a submit that has begun wins over a yield release.
         guard !submitting.contains(id), !submittedApprovals.contains(id) else { throw .routeUnavailable }
         guard let route = routeByInput[id] else { throw .routeUnavailable }
         submitting.insert(id)
