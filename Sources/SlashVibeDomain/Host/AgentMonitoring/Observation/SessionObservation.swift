@@ -31,6 +31,10 @@ public enum SessionObservation: Sendable, Equatable, Codable {
     /// It is not liveness evidence and does not create a session on its own.
     case approvalPolicy(ApprovalMode, raw: RawApprovalPolicy?, reviewer: ApprovalsReviewer)
 
+    /// The source reports that no approval dialog of the session was open as of the observation's `occurredAt`: an
+    /// approval asked before then has been answered at the source. It is neither activity nor liveness evidence.
+    case approvalDialogsClosed
+
     /// The source explicitly reports that the session has ended; Application Session Registry handles the removal.
     case ended
 }
