@@ -6,16 +6,18 @@ import SlashVibeDomain
 /// manifest × holding records → pair on discovery.
 ///
 /// - The jump anchor comes only from holding records and does not read the manifest: when the session database cannot be read (schema drift, no database file) jumping stays available.
-/// - Discovery gate = a live TUI exists (including one parked on the home page): a TUI's session list can scroll to sessions
-///   of any working directory, the same nature as the Codex GUI list — discover all unarchived sessions
-///   in the manifest's display window; with no TUI the manifest creates no cards (same gate as design/agents/opencode.md "Discovery"), and sessions are brought onto Screen by
-///   live frames. Discovery delivers started + descriptor + jump anchor (`AgentPresenceClaim`).
-///   The same gate holds for over-age eviction: nothing stops being tracked while no TUI is open.
+/// - Discovery gate = the desktop app is open or a live TUI exists (including one parked on the home page): either can reach
+///   sessions of any working directory, the same nature as the Codex GUI list — discover all unarchived sessions in the manifest's
+///   display window; with neither the manifest creates no cards (design/agents/opencode.md "Discovery"), and sessions are brought
+///   onto Screen by live frames. Discovery delivers started + descriptor (`AgentPresenceClaim`), and a jump anchor only from a TUI:
+///   without one the session is `heldWithoutAnchor`.
+///   The same gate holds for over-age eviction: nothing stops being tracked while neither is open.
 ///   Turns are not replayed: a turn in progress when SlashVibe restarts waits for the next live frame to fill it in (see design/agents/opencode.md,
 ///   "Record reading").
 ///
 /// Driving: the manifest stream (`OpenCodeSessionIndexOwner`) updates entries; the engine tick calls `refresh()` to read holding records.
-/// The process facts of a round — a live TUI, the service — come from `OpenCodeReachabilityDetector`, the one owner of OpenCode's probes.
+/// The process facts of a round — the desktop app, a live TUI, the service — come from `OpenCodeReachabilityDetector`, the one
+/// owner of OpenCode's probes.
 public actor OpenCodeSessionIngress: PersistedSessionOwner {
     public nonisolated let batches: AsyncStream<[AgentObservation]>
     private let continuation: AsyncStream<[AgentObservation]>.Continuation
@@ -72,7 +74,8 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
 
     // MARK: - Eviction (`PersistedSessionOwner`)
 
-    /// The gate of discovery and eviction (design/agents/opencode.md "Discovery"): no live TUI exists, including one parked on the home page.
+    /// The gate of discovery and eviction (design/agents/opencode.md "Discovery"): neither the desktop app nor a live TUI, including
+    /// one parked on the home page.
     public func isAgentProgramRunning() async -> Bool {
         await reachability.snapshot().agentProgramRunning
     }
@@ -105,11 +108,11 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
     /// and the anchor is lost with it, then restored on the next tick; identical anchors are ignored by the reducer as duplicates.
     public func refresh(now: Date = Date()) async {
         guard isStarted, !isStopped else { return }
-        let records = (await reachability.snapshot()).viewers.value ?? []
-        let agentProgramRunning = !records.isEmpty
+        let facts = await reachability.snapshot()
+        let records = facts.viewers.value ?? []
+        let agentProgramRunning = facts.agentProgramRunning
         var batch: [AgentObservation] = []
         for (id, entry) in entries {
-            // A live TUI, including one parked on the home page, is the agent program (design/agents/opencode.md "Discovery").
             let decision = await SessionAdmission.decide(isTracked: tracked.contains(id)) { agentProgramRunning }
             guard decision == .discover, !entry.isArchived else { continue }
             guard admission.windowEligible(entry.lastActivityAt, missing: .skip, now: now) else { continue }

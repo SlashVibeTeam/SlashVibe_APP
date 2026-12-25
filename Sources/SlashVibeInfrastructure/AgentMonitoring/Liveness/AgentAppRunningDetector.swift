@@ -12,6 +12,9 @@ public struct AgentAppRunningDetector: AgentAppRunStateSource {
     /// Codex.app.
     public static let codexBundleIdentifier = "com.openai.codex"
 
+    /// OpenCode.app, the desktop app (verified).
+    public static let openCodeDesktopBundleIdentifier = "ai.opencode.desktop"
+
     private let bundleIdentifier: String
 
     public init(bundleIdentifier: String) {
