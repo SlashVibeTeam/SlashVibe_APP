@@ -19,8 +19,10 @@ public protocol SimulatedEndpointLifecycle:
 /// events and generations pass through unchanged.
 ///
 /// Binding generations are issued uniformly here. The endpoint registry requires generations to be strictly increasing across reconnects, but the real device's generation is a
-/// small integer counter in the runtime process. So each time the simulated device takes over, all later real-device generations shift up by one, so the coordinator always sees
-/// one increasing sequence; switching back to the real device converts them back. Input diagnostics of the real device do not go through the transport port, and are converted here too.
+/// small integer counter in the runtime process that starts again from zero with every process. So the real device's numbers are shifted up past everything already issued
+/// when the simulated device takes over, and when the runtime counts from below after a disconnect that named no generation; the coordinator always sees one increasing
+/// sequence, and whatever goes back to the runtime is converted back. Input diagnostics of the real device do not go through the transport port, and are converted here too.
+/// The shifted numbers are the coordinator's: compare them with a number read from the runtime only through `runtimeScreenEndpoint`.
 public final class ActiveDeviceEndpoint:
     ScreenRuntimeTransport, DisplayProjectionPort, ScreenInputDiagnosticsPort,
     @unchecked Sendable
@@ -166,6 +168,16 @@ public final class ActiveDeviceEndpoint:
         }
     }
 
+    /// The registry's Screen endpoint restated in the runtime's own numbering, which a device inspection reports.
+    /// nil when it does not name a binding of the physical Screen: the simulated device's, or one from before a takeover or a runtime restart.
+    public func runtimeScreenEndpoint(_ endpoint: DeviceEndpointSnapshot?) async -> DeviceEndpointSnapshot? {
+        guard let endpoint,
+              case .real(let generation) = await route.target(for: endpoint.bindingGeneration) else { return nil }
+        return DeviceEndpointSnapshot(
+            descriptor: endpoint.descriptor, trust: endpoint.trust,
+            bindingGeneration: generation, status: endpoint.status)
+    }
+
     public func sendUserActionResult(
         _ result: USBUserActionResult,
         expectedGeneration: EndpointBindingGeneration
@@ -242,8 +254,11 @@ private actor EndpointRoute {
     private var simulatedGeneration: EndpointBindingGeneration?
     /// The largest binding generation already handed to the coordinator.
     private var highestGeneration = EndpointBindingGeneration.initial
-    /// The offset by which real-device generations are shifted up; 0 when the simulated device has never taken over.
+    /// The offset by which real-device generations are shifted up; 0 until a takeover or a runtime restart needs one.
     private var realGenerationOffset: UInt64 = 0
+    /// The real device reported a disconnect that names no generation: the runtime session ended, or it found no serial port.
+    /// Only the next number tells which: a restarted runtime counts from below again, and until then none is converted back.
+    private var realNumberingInDoubt = false
 
     init(
         simulated: (any SimulatedEndpointLifecycle)?,
@@ -271,9 +286,8 @@ private actor EndpointRoute {
             guard let simulated else { return }
             let generation = highestGeneration.advanced()
             highestGeneration = generation
-            // Raise the starting point of later real-device generations: when the real device returns with a small number from its runtime counter, it still sorts after this takeover.
-            let realGeneration = latestRealState?.bindingGeneration ?? .initial
-            realGenerationOffset = max(realGenerationOffset, generation.rawValue - realGeneration.rawValue)
+            // Even an unchanged runtime number must sort after this takeover when the real device returns.
+            shiftRealGenerationsPastIssued()
             simulatedGeneration = generation
             // Announce ready first, then let input through: all upstream events that arrive afterwards land on the ready endpoint.
             connections.yield(ScreenConnectionState(
@@ -297,6 +311,13 @@ private actor EndpointRoute {
 
     func realStateChanged(_ state: ScreenConnectionState) {
         latestRealState = state
+        if state.phase == .disconnected, state.bindingGeneration == nil {
+            realNumberingInDoubt = true
+        } else if let generation = state.bindingGeneration, realNumberingInDoubt {
+            realNumberingInDoubt = false
+            // The same runtime counts on and keeps its numbers; a new one would repeat numbers the registry has seen.
+            if rebased(generation) <= highestGeneration { shiftRealGenerationsPastIssued() }
+        }
         // While the simulated device holds the takeover, the real device's state is not forwarded; once the real device is ready, arbitration switches the endpoint and the latest state is replayed then.
         guard active != .simulator else { return }
         forwardReal(state)
@@ -308,6 +329,9 @@ private actor EndpointRoute {
             let shifted = rebased(generation)
             forwarded.bindingGeneration = shifted
             highestGeneration = max(highestGeneration, shifted)
+        } else if state.phase == .disconnected, highestGeneration != .initial {
+            // The registry ends a binding only when the disconnect names it.
+            forwarded.bindingGeneration = highestGeneration
         }
         connections.yield(forwarded)
     }
@@ -331,6 +355,10 @@ private actor EndpointRoute {
         pluginInput.yield(event)
     }
 
+    private func shiftRealGenerationsPastIssued() {
+        realGenerationOffset = highestGeneration.rawValue
+    }
+
     /// Converts the real device's connection generation to the one the coordinator sees; shared by connection state, upstream events and input diagnostics.
     private func rebased(_ generation: EndpointBindingGeneration) -> EndpointBindingGeneration {
         EndpointBindingGeneration(rawValue: generation.rawValue &+ realGenerationOffset)
@@ -339,7 +367,7 @@ private actor EndpointRoute {
     /// Which end a binding generation belongs to; if it belongs to the real device, convert it back to the runtime's own numbering.
     func target(for generation: EndpointBindingGeneration) -> Target {
         if generation == simulatedGeneration { return .simulated }
-        guard generation.rawValue > realGenerationOffset else { return .none }
+        guard !realNumberingInDoubt, generation.rawValue > realGenerationOffset else { return .none }
         return .real(EndpointBindingGeneration(rawValue: generation.rawValue - realGenerationOffset))
     }
 }

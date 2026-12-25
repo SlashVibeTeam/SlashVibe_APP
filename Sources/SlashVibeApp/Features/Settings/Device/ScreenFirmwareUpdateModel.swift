@@ -78,6 +78,9 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
     private let remoteFlow: any DeviceFirmwareRemoteFlowCoordination
     private let isServiceActive: () -> Bool
     private var streamTasks: [Task<Void, Never>] = []
+    private var isRunningCheck = false
+    /// The check started by a pending result that concluded by itself; tests await it.
+    private(set) var concludedInstallCheck: Task<Void, Never>?
 
     init(coordinator: any DeviceFirmwareWorkflowCoordination,
          remoteFlow: any DeviceFirmwareRemoteFlowCoordination,
@@ -103,7 +106,18 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
         // The service is activated but has never made a verdict (the automatic first check did not land): do a check as soon as the page opens.
         if uiState.remote.status == .notChecked, isServiceActive() {
             await runCheck()
+        } else {
+            await checkAfterConcludedInstall()
         }
+    }
+
+    /// An install that ended unconfirmed leaves the verdict at `.staged`. Once the workflow is idle again nothing else reads
+    /// the versions, and the page would offer the update that has just been installed.
+    private func checkAfterConcludedInstall() async {
+        let status = await remoteFlow.snapshot().status
+        let phase = await coordinator.snapshot().phase
+        guard status == .staged, phase == .idle, isServiceActive() else { return }
+        await runCheck()
     }
 
     private func subscribeStreams() {
@@ -120,11 +134,16 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
         streamTasks.append(Task { [weak self, coordinator] in
             for await snapshot in await coordinator.makeSnapshotStream() {
                 guard let self else { return }
+                let concluded = self.uiState.snapshot.phase == .outcomeUnknown && snapshot.phase == .idle
                 var value = self.uiState
                 value.snapshot = snapshot
                 value.actionErrorMessage = nil
                 value.servicesActive = self.isServiceActive()
                 self.uiState = value
+                // Not awaited here: the stream keeps delivering while the check runs.
+                if concluded {
+                    self.concludedInstallCheck = Task { [weak self] in await self?.checkAfterConcludedInstall() }
+                }
             }
         })
     }
@@ -133,7 +152,10 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
     /// and manifest verdict. When the refreshLive conclusion equals the old state there is no snapshot event, and isChecking is cleared
     /// based on the await returning.
     private func runCheck(resetFailure: Bool = false) async {
-        guard !uiState.isBusy else { return }
+        // The re-read below comes before "Checking" shows, and what it concludes must not start a second check.
+        guard !uiState.isBusy, !isRunningCheck else { return }
+        isRunningCheck = true
+        defer { isRunningCheck = false }
         let wasShowingFailure = uiState.snapshot.phase == .failed
         // Same source as page open: first re-read the workflow source of truth, so pending intents (waiting for device restart) converge at this step,
         // otherwise "Re-check" can never break through the pending presentation left by the previous round.
