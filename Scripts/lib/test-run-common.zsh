@@ -19,6 +19,14 @@
 # notification as the completion signal; the first printed line names the live
 # log for mid-run progress. See the header comments in the callers.
 
+# Every xcodebuild of a test run builds the app that hosts tests under its own identity, so sourcing this file must
+# precede them all. An inherited XCODE_XCCONFIG_FILE is replaced.
+if [[ ! -f "$ROOT_DIR/Config/TestHost.xcconfig" ]]; then
+    print -u2 -r -- "error: $ROOT_DIR/Config/TestHost.xcconfig is missing; without it the test host takes the installed app's bundle identifier"
+    exit 2
+fi
+export XCODE_XCCONFIG_FILE="$ROOT_DIR/Config/TestHost.xcconfig"
+
 record_metric() {
     print -r -- "$1"$'\t'"$2"$'\t'"$3" >> "$METRICS_FILE"
 }
