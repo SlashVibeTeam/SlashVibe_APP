@@ -44,7 +44,7 @@ public enum PresenceReducer {
         case let .probe(event):
             var ingestion = Ingestion()
             if index.contentRecords[event.sessionID] != nil,
-               accepts(event, bound: index.presenceRecords[event.sessionID]?.liveness) {
+               accepts(event, row: index.presenceRecords[event.sessionID]) {
                 var row = index.presenceRecords[event.sessionID] ?? SessionPresenceRecord()
                 PresenceInput.probe(event).apply(to: &row.facts)
                 if case let .alive(identity, _) = event.liveness {
@@ -84,16 +84,18 @@ public enum PresenceReducer {
         }
     }
 
-    /// Probe binding guard: a CLI window identity change does not overwrite the binding (a changed pid is a new window, not a rebind);
-    /// a probe whose `checkedAt` is earlier than the latest binding tick is ignored entirely. A first binding with no record / no binding is always accepted.
+    /// Probe binding guard: another CLI window cannot take the binding while the hold of the bound one covers the probe
+    /// (`PresenceFacts.holdCovers`); after that nobody holds the session, and the window now holding it binds. A freeze does not
+    /// extend this, because a rejected probe never lifts one. A probe whose `checkedAt` is earlier than the latest binding tick is
+    /// ignored entirely. A first binding with no record / no binding is always accepted.
     private static func accepts(
         _ event: SessionLivenessEvent,
-        bound: SessionProcessLivenessState?
+        row: SessionPresenceRecord?
     ) -> Bool {
-        guard let bound else { return true }
+        guard let row, let bound = row.liveness else { return true }
         if case let .alive(incoming, _) = event.liveness, incoming.kind == .cliWindow,
            let boundIdentity = bound.processIdentity, boundIdentity.kind == .cliWindow,
-           incoming != boundIdentity {
+           incoming != boundIdentity, row.facts.holdCovers(event.checkedAt) {
             return false
         }
         return event.checkedAt >= bound.lastCheckedAt
