@@ -1,0 +1,281 @@
+import Foundation
+import SlashVibeApplication
+import SlashVibeDeviceProtocols
+import SlashVibeDomain
+@testable import SlashVibeInfrastructure
+import Testing
+
+/// A finished tool closes the requests it gates, and only those (design/reduction.md "Requests"). Waiting comes from the
+/// pending requests of the running turn, so a request that outlives its tool keeps the card waiting for nobody.
+///
+/// Entry: each agent's own records — Claude transcript lines and hook frames, Codex rollout lines, OpenCode events —
+/// through its parser or adapter. Exit: the status or card the reduced session gives the device.
+@Suite struct ToolEndClosesRequestTests {
+
+    private static let now = Date(timeIntervalSince1970: 1_783_000_000)
+    private static let turnKey = "p1"
+    private static let claude = SessionID(product: .claudeCode, productSessionID: "claude-session")
+
+    // MARK: - Claude
+
+    @Test(.bug(id: "declined-claude-question-stays-waiting", "A declined question kept the card waiting until the turn ended"))
+    func aDeclinedClaudeQuestionStopsWaitingWhileTheTurnGoesOn() throws {
+        var session = Session(id: Self.claude)
+        session.read(transcript: Self.prompt(at: 0))
+        session.read(transcript: Self.toolUse(
+            "toolu_ask", "AskUserQuestion",
+            #"{"questions":[{"question":"Which one?","header":"Pick","options":[{"label":"First"},{"label":"Second"}],"multiSelect":false}]}"#,
+            at: 1))
+        #expect(try session.card().boardState == .input)
+
+        session.read(transcript: Self.toolError("toolu_ask", at: 2))
+        session.read(transcript: Self.toolUse("toolu_read", "Read", #"{"file_path":"/tmp/proj/a.txt"}"#, at: 3))
+
+        let card = try session.card()
+        #expect(card.boardState == .run)
+        #expect(card.interaction?.options.isEmpty != false, "the declined question is no longer offered")
+    }
+
+    @Test(.bug(id: "rejected-claude-plan-stays-waiting", "A plan rejected with feedback kept waiting and hid the next plan"))
+    func aRejectedClaudePlanGivesWayToTheNextOne() throws {
+        var session = Session(id: Self.claude)
+        session.read(transcript: Self.prompt(at: 0))
+        try session.requestPlan("toolu_first", at: 1)
+        #expect(session.status == .needsApproval)
+
+        session.read(transcript: Self.toolError("toolu_first", at: 2))
+        #expect(session.status == .working)
+
+        try session.requestPlan("toolu_second", at: 3)
+        #expect(session.pendingRequestKeys == ["toolu_second"], "the card shows the plan that is open now")
+
+        try session.receive(Self.hookFrame("PostToolUse", tool: "ExitPlanMode", id: "toolu_second"), at: 4)
+        session.read(transcript: Self.endTurn(at: 5))
+        #expect(session.status == .completed)
+    }
+
+    /// The Stop can be read before the tool result, and a completed turn keeps its plan approvals.
+    @Test
+    func aPlanRejectedAsTheTurnCompletesStopsWaitingOnceTheResultIsRead() throws {
+        var session = Session(id: Self.claude)
+        session.read(transcript: Self.prompt(at: 0))
+        try session.requestPlan("toolu_first", at: 1)
+        session.read(transcript: Self.endTurn(at: 3))
+        #expect(session.status == .needsApproval)
+
+        session.read(transcript: Self.toolError("toolu_first", at: 2))
+
+        #expect(session.status == .completed)
+    }
+
+    @Test
+    func anApprovalKeepsWaitingWhenAParallelToolEnds() throws {
+        var session = Session(id: Self.claude)
+        session.read(transcript: Self.prompt(at: 0))
+        for (offset, command) in ["first", "second"].enumerated() {
+            try session.receive(Self.hookFrame("PreToolUse", tool: "Bash", id: "toolu_\(command)",
+                                               input: #"{"command":"\#(command)"}"#), at: 1 + TimeInterval(offset))
+            try session.receive(Self.hookFrame("PermissionRequest", tool: "Bash",
+                                               input: #"{"command":"\#(command)"}"#), at: 1 + TimeInterval(offset))
+        }
+        // The transcript records the second call again, after its hook did; a repeated start ends nothing.
+        session.read(transcript: Self.toolUse("toolu_second", "Bash", #"{"command":"second"}"#, at: 2))
+
+        try session.receive(Self.hookFrame("PostToolUse", tool: "Bash", id: "toolu_first",
+                                           input: #"{"command":"first"}"#), at: 3)
+
+        #expect(session.status == .needsApproval)
+        #expect(session.pendingRequestKeys == ["toolu_second"])
+    }
+
+    // MARK: - OpenCode
+
+    @Test
+    func anOpenCodeToolThatFinishedStopsWaitingWithoutAReply() throws {
+        let frames = try OpenCodePluginSimulator.frames(scenario: "shell-approve")
+            .filter { !["permission.replied", "session.execution.succeeded"].contains($0.type) }
+        var session = try Session(openCode: frames)
+        let finished = try #require(frames.firstIndex { $0.type == "session.tool.success" })
+
+        try session.receive(openCode: frames[..<finished])
+        #expect(session.status == .needsApproval)
+        try session.receive(openCode: frames[finished...])
+
+        #expect(session.status == .working)
+    }
+
+    /// OpenCode fails the unsettled tools of an interrupted session, and sends no reply for their permission requests. A
+    /// subagent stopped on its own leaves the parent's turn running.
+    @Test
+    func aStoppedOpenCodeSubagentLeavesNothingToApprove() throws {
+        var plugin = OpenCodePluginSimulator()
+        var created = 1_783_000_000_000.0
+        func event(_ type: String, _ data: [String: Any]) -> OpenCodePluginSimulator.Frame? {
+            created += 1
+            return plugin.handle(["id": "evt_\(Int(created))", "type": type, "created": created, "data": data])
+        }
+        let child: [String: Any] = ["sessionID": "ses_child", "id": "call_1"]
+        let asked = [
+            event("session.created", ["sessionID": "ses_parent", "location": ["directory": "/tmp/proj"]]),
+            event("session.execution.started", ["sessionID": "ses_parent"]),
+            event("session.created", ["sessionID": "ses_child", "parentID": "ses_parent"]),
+            event("session.execution.started", ["sessionID": "ses_child"]),
+            event("session.tool.input.started", child.merging(["name": "shell"]) { _, new in new }),
+            event("session.tool.called", child.merging(["input": ["command": "make"]]) { _, new in new }),
+            event("permission.asked", ["sessionID": "ses_child", "id": "per_1", "action": "shell",
+                                       "resources": ["make"], "source": ["type": "tool", "id": "call_1"]]),
+        ].compactMap { $0 }
+        let stopped = [
+            event("session.tool.failed", child.merging(["error": ["type": "aborted"]]) { _, new in new }),
+            event("session.execution.interrupted", ["sessionID": "ses_child"]),
+        ].compactMap { $0 }
+        var session = try Session(openCode: asked)
+
+        try session.receive(openCode: asked[...])
+        #expect(session.status == .needsApproval)
+        try session.receive(openCode: stopped[...])
+
+        #expect(session.status == .working)
+    }
+
+    // MARK: - Codex
+
+    /// An asynchronous question is anchored to its message: the Agent does not wait inside a tool, so neither the end of
+    /// the call that asked it nor any other tool's answers it.
+    @Test
+    func anAsynchronousCodexQuestionKeepsWaitingWhileToolsRun() throws {
+        let thread = SessionID(product: .codex, productSessionID: "codex-thread")
+        var session = Session(id: thread)
+        let answer = CodexAsyncQuestionParser.envelopeText([.init(
+            questionKey: CodexAsyncQuestionParser.questionKey(messageItemID: "call_ask", index: 0),
+            question: "Which one?", answer: "First")])
+
+        session.read(rollout: "event_msg", ["type": "task_started", "turn_id": Self.turnKey])
+        session.read(rollout: "response_item", ["type": "function_call", "name": "request_user_input_async",
+                                                "call_id": "call_ask", "arguments": "{}"])
+        session.read(rollout: "event_msg", ["type": "item_completed", "item": [
+            "type": "AgentMessage", "id": "call_ask", "delivery": "async",
+            "content": [["type": "Text", "text": "Which one?"]], "questions": [["title": "Which one?"]]]])
+        session.read(rollout: "response_item", ["type": "function_call_output", "call_id": "call_ask", "output": "ok"])
+        for call in ["call_1", "call_2"] {
+            session.read(rollout: "response_item", ["type": "function_call", "name": "exec_command",
+                                                    "call_id": call, "arguments": #"{"cmd":"ls"}"#])
+            session.read(rollout: "response_item", ["type": "function_call_output", "call_id": call, "output": "ok"])
+        }
+        session.read(rollout: "event_msg", ["type": "agent_message", "message": "Still working"])
+        #expect(session.status == .needsAnswer)
+
+        session.read(rollout: "event_msg", ["type": "item_completed", "item": [
+            "type": "UserMessage", "id": "reply", "content": [["type": "text", "text": answer]]]])
+
+        #expect(session.status == .working)
+    }
+
+    // MARK: - One session, fed as the bridge feeds it
+
+    private struct Session {
+        let id: SessionID
+        private var registry = AgentPresenceIndex()
+        private var binder = HookToolPermissionBinder()
+
+        init(id: SessionID) {
+            self.id = id
+        }
+
+        /// The session the frames of an OpenCode server describe.
+        init(openCode frames: [OpenCodePluginSimulator.Frame]) throws {
+            let observations = try frames.flatMap { try Self.observations(openCode: $0) }
+            let first = try #require(observations.first)
+            self.init(id: first.sessionID)
+        }
+
+        var status: PresenceStatus? { registry.allPresences[id]?.status }
+
+        var pendingRequestKeys: [String] {
+            registry.allPresences[id]?.inputInbox.requests.map(\.id.requestKey) ?? []
+        }
+
+        func card() throws -> TaskCardSnapshot {
+            let board = AgentTaskBoardProjection().makeTaskBoard(
+                from: AgentMonitorSnapshot(presences: registry.allPresences), generatedAt: now)
+            return try #require(board.cards.first)
+        }
+
+        mutating func read(transcript line: String) {
+            apply(ClaudeTranscriptParser.parse(
+                line: line, sessionID: id, observedAt: now, currentTurnKey: turnKey).observations)
+        }
+
+        mutating func read(rollout type: String, _ payload: [String: Any]) {
+            let line = try! JSONSerialization.data(withJSONObject: ["type": type, "payload": payload])
+            apply(CodexRolloutParser.parse(
+                line: String(decoding: line, as: UTF8.self),
+                session: CodexRolloutSessionMeta(threadID: id.productSessionID, cwd: "/tmp", transcriptPath: "/tmp/t.jsonl"),
+                observedAt: now, currentTurnKey: turnKey).observations)
+        }
+
+        mutating func receive(_ payload: String, at offset: TimeInterval, blocking: Bool = false) throws {
+            let capturedAt = now.addingTimeInterval(offset)
+            let context = HookInvocationContext(
+                bundleIdentifier: "com.apple.Terminal", capturedAt: capturedAt, cwd: "/tmp/proj",
+                parentPid: 6001, termProgram: nil, termSessionId: nil, tmuxPane: nil, tty: nil)
+            apply(binder.apply(try ClaudeObservationAdapter.observations(
+                frameID: UUID().uuidString, payload: Data(payload.utf8), context: context,
+                deliveryMode: blocking ? .blocking : .fireAndForget, observedAt: capturedAt).get()))
+        }
+
+        mutating func requestPlan(_ toolUseID: String, at offset: TimeInterval) throws {
+            try receive(hookFrame("PreToolUse", tool: "ExitPlanMode", id: toolUseID), at: offset)
+            try receive(hookFrame("PermissionRequest", tool: "ExitPlanMode"), at: offset, blocking: true)
+        }
+
+        mutating func receive(openCode frames: ArraySlice<OpenCodePluginSimulator.Frame>) throws {
+            apply(try frames.flatMap { try Self.observations(openCode: $0) })
+        }
+
+        private static func observations(openCode frame: OpenCodePluginSimulator.Frame) throws -> [AgentObservation] {
+            let context = HookInvocationContext(
+                bundleIdentifier: nil, capturedAt: now, cwd: "/tmp/proj",
+                parentPid: 6001, termProgram: nil, termSessionId: nil, tmuxPane: nil, tty: nil)
+            return try OpenCodeObservationAdapter.observations(
+                frameID: UUID().uuidString, payload: frame.payload, context: context,
+                deliveryMode: frame.blocking ? .blocking : .fireAndForget, observedAt: now).get()
+        }
+
+        private mutating func apply(_ observations: [AgentObservation]) {
+            for observation in observations {
+                registry = AgentObservationReducer.reduce(observation, in: registry).registry
+            }
+        }
+    }
+
+    // MARK: - Claude hook frames and transcript lines
+
+    private static func hookFrame(
+        _ event: String, tool: String, id: String? = nil, input: String = "{}"
+    ) -> String {
+        let toolUseID = id.map { #""tool_use_id":"\#($0)","# } ?? ""
+        return #"{"hook_event_name":"\#(event)","session_id":"\#(claude.productSessionID)","prompt_id":"\#(turnKey)","tool_name":"\#(tool)",\#(toolUseID)"tool_input":\#(input)}"#
+    }
+
+    private static func prompt(at offset: TimeInterval) -> String {
+        #"{"type":"user","promptId":"\#(turnKey)","isSidechain":false,"origin":{"kind":"human"},"message":{"role":"user","content":"Go"},"timestamp":"\#(timestamp(offset))"}"#
+    }
+
+    private static func toolUse(_ id: String, _ name: String, _ input: String, at offset: TimeInterval) -> String {
+        #"{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"tool_use","id":"\#(id)","name":"\#(name)","input":\#(input)}],"stop_reason":"tool_use"},"timestamp":"\#(timestamp(offset))"}"#
+    }
+
+    /// The result Claude writes for a declined tool, a rejected plan included.
+    private static func toolError(_ id: String, at offset: TimeInterval) -> String {
+        #"{"type":"user","promptId":"\#(turnKey)","isSidechain":false,"message":{"content":[{"type":"tool_result","tool_use_id":"\#(id)","is_error":true,"content":"The user doesn't want to proceed with this tool use."}]},"timestamp":"\#(timestamp(offset))"}"#
+    }
+
+    private static func endTurn(at offset: TimeInterval) -> String {
+        #"{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"Done."}],"stop_reason":"end_turn"},"timestamp":"\#(timestamp(offset))"}"#
+    }
+
+    private static func timestamp(_ offset: TimeInterval) -> String {
+        now.addingTimeInterval(offset).formatted(.iso8601)
+    }
+}

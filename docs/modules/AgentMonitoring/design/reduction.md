@@ -75,7 +75,7 @@ A single activity can generate multiple decisions. Establish identity before off
 
 ### Requests
 
-A tool start alone neither requests nor resolves approval. Pair a hook approval lacking a tool ID with an unpaired tool in the same session and turn by name and operation. Use FIFO only for identical operations. Keep unmatched requests unbound. A bound tool ending closes a pending hook approval. Native requests wait for their own source.
+A tool start alone neither requests nor resolves approval. Pair a hook approval lacking a tool ID with an unpaired tool in the same session and turn by name and operation. Use FIFO only for identical operations. Keep unmatched requests unbound. A tool's end, even one reported after its turn ended, closes every pending request the tool gates: a bound hook or OpenCode approval, and a question or plan anchored to the call. Native approvals wait for their own source. Questions and plans anchored to a message, and user actions, have no gating tool.
 
 - Merge a repeated request's prompt or stronger capability. Reject conflicting operations, question structures or tool references sharing a key. Only explicit route loss can downgrade an action.
 - Keep early resolutions until their request arrives or the turn ends or changes. A late request with a known answer appears resolved. Prefer explicit answers over ambiguous closure. Reject a contradictory decision and keep the first.
@@ -84,7 +84,7 @@ A tool start alone neither requests nor resolves approval. Pair a hook approval 
 
 ### Plan approval
 
-A plan can require approval even when its body is private. Tell the user when the body is unavailable. Keep it separate from tool permissions. Its lifetime follows the [turn outcome](#how-a-turn-ends).
+A plan can require approval even when its body is private. Tell the user when the body is unavailable. Keep it separate from tool permissions. The end of a gating tool closes it. Otherwise its lifetime follows the [turn outcome](#how-a-turn-ends).
 
 A read-only plan has no options. For actionable plans the adapter supplies unique option keys and determines exactly which choices require feedback.
 
