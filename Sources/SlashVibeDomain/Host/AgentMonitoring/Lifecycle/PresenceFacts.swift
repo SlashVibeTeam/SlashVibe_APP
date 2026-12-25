@@ -73,6 +73,12 @@ public struct PresenceFacts: Sendable, Equatable {
 
     // MARK: - Criteria (computed, not persisted)
 
+    /// Whether the source ended the session after its latest contact. Such a session is not present, whatever holds it.
+    public var isSourceEnded: Bool {
+        guard let endedAt, let latest = latestContactAt else { return false }
+        return endedAt > latest
+    }
+
     /// Expiry = source-side end ?? the computed expiry of the last contact (arrival time + window).
     /// nil if never contacted.
     public func expiry(policy: PresenceWindowPolicy) -> Date? {
@@ -87,10 +93,7 @@ public struct PresenceFacts: Sendable, Equatable {
     /// For clock semantics see `JudgmentClocks`: the hold window follows the probe-beat clock (observation arrival does not advance it,
     /// so a GUI-held session is not declared dead by a mere observation gap), and the activity window follows the content clock.
     public func isPresent(_ clocks: JudgmentClocks, policy: PresenceWindowPolicy) -> Bool {
-        guard hasContact else { return false }
-        if let endedAt, let latest = latestContactAt, endedAt > latest {
-            return false
-        }
+        guard hasContact, !isSourceEnded else { return false }
         return isHeld(probeNow: clocks.probe, policy: policy) || isEmitting(now: clocks.content)
     }
 

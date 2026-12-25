@@ -25,7 +25,7 @@ A native event can arrive through both a live connection and a record on disk. I
 
 ### Sender process ancestor chain
 
-Use kernel evidence from the connection, never a self-reported PID. The relay's direct parent supplies the executor and its launch time for the [death check](perception.md#zombie-turn-check). If ancestry is unavailable the check cannot infer death.
+Use kernel evidence from the connection, never a self-reported PID. The relay's direct parent supplies the executor and its launch time for the [death check](perception.md#zombie-turn-check) and for holding [unanswered requests](perception.md#unanswered-requests). If ancestry is unavailable, neither applies.
 
 ### Observation
 

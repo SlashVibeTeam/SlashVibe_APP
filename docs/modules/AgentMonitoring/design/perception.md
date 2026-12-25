@@ -1,6 +1,6 @@
 # Which sessions belong on screen?
 
-A session belongs on screen while the user can still reach it in the agent's desktop app or terminal and its work is recent. The agent can finish a turn without closing the session. SlashVibe can lose the exact jump target without losing the session.
+A session belongs on screen while the user can still reach it in the agent's desktop app or terminal and its work is recent. One that waits for an answer [stays](#unanswered-requests) even when neither shows it. The agent can finish a turn without closing the session. SlashVibe can lose the exact jump target without losing the session.
 
 ## From a discovered session to a visible card
 
@@ -31,9 +31,18 @@ While the card is visible, a probe periodically checks whether a program still h
 | Persisted work | Merge history only. Neither replay nor a file that stops growing establishes liveness or death. |
 | Live turn or activity | Update contact only for a later fact. A start declaration, approval policy or surface alone supplies no contact. |
 | Probe finds a holder | Renew the hold for that session. Rebind a restarted desktop host at once. A different CLI window takes the binding only once the bound window's hold has lapsed, even during a freeze. |
-| Absent or omitted from a batch | Let existing contact age. Retain an unconfirmed candidate until it ages out or explicitly ends. |
+| Absent or omitted from a batch | Let existing contact age, unless an [unanswered request](#unanswered-requests) holds the session. Retain an unconfirmed candidate until it ages out or explicitly ends. |
 | No holder and incomplete coverage | Freeze the hold clock at the first inconclusive check. Resume on a definite result or at the freeze limit. Activity and freshness still age. |
 | Source reports end, archive, disappearance or a conversation moving to another ID | Discard a never-confirmed candidate. Otherwise seal the session if the end is newer than its latest contact. Repetition is harmless. |
+
+### Unanswered requests
+
+A session with a pending request stays on screen until the request is over. When a probe finds no holder, the process that ran the asking turn holds the session, on the main turn or a running subagent turn. It is a best-effort hold, renewed by each probe.
+
+- The turn needs a recorded [executor](reduction.md#sender-process-ancestor-chain), verified by PID and launch time. A turn replayed from disk has none. A missing or reused PID, or a failed query, holds nothing.
+- A session its source ended stays ended, although the process may run on.
+- Freshness still applies, and probes reach only the sessions a reader tracks.
+- The executor is no window. A terminal that shows the session takes the binding back at once.
 
 ### End and presence contact
 

@@ -46,13 +46,18 @@ public struct AgentPresence: Sendable, Equatable, Identifiable {
         turns.filter { $0.value.isSubagent && $0.value.state.isTerminal == false }
     }
 
-    /// The unresolved requests of the main turn, followed by those of the subagent turns still running: a subagent can ask
-    /// after the main turn has ended or been replaced.
-    public var inputInbox: UserInputInbox {
+    /// The turns whose unresolved requests the session waits on, in inbox order: the main turn, then the subagent turns
+    /// still running. A subagent can ask after the main turn has ended or been replaced.
+    public var inputTurns: [Turn] {
         let subagentTurns = activeSubagentTurns.values.sorted {
             ($0.startedAt, $0.id.turnKey) < ($1.startedAt, $1.id.turnKey)
         }
-        let inboxes = ([currentMainTurn].compactMap { $0 } + subagentTurns).map(\.inputInbox)
+        return [currentMainTurn].compactMap { $0 } + subagentTurns
+    }
+
+    /// The unresolved requests of `inputTurns`, in that order.
+    public var inputInbox: UserInputInbox {
+        let inboxes = inputTurns.map(\.inputInbox)
         return UserInputInbox(
             requests: inboxes.flatMap(\.requests),
             // Request IDs carry their turn, so the turns never share a key.
