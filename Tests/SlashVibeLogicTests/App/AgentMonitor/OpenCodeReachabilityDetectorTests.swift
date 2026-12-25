@@ -99,12 +99,14 @@ import Testing
         serviceOutput: String? = "4242\n",
         processCommandLine: String? = nil,
         directory: ViewersDirectory = .present,
-        desktopAppRunning: Bool = false
+        desktopAppRunning: Bool = false,
+        startedAtMS: [Int32: Double] = [:]
     ) async throws -> [MergedLiveness] {
         let dirs = try OpenCodeReadLayerHarness.makeDirs()
         for viewer in viewers {
             try OpenCodeReadLayerHarness.writeViewerRecord(
-                dirs: dirs, pid: viewer.pid, sessionID: viewer.sessionID, updatedAtMS: viewer.updatedAtMS)
+                dirs: dirs, pid: viewer.pid, sessionID: viewer.sessionID, updatedAtMS: viewer.updatedAtMS,
+                startedAtMS: startedAtMS[viewer.pid] ?? OpenCodeReadLayerHarness.baseMS)
         }
         if directory == .missing {
             try FileManager.default.removeItem(at: dirs.viewersDir)
@@ -169,39 +171,53 @@ import Testing
         #expect(results == [appHold, appHold])
     }
 
-    @Test
-    func liveTuiHoldsEverySession() async throws {
-        // A TUI parked on the home page (sessionID nil) also counts as holding: every session is held(bestEffort).
-        let results = try await verdicts(
-            viewers: [(pid: 101, sessionID: nil, updatedAtMS: 1_783_000_999_000)], serviceRunning: true)
-
-        #expect(results == [tuiHold(pid: 101), tuiHold(pid: 101)])
+    enum TerminalPages: Sendable, CaseIterable {
+        case homePage, oneOnEachSession, twoOnOneSession
     }
 
-    @Test
-    func viewingTuiIsTheHolderElseTheMostRecentSwitch() async throws {
-        // Identity selection follows the rule of jump: the TUI currently showing the session (pid 202) first; other sessions take
-        // the most recently switched TUI (pid 201).
-        let results = try await verdicts(
-            viewers: [
+    @Test(arguments: TerminalPages.allCases)
+    func aSessionIsHeldOnlyByATUIShowingIt(_ pages: TerminalPages) async throws {
+        let viewers: [(pid: Int32, sessionID: String?, updatedAtMS: Double)]
+        var startedAtMS: [Int32: Double] = [:]
+        let expected: [MergedLiveness]
+        switch pages {
+        case .homePage:
+            viewers = [(pid: 201, sessionID: nil, updatedAtMS: 1_783_000_999_000)]
+            expected = [.absent(.bestEffort), .absent(.bestEffort)]
+        case .oneOnEachSession:
+            // The home page TUI switched most recently and still holds neither.
+            viewers = [
                 (pid: 201, sessionID: nil, updatedAtMS: 1_783_000_999_000),
                 (pid: 202, sessionID: "ses-a", updatedAtMS: 1_783_000_940_000),
-            ],
-            serviceRunning: true)
+                (pid: 203, sessionID: "ses-b", updatedAtMS: 1_783_000_900_000),
+            ]
+            expected = [tuiHold(pid: 202), tuiHold(pid: 203)]
+        case .twoOnOneSession:
+            // The one that started first is the identity, although the other has the lower pid and switched later.
+            viewers = [
+                (pid: 201, sessionID: "ses-a", updatedAtMS: 1_783_000_999_000),
+                (pid: 202, sessionID: "ses-a", updatedAtMS: 1_783_000_940_000),
+            ]
+            // The later start stays within the registry's start-time tolerance, so both records read as live.
+            startedAtMS = [201: OpenCodeReadLayerHarness.baseMS + 1_000]
+            expected = [tuiHold(pid: 202), .absent(.bestEffort)]
+        }
 
-        #expect(results == [tuiHold(pid: 202), tuiHold(pid: 201)])
+        let results = try await verdicts(viewers: viewers, serviceRunning: true, startedAtMS: startedAtMS)
+
+        #expect(results == expected)
     }
 
     @Test(arguments: [
         "opencode serve --service",
         "/Applications/OpenCode.app/Contents/Resources/opencode-cli serve --service",
     ])
-    func terminalKeepsItsSessionsWhicheverBinaryStartedTheService(_ commandLine: String) async throws {
+    func terminalKeepsItsSessionWhicheverBinaryStartedTheService(_ commandLine: String) async throws {
         let results = try await verdicts(
-            viewers: [(pid: 101, sessionID: nil, updatedAtMS: 1_783_000_999_000)], serviceRunning: true,
+            viewers: [(pid: 101, sessionID: "ses-a", updatedAtMS: 1_783_000_999_000)], serviceRunning: true,
             processCommandLine: commandLine)
 
-        #expect(results == [tuiHold(pid: 101), tuiHold(pid: 101)])
+        #expect(results == [tuiHold(pid: 101), .absent(.bestEffort)])
     }
 
     @Test(arguments: ["opencode", "opencode run hi", "opencode-cli --prompt x"])
