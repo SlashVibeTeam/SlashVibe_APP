@@ -7,7 +7,8 @@ import SlashVibeInfrastructure
 import Testing
 
 /// An update is sent and the Screen comes back on a new connection, with nobody relaunching the app.
-/// The endpoint, the registry, both firmware coordinators and the journal are real; the runtime, the inspection and the transfer are doubles.
+/// The endpoint, the registry, both firmware coordinators and the journals are real; the runtime, the inspection, the
+/// transfer and the controller and receiver queries are doubles.
 @MainActor
 @Suite
 struct ScreenFirmwareReconnectTests {
@@ -179,6 +180,45 @@ struct ScreenFirmwareReconnectTests {
         }
     }
 
+    @Test(.bug(id: "pending-mic-update-never-checked",
+               "a controller or receiver update that ended unconfirmed stayed pending: nothing read the device again"),
+          arguments: [DeviceFirmwareTarget.tx, .rx])
+    func aPendingPeripheralUpdateIsConfirmedWhenTheScreenConnects(target: DeviceFirmwareTarget) async throws {
+        try await withBench { bench in
+            try await bench.micJournal.reserve(pendingMicRecord(target))
+            await bench.peripherals.report(revision: pendingMicRevision)
+
+            try await bench.connect(1, runningNewImage: true)
+            await bench.checkFinished()
+
+            #expect(try await bench.micJournal.load() == nil)
+            #expect(await bench.workflow.snapshot().phase == .idle)
+        }
+    }
+
+    @Test(arguments: [DeviceFirmwareTarget.tx, .rx])
+    func aPendingPeripheralUpdateIsReadOnlyAfterDictationEnds(target: DeviceFirmwareTarget) async throws {
+        let dictation = DictationDouble()
+        try await withBench(isVoiceBusy: { await dictation.isBusy },
+                            sleep: { _ in await dictation.waited() }) { bench in
+            try await bench.micJournal.reserve(pendingMicRecord(target))
+            await bench.peripherals.report(revision: pendingMicRevision)
+
+            try await bench.connect(1, runningNewImage: true)
+            await eventuallyHolds {
+                let waits = await dictation.waits
+                let queries = await bench.peripherals.queries
+                return waits == DictationDouble.heldWait || queries > 0
+            }
+            #expect(await bench.peripherals.queries == 0)
+
+            await dictation.end()
+            await bench.checkFinished()
+
+            #expect(try await bench.micJournal.load() == nil)
+        }
+    }
+
     private func withBench(
         isVoiceBusy: @escaping @Sendable () async -> Bool = { false },
         sleep: @escaping @Sendable (UInt64) async throws -> Void = { _ in },
@@ -202,6 +242,8 @@ private final class ReconnectBench {
     let screen = ScreenBehindTheRuntimeDouble()
     let reboot = RebootDouble()
     let journal: ScreenFirmwareActivationJournal
+    let micJournal: MicFirmwareActivationJournal
+    let peripherals = LightQueriesDouble()
     let coordinator: ScreenFirmwareUpdateCoordinator
     let workflow: DeviceFirmwareWorkflowCoordinator
     private let reconnect: ScreenFirmwareReconnectCoordinator
@@ -244,10 +286,11 @@ private final class ReconnectBench {
             sleep: { _ in })
         let unused = UnusedPeripheralDouble()
         let workflowEngine = WorkflowEngineDouble()
+        micJournal = MicFirmwareActivationJournal(url: directory.appendingPathComponent("mic-activation.json"))
         let device = DeviceFirmwareUpdateCoordinator(
             screen: coordinator, controller: workflowEngine, screenInspector: unused, micInspector: unused,
-            provider: unused,
-            journal: MicFirmwareActivationJournal(url: directory.appendingPathComponent("mic-activation.json")))
+            provider: unused, journal: micJournal, lightQueries: peripherals, isVoiceBusy: isVoiceBusy,
+            stableDuration: .zero, confirmationPollInterval: .milliseconds(10))
         workflow = DeviceFirmwareWorkflowCoordinator(
             device: device, screen: coordinator, controller: workflowEngine, display: workflowEngine)
         reconnect = ScreenFirmwareReconnectCoordinator(
@@ -401,7 +444,7 @@ private final class RebootDouble {
     }
 }
 
-/// The TX/RX side of the device coordinator, which a P4 check never reaches.
+/// The image inspectors and the maintenance session of the device coordinator, which no check of a pending update reaches.
 private struct UnusedPeripheralDouble: ScreenFirmwareImageInspector, MicFirmwareImageInspector, MicFirmwareSessionStarter {
     func inspectImage(at url: URL, manifestURL: URL?) throws -> ScreenFirmwareImageArtifact {
         throw DeviceFirmwareUpdateError.invalidRequest("unused")

@@ -1,8 +1,8 @@
 import Combine
 import SlashVibeDeviceProtocols
 
-/// Checks a pending update each time the physical Screen gets a new ready binding: the Screen restarts or is replugged
-/// to activate an update, and the result must not wait for someone to open the firmware page. The check is
+/// Checks a pending Screen, controller or receiver update each time the physical Screen gets a new ready binding: the
+/// Screen restarts or is replugged, and the result must not wait for someone to open the firmware page. The check is
 /// `DeviceFirmwareWorkflowCoordinator.refresh()`, which reads the device only while a record is pending.
 ///
 /// A check that leaves the outcome unknown is repeated while that binding lasts: new firmware verifies itself for up to 20 s

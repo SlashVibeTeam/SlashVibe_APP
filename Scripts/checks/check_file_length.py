@@ -61,6 +61,7 @@ FILE_BUDGETS: dict[str, int] = {
     "Sources/SlashVibeApplication/DevicePlugins/DevicePluginProcessCoordinator.swift": 677,
     "Sources/SlashVibeApplication/Screen/ScreenCoordinator.swift": 1115,
     "Sources/SlashVibeApplication/Screen/Settings/ScreenSettingsCoordinator.swift": 649,
+    "Sources/SlashVibeApplication/FirmwareUpdate/DeviceFirmwareUpdateCoordinator.swift": 408,
     "Sources/SlashVibeApplication/FirmwareUpdate/ScreenFirmwareUpdateCoordinator.swift": 626,
     "Sources/SlashVibeApplication/Onboarding/DeviceTutorialCoordinator.swift": 1119,
     "Sources/SlashVibeApplication/Voice/VoiceCaptureSessionRunner.swift": 1361,
