@@ -121,7 +121,7 @@ struct OnboardingFlowView: View {
                 .frame(width: window.size.width, height: window.size.height)
             }
             .background(.black)
-            .onAppear { if !isPreview { permissions.startPolling(owner: pollingID, showsSettingsGuide: true) } }
+            .onAppear { if !isPreview { permissions.startPolling(owner: pollingID) } }
             .task {
                 tutorial.setPracticeContent(localizedPracticeContent)
                 guard !started, !isPreview else { return }
@@ -445,7 +445,8 @@ struct OnboardingFlowView: View {
     @ViewBuilder private var rightContent: some View {
         if showsAccount { OnboardingAccountCard(credentials: appServices.credentials) }
         else if showsConnection { deviceArtwork }
-        else if showsPermissions { permissionCards }
+        // Next, Back, Skip and the automatic continue all remove the cards, and the guide leaves with them.
+        else if showsPermissions { permissionCards.onDisappear { permissions.dismissSettingsGuide() } }
         else if step == .split || leavingPostures { posturesContent }
         else if step == .complete {
             VStack(alignment: .leading, spacing: n(24)) {
@@ -582,10 +583,10 @@ struct OnboardingFlowView: View {
     private var permissionCards: some View {
         VStack(spacing: n(24)) {
             permissionCard(OnboardingCopy.microphone, OnboardingCopy.microphoneHint, granted: permissions.microphone == .granted) {
-                if permissions.microphone == .denied { permissions.openMicrophoneSettings() } else { permissions.requestMicrophone() }
+                if permissions.microphone == .denied { permissions.openSystemSettings(for: .microphone) } else { permissions.requestMicrophone() }
             }
             permissionCard(OnboardingCopy.accessibility, OnboardingCopy.accessibilityHint, granted: permissions.accessibilityGranted) {
-                if store.accessibilityPrompted { permissions.openAccessibilitySettings() }
+                if store.accessibilityPrompted { permissions.openSystemSettings(for: .accessibility) }
                 else { store.markAccessibilityPrompted(); permissions.requestAccessibility() }
             }
             let recovery = permissions.screenRecording.recoveryHint
@@ -593,7 +594,7 @@ struct OnboardingFlowView: View {
                 granted: permissions.screenRecording == .granted, actionLabel: recovery == nil ? OnboardingCopy.enable : CreatorCopy.settings) {
                 savePermissionCheckpoint()
                 if didRequestScreenRecording || recovery != nil {
-                    permissions.openScreenRecordingSettings()
+                    permissions.openSystemSettings(for: .screen)
                 } else {
                     didRequestScreenRecording = true
                     permissions.requestScreenRecording()

@@ -5,7 +5,7 @@ import SlashVibeInfrastructure
 import SwiftUI
 
 /// Night presentation of the existing speech settings and capability-backed options.
-/// Persistence, permission checks and model reconciliation remain in the original stores.
+/// Persistence and model reconciliation stay in the model and the settings store; permission state comes from the permission monitor.
 struct VoicePageView: View {
     @Environment(\.locale) private var interfaceLocale
     @Environment(\.scenePhase) private var scenePhase
@@ -20,6 +20,7 @@ struct VoicePageView: View {
         usageStatsStore: any UsageStatsStore,
         capabilitiesProvider: any SpeechCapabilitiesSource,
         speechSettings: SpeechSettingsStore,
+        permissions: OnboardingPermissionMonitor,
         devicePlugins: DevicePluginCoordinator,
         pluginStore: DevicePluginStore
     ) {
@@ -28,7 +29,8 @@ struct VoicePageView: View {
         _model = StateObject(wrappedValue: VoicePageModel(
             usageStatsStore: usageStatsStore,
             capabilitiesProvider: capabilitiesProvider,
-            speechSettings: speechSettings
+            speechSettings: speechSettings,
+            permissions: permissions
         ))
         _pluginConfig = StateObject(wrappedValue: SpeechPluginConfigModel(coordinator: devicePlugins))
     }
