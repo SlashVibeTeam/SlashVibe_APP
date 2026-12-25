@@ -212,7 +212,7 @@ public enum SlashVibeUACDeviceCatalog {
         )
     }
 
-    private static func transportType(for deviceID: AudioDeviceID) -> UInt32 {
+    static func transportType(for deviceID: AudioDeviceID) -> UInt32 {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyTransportType,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -229,6 +229,21 @@ public enum SlashVibeUACDeviceCatalog {
             &value
         )
         return status == noErr ? value : 0
+    }
+
+    /// How a device is attached, which is what the log records in place of its name (often the owner's).
+    static func transportLabel(_ transportType: UInt32) -> String {
+        switch transportType {
+        case kAudioDeviceTransportTypeBuiltIn: "builtIn"
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: "bluetooth"
+        case kAudioDeviceTransportTypeUSB: "usb"
+        case kAudioDeviceTransportTypeUnknown: "unknown"
+        default: "other"
+        }
+    }
+
+    static func transportLabel(for deviceID: AudioDeviceID?) -> String {
+        transportLabel(deviceID.map(transportType(for:)) ?? kAudioDeviceTransportTypeUnknown)
     }
 
     private static func readStringProperty(

@@ -17,11 +17,12 @@ public enum BackendEndpointConfiguration {
 
     /// Whether this build assembles the software update check: YES for the official build, NO for the open-source build (`build_app.sh --oss`).
     public static var softwareUpdateEnabled: Bool {
-        do {
-            return try resolvedFlag(softwareUpdateInfoKey, infoDictionary: Bundle.main.infoDictionary ?? [:])
-        } catch {
-            preconditionFailure("Invalid build configuration: \(error). Check SLASHVIBE_SOFTWARE_UPDATE in Config/*.xcconfig and the built Info.plist.")
-        }
+        buildFlag(softwareUpdateInfoKey, setting: "SLASHVIBE_SOFTWARE_UPDATE")
+    }
+
+    /// Whether this build offers problem reports. NO until the backend takes them (docs/modules/App/problem-report.md).
+    public static var problemReportEnabled: Bool {
+        buildFlag(problemReportInfoKey, setting: "SLASHVIBE_PROBLEM_REPORT")
     }
 
     enum ConfigurationError: Error, Equatable {
@@ -31,6 +32,7 @@ public enum BackendEndpointConfiguration {
     }
 
     static let softwareUpdateInfoKey = "SlashVibeSoftwareUpdate"
+    static let problemReportInfoKey = "SlashVibeProblemReport"
 
     /// Only `YES` / `NO` are accepted: missing, unexpanded build variables or other values are build-contract errors.
     static func resolvedFlag(_ key: String, infoDictionary: [String: Any]) throws -> Bool {
@@ -38,6 +40,14 @@ public enum BackendEndpointConfiguration {
         case "YES": return true
         case "NO": return false
         default: throw ConfigurationError.invalidFlag(key)
+        }
+    }
+
+    private static func buildFlag(_ key: String, setting: String) -> Bool {
+        do {
+            return try resolvedFlag(key, infoDictionary: Bundle.main.infoDictionary ?? [:])
+        } catch {
+            preconditionFailure("Invalid build configuration: \(error). Check \(setting) in Config/*.xcconfig and the built Info.plist.")
         }
     }
 
@@ -110,6 +120,12 @@ public enum BackendEndpointConfiguration {
             url(from: origin, path: mePath)
         }
 
+        public static let problemReportsPath = "/app/v1/problem-reports"
+
+        public static func problemReportsURL(from origin: String) -> URL {
+            url(from: origin, path: problemReportsPath)
+        }
+
         /// The update manifest hangs under a separate `/app/v1/update` prefix (still on the user-api origin in deployment, with the gateway routing by prefix),
         /// for the server contract see slashvibe_server `apps/user-api/user.api` UpdateCheck.
         public static let updateCheckPath = "/app/v1/update/check"
@@ -124,6 +140,13 @@ public enum BackendEndpointConfiguration {
         public static let summaryPath = "/app/v1/account/summary"
         public static let catalogPath = "/app/v1/account/catalog"
         public static let checkoutPath = "/app/v1/account/checkout"
+
+        /// A request's path as the log may carry it: a checkout session id in it is masked.
+        static func logPath(_ path: String) -> String {
+            guard let marker = path.range(of: checkoutPath + "/") else { return path }
+            return path[..<marker.upperBound]
+                + SlashVibeLog.redact(String(path[marker.upperBound...]), visiblePrefix: 12)
+        }
         public static let cancelPath = "/app/v1/account/subscription/cancel"
         public static let resumePath = "/app/v1/account/subscription/resume"
         public static let upgradePath = "/app/v1/account/subscription/upgrade"

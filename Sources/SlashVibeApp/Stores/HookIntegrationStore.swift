@@ -201,7 +201,7 @@ final class HookIntegrationStore: ObservableObject {
     private func logTrustPendingIfAny(_ reason: CodexTrustPendingReason?, trigger: String) {
         guard let reason else { return }
         SlashVibeLog.log(
-            "codex hook trust pending after \(trigger): \(reason)",
+            "codex hook trust pending after \(trigger): \(reason.logLabel)",
             category: .agent,
             level: .warning
         )

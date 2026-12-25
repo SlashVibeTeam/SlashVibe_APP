@@ -6,8 +6,9 @@ import Security
 final class WebSocketClientSocket {
 
     enum Failure: Error, Equatable {
-        /// The server answered the upgrade with something other than 101.
-        case handshakeRejected(String)
+        /// The server answered the upgrade with something other than 101. Only the status code is kept: the rest of the
+        /// status line is the peer's own text. nil: the answer carried no status code.
+        case handshakeRejected(status: Int?)
         /// No bytes arrived, or none could be written, within the socket's timeout.
         case timedOut
         /// The server closed the connection, with a close frame or by ending the stream.
@@ -42,7 +43,9 @@ final class WebSocketClientSocket {
         let head = String(decoding: incoming[0 ..< length], as: UTF8.self)
         incoming.removeFirst(length)
         let statusLine = head.split(separator: "\r\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
-        guard statusLine.hasPrefix("HTTP/1.1 101") else { throw Failure.handshakeRejected(statusLine) }
+        guard statusLine.hasPrefix("HTTP/1.1 101") else {
+            throw Failure.handshakeRejected(status: statusLine.split(separator: " ").dropFirst().first.flatMap { Int($0) })
+        }
     }
 
     /// The number of bytes through the blank line that ends the server's headers.

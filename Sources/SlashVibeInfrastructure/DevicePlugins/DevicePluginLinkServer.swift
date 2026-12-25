@@ -99,6 +99,7 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
     private static let micConflationLogInterval = 50
 
     private let configuration: Configuration
+    private let log: @Sendable (String, LogLevel) -> Void
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -125,7 +126,12 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
     nonisolated private let viewContinuation: AsyncStream<DevicePluginViewEvent>.Continuation
     public nonisolated let viewEvents: AsyncStream<DevicePluginViewEvent>
 
-    public init(configuration: Configuration = Configuration()) {
+    /// `log` receives the lines that describe what a plugin sent.
+    public init(
+        configuration: Configuration = Configuration(),
+        log: @escaping @Sendable (String, LogLevel) -> Void = { SlashVibeLog.log($0, category: .devicePlugin, level: $1) }
+    ) {
+        self.log = log
         self.configuration = configuration
         (controlEvents, controlContinuation) = AsyncStream.makeStream(of: DevicePluginControlEvent.self)
         (frameEvents, frameContinuation) = AsyncStream.makeStream(
@@ -402,7 +408,7 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
         do {
             message = try decoder.decode(PluginLinkMessage.self, from: data)
         } catch {
-            reject(session, code: .invalidMessage, message: String(describing: error))
+            reject(session, code: .invalidMessage, message: String(describing: error), logDetail: (error as? PluginLinkMessageError)?.logLabel ?? LogErrorLabel.describe(error))
             return
         }
         guard case .hello(let hello) = message else {
@@ -410,13 +416,11 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
             return
         }
         if hello.protocolVersion != PluginLinkHello.protocolVersion {
-            if let pluginID = tokens[hello.token] {
-                emitProtocolError(pluginID, "unsupportedVersion: server supports protocolVersion \(PluginLinkHello.protocolVersion), got \(hello.protocolVersion)")
-            }
             reject(
                 session,
                 code: .unsupportedVersion,
-                message: "server supports protocolVersion \(PluginLinkHello.protocolVersion), got \(hello.protocolVersion)")
+                message: "server supports protocolVersion \(PluginLinkHello.protocolVersion), got \(hello.protocolVersion)",
+                tokenOwner: tokens[hello.token])
             return
         }
         guard let pluginID = tokens[hello.token] else {
@@ -466,7 +470,7 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
             do {
                 message = try decoder.decode(PluginLinkMessage.self, from: data)
             } catch {
-                reject(session, code: .invalidMessage, message: String(describing: error))
+                reject(session, code: .invalidMessage, message: String(describing: error), logDetail: (error as? PluginLinkMessageError)?.logLabel ?? LogErrorLabel.describe(error))
                 return
             }
             switch message {
@@ -508,9 +512,7 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
                         pluginID: pluginID, view: try DevicePluginViewParser.view(from: payload.tree)))
                 } catch {
                     // A component tree content error is a payload-level error: the reply frame is rejected and the connection stays (same as a bad pixel frame).
-                    SlashVibeLog.log(
-                        "pluginLink.view rejected plugin=\(pluginID) detail=\(error.message)",
-                        category: .devicePlugin, level: .warning)
+                    log("pluginLink.view rejected plugin=\(pluginID) detail=\(error.logReason)", .warning)
                     send(.displayFrameRejected(PluginLinkDisplayFrameRejected(reason: .invalidView)),
                          on: session.connection)
                     emitProtocolError(pluginID, "displayFrameRejected invalidView: \(error.message)")
@@ -794,15 +796,15 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
         }
     }
 
-    private func reject(_ session: Session, code: PluginLinkErrorCode, message: String) {
-        // A rejection after the handshake (known plugin) must let the author see the reason; a token that is invalid before the handshake has no plugin to attribute it to.
-        if let pluginID = session.pluginID {
+    /// `message` reaches the plugin and its log panel. The system log gets it too unless `logDetail` replaces it,
+    /// which a caller does whenever `message` can quote what the plugin sent.
+    private func reject(_ session: Session, code: PluginLinkErrorCode, message: String, logDetail: String? = nil, tokenOwner: String? = nil) {
+        // A rejection of a known plugin (handshaken, or named by its token) must let the author see the reason; a token that is invalid before the handshake has no plugin to attribute it to.
+        let pluginID = session.pluginID ?? tokenOwner
+        if let pluginID {
             emitProtocolError(pluginID, "\(code.rawValue): \(message)")
         }
-        SlashVibeLog.log(
-            "pluginLink.session rejected code=\(code.rawValue) detail=\(message)",
-            category: .devicePlugin,
-            level: .warning)
+        log("pluginLink.session rejected code=\(code.rawValue) plugin=\(pluginID ?? "-") detail=\(logDetail ?? message)", .warning)
         send(.error(PluginLinkErrorPayload(code: code, message: message)), on: session.connection, thenClose: true)
     }
 

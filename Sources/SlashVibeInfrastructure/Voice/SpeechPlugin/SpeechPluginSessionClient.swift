@@ -24,6 +24,7 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
     }
 
     struct Configuration: Sendable {
+        let pluginID: String
         let command: DevicePluginLaunchCommand
         /// Merged into the inherited environment (including `SLASHVIBE_API_KEY`); values do not go into logs.
         let environment: [String: String]
@@ -39,9 +40,14 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
         let diagnostics: @Sendable (String) -> Void
     }
 
+    /// Why a session failed, as the system log names it: the adapter's own words stay in the plugin's log panel.
+    private enum FailureReason: String {
+        case adapterError, invalidOutput, earlyDone, earlyExit, pipeFailure, backlog, timeout
+    }
+
     /// Protocol major version, told to the adapter through `start.version` and `SLASHVIBE_ADAPTER_PROTOCOL`.
     static let protocolVersion = 1
-    /// Number of trailing stderr bytes that go into the log: enough to see the error, without flooding the log with model progress output.
+    /// Number of trailing stderr bytes that go into the plugin's log panel: enough to see the error, without flooding it with model progress output.
     static let stderrLogBytes = 600
     /// Maximum seconds of audio the write side may back up: when the adapter reads slower than real time and the backlog keeps growing it is judged a failure, so memory does not grow without bound.
     static let maxBacklogSeconds = 10
@@ -98,16 +104,18 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
         do {
             try process.run()
         } catch {
+            SlashVibeLog.log("speech adapter launch failed plugin=\(configuration.pluginID) cause=\(LogErrorLabel.describe(error))",
+                             category: .voice, level: .error)
             throw SpeechSessionStartError.server(code: SpeechPluginErrorCode.commandUnavailable, message: "launch: \(error)")
         }
-        SlashVibeLog.log("speech adapter launched pid=\(process.processIdentifier) path=\(configuration.command.executableURL.path) arguments=\(configuration.command.arguments)", category: .voice)
+        SlashVibeLog.log("speech adapter launched plugin=\(configuration.pluginID) pid=\(process.processIdentifier) arguments=\(configuration.command.arguments.count)", category: .voice)
 
         let backlogLimit = configuration.sampleRate * 2 * Self.maxBacklogSeconds * 4 / 3
         writer = AdapterInputWriter(
             handle: stdinPipe.fileHandleForWriting,
             backlogLimit: backlogLimit,
             onFailure: { [weak self] detail in
-                Task { await self?.fail(code: SpeechPluginErrorCode.commandFailed, detail: "stdin: \(detail)") }
+                Task { await self?.fail(code: SpeechPluginErrorCode.commandFailed, reason: .pipeFailure, detail: "stdin: \(detail)") }
             }
         )
 
@@ -118,7 +126,7 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
                     await self?.handle(line: line)
                 }
             } catch {
-                await self?.fail(code: SpeechPluginErrorCode.commandFailed, detail: "stdout: \(error)")
+                await self?.fail(code: SpeechPluginErrorCode.commandFailed, reason: .pipeFailure, detail: "stdout: \(error)")
                 return
             }
             await self?.outputEnded(exitStatus: exitStatus)
@@ -205,32 +213,32 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
         guard let object = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8)) as? [String: Any],
               let type = object["type"] as? String
         else {
-            fail(code: SpeechPluginErrorCode.commandFailed, detail: "stdout line is not a protocol message (\(trimmed.utf8.count) bytes)")
+            fail(code: SpeechPluginErrorCode.commandFailed, reason: .invalidOutput, detail: "stdout line is not a protocol message (\(trimmed.utf8.count) bytes)")
             return
         }
         switch type {
         case "ready":
             guard !ready else { return }
             ready = true
-            SlashVibeLog.log("speech adapter ready afterMs=\(Self.milliseconds(launchedAt.duration(to: .now)))", category: .voice, level: .debug)
+            SlashVibeLog.log("speech adapter ready plugin=\(configuration.pluginID) afterMs=\(Self.milliseconds(launchedAt.duration(to: .now)))", category: .voice, level: .debug)
         case "partial":
             partialCount += 1
         case "final":
             guard let text = object["text"] as? String else {
-                fail(code: SpeechPluginErrorCode.commandFailed, detail: "final without text")
+                fail(code: SpeechPluginErrorCode.commandFailed, reason: .invalidOutput, detail: "final without text")
                 return
             }
             texts.append(text.trimmingCharacters(in: .whitespacesAndNewlines))
         case "done":
             guard finishSent else {
-                fail(code: SpeechPluginErrorCode.commandFailed, detail: "done before finish")
+                fail(code: SpeechPluginErrorCode.commandFailed, reason: .earlyDone, detail: "done before finish")
                 return
             }
             deliver()
         case "error":
             let code = object["code"] as? String ?? ""
             let message = object["message"] as? String ?? ""
-            fail(code: Self.errorCode(for: code), detail: "adapter error code=\(code) message=\(message)")
+            fail(code: Self.errorCode(for: code), reason: .adapterError, detail: "adapter error code=\(code) message=\(message)")
         default:
             // Protocol v1 allows new message types; unrecognized ones are ignored.
             break
@@ -240,7 +248,7 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
     private func outputEnded(exitStatus: ExitStatusBox) {
         guard !finished else { return }
         let status = exitStatus.value.map { "exit \($0)" } ?? "stdout closed"
-        fail(code: SpeechPluginErrorCode.commandFailed, detail: "\(status) before done")
+        fail(code: SpeechPluginErrorCode.commandFailed, reason: .earlyExit, detail: "\(status) before done")
     }
 
     /// `error.code` in section 4 of the protocol → App error code; unrecognized ones are treated as a generic failure.
@@ -259,11 +267,11 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
 
     private func readyDeadlinePassed() {
         guard !ready else { return }
-        fail(code: SpeechPluginErrorCode.unreachable, detail: "no ready within \(configuration.timeouts.ready)")
+        fail(code: SpeechPluginErrorCode.unreachable, reason: .timeout, detail: "no ready within \(configuration.timeouts.ready)")
     }
 
     private func doneDeadlinePassed() {
-        fail(code: SpeechPluginErrorCode.commandFailed, detail: "no done within \(configuration.timeouts.done) after finish")
+        fail(code: SpeechPluginErrorCode.commandFailed, reason: .timeout, detail: "no done within \(configuration.timeouts.done) after finish")
     }
 
     private func deliver() {
@@ -271,7 +279,7 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
         finished = true
         let text = SpeechPluginText.joined(texts)
         SlashVibeLog.log(
-            "speech adapter done finals=\(texts.count) partials=\(partialCount) chars=\(text.count) totalMs=\(Self.milliseconds(launchedAt.duration(to: .now)))",
+            "speech adapter done plugin=\(configuration.pluginID) finals=\(texts.count) partials=\(partialCount) chars=\(text.count) totalMs=\(Self.milliseconds(launchedAt.duration(to: .now)))",
             category: .voice
         )
         if !text.isEmpty {
@@ -283,11 +291,13 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
         shutdown()
     }
 
-    private func fail(code: String, detail: String) {
+    private func fail(code: String, reason: FailureReason, detail: String) {
         guard !finished else { return }
         finished = true
+        // `detail` and stderr carry the adapter's own text, which belongs to the plugin's log panel only.
+        let exit = process.isRunning ? "running" : "\(process.terminationStatus)"
         SlashVibeLog.log(
-            "speech adapter failed code=\(code) detail=\(detail) path=\(configuration.command.executableURL.path) stderr=\(stderrTail.text)",
+            "speech adapter failed plugin=\(configuration.pluginID) reason=\(reason.rawValue) code=\(code) pid=\(process.processIdentifier) exit=\(exit) stderrBytes=\(stderrTail.byteCount)",
             category: .voice, level: .error
         )
         configuration.diagnostics("dictation failed code=\(code) detail=\(detail)\nstderr tail: \(stderrTail.text)")
@@ -331,7 +341,7 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
         }
         line.append(0x0A)
         if !writer.write(line), !finished {
-            fail(code: SpeechPluginErrorCode.commandFailed, detail: "adapter reads stdin slower than real time (backlog > \(Self.maxBacklogSeconds)s)")
+            fail(code: SpeechPluginErrorCode.commandFailed, reason: .backlog, detail: "adapter reads stdin slower than real time (backlog > \(Self.maxBacklogSeconds)s)")
         }
     }
 
@@ -411,6 +421,7 @@ private final class StderrTail: @unchecked Sendable {
     private let limit: Int
     private let lock = NSLock()
     private var data = Data()
+    private var total = 0
 
     init(limit: Int) {
         self.limit = limit
@@ -418,6 +429,7 @@ private final class StderrTail: @unchecked Sendable {
 
     func append(_ chunk: Data) {
         lock.lock()
+        total += chunk.count
         data.append(chunk)
         if data.count > limit { data = Data(data.suffix(limit)) }
         lock.unlock()
@@ -427,6 +439,12 @@ private final class StderrTail: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    var byteCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return total
     }
 }
 

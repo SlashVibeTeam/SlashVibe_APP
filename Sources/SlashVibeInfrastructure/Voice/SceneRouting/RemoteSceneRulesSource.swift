@@ -89,7 +89,7 @@ public actor RemoteSceneRulesSource: SceneRulesSource {
 
     private func log(_ error: SceneRulesError) {
         SlashVibeLog.log(
-            "scene rules refresh failed: \(error.localizedDescription)",
+            "scene rules refresh failed: \(SpeechFailure.logLabel(for: error))",
             category: .voice,
             level: .warning
         )

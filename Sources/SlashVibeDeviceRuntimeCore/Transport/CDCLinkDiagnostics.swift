@@ -1,6 +1,7 @@
 import Foundation
 import OSLog
 import SlashVibeDeviceProtocols
+import SlashVibeDomain
 
 public enum CDCConnectionCloseCause: String, Sendable, Equatable {
     case explicitClose = "explicit_close"
@@ -77,7 +78,7 @@ enum CDCLinkFailureCause: String, Sendable {
 public final class CDCLinkDiagnostics: @unchecked Sendable {
     public static let shared = CDCLinkDiagnostics()
 
-    private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "screenTransport")
+    private static let logger = Logger(subsystem: LogSubsystem.identifier, category: "screenTransport")
 
     private let lock = NSLock()
     private let watchdogQueue = DispatchQueue(
@@ -170,6 +171,12 @@ public final class CDCLinkDiagnostics: @unchecked Sendable {
         lock.withLock { nackCount += 1 }
     }
 
+    /// A reconnect reason as the log may carry it: the connection state shows the serial device path, the log does not.
+    static func logReason(_ reason: String) -> String {
+        reason.replacingOccurrences(of: #"/dev/[A-Za-z0-9_.\-]*[A-Za-z0-9_\-]"#, with: "/dev/…",
+                                    options: .regularExpression)
+    }
+
     func incident(cause: CDCLinkFailureCause, reason: String) {
         let now = nowProvider()
         let summary = lock.withLock { () -> (
@@ -200,7 +207,7 @@ public final class CDCLinkDiagnostics: @unchecked Sendable {
             )
         }
         Self.logger.notice(
-            "Screen link incident gen=\(summary.generation) cause=\(cause.rawValue, privacy: .public) max_write_total_ms=\(summary.maxWriteTotal) max_write_wait_ms=\(summary.maxWriteWait) max_write_handoff_ms=\(summary.maxWriteHandoff) max_write_inner_ms=\(summary.maxWriteInner) max_write_resume_ms=\(summary.maxWriteResume) pool_stall_ms=\(summary.maxPoolStall) nacks=\(summary.nacks) write_failures=\(summary.writeFailures) reason=\"\(reason, privacy: .public)\""
+            "Screen link incident gen=\(summary.generation) cause=\(cause.rawValue, privacy: .public) max_write_total_ms=\(summary.maxWriteTotal) max_write_wait_ms=\(summary.maxWriteWait) max_write_handoff_ms=\(summary.maxWriteHandoff) max_write_inner_ms=\(summary.maxWriteInner) max_write_resume_ms=\(summary.maxWriteResume) pool_stall_ms=\(summary.maxPoolStall) nacks=\(summary.nacks) write_failures=\(summary.writeFailures) reason=\"\(Self.logReason(reason), privacy: .public)\""
         )
         begin(generation: summary.generation)
     }

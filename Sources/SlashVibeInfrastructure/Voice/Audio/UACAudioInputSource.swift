@@ -101,7 +101,8 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
             throw UACAudioInputError.incompatibleNativeFormat
         }
         SlashVibeLog.log(
-            "UAC capture selecting device name=\(device.name) uid=\(device.uid) " +
+            "UAC capture selecting device transport=\(SlashVibeUACDeviceCatalog.transportLabel(device.transportType)) " +
+            "uid=\(SlashVibeLog.redact(device.uid)) " +
             "nativeRate=\(nativeFormat.sampleRate) channels=\(nativeFormat.channelCount)",
             category: .voice
         )

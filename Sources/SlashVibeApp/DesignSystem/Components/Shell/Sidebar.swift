@@ -20,6 +20,8 @@ struct Sidebar: View {
     var isAccountMenuOpen = false
     var onAccountMenu: () -> Void = {}
     var onStatusPanel: () -> Void = {}
+    /// Nil: no bug button in the status row.
+    var onReportBug: (() -> Void)?
     var onUpgrade: () -> Void = {}
 
     private func n(_ value: CGFloat) -> CGFloat { Theme.Layout.night(value) }
@@ -68,7 +70,7 @@ struct Sidebar: View {
             }
             SidebarStatusRow(account: account, updateBadge: appServices.updateBadgeStore.badge,
                              device: appServices.screenCoordinator,
-                             onOpen: onStatusPanel)
+                             onOpen: onStatusPanel, onReportBug: onReportBug)
         }
         .animation(.easeOut(duration: 0.2), value: account.creditsOut)
         .padding(.leading, Theme.Spacing.xxl).padding(.trailing, Theme.Spacing.xxl)
@@ -209,7 +211,7 @@ struct CreditsRing: View {
 }
 
 /// Sidebar bottom row: credits ring on the left, updates (a dot when an update can run now) on the right. Both open
-/// the same status panel.
+/// the same status panel. The bug button, left of updates, has its own action and leaves the other two where they are.
 struct SidebarStatusRow: View {
     let account: AccountDisplay
     let updateBadge: UpdateBadgeKind?
@@ -217,6 +219,8 @@ struct SidebarStatusRow: View {
     /// observed here, within this row.
     @ObservedObject var device: ScreenCoordinator
     let onOpen: () -> Void
+    /// Nil: no bug button.
+    let onReportBug: (() -> Void)?
 
     private func n(_ value: CGFloat) -> CGFloat { Theme.Layout.night(value) }
 
@@ -232,27 +236,35 @@ struct SidebarStatusRow: View {
 
     var body: some View {
         HStack {
-            iconButton(label: account.creditsLabel) {
+            iconButton(label: account.creditsLabel, action: onOpen) {
                 // With credits unknown draw only the track, no progress: unreadable is not 0.
                 CreditsRing(fraction: account.credits?.planFraction, exhausted: account.creditsOut != nil)
             }
             Spacer()
-            iconButton(label: updateLabel) {
-                SVIcon(asset: "V2Download", size: n(17))
-                    .overlay(alignment: .topTrailing) {
-                        if updateIsActionable {
-                            Circle().fill(Theme.Colors.accentFill)
-                                .frame(width: n(6), height: n(6)).offset(x: n(1), y: n(-1))
-                        }
+            HStack(spacing: 0) {
+                if let onReportBug {
+                    iconButton(label: AppCopy.problemReportTitle, action: onReportBug) {
+                        SVIcon(asset: "V2Bug", size: n(17))
                     }
+                }
+                iconButton(label: updateLabel, action: onOpen) {
+                    SVIcon(asset: "V2Download", size: n(17))
+                        .overlay(alignment: .topTrailing) {
+                            if updateIsActionable {
+                                Circle().fill(Theme.Colors.accentFill)
+                                    .frame(width: n(6), height: n(6)).offset(x: n(1), y: n(-1))
+                            }
+                        }
+                }
             }
         }
         .padding(.leading, Theme.Spacing.xxs).padding(.trailing, Theme.Spacing.xs)
         .frame(height: n(28))
     }
 
-    private func iconButton<Label: View>(label: String, @ViewBuilder content: () -> Label) -> some View {
-        Button(action: onOpen) {
+    private func iconButton<Label: View>(label: String, action: @escaping () -> Void,
+                                         @ViewBuilder content: () -> Label) -> some View {
+        Button(action: action) {
             content()
                 .frame(width: n(28), height: n(28))
                 .foregroundStyle(Theme.Colors.inkSecondaryStrong)

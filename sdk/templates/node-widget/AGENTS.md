@@ -114,6 +114,6 @@ Report what you verified and how, and what you could not verify.
 | **Restarting in N s** | The end of the Output tab; `heartbeat timed out` in the host log means the event loop was blocked |
 | **Can't start** | The plugin's page: the Node version it needs |
 | Running, nothing on the screen | Another plugin holds the screen, or no device and no preview: open the plugin's page on **Manage plugins** |
-| The connection keeps closing | `pluginLink.session rejected code=… detail=…` in the host log; `detail` names the rule |
+| The connection keeps closing | `pluginLink.session rejected code=… plugin=… detail=…` in the host log; `detail` names the rule |
 
 The full list is in the SDK's `troubleshooting.md`.

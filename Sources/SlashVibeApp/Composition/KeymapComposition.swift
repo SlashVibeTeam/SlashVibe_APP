@@ -75,19 +75,12 @@ enum KeymapComposition {
         case .javascript: language = .javascript
         case .shell: language = .shell
         }
-        switch await KeymapScriptRunner.run(script.source, language: language) {
-        case .finished(let status, let output):
-            if status == 0 {
-                if !output.isEmpty {
-                    SlashVibeLog.log("keymap \(script.language.rawValue) output: \(output)", category: .display, level: .info)
-                }
-                return nil
-            }
-            return "\(script.language.rawValue) exited \(status): \(output)"
-        case .timedOut:
-            return "\(script.language.rawValue) timed out"
-        case .failedToLaunch(let reason):
-            return "\(script.language.rawValue) failed to launch: \(reason)"
+        let outcome = await KeymapScriptRunner.run(script.source, language: language)
+        let summary = "\(script.language.rawValue) \(outcome.logSummary)"
+        guard case .finished(0, let output) = outcome else { return summary }
+        if !output.isEmpty {
+            SlashVibeLog.log("keymap \(summary)", category: .display, level: .info)
         }
+        return nil
     }
 }

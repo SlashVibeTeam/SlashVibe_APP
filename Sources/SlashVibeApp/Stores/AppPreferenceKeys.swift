@@ -63,6 +63,11 @@ enum AppPreferenceKeys {
         static let firmwareVersionRecord = "device.firmware.versionRecord.v1"
     }
 
+    /// When this Mac first ran a build whose log may be sent with a problem report; a `Date`.
+    enum ProblemReport {
+        static let logCollectionStart = "problemReport.logCollectionStart"
+    }
+
     /// Developer mode: controls whether the engineering-level section in the settings page is shown.
     enum Developer {
         static let mode = "developer.mode"

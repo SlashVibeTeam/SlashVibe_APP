@@ -15,7 +15,7 @@
 #   ./Scripts/dev/dev_log.sh voice auth   # voice + auth
 #   ./Scripts/dev/dev_log.sh devicePlugin # device runtime IPC + plugin display
 #
-# Categories: voice | hardware | agent | display | ui | auth | stats | update | devicePlugin
+# Categories: voice | hardware | agent | display | ui | auth | stats | update | devicePlugin | problemReport
 
 set -euo pipefail
 

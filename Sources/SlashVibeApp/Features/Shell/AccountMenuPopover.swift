@@ -114,6 +114,8 @@ struct StatusPanelPopover: View {
     let onUpdate: (UpdateBadgeKind) -> Void
     let onOpenPlans: () -> Void
     let onClose: () -> Void
+    /// Nil: no bug button in the status row.
+    let onReportBug: (() -> Void)?
 
     static let width: CGFloat = nightScaled(320)
     /// Distance from the panel's bottom status row to the panel's leading and bottom edges.
@@ -177,7 +179,8 @@ struct StatusPanelPopover: View {
             }
             .padding(nightScaled(6))
             Rectangle().fill(Theme.Colors.popoverLine).frame(height: 1).padding(.top, Theme.Spacing.xs)
-            SidebarStatusRow(account: account, updateBadge: updateBadge, device: device, onOpen: onClose)
+            SidebarStatusRow(account: account, updateBadge: updateBadge, device: device, onOpen: onClose,
+                             onReportBug: onReportBug)
                 .frame(width: Self.rowWidth)
                 .padding(.leading, Self.rowLeadingInset)
                 .padding(.top, Theme.Spacing.sm).padding(.bottom, Self.rowBottomInset)

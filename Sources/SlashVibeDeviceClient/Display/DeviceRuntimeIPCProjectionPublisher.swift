@@ -87,7 +87,7 @@ struct DeviceRuntimeIPCProjectionMetrics: Sendable {
 /// The Mac side of "Session state sync" in the firmware repo's USB communication refactoring doc (`docs/` folder of the firmware repo).
 public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
     private static let logger = Logger(
-        subsystem: "ai.slashvibe.desktop",
+        subsystem: LogSubsystem.identifier,
         category: "screenProjection"
     )
     private static let primaryScreen = LogicalEndpointID(rawValue: "primary-screen")

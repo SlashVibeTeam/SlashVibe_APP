@@ -8,3 +8,6 @@ SLASHVIBE_APP_NAME = SlashVibe
 // Whether to wire up the software update check (Info.plist SlashVibeSoftwareUpdate).
 // Official builds set YES; open-source builds are overridden to NO by build_app.sh --oss: no update manifest lookup, no update entry shown.
 SLASHVIBE_SOFTWARE_UPDATE = YES
+
+// Whether to offer problem reports (Info.plist SlashVibeProblemReport). Stays NO until the backend takes them.
+SLASHVIBE_PROBLEM_REPORT = NO

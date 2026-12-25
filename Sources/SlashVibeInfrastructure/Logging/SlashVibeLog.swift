@@ -12,11 +12,10 @@ public enum LogCategory: String, Sendable {
     case stats
     case update
     case devicePlugin
+    case problemReport
 }
 
 public enum SlashVibeLog {
-  private static let subsystem = "ai.slashvibe.desktop"
-
   public static func log(
     _ message: String,
     category: LogCategory,
@@ -61,6 +60,6 @@ public enum SlashVibeLog {
   }
 
   private static func logger(for category: LogCategory) -> Logger {
-    Logger(subsystem: subsystem, category: category.rawValue)
+    Logger(subsystem: LogSubsystem.identifier, category: category.rawValue)
   }
 }

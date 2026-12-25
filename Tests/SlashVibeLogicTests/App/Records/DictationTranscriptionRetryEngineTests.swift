@@ -63,6 +63,25 @@ struct DictationTranscriptionRetryEngineTests {
     }
 
     @Test
+    func failedRetryLogsTheServerCodeWithoutItsMessage() async throws {
+        let starter = MockSpeechSessionStarter()
+        let logs = LogCapture()
+        let engine = makeEngine(starter: starter, logHandler: logs.handler)
+
+        let task = Task {
+            try await engine.transcribe(pcm: makePCM(byteCount: 3_200), sampleRate: 16_000)
+        }
+        starter.client.emit(.error(code: "PROBE_CODE", message: "PRIVATE-MARKER", fatal: true))
+
+        await #expect(throws: DictationTranscriptionRetryError.self) {
+            try await task.value
+        }
+
+        #expect(logs.messages().contains { $0.contains("PROBE_CODE") })
+        #expect(!logs.messages().contains { $0.contains("PRIVATE-MARKER") })
+    }
+
+    @Test
     func startFailureMapsToConnectionFailed() async throws {
         let starter = MockSpeechSessionStarter(startError: SpeechSessionStartError.connectionFailed)
         let engine = makeEngine(starter: starter)
@@ -93,7 +112,8 @@ private func makeEngine(
     starter: MockSpeechSessionStarter,
     capabilities: SpeechCapabilities = TestFixtures.speechCapabilities(),
     capabilitiesError: Error? = nil,
-    settings: VoiceInputSettings = VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000)
+    settings: VoiceInputSettings = VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000),
+    logHandler: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
 ) -> DictationTranscriptionRetryEngine {
     DictationTranscriptionRetryEngine(
         speechSessionStarter: starter,
@@ -101,7 +121,8 @@ private func makeEngine(
         settingsProvider: { settings },
         hotWordsProvider: { [] },
         sleepClock: ManualSleepClock(),
-        chunkInterval: nil
+        chunkInterval: nil,
+        logHandler: logHandler
     )
 }
 
