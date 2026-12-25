@@ -4,8 +4,8 @@ import SlashVibeDomain
 @testable import SlashVibeInfrastructure
 
 /// Shared assembly of the OpenCode read-layer test world (design/read-layer.md "Unified read layer"): a `session_v2` temp database,
-/// TUI holder records and a desktop app switch, through the real index owner, viewer registry and ingress. Driving: `refresh()` is
-/// the engine's 3s `opencode.viewers` tick; `drainBatches()` takes every batch that arrived.
+/// TUI holder records, a desktop app switch and a running service, through the real index owner, viewer registry and ingress.
+/// Driving: `refresh()` is the engine's 3s `opencode.viewers` tick; `drainBatches()` takes every batch that arrived.
 final class OpenCodeReadLayerWorld: @unchecked Sendable {
 
     typealias SessionFixture = (id: String, idleMSAgo: Double?, archived: Bool)
@@ -31,7 +31,8 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
         now: Date = IngressWorlds.now,
         sessions: [SessionFixture] = [],
         viewers: [ViewerFixture] = [],
-        desktopAppRunning: Bool = false
+        desktopAppRunning: Bool = false,
+        monitoringStartedMSAgo: Double = 0
     ) async throws -> OpenCodeReadLayerWorld {
         let dirs = try OpenCodeReadLayerHarness.makeDirs()
         try OpenCodeReadLayerHarness.makeDatabase(dirs: dirs)
@@ -51,6 +52,7 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
         let reachability = OpenCodeReachabilityDetector(
             viewers: viewerRegistry,
             appRunning: app,
+            serviceDetector: OpenCodeServiceDetector(runExecutable: { _, _ in "4242\n" }),
             clock: { [probeClock] in probeClock.now }
         )
         let ingress = OpenCodeSessionIngress(index: index, reachability: reachability)
@@ -62,7 +64,7 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
                 await recorder.record(batch)
             }
         }
-        await ingress.activate()
+        await ingress.activate(now: now.addingTimeInterval(-monitoringStartedMSAgo / 1_000))
         await index.activate()
         return OpenCodeReadLayerWorld(
             now: now,
@@ -131,6 +133,22 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
     /// Adds a session row whose activity is `idleMSAgo` before the world clock.
     func insertSession(_ session: SessionFixture) throws {
         try Self.insert(session, dirs: dirs, now: now)
+    }
+
+    /// Writes a session's last turn, its times before the world clock. An end before the start belongs to the turn before it.
+    func setTurn(_ id: String, startedMSAgo: Double?, endedMSAgo: Double?, outcome: String?) throws {
+        let nowMS = now.timeIntervalSince1970 * 1_000
+        try OpenCodeReadLayerHarness.setTurn(
+            dirs: dirs, id: id, busyMS: startedMSAgo.map { nowMS - $0 }, idleMS: endedMSAgo.map { nowMS - $0 }, outcome: outcome
+        )
+    }
+
+    func dropColumn(_ name: String) throws {
+        try OpenCodeReadLayerHarness.dropColumn(dirs: dirs, name: name)
+    }
+
+    func deleteSession(_ id: String) throws {
+        try OpenCodeReadLayerHarness.deleteSession(dirs: dirs, id: id)
     }
 
     /// Writes the TUI holder record; nil removes every record, so no TUI is live. The next round reads the new record.

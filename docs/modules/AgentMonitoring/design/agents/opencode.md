@@ -20,9 +20,13 @@ The running desktop App or a live TUI, even on its home page, can open any recen
 
 The `session_v2` index supplies at most 200 rows. Require `id` and `parent_id`. Title and directory may be missing. Use the later of busy and idle time. Older 2.0.x versions may supply only `time_idle`. Skip rows with neither. Forks leave the original listed. Reverts keep the same ID.
 
+A session whose row is gone has ended; one past the 200-row limit has not.
+
 ### Record reading
 
-The database supplies no turn replay. After a restart, wait for the next live event.
+Discovery replays the session's last turn once, if it started before monitoring did, so its card has a status and time after a restart. `time_busy` starts the turn and is its live turn key. `time_idle` ends it, with `idle_outcome` `succeeded`, `failed` or `interrupted`. A new turn leaves both from the turn before, so an end earlier than the start means the turn is running.
+
+Replay nothing without `time_busy`, or for a finished turn with an unknown or missing outcome. Read the rows again for the replay: a turn older than the live one would replace it. Prompts, replies and every later change come from live events.
 
 ### Live events
 
