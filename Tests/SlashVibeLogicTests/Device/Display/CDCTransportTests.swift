@@ -8,6 +8,13 @@ import Testing
 /// Contract tests for the device subprocess CDC transport over pw_hdlc: handshake, binding generation, discovery, dispatch and outbound.
 @Suite
 struct CDCTransportTests {
+    @Test
+    func loggedReconnectReasonLeavesOutTheSerialDevicePath() {
+        let logged = CDCLinkDiagnostics.logReason("Waiting for the reserved CDC endpoint at /dev/cu.usbmodemPRIVATE_01-2.")
+
+        #expect(logged == "Waiting for the reserved CDC endpoint at /dev/….")
+    }
+
     // MARK: - Handshake
 
     @Test

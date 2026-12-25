@@ -83,4 +83,12 @@ struct BackendEndpointConfigurationTests {
             }
         }
     }
+
+    @Test
+    func loggedPathMasksTheCheckoutSessionID() {
+        let logged = BackendEndpointConfiguration.Account.logPath("/base/app/v1/account/checkout/cs_test_123456789012345")
+
+        #expect(logged == "/base/app/v1/account/checkout/cs_test_1234…")
+        #expect(BackendEndpointConfiguration.Account.logPath("/app/v1/account/checkout") == "/app/v1/account/checkout")
+    }
 }

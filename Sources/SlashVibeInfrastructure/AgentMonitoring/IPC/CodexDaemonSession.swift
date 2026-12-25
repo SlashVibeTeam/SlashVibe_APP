@@ -173,7 +173,7 @@ struct CodexDaemonSession {
                 guard let header = try? JSONDecoder().decode(Header.self, from: data), header.id == id else { continue }
                 if let error = header.error {
                     SlashVibeLog.log(
-                        "codex daemon: \(method) rejected: \(error.code) \(error.message)",
+                        "codex daemon: \(method) rejected: \(error.code)",
                         category: .agent,
                         level: .warning
                     )

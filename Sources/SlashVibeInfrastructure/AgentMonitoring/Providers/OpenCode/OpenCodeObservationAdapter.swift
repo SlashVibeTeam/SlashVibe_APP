@@ -25,7 +25,7 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
         do {
             decoded = try OpenCodeHookPayloadParser.decode(payload)
         } catch {
-            return .failure(HookAdapterRejection(frameID: frameID, reason: "undecodable payload: \(error)"))
+            return .failure(HookAdapterRejection(frameID: frameID, reason: "undecodable payload: \(error)", logReason: "undecodable payload: \(LogErrorLabel.describe(error))"))
         }
         let frame = Frame(
             frameID: frameID,
@@ -62,7 +62,7 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
         case "form.replied", "form.cancelled":
             return formEnded(frame)
         default:
-            return .failure(frame.reject("unknown event type: \(decoded.type)"))
+            return .failure(frame.reject("unknown event type: \(decoded.type)", logReason: "unknown event type"))
         }
     }
 
@@ -184,7 +184,7 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
             return .failure(frame.reject("session.tool.called missing slashvibe.toolName"))
         }
         guard let operation = OpenCodeToolOperation.operation(toolName: toolName, input: frame.data.value(forKey: "input")) else {
-            return .failure(frame.reject("session.tool.called unresolved operation for tool=\(toolName)"))
+            return .failure(frame.reject("session.tool.called unresolved operation for tool=\(toolName)", logReason: "session.tool.called unresolved operation"))
         }
         return .success([frame.observation(id, .activity(
             turnKey: turnKey,
@@ -370,8 +370,8 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
             OpenCodeObservationAdapter.sanitized(data.value(forKey: key)?.string)
         }
 
-        func reject(_ reason: String) -> HookAdapterRejection {
-            HookAdapterRejection(frameID: frameID, reason: reason)
+        func reject(_ reason: String, logReason: String? = nil) -> HookAdapterRejection {
+            HookAdapterRejection(frameID: frameID, reason: reason, logReason: logReason)
         }
 
         func ownership(sessionID: String) -> Ownership {

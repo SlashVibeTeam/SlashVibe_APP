@@ -31,7 +31,7 @@ public enum CodexObservationAdapter: HookObservationAdapter {
         do {
             decoded = try CodexHookPayloadParser.decode(payload)
         } catch {
-            return .failure(HookAdapterRejection(frameID: frameID, reason: "undecodable payload: \(error)"))
+            return .failure(HookAdapterRejection(frameID: frameID, reason: "undecodable payload: \(error)", logReason: "undecodable payload: \(LogErrorLabel.describe(error))"))
         }
 
         guard let sessionID = HookText.sanitized(decoded.sessionID) else {
@@ -71,7 +71,7 @@ public enum CodexObservationAdapter: HookObservationAdapter {
         case "PreCompact", "PostCompact":
             return .success([])
         default:
-            return .failure(HookAdapterRejection(frameID: frameID, reason: "unknown hook_event_name: \(decoded.hookEventName)"))
+            return .failure(.unknownEvent(frameID: frameID, name: decoded.hookEventName))
         }
     }
 
@@ -173,7 +173,7 @@ public enum CodexObservationAdapter: HookObservationAdapter {
             return .failure(HookAdapterRejection(frameID: frameID, reason: "PreToolUse missing tool_name"))
         }
         guard let operation = CodexToolOperation.operation(toolName: toolName, toolInput: payload.toolInput) else {
-            return .failure(HookAdapterRejection(frameID: frameID, reason: "PreToolUse unresolved operation for tool_name=\(toolName)"))
+            return .failure(HookAdapterRejection(frameID: frameID, reason: "PreToolUse unresolved operation for tool_name=\(toolName)", logReason: "PreToolUse unresolved operation"))
         }
         let observation = ToolActivityObservation(
             activityKey: activityKey,
@@ -280,7 +280,7 @@ public enum CodexObservationAdapter: HookObservationAdapter {
             return .failure(HookAdapterRejection(frameID: frameID, reason: "PermissionRequest missing tool_name"))
         }
         guard let operation = CodexToolOperation.operation(toolName: toolName, toolInput: payload.toolInput) else {
-            return .failure(HookAdapterRejection(frameID: frameID, reason: "PermissionRequest unresolved operation for tool_name=\(toolName)"))
+            return .failure(HookAdapterRejection(frameID: frameID, reason: "PermissionRequest unresolved operation for tool_name=\(toolName)", logReason: "PermissionRequest unresolved operation"))
         }
         // Temporary identity; the BridgeIngress binder rewrites it to the PreToolUse.tool_use_id that arrived first for the same turn.
         let requestKey = HookToolPermissionBinder.unboundRequestKey(frameID: frameID)

@@ -1,4 +1,5 @@
 import Foundation
+import SlashVibeDomain
 
 /// PluginLink message: one JSON per WS text frame, discriminated by the top-level `op`; the payload fields and
 /// `op` are flattened at the same level. A decode error is a protocol-level error: the host replies `invalidMessage` and disconnects.
@@ -32,10 +33,29 @@ public enum PluginLinkMessage: Equatable, Sendable {
     case languageChanged(PluginLinkLanguageChanged)
 }
 
-public enum PluginLinkMessageError: Error, Equatable, Sendable {
+public enum PluginLinkMessageError: Error, Equatable, Sendable, CustomStringConvertible {
     case missingOp
     case unknownOp(String)
-    case invalidPayload(String)
+    /// `cause` is `description` cut down to what the system log may carry.
+    case invalidPayload(String, cause: String)
+
+    /// Sent back to the plugin as the rejection message.
+    public var description: String {
+        switch self {
+        case .missingOp: "missingOp"
+        case .unknownOp(let op): "unknownOp(\(op.debugDescription))"
+        case .invalidPayload(let detail, _): "invalidPayload(\(detail.debugDescription))"
+        }
+    }
+
+    /// The system log's form: nothing the plugin sent.
+    public var logLabel: String {
+        switch self {
+        case .missingOp: "missingOp"
+        case .unknownOp: "unknownOp"
+        case .invalidPayload(_, let cause): "invalidPayload \(cause)"
+        }
+    }
 }
 
 extension PluginLinkMessage: Codable {
@@ -79,7 +99,7 @@ extension PluginLinkMessage: Codable {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             op = try container.decodeIfPresent(String.self, forKey: .op)
         } catch {
-            throw PluginLinkMessageError.invalidPayload(String(describing: error))
+            throw PluginLinkMessageError.invalidPayload(String(describing: error), cause: LogErrorLabel.describe(error))
         }
         guard let op else {
             throw PluginLinkMessageError.missingOp
@@ -146,7 +166,7 @@ extension PluginLinkMessage: Codable {
         } catch let error as PluginLinkMessageError {
             throw error
         } catch {
-            throw PluginLinkMessageError.invalidPayload(String(describing: error))
+            throw PluginLinkMessageError.invalidPayload(String(describing: error), cause: LogErrorLabel.describe(error))
         }
     }
 

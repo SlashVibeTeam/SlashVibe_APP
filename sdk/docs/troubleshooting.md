@@ -16,7 +16,7 @@ Two places hold the evidence. Read both before you change code.
    Use `log show --last 10m` with the same predicate for the past.
 
 The lines to look for are listed in [process.md](process.md#6-host-log). The
-most useful one is `pluginLink.session rejected code=… detail=…`: `detail`
+most useful one is `pluginLink.session rejected code=… plugin=… detail=…`: `detail`
 names the rule that was broken.
 
 ## 1. Status on Manage plugins
@@ -100,7 +100,7 @@ status. The app does not read it; it is there for you.
 
 ## 7. `invalidMessage`: the app closed the connection
 
-The host log shows `pluginLink.session rejected code=invalidMessage detail=…`,
+The host log shows `pluginLink.session rejected code=invalidMessage plugin=… detail=…`,
 then your process reconnects. If every connection breaks the same rule, the
 libraries exit after three times, and the app restarts the plugin with growing
 delays.
@@ -111,7 +111,7 @@ delays.
 | `expected a JSON text frame` | A binary frame arrived before the handshake |
 | `business message before ready` | A business message arrived before `ready` |
 | `unexpected message after hello` | `hello` was sent twice, or a message that only the app may send |
-| A decoding error that names a key or a type | An unknown `op`, or a missing or mistyped field. Validate against `sdk/schemas/protocol.schema.json`. |
+| `unknownOp`, `missingOp`, or `invalidPayload` with a kind of error and a field | An unknown or missing `op`, or a missing or mistyped field. The **Output** tab has the full decoding error. Validate against `sdk/schemas/protocol.schema.json`. |
 | `unknown binary op <n>` | The first byte of a binary frame was not `0x01` or `0x03` |
 | `empty binary frame` | An empty binary frame was sent |
 | `fps must be one of 15/30/45/60` | `displayStart` asked for another frame rate |

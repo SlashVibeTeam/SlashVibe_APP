@@ -124,6 +124,13 @@ public enum BackendEndpointConfiguration {
         public static let summaryPath = "/app/v1/account/summary"
         public static let catalogPath = "/app/v1/account/catalog"
         public static let checkoutPath = "/app/v1/account/checkout"
+
+        /// A request's path as the log may carry it: a checkout session id in it is masked.
+        static func logPath(_ path: String) -> String {
+            guard let marker = path.range(of: checkoutPath + "/") else { return path }
+            return path[..<marker.upperBound]
+                + SlashVibeLog.redact(String(path[marker.upperBound...]), visiblePrefix: 12)
+        }
         public static let cancelPath = "/app/v1/account/subscription/cancel"
         public static let resumePath = "/app/v1/account/subscription/resume"
         public static let upgradePath = "/app/v1/account/subscription/upgrade"

@@ -322,7 +322,7 @@ public final class SwitchableAudioInputSource: RoutableAudioInputSource, @unchec
         sessionID: UInt64,
         fallbackReason: String? = nil
     ) {
-        let uid = deviceUID(for: route) ?? "n/a"
+        let uid = deviceUID(for: route).map { SlashVibeLog.redact($0) } ?? "n/a"
         let reason = fallbackReason ?? "none"
         hardwareDebugLog(
             "audio route \(event) session=\(sessionID) route=\(route.rawValue) " +

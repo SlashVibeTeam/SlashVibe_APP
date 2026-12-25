@@ -5,6 +5,13 @@ import Testing
 @Suite("CodexHookTrustWriter")
 struct CodexHookTrustWriterTests {
 
+    @Test
+    func unparsedVersionOutputStaysOutOfTheLogLabel() {
+        #expect(CodexTrustPendingReason.codexVersionUnparsable("PRIVATE-MARKER").logLabel == "codexVersionUnparsable")
+        #expect(CodexTrustPendingReason.unsupportedCodexVersion("0.1.0").logLabel
+                == CodexTrustPendingReason.unsupportedCodexVersion("0.1.0").diagnosticText)
+    }
+
     private let hooksJSONPath = "/Users/user/.codex/hooks.json"
     private let marker = "# slashvibe-codex-managed"
 
