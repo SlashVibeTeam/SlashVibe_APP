@@ -35,7 +35,7 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
 
     /// The GUI store source is one per subscription-form root (official `Claude` / custom-3p `Claude-3p` /
     /// dev variants, see `AgentMonitorPaths.claudeGuiSessionStoreDirectoryURLs`);
-    /// the manifest streams are subscribed per source, and session-level reverse lookup takes the first hit in order.
+    /// the manifest streams are subscribed per source, and session-level reverse lookup takes the newest copy among them.
     private let guiManifests: [ClaudeGUISessionStoreOwner]
     private let registryManifest: ClaudeSessionRegistryOwner
     private let tailPool: FileTailPool
@@ -174,15 +174,10 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
 
     // MARK: - Discovery (manifest stream consumption)
 
-    /// Multi-store-root session-level reverse lookup: a session record exists only in the store corresponding to the subscription form that created it
-    /// (the same cliSessionID is not duplicated across stores), and the first hit in candidate-root order is the owning store.
+    /// Multi-store-root session-level reverse lookup: the same session can be listed under more than one root, and the entry
+    /// that stands for it is the one the union of the roots takes.
     private func guiSessionEntry(forCliSessionID cliSessionID: String) async -> ClaudeCodeGUISessionEntry? {
-        for guiManifest in guiManifests {
-            if let entry = await guiManifest.guiSessionEntry(forCliSessionID: cliSessionID) {
-                return entry
-            }
-        }
-        return nil
+        await ClaudeGUISessionStoreOwner.guiSessionEntry(forCliSessionID: cliSessionID, in: guiManifests)
     }
 
     /// internal (not private): driven directly by tests.

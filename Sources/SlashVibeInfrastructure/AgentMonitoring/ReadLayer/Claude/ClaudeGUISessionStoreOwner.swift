@@ -4,7 +4,7 @@ import SlashVibeDomain
 
 /// Claude GUI store source (design/read-layer.md "Unified read layer"):
 /// the sole read owner of `~/Library/Application Support/Claude-3p/claude-code-sessions`,
-/// publishing a manifest snapshot for all subscribers.
+/// publishing a manifest stream for all subscribers and answering lookups from its snapshot of the whole list.
 ///
 /// **Driving**: FSEvents (file-granularity events, triggered as soon as the GUI writes the store) + TTL snapshot reconciliation (the engine
 /// wakes `reconcile()` every 10s, covering FSEvents dropped events, rediscovery when the GUI opens later, and archive-bit
@@ -12,7 +12,7 @@ import SlashVibeDomain
 ///
 /// **Concurrency model (actor fan-out exemplar `CodexThreadsIndexOwner`)**: reading the GUI store
 /// (directory scan + per-file JSON parse) runs in nonisolated async static methods and does not occupy the
-/// actor thread; manifest truncation + diff + fan-out complete atomically in an isolated section with no await;
+/// actor thread; replacing the snapshot and fanning out complete atomically in an isolated section with no await;
 /// `onTermination` only creates a Task; termination goes through an explicit `shutdown()`. Concurrent reconciliation (a TTL tick and an
 /// FSEvents event arriving together) is merged via `isReconciling` — a merged-away trigger is backstopped by the next TTL tick
 /// or the next FSEvents event.
@@ -20,10 +20,13 @@ import SlashVibeDomain
 /// **Manifest semantics**: cold-start batch, event increments, and TTL full reconciliation are all consumed by this owner;
 /// entries are idempotent, last-writer-wins, with no tombstones — archiving (`isArchived`) is the only removal signal,
 /// and a hard-deleted GUI store file produces no delivery (card retirement goes through liveness absence). **Manifest bound**:
-/// delivery is truncated to top-N by activity time descending (`AgentMonitorConstants.manifestLimit`),
-/// keyed the same as the admission window — qualifying entries in the window ⊆ manifest; a log is written when truncation hits the cap (a scale assumption hitting
-/// its limit becomes visible). `recordPath` = the derived existing transcript path (`cwd` munge + existence
-/// check, see `ClaudeTranscriptLocator`), and nil for no transcript (GUI-only session).
+/// a full read and a new subscription deliver the top-N by activity time descending (`AgentMonitorConstants.manifestLimit`),
+/// keyed the same as the admission window; a log is written when the bound cuts entries off (a scale assumption hitting
+/// its limit becomes visible). The snapshot is not bounded: a live card can be older than the newest N, and lookups by
+/// `cliSessionID` (jump, liveness, anchor) must still find it. `recordPath` = the derived existing transcript path (`cwd` munge
+/// + existence check, see `ClaudeTranscriptLocator`), and nil for no transcript (GUI-only session).
+/// **One file per session**: of the files carrying one `cliSessionID`, in any account folder or store root, the newest stands for
+/// the session, by activity time and then by the file's modification date (archiving leaves the activity time as it was).
 /// TTL reconciliation redelivers unchanged entries — consumers handle it idempotently and use it to re-evaluate the gate (the GUI
 /// opened-later scenario).
 ///
@@ -40,8 +43,10 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
     private let fileManager: FileManager
     private let watcher: DirectoryEventWatcher
     private var snapshotByCliSessionID: [String: ClaudeCodeGUISessionEntry] = [:]
-    /// The most recent store read (`AgentRead`), for the snapshot port.
-    private var lastRead: AgentRead<[ClaudeCodeGUISessionEntry]> = .notRead
+    /// How the most recent store read ended (`AgentRead`), for the snapshot port; its entries are in the snapshot.
+    private var lastRead: AgentRead<Listed> = .notRead
+    /// The value of a read that ended in `read`.
+    private struct Listed: Sendable, Equatable {}
     /// The unreadable reason already in the log (see `AgentRead.logUnreadable`).
     private var loggedUnreadableReason: String?
     private var consumerTask: Task<Void, Never>?
@@ -70,9 +75,9 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
         )
     }
 
-    /// Subscribe to the manifest stream: each call returns an independent new stream and replays the full in-memory snapshot (activity time descending,
-    /// same order as manifest selection) — resubscription does not depend on the next TTL tick; when the store is unavailable (including before the first cold-start
-    /// reconciliation) the replay is empty. After the terminal state, subscription terminates immediately.
+    /// Subscribe to the manifest stream: each call returns an independent new stream and replays what the stream delivers of the
+    /// snapshot (the newest N, activity time descending) — resubscription does not depend on the next TTL tick; when the store is
+    /// unavailable (including before the first cold-start reconciliation) the replay is empty. After the terminal state, subscription terminates immediately.
     public func makeEntriesStream() -> AsyncStream<SessionManifestEntry> {
         let id = UUID()
         let (stream, continuation) = AsyncStream.makeStream(
@@ -84,7 +89,7 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
             return stream
         }
         if lastRead.isRead {
-            for entry in snapshotByCliSessionID.values.sorted(by: Self.isNewer) {
+            for entry in deliveredEntries() {
                 continuation.yield(manifestEntry(for: entry))
             }
         }
@@ -100,14 +105,29 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
         entrySubscribers[id] = nil
     }
 
-    /// Ordering of the subscription replay: activity time descending, missing values last (manifest selection order: newest first).
-    private static func isNewer(
-        _ lhs: ClaudeCodeGUISessionEntry,
-        than rhs: ClaudeCodeGUISessionEntry
-    ) -> Bool {
-        let lhsKey = (lhs.lastActivityAt ?? .distantPast, lhs.cliSessionID)
-        let rhsKey = (rhs.lastActivityAt ?? .distantPast, rhs.cliSessionID)
-        return lhsKey > rhsKey
+    /// Which of two files of one session is the newer: by activity time, then by modification date. A missing value is the oldest.
+    private static func isNewerFile(_ lhs: ClaudeCodeGUISessionEntry, than rhs: ClaudeCodeGUISessionEntry) -> Bool {
+        (lhs.lastActivityAt ?? .distantPast, lhs.fileModifiedAt ?? .distantPast)
+            > (rhs.lastActivityAt ?? .distantPast, rhs.fileModifiedAt ?? .distantPast)
+    }
+
+    /// One entry per session, newest first: of the files carrying one `cliSessionID` the newer (`isNewerFile`) is taken. The order
+    /// is activity time descending, missing values last; the session id settles a tie.
+    private static func onePerSession(
+        _ entries: some Sequence<ClaudeCodeGUISessionEntry>
+    ) -> [ClaudeCodeGUISessionEntry] {
+        Dictionary(
+            entries.map { ($0.cliSessionID, $0) },
+            uniquingKeysWith: { isNewerFile($1, than: $0) ? $1 : $0 }
+        )
+        .values.sorted {
+            ($0.lastActivityAt ?? .distantPast, $0.cliSessionID) > ($1.lastActivityAt ?? .distantPast, $1.cliSessionID)
+        }
+    }
+
+    /// The part of the snapshot the manifest stream delivers.
+    private func deliveredEntries() -> ArraySlice<ClaudeCodeGUISessionEntry> {
+        Self.onePerSession(snapshotByCliSessionID.values).prefix(AgentMonitorConstants.manifestLimit)
     }
 
     /// Start: cold-start batch delivery → start FSEvents consumption.
@@ -180,28 +200,39 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
         }
     }
 
-    /// GUI session cache entries (`local_*.json` parse results) — used by ingress's GUI-only tracking
-    /// (the file path of mappedRolloutFiles) and the descriptor (title / cwd). Read from the snapshot
-    /// cache, with zero duplicate IO.
-    public func guiSessionEntry(forCliSessionID cliSessionID: String) -> ClaudeCodeGUISessionEntry? {
+    /// The entry standing for a session across the roots (`onePerSession`) — used by ingress's GUI-only tracking (the file path
+    /// of mappedRolloutFiles) and the descriptor (title / cwd). One cache lookup per root, with zero duplicate IO: the ingress
+    /// asks at every delivery.
+    public static func guiSessionEntry(
+        forCliSessionID cliSessionID: String,
+        in owners: [ClaudeGUISessionStoreOwner]
+    ) async -> ClaudeCodeGUISessionEntry? {
+        var copies: [ClaudeCodeGUISessionEntry] = []
+        for owner in owners {
+            if let entry = await owner.cachedEntry(forCliSessionID: cliSessionID) {
+                copies.append(entry)
+            }
+        }
+        return onePerSession(copies).first
+    }
+
+    private func cachedEntry(forCliSessionID cliSessionID: String) -> ClaudeCodeGUISessionEntry? {
         snapshotByCliSessionID[cliSessionID]
     }
 
-    /// Snapshot of the GUI session **in-manifest** entries (including archived, filtered by consumers as needed), with how the read
-    /// ended — the read surface of liveness evidence and anchor derivation (snapshot port, no direct disk read). Freshness = FSEvents
-    /// + 10s TTL fallback. Before the first cold-start reconciliation the read is `notRead`; a missing or unreadable store carries no
+    /// Snapshot of every GUI session entry of the list, delivered by the manifest stream or not (including archived, filtered by
+    /// consumers as needed), with how the read ended — the read surface of liveness evidence and anchor derivation (snapshot port,
+    /// no direct disk read). Freshness = FSEvents + 10s TTL fallback. Before the first cold-start reconciliation the read is `notRead`; a missing or unreadable store carries no
     /// entries.
     public func guiSnapshot() -> AgentRead<[ClaudeCodeGUISessionEntry]> {
-        guard lastRead.isRead else { return lastRead }
-        return .read(Array(snapshotByCliSessionID.values))
+        lastRead.map { _ in Array(snapshotByCliSessionID.values) }
     }
 
-    /// The read of several store roots in root order: entries are deduplicated by `cliSessionID` (the same session is not
-    /// duplicated across stores, first come first served), and the whole is `read` if any root is. Otherwise the first state other
-    /// than `missing` says why: some root has a list that cannot be read, or was not read yet. Roots that are all `missing` read as
+    /// The read of several store roots: one entry per session (`onePerSession`, so an old archived copy in one root does not hide
+    /// a newer one in another), and the whole is `read` if any root is. Otherwise the first state other than `missing`, in root
+    /// order, says why: some root has a list that cannot be read, or was not read yet. Roots that are all `missing` read as
     /// one missing root.
     public static func union(of owners: [ClaudeGUISessionStoreOwner]) async -> AgentRead<[ClaudeCodeGUISessionEntry]> {
-        var seen = Set<String>()
         var entries: [ClaudeCodeGUISessionEntry] = []
         var isRead = false
         var unread: AgentRead<[ClaudeCodeGUISessionEntry]> = .missing
@@ -209,24 +240,47 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
             let read = await owner.guiSnapshot()
             if let readEntries = read.value {
                 isRead = true
-                for entry in readEntries where seen.insert(entry.cliSessionID).inserted {
-                    entries.append(entry)
-                }
+                entries += readEntries
             } else if unread == .missing, read != .missing {
                 unread = read
             }
         }
-        return isRead ? .read(entries) : unread
+        return isRead ? .read(onePerSession(entries)) : unread
+    }
+
+    /// What the lists of all store roots say about one session, for opening it in the desktop app.
+    public enum SessionLookup: Sendable, Equatable {
+        /// `guiSessionID` is the entry's `sessionId` without its `local_` prefix.
+        case found(guiSessionID: String)
+        case archived
+        case notListed
+        /// No root's list was read; `reason` says which of `AgentRead`'s states `union` reports.
+        case listUnavailable(reason: String)
+        /// The entry's `sessionId` is not of the `local_<id>` shape.
+        case unprefixedSessionID
     }
 
     /// jump fire lookup: cliSessionId → GUI sessionId with the `local_` prefix stripped (a de-dup hit on the GUI in-memory key,
-    /// see the same-named method's comment in the reader). Entry missing / archived / store not read → nil (the caller
-    /// degrades to activating the app). Reads the snapshot cache, with zero duplicate IO.
-    public func guiFireSessionID(forCliSessionID cliSessionID: String) -> String? {
-        guard lastRead.isRead,
-              let entry = snapshotByCliSessionID[cliSessionID],
-              !entry.isArchived else { return nil }
-        return ClaudeCodeGUISessionStoreReader.stripLocalPrefix(entry.sessionID)
+    /// see `stripLocalPrefix` in the reader). Reads the snapshot caches (`union`), with zero duplicate IO.
+    public static func lookUpSession(
+        cliSessionID: String,
+        in owners: [ClaudeGUISessionStoreOwner]
+    ) async -> SessionLookup {
+        switch await union(of: owners) {
+        case .notRead:
+            return .listUnavailable(reason: "not read yet")
+        case .missing:
+            return .listUnavailable(reason: "missing")
+        case .unreadable(let reason):
+            return .listUnavailable(reason: "unreadable: \(reason)")
+        case .read(let entries):
+            guard let entry = entries.first(where: { $0.cliSessionID == cliSessionID }) else { return .notListed }
+            guard !entry.isArchived else { return .archived }
+            guard let guiSessionID = ClaudeCodeGUISessionStoreReader.stripLocalPrefix(entry.sessionID) else {
+                return .unprefixedSessionID
+            }
+            return .found(guiSessionID: guiSessionID)
+        }
     }
 
     // MARK: - Reconciliation
@@ -258,39 +312,23 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
         applyFullSnapshot(snapshot)
     }
 
-    /// Full re-read + manifest truncation + delivery (isolated section, no await in the call chain). Manifest =
-    /// top-N by activity time descending (`AgentMonitorConstants.manifestLimit`):
-    /// the full on-disk set passes through only at the instant of reading, and older entries outside the window enter neither the stream nor the snapshot — this provides
-    /// the memory bound.
+    /// Full re-read + snapshot replacement + delivery (isolated section, no await in the call chain).
     private func applyFullSnapshot(_ read: AgentRead<[ClaudeCodeGUISessionEntry]>) {
-        lastRead = read
+        lastRead = read.map { _ in Listed() }
         read.logUnreadable(into: &loggedUnreadableReason, source: "claudeGuiStore")
         guard let readEntries = read.value else { return }
 
-        let manifest = readEntries
-            .sorted {
-                let lhs = ($0.lastActivityAt ?? .distantPast, $0.cliSessionID)
-                let rhs = ($1.lastActivityAt ?? .distantPast, $1.cliSessionID)
-                return lhs > rhs
-            }
-            .prefix(AgentMonitorConstants.manifestLimit)
+        snapshotByCliSessionID = Dictionary(
+            uniqueKeysWithValues: Self.onePerSession(readEntries).map { ($0.cliSessionID, $0) })
         logManifestTruncationIfNeeded(
-            truncated: readEntries.count > AgentMonitorConstants.manifestLimit)
-
-        var seenKeys = Set<String>()
-        for entry in manifest {
-            seenKeys.insert(entry.cliSessionID)
-            snapshotByCliSessionID[entry.cliSessionID] = entry
+            truncated: snapshotByCliSessionID.count > AgentMonitorConstants.manifestLimit)
+        for entry in deliveredEntries() {
             deliver(manifestEntry(for: entry))
-        }
-        for key in snapshotByCliSessionID.keys where !seenKeys.contains(key) {
-            snapshotByCliSessionID[key] = nil
         }
     }
 
-    /// Single-file incremental apply (isolated section). A deleted / unparseable file is handled as vanished. When the manifest
-    /// is full, a new entry competes by activity time and evicts the oldest member (eviction = snapshot removal, no tombstone);
-    /// a stale entry that cannot get a slot is delivered instantly and then rejected by the 24h window gate, and the next reconciliation naturally drops it.
+    /// Single-file incremental apply (isolated section). A deleted / unparseable file is handled as vanished. A changed entry is
+    /// delivered at once, however old: the consumer's activity window judges it.
     private func applyIncrements(_ parsed: [(url: URL, entry: ClaudeCodeGUISessionEntry?)]) {
         for (url, entry) in parsed {
             guard let entry else {
@@ -299,9 +337,13 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
                 }
                 continue
             }
+            // A newer file of this session keeps standing for it.
+            if let held = snapshotByCliSessionID[entry.cliSessionID], held.fileURL != entry.fileURL,
+               Self.isNewerFile(held, than: entry) {
+                continue
+            }
             snapshotByCliSessionID[entry.cliSessionID] = entry
             deliver(manifestEntry(for: entry))
-            trimManifest()
         }
     }
 
@@ -315,23 +357,6 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
         }
         for id in terminated {
             entrySubscribers[id] = nil
-        }
-    }
-
-    /// Eviction on bounded manifest insertion: when over the cap, keep the top-N by activity time descending (isolated section).
-    private func trimManifest() {
-        guard snapshotByCliSessionID.count > AgentMonitorConstants.manifestLimit else { return }
-        let keep = Set(
-            snapshotByCliSessionID.values
-                .sorted {
-                    let lhs = ($0.lastActivityAt ?? .distantPast, $0.cliSessionID)
-                    let rhs = ($1.lastActivityAt ?? .distantPast, $1.cliSessionID)
-                    return lhs > rhs
-                }
-                .prefix(AgentMonitorConstants.manifestLimit)
-                .map(\.cliSessionID))
-        for key in snapshotByCliSessionID.keys where !keep.contains(key) {
-            snapshotByCliSessionID[key] = nil
         }
     }
 

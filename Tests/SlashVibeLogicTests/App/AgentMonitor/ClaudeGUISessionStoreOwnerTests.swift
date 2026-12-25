@@ -28,14 +28,20 @@ import Testing
         cliSessionID: String,
         lastActivityAt: Date? = nil,
         isArchived: Bool = false,
-        cwd: String = "/tmp/proj"
+        cwd: String = "/tmp/proj",
+        in store: URL? = nil,
+        account: String = "account-uuid",
+        fileID: String? = nil,
+        sessionID: String? = nil,
+        modifiedAt: Date? = nil
     ) throws -> URL {
-        let orgDir = storeDir
-            .appendingPathComponent("account-uuid", isDirectory: true)
+        let fileID = fileID ?? cliSessionID
+        let orgDir = (store ?? storeDir)
+            .appendingPathComponent(account, isDirectory: true)
             .appendingPathComponent("org-uuid", isDirectory: true)
         try FileManager.default.createDirectory(at: orgDir, withIntermediateDirectories: true)
         var entry: [String: Any] = [
-            "sessionId": "local_\(cliSessionID)",
+            "sessionId": sessionID ?? "local_\(fileID)",
             "cliSessionId": cliSessionID,
             "title": "Session \(cliSessionID.prefix(4))",
             "cwd": cwd,
@@ -44,9 +50,33 @@ import Testing
         if let lastActivityAt {
             entry["lastActivityAt"] = lastActivityAt.timeIntervalSince1970 * 1_000
         }
-        let url = orgDir.appendingPathComponent("local_\(cliSessionID).json")
+        let url = orgDir.appendingPathComponent("local_\(fileID).json")
         try Data(try JSONSerialization.data(withJSONObject: entry)).write(to: url)
+        if let modifiedAt {
+            try FileManager.default.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: url.path)
+        }
         return url
+    }
+
+    /// `count` sessions `manifest-00`…, a minute apart, the first the newest.
+    private func writeNewerEntries(_ count: Int, before newest: Date) throws {
+        for index in 0..<count {
+            try writeGuiEntry(
+                cliSessionID: String(format: "manifest-%02d", index),
+                lastActivityAt: newest.addingTimeInterval(TimeInterval(-index * 60)))
+        }
+    }
+
+    private func readSource() async -> ClaudeGUISessionStoreOwner {
+        let source = ClaudeGUISessionStoreOwner(directoryURL: storeDir, projectsRootURL: projectsRoot)
+        await source.activate()
+        await eventuallyHolds("the store's snapshot port is read") { await source.guiSnapshot().isRead }
+        return source
+    }
+
+    private func lookUp(_ cliSessionID: String, in owners: ClaudeGUISessionStoreOwner...) async
+        -> ClaudeGUISessionStoreOwner.SessionLookup {
+        await ClaudeGUISessionStoreOwner.lookUpSession(cliSessionID: cliSessionID, in: owners)
     }
 
     @Test
@@ -80,36 +110,197 @@ import Testing
     }
 
     @Test
-    func guiFireSessionIDStripsLocalPrefixAndSkipsArchived() async throws {
-        // jump fire reverse lookup:
-        // GUI `sessionId` with the `local_` prefix stripped (the GUI's in-memory dedup key); archived / entry missing /
-        // not reconciled → nil (the caller degrades to activating the app).
+    func aLookupNamesWhyASessionCannotBeOpened() async throws {
         try writeGuiEntry(cliSessionID: "fire-1")
         try writeGuiEntry(cliSessionID: "fire-archived", isArchived: true)
-        let source = ClaudeGUISessionStoreOwner(
-            directoryURL: storeDir, projectsRootURL: projectsRoot)
+        try writeGuiEntry(cliSessionID: "fire-unprefixed", sessionID: "no-prefix")
+        let source = ClaudeGUISessionStoreOwner(directoryURL: storeDir, projectsRootURL: projectsRoot)
         defer { Task { await source.shutdown() } }
-        #expect(await source.guiFireSessionID(forCliSessionID: "fire-1") == nil,
-                "Snapshot is empty before cold-start reconciliation, honestly nil")
+        #expect(await lookUp("fire-1", in: source) == .listUnavailable(reason: "not read yet"))
 
         await source.activate()
         await eventuallyHolds("the store's snapshot port is read") { await source.guiSnapshot().isRead }
-        #expect(await source.guiFireSessionID(forCliSessionID: "fire-1") == "fire-1")
-        #expect(await source.guiFireSessionID(forCliSessionID: "fire-archived") == nil)
-        #expect(await source.guiFireSessionID(forCliSessionID: "missing") == nil)
+        #expect(await lookUp("fire-1", in: source) == .found(guiSessionID: "fire-1"))
+        #expect(await lookUp("fire-archived", in: source) == .archived)
+        #expect(await lookUp("fire-unlisted", in: source) == .notListed)
+        #expect(await lookUp("fire-unprefixed", in: source) == .unprefixedSessionID)
     }
 
     @Test
-    func unionOfRootsKeepsTheFirstEntryOfASessionAndIsReadWhenAnyRootIs() async throws {
-        // The store forks by subscription form, so the roots are read as one list: a session that two roots list is taken from the
-        // first root, and one read root makes the whole read (design/agents/claude.md "Perception"). With no root read, the first
+    func aLookupTellsAMissingListFromOneThatCannotBeRead() async throws {
+        let lockedDir = root.appendingPathComponent("locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: lockedDir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lockedDir.path) }
+        let missing = ClaudeGUISessionStoreOwner(
+            directoryURL: root.appendingPathComponent("never-used"), projectsRootURL: projectsRoot)
+        let locked = ClaudeGUISessionStoreOwner(directoryURL: lockedDir, projectsRootURL: projectsRoot)
+        defer {
+            Task { await missing.shutdown() }
+            Task { await locked.shutdown() }
+        }
+        await missing.activate()
+        await locked.activate()
+        await eventuallyHolds("the store has been read once") { await missing.guiSnapshot() != .notRead }
+        await eventuallyHolds("the store has been read once") { await locked.guiSnapshot() != .notRead }
+
+        #expect(await lookUp("any", in: missing) == .listUnavailable(reason: "missing"))
+        let unreadable = await lookUp("any", in: missing, locked)
+        guard case .listUnavailable(let reason) = unreadable, reason.hasPrefix("unreadable: ") else {
+            Issue.record("a list that cannot be listed is reported as unreadable, got \(unreadable)")
+            return
+        }
+    }
+
+    @Test
+    func aLiveCopyInASecondRootIsOpenedOverAnOlderArchivedCopyInTheFirst() async throws {
+        let base = Date(timeIntervalSince1970: 1_783_000_000)
+        let secondDir = root.appendingPathComponent("gui-store-3p", isDirectory: true)
+        try writeGuiEntry(
+            cliSessionID: "in-both", lastActivityAt: base.addingTimeInterval(-60), isArchived: true,
+            sessionID: "local_old")
+        try writeGuiEntry(cliSessionID: "in-both", lastActivityAt: base, in: secondDir, sessionID: "local_live")
+        let first = await readSource()
+        let second = ClaudeGUISessionStoreOwner(directoryURL: secondDir, projectsRootURL: projectsRoot)
+        defer {
+            Task { await first.shutdown() }
+            Task { await second.shutdown() }
+        }
+        await second.activate()
+        await eventuallyHolds("the store's snapshot port is read") { await second.guiSnapshot().isRead }
+
+        #expect(await lookUp("in-both", in: first, second) == .found(guiSessionID: "live"))
+        #expect(await lookUp("in-both", in: second, first) == .found(guiSessionID: "live"))
+    }
+
+    @Test
+    func aSessionArchivedInOneAccountFolderStaysArchivedAfterAFullRead() async throws {
+        // Equal activity, the archived copy written later. One session has it in the first folder and one in the second, so the
+        // outcome cannot rest on the order in which the folders are listed.
+        let base = Date(timeIntervalSince1970: 1_783_000_000)
+        for (session, archivedIn, staleIn) in [("kept-a", "account-a", "account-b"), ("kept-b", "account-b", "account-a")] {
+            try writeGuiEntry(
+                cliSessionID: session, lastActivityAt: base, account: staleIn, modifiedAt: base)
+            try writeGuiEntry(
+                cliSessionID: session, lastActivityAt: base, isArchived: true, account: archivedIn,
+                modifiedAt: base.addingTimeInterval(60))
+        }
+        let source = await readSource()
+        defer { Task { await source.shutdown() } }
+        await source.reconcile()
+
+        #expect(await lookUp("kept-a", in: source) == .archived)
+        #expect(await lookUp("kept-b", in: source) == .archived)
+    }
+
+    @Test(.bug(id: "claude-open-beyond-manifest-bound", "A listed session older than the newest entries could not be opened"))
+    func aListedSessionOlderThanTheNewestEntriesCanStillBeOpened() async throws {
+        let base = Date(timeIntervalSince1970: 1_783_000_000)
+        try writeNewerEntries(AgentMonitorConstants.manifestLimit + 1, before: base)
+        try writeGuiEntry(cliSessionID: "older-live", lastActivityAt: base.addingTimeInterval(-86_400))
+        let source = await readSource()
+        defer { Task { await source.shutdown() } }
+
+        #expect(await lookUp("older-live", in: source) == .found(guiSessionID: "older-live"))
+    }
+
+    @Test(.bug(id: "claude-open-beyond-manifest-bound", "A live card older than the newest entries lost its liveness and target"))
+    func aCardOlderThanTheNewestEntriesStaysAliveAndKeepsItsDesktopTarget() async throws {
+        let base = Date(timeIntervalSince1970: 1_783_000_000)
+        try writeNewerEntries(AgentMonitorConstants.manifestLimit + 1, before: base)
+        try writeGuiEntry(cliSessionID: "older-live", lastActivityAt: base.addingTimeInterval(-86_400))
+        let source = await readSource()
+        defer { Task { await source.shutdown() } }
+        let reachability = ClaudeReachabilityDetector(
+            processDetector: ClaudeProcessDetector(runExecutable: { _, _ in "" }),
+            appRunning: MutableAppRunning(true),
+            registrySnapshot: { .read([]) },
+            guiSnapshot: { await ClaudeGUISessionStoreOwner.union(of: [source]) }
+        )
+        let sessionID = SessionID(product: .claudeCode, productSessionID: "older-live")
+
+        let probed = await reachability.probe([
+            LivenessProbeTarget(sessionID: sessionID, recordURL: projectsRoot.appendingPathComponent("older-live.jsonl"))
+        ])
+        #expect(probed.map(\.liveness) == [.alive(
+            AgentProcessIdentity(pid: 1000, launchTime: nil, kind: .guiApp), reliability: .authoritative)])
+        #expect(await ClaudeTerminalAnchorResolver(reachability: reachability).anchor(for: sessionID)
+            == .application(.claudeDesktopSession(sessionID: "older-live")))
+    }
+
+    @Test
+    func ofTwoListFilesForOneSessionTheNewerOneIsOpenedAndDeliveredOnce() async throws {
+        // With as many sessions as the bound, a second file of one of them must not push the oldest session out.
+        let base = Date(timeIntervalSince1970: 1_783_000_000)
+        try writeGuiEntry(cliSessionID: "twice", lastActivityAt: base, fileID: "newer")
+        try writeGuiEntry(cliSessionID: "twice", lastActivityAt: base.addingTimeInterval(-1), fileID: "stale")
+        try writeNewerEntries(AgentMonitorConstants.manifestLimit - 1, before: base.addingTimeInterval(-60))
+        let source = ClaudeGUISessionStoreOwner(directoryURL: storeDir, projectsRootURL: projectsRoot)
+        let coldStart = await source.makeEntriesStream()
+        await source.activate()
+        await eventuallyHolds("the store's snapshot port is read") { await source.guiSnapshot().isRead }
+
+        #expect(await lookUp("twice", in: source) == .found(guiSessionID: "newer"))
+        await source.shutdown()
+        let delivered = await Self.sessionKeys(of: coldStart)
+        #expect(delivered.count == AgentMonitorConstants.manifestLimit)
+        #expect(Set(delivered).count == AgentMonitorConstants.manifestLimit)
+    }
+
+    @Test
+    func aChangeToTheOlderFileOfASessionDoesNotReplaceTheNewerOne() async throws {
+        let base = Date(timeIntervalSince1970: 1_783_000_000)
+        try writeGuiEntry(cliSessionID: "twice", lastActivityAt: base, fileID: "newer")
+        let source = await readSource()
+        defer { Task { await source.shutdown() } }
+        let entries = EntryRecorder()
+        await entries.start(source: source)
+
+        try writeGuiEntry(cliSessionID: "twice", lastActivityAt: base.addingTimeInterval(-1), fileID: "stale")
+        try writeGuiEntry(cliSessionID: "written-after", lastActivityAt: base)
+        await eventuallyHolds("the later file reaches the manifest stream") {
+            await entries.snapshot().contains { $0.sessionID.productSessionID == "written-after" }
+        }
+
+        #expect(await lookUp("twice", in: source) == .found(guiSessionID: "newer"))
+    }
+
+    @Test
+    func anEarlierWrittenCopyAppearingDoesNotUnarchiveASession() async throws {
+        let base = Date(timeIntervalSince1970: 1_783_000_000)
+        try writeGuiEntry(
+            cliSessionID: "kept", lastActivityAt: base, isArchived: true, fileID: "archived", modifiedAt: base)
+        let source = await readSource()
+        defer { Task { await source.shutdown() } }
+        let entries = EntryRecorder()
+        await entries.start(source: source)
+
+        // Moved in, so that the file arrives with its earlier modification date.
+        let staged = try writeGuiEntry(
+            cliSessionID: "kept", lastActivityAt: base, in: root.appendingPathComponent("staging", isDirectory: true),
+            fileID: "earlier", modifiedAt: base.addingTimeInterval(-60))
+        try FileManager.default.moveItem(
+            at: staged, to: storeDir.appendingPathComponent("account-uuid/org-uuid/local_earlier.json"))
+        try writeGuiEntry(cliSessionID: "written-after", lastActivityAt: base)
+        await eventuallyHolds("the later file reaches the manifest stream") {
+            await entries.snapshot().contains { $0.sessionID.productSessionID == "written-after" }
+        }
+
+        #expect(await lookUp("kept", in: source) == .archived)
+    }
+
+    @Test
+    func unionOfRootsKeepsTheNewestEntryOfASessionAndIsReadWhenAnyRootIs() async throws {
+        // The store forks by subscription form, so the roots are read as one list: of a session that two roots list, the newer
+        // copy is taken, and one read root makes the whole read (design/agents/claude.md "Perception"). With no root read, the first
         // state other than `missing` says why.
         let thirdPartyDir = root.appendingPathComponent("gui-store-3p", isDirectory: true)
         try FileManager.default.createDirectory(at: thirdPartyDir, withIntermediateDirectories: true)
         try writeGuiEntry(cliSessionID: "listed-in-both", lastActivityAt: Date().addingTimeInterval(-20))
         try writeGuiEntry(cliSessionID: "official-only", lastActivityAt: Date().addingTimeInterval(-10))
-        try Self.writeEntry(in: thirdPartyDir, cliSessionID: "listed-in-both")
-        try Self.writeEntry(in: thirdPartyDir, cliSessionID: "third-party-only")
+        try writeGuiEntry(
+            cliSessionID: "listed-in-both", lastActivityAt: Date(), in: thirdPartyDir, sessionID: "local_newer")
+        try writeGuiEntry(cliSessionID: "third-party-only", in: thirdPartyDir)
         let lockedDir = root.appendingPathComponent("locked", isDirectory: true)
         try FileManager.default.createDirectory(at: lockedDir, withIntermediateDirectories: true)
         let official = ClaudeGUISessionStoreOwner(directoryURL: storeDir, projectsRootURL: projectsRoot)
@@ -139,7 +330,7 @@ import Testing
         #expect(union.isRead)
         let ids = (union.value ?? []).map(\.cliSessionID).sorted()
         #expect(ids == ["listed-in-both", "official-only", "third-party-only"])
-        #expect(union.value?.first { $0.cliSessionID == "listed-in-both" }?.title == "Session list")
+        #expect(union.value?.first { $0.cliSessionID == "listed-in-both" }?.sessionID == "local_newer")
 
         let oneReadable = await ClaudeGUISessionStoreOwner.union(of: [neverUsed, thirdParty])
         #expect(oneReadable.isRead)
@@ -151,19 +342,6 @@ import Testing
             Issue.record("roots with one unreadable list and none read are unreadable, got \(noneRead)")
             return
         }
-    }
-
-    /// A list entry of another store root, the same shape as `writeGuiEntry` writes.
-    private static func writeEntry(in store: URL, cliSessionID: String) throws {
-        let orgDir = store.appendingPathComponent("account-uuid", isDirectory: true)
-            .appendingPathComponent("org-uuid", isDirectory: true)
-        try FileManager.default.createDirectory(at: orgDir, withIntermediateDirectories: true)
-        let entry: [String: Any] = [
-            "sessionId": "local_\(cliSessionID)", "cliSessionId": cliSessionID,
-            "title": "Third-party \(cliSessionID.prefix(4))", "isArchived": false,
-        ]
-        try Data(try JSONSerialization.data(withJSONObject: entry))
-            .write(to: orgDir.appendingPathComponent("local_\(cliSessionID).json"))
     }
 
     @Test
@@ -283,28 +461,34 @@ import Testing
         }
     }
 
-    @Test
-    func manifestCappedToNewestByActivity() async throws {
-        // Manifest boundary: delivery truncates to the top-N by activity time descending (Domain constant) — the full disk set only passes through
-        // at the instant of reading, and older entries outside the window do not enter the snapshot; truncation and the admission window share the same key.
-        let base = Date(timeIntervalSince1970: 1_783_000_000)
-        for index in 0..<(AgentMonitorConstants.manifestLimit + 2) {
-            try writeGuiEntry(
-                cliSessionID: String(format: "manifest-%02d", index),
-                lastActivityAt: base.addingTimeInterval(TimeInterval(-index * 60)))
+    /// The session ids a finished stream delivered, in delivery order.
+    private static func sessionKeys(of stream: AsyncStream<SessionManifestEntry>) async -> [String] {
+        var keys: [String] = []
+        for await entry in stream {
+            keys.append(entry.sessionID.productSessionID)
         }
+        return keys
+    }
+
+    @Test
+    func theStreamDeliversOnlyTheNewestEntriesWhileTheSnapshotHoldsTheWholeList() async throws {
+        // The bound is on delivery, by activity time descending (Domain constant): the cold start and the replay of a later
+        // subscription carry the newest N, and the snapshot port carries every entry of the list.
+        let limit = AgentMonitorConstants.manifestLimit
+        try writeNewerEntries(limit + 2, before: Date(timeIntervalSince1970: 1_783_000_000))
         let source = ClaudeGUISessionStoreOwner(
             directoryURL: storeDir, projectsRootURL: projectsRoot)
-        defer { Task { await source.shutdown() } }
+        let coldStart = await source.makeEntriesStream()
 
         await source.activate()
         await eventuallyHolds("the store's snapshot port is read") { await source.guiSnapshot().isRead }
-        let snapshot = await source.guiSnapshot()
-        let entries = snapshot.value ?? []
-        #expect(entries.count == AgentMonitorConstants.manifestLimit)
-        let keys = Set(entries.map(\.cliSessionID))
-        #expect(keys.contains("manifest-00"))  // the newest is in the manifest
-        #expect(!keys.contains(String(format: "manifest-%02d", AgentMonitorConstants.manifestLimit + 1)))  // the oldest is truncated
+        let later = await source.makeEntriesStream()
+        #expect(await source.guiSnapshot().value?.count == limit + 2)
+        await source.shutdown()
+
+        let newest = (0..<limit).map { String(format: "manifest-%02d", $0) }
+        #expect(await Self.sessionKeys(of: coldStart) == newest)
+        #expect(await Self.sessionKeys(of: later) == newest)
     }
 
 }
