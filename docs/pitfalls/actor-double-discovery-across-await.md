@@ -20,6 +20,7 @@
 ## Rules
 
 - **Re-read the state after the last `await` and before the write** ([layer-guidance.md, section 6](../architecture/layer-guidance.md#6-concurrency-and-task-lifecycle)). A guard placed before an `await` says nothing about the state after it.
+- **A value copied before an `await` is never written back.** The tail, eviction and the other stream change or drop the entry meanwhile, so a stale write rewinds the session's progress or brings an evicted one back. `ClaudeTranscriptIngress.refreshTracked` looks the entry up again (`aSessionEvictedWhileItsEntryIsRefreshedStaysEvicted`).
 - **Several list sources mean concurrent delivery of one session.** An agent with more than one list source keeps the guard at the end of its discovery; `ClaudeTranscriptIngress.discoverTranscript` and `discoverGuiOnly` are the reference.
 - **Reproduce it without load.** Start two deliveries of one new session together (`async let`) and count the claims. A test that needs the load of the whole suite to fail is not a guard.
 
