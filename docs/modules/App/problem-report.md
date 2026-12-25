@@ -1,6 +1,6 @@
 # Problem reports
 
-A user who hits a problem can send SlashVibe's own recent log to support and get a report number to quote. The log on screen is the log that is uploaded, and nothing is sent until the user asks. Builds offer it when `SLASHVIBE_PROBLEM_REPORT` is `YES` ([Config](../../../Config)). It is `NO`: the backend endpoint is not live, and no screen opens the dialog yet.
+A user who hits a problem can send SlashVibe's own recent log to support and get a report number to quote. The log on screen is the log that is uploaded, and nothing is sent until the user asks. Builds offer it when `SLASHVIBE_PROBLEM_REPORT` is `YES` ([Config](../../../Config)). It is `NO`: the backend endpoint is not live.
 
 ## What the user can rely on
 
@@ -9,21 +9,38 @@ A user who hits a problem can send SlashVibe's own recent log to support and get
 - **A retry does not file twice.** Sending the same description again reuses the report id. An edited description is a new report, so the new words are not dropped as a duplicate.
 - **Signed out works.** The report carries the account only when a token can be had. A signed-out user, a session that cannot be refreshed or a token the backend still refuses after a refresh sends without one.
 
+## Ways in
+
+A bug button in the sidebar's bottom status row, left of the update button (the status panel repeats that row), and a row in Settings, About, Help. Both open one dialog in the main window. A build without problem reports draws neither: each entry takes its action from `ShellRouter.reportBugAction`, which is nil without a model factory, and nothing else reads the switch. Onboarding has no entry.
+
+## The dialog
+
+- A click on the dimmed window does not close it, so typed words are not lost by accident. Esc, the close button and Cancel do.
+- While a report is on its way the description cannot be edited, and Esc, the close button and Cancel are unavailable.
+- Send waits for the log to be read, and for a description within the limit.
+- The eye button shows the text the upload carries, and the size beside it is the size of that text, not of the compressed file.
+- The dialog says how far back the log reaches, or that it could not be read, without naming a cause.
+- The account is mentioned only to a signed-in user.
+- A failure stays in the dialog with the description kept. A refused report offers the support address instead.
+- Opening the dialog starts reading a new log. Closing it drops the description.
+
 ## What the log holds
 
-Only lines that SlashVibe's own two processes, the app and `slashvibe-device-runtime`, wrote to the macOS system log. The app keeps no log file. What may be written there is a logging rule ([Layer guidance, section 5](../../architecture/layer-guidance.md#5-logging-and-diagnostics-injection)): never user content, third-party text or names.
+Only lines that SlashVibe's own two processes, the app and `slashvibe-device-runtime`, wrote to the macOS system log, running as the current macOS user. The saved log is the whole Mac's, so reading it names the user. A system that does not accept that condition is treated as unable to read the saved log, which is never read without it, and the report covers the current run instead. The current run's log holds the app process's own lines alone and is read without the condition. The app keeps no log file. What may be written there is a logging rule ([Layer guidance, section 5](../../architecture/layer-guidance.md#5-logging-and-diagnostics-injection)): never user content, third-party text or names.
 
 It reaches back 24 hours, and never before the first launch of a build that follows that rule. Earlier builds wrote script output, server messages and device names into the log, so their lines must not leave the machine. The launch records that time whether or not the build offers reports; when the value is missing, unreadable or ahead of the clock, collection starts from now ([Persistent state](persistent-state.md)).
+
+One gap is known. The recorded time does not move when an earlier build is installed again, so after going back to one and returning within 24 hours, the lines it wrote in between are in the report. The user can see them in the preview.
 
 Reading the saved log needs an administrator account. What the report covers depends on what could be read, and the header and the `log_scope` field both say so:
 
 | Scope | Covers | When |
 |---|---|---|
 | `last_24h` | Both processes, across restarts | The saved log can be read |
-| `current_run` | The running app process alone | The saved log cannot be read |
+| `current_run` | The running app process alone | The saved log cannot be read, or reads as empty while this run has lines |
 | `unavailable` | The header alone; the report can still be sent | Neither can be read |
 
-A fallback states the error's domain and code in the header. `info` lines live in memory only and are gone after a few minutes, so anything needed to reconstruct a session is logged at `notice` or above.
+A fallback states its reason in the header: the error's domain and code, or that the saved log was empty. When neither has a line, the report says `last_24h` with no entries. `info` lines live in memory only and are gone after a few minutes, so anything needed to reconstruct a session is logged at `notice` or above.
 
 The header also gives the app version and build, the macOS version, the screen firmware version (`unknown` with no real device connected), the first and last entry times and how many of the oldest entries were dropped to fit the size limits.
 
