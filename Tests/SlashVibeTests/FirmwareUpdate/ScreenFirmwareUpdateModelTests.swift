@@ -326,15 +326,19 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(await remote.stageStarts == 0)
     }
 
+    /// Whatever the page holds when the record concludes predates the conclusion.
     @Test(.bug(id: "stale-plan-after-background-confirmation",
-               "an update confirmed after reconnecting left the page offering it again with the old version"))
-    func aPendingResultThatConcludesByItselfIsCheckedAgain() async {
+               "an update confirmed after reconnecting left the page offering it again with the old version"),
+          arguments: [DeviceFirmwareRemotePlanStatus.staged, .notChecked,
+                      .update(setID: "s1", targets: [.p4]), .upToDate])
+    func aPendingResultThatConcludesByItselfIsCheckedAgain(held: DeviceFirmwareRemotePlanStatus) async {
         let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
         let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
         let service = ServiceSwitch()
         let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
             isServiceActive: { service.isActive })
-        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote, service: service)
+        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote, service: service,
+            holding: held)
 
         await workflow.setPhase(.idle)
 
@@ -345,13 +349,12 @@ struct ScreenFirmwareUpdateModelTests {
     }
 
     @Test
-    func reopeningOnAnInstallThatHasSinceConcludedChecksAgain() async {
-        let workflow = WorkflowModelDouble()
+    func openingThePageOnARecordThatItsOwnReadConcludesChecksOnce() async {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
+        await workflow.findOnNextRefresh(.idle)
         let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
-        let service = ServiceSwitch()
         let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
-            isServiceActive: { service.isActive })
-        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote, service: service)
+            isServiceActive: { true })
 
         await model.start()
 
@@ -380,16 +383,16 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(await remote.liveCalls == 1)
     }
 
-    /// A page showing an install that staged its package and ended unconfirmed, with nothing checked yet.
+    /// A page showing an unconfirmed record and holding `held` as its verdict, with no live check made yet.
     private func openBehindAnUnconfirmedInstall(
         _ model: ScreenFirmwareUpdateModel, workflow: WorkflowModelDouble, remote: RemoteFlowModelDouble,
-        service: ServiceSwitch
+        service: ServiceSwitch, holding held: DeviceFirmwareRemotePlanStatus = .staged
     ) async {
         await model.start()
-        await remote.settleStaged()
+        await remote.settle(held)
         let phase = await workflow.snapshot().phase
-        await waitUntil { model.uiState.remote.status == .staged && model.uiState.snapshot.phase == phase }
-        #expect(model.uiState.remote.status == .staged)
+        await waitUntil { model.uiState.remote.status == held && model.uiState.snapshot.phase == phase }
+        #expect(model.uiState.remote.status == held)
         #expect(model.uiState.snapshot.phase == phase)
         service.isActive = true
     }
@@ -548,8 +551,8 @@ actor RemoteFlowModelDouble: DeviceFirmwareRemoteFlowCoordination {
         value.status = .update(setID: "s1", targets: [.p4])
         continuation?.yield(value)
     }
-    func settleStaged() {
-        value.status = .staged
+    func settle(_ status: DeviceFirmwareRemotePlanStatus) {
+        value.status = status
         continuation?.yield(value)
     }
     func setStageFailure(_ error: (any Error)?) {

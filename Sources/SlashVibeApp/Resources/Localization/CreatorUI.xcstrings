@@ -2081,13 +2081,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The old update record cannot be checked. Retry to check for updates again. The record is kept in the archive, and the device is not changed."
+            "value" : "Retry to check your firmware version again."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "旧的更新记录核对不了。点“重试”重新检查更新；记录会留在归档里，不会改动设备。"
+            "value" : "点“重试”重新检查固件版本。"
           }
         }
       }
@@ -2744,13 +2744,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Previous update result unknown"
+            "value" : "Couldn’t confirm the last update"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "上次更新的结果未知"
+            "value" : "无法确认上次更新是否成功"
           }
         }
       }

@@ -84,55 +84,76 @@ struct ScreenFirmwareBundleAbortTests {
     }
 
     /// Single-image firmware reports no resource evidence, so a bundle record can never be checked again.
-    @Test
-    func recordTheDeviceCannotCheckStaysUnknownUntilTheUserEndsTheTask() async throws {
+    @Test(arguments: [ScreenFirmwareUpdateControlCommand.status, .workflowStatus])
+    func aRecordTheDeviceCanNeverCheckIsArchivedByTheNextCheckAndNotReportedAsDone(
+        _ query: ScreenFirmwareUpdateControlCommand
+    ) async throws {
         let fixture = AbortFixture(reportsEvidence: false)
         defer { fixture.remove() }
         _ = try await fixture.journal.reserve(fixture.record)
-
-        await #expect(throws: ScreenFirmwareActivationError.self) {
-            try await fixture.coordinator.reconcileCurrentDevice()
-        }
-        let reconciled = await fixture.coordinator.snapshot()
-        #expect(reconciled.phase == .failed)
-        #expect(reconciled.failure?.requiresReconciliation == false)
-        #expect(reconciled.failure?.diagnostic?.contains("activationUnverifiable") == true)
-        #expect(reconciled.targetPartition == "ota_1")
-        #expect(await fixture.coordinator.refreshActivationStatus() == reconciled)
-
-        await #expect(throws: ScreenFirmwareUpdateError.activationBlocked(.outcomeUnknown(fixture.record))) {
-            try await fixture.coordinator.install(image: abortImage())
-        }
-        #expect(try await fixture.journal.load() == fixture.record)
-        #expect(await fixture.transfer.calls == 0)
-
-        // The refused install replaced the published verdict, so the device is read again before the record can be ended.
-        #expect(await fixture.coordinator.refreshActivationStatus() == reconciled)
         let bytes = try Data(contentsOf: fixture.journalURL)
-        try await fixture.coordinator.resetFailedUpdate()
+        let control = fixture.control()
+
+        let response = await control.handler.handle(.init(id: UUID(), command: query))
+
+        #expect(response.ok)
+        #expect(try await fixture.journal.load() == nil)
         #expect(try fixture.archivedRecords() == [bytes])
-        #expect(await fixture.coordinator.snapshot().phase == .idle)
+        #expect(await fixture.coordinator.snapshot() == .idle)
+        #expect(await control.workflow.snapshot().phase == .idle)
+        #expect(await control.device.snapshot().phase != .succeeded)
+        #expect(await fixture.transfer.calls == 0)
         try await fixture.coordinator.withFirmwareWorkflow { _ in }
     }
 
+    /// `ota reconcile`.
     @Test
-    func anUnverifiableRecordIsUnconfirmedAgainWhenTheDeviceCannotBeRead() async throws {
+    func anExplicitReconcileReportsTheResultAsUnconfirmed() async throws {
         let fixture = AbortFixture(reportsEvidence: false)
         defer { fixture.remove() }
         _ = try await fixture.journal.reserve(fixture.record)
-        #expect(await fixture.coordinator.refreshActivationStatus().phase == .failed)
-
+        // The page may already be showing the record as pending when the command arrives.
         await fixture.inspector.disconnect()
-        let snapshot = await fixture.coordinator.refreshActivationStatus()
+        #expect(await fixture.coordinator.refreshActivationStatus().phase == .outcomeUnknown)
+        await fixture.inspector.reconnect()
 
-        #expect(snapshot.phase == .outcomeUnknown)
-        #expect(snapshot.failure?.requiresReconciliation == true)
-        #expect(try await fixture.journal.load() == fixture.record)
+        let response = await fixture.control().handler.handle(.init(id: UUID(), command: .reconcile))
+
+        #expect(!response.ok)
+        #expect(response.error?.message.contains("is unknown") == true)
+        #expect(try await fixture.journal.load() == nil)
+        #expect(await fixture.coordinator.snapshot() == .idle)
     }
 
-    /// Only the read that found the device can never answer opens the record to the user.
-    @Test(arguments: ["unread", "configured", "pending", "unreachable"])
-    func aRecordTheDeviceMayStillCheckCannotBeEnded(_ fault: String) async throws {
+    @Test
+    func aRecordThatCannotBeArchivedStillBlocksInstallsAndSaysWhy() async throws {
+        let fixture = AbortFixture(reportsEvidence: false)
+        defer { fixture.remove() }
+        _ = try await fixture.journal.reserve(fixture.record)
+        // A file where the archive directory belongs: the record cannot be moved.
+        let archive = fixture.directory.appendingPathComponent("Archived")
+        try Data().write(to: archive)
+        var cause = ""
+        do { try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true) }
+        catch { cause = error.localizedDescription }
+
+        let snapshot = await fixture.coordinator.refreshActivationStatus()
+
+        #expect(snapshot.failure?.requiresReconciliation == true)
+        #expect(snapshot.failure?.diagnostic?.contains("could not be archived") == true)
+        #expect(snapshot.failure?.diagnostic?.contains(cause) == true)
+        #expect(snapshot.failure?.description.contains("unreadable") == false)
+        // The next check says the same.
+        #expect(await fixture.coordinator.refreshActivationStatus() == snapshot)
+        #expect(try await fixture.journal.load() == fixture.record)
+        await #expect(throws: ScreenFirmwareUpdateError.activationBlocked(.outcomeUnknown(fixture.record))) {
+            try await fixture.coordinator.install(image: abortImage())
+        }
+    }
+
+    /// Awaiting restart, self-verifying, unread, or read on another connection: the device may still answer.
+    @Test(arguments: ["unread", "configured", "pending", "unreachable", "stale_binding"])
+    func aRecordTheDeviceMayStillCheckIsKeptAndCannotBeEnded(_ fault: String) async throws {
         let fixture = AbortFixture(fault: fault, reportsEvidence: false)
         defer { fixture.remove() }
         _ = try await fixture.journal.reserve(fixture.record)
@@ -142,36 +163,11 @@ struct ScreenFirmwareBundleAbortTests {
             fixture.record.operationID)) {
             try await fixture.coordinator.resetFailedUpdate()
         }
+        await #expect(throws: ScreenFirmwareUpdateError.activationBlocked(.outcomeUnknown(fixture.record))) {
+            try await fixture.coordinator.install(image: abortImage())
+        }
 
         #expect(try await fixture.journal.load() == fixture.record)
-    }
-
-    /// `ota status` or `ota workflow-status`, then `ota reset-failed`.
-    @Test(arguments: [ScreenFirmwareUpdateControlCommand.status, .workflowStatus])
-    func resetFailedEndsAnUncheckableRecordAfterAStatusQuery(_ query: ScreenFirmwareUpdateControlCommand) async throws {
-        let fixture = AbortFixture(reportsEvidence: false)
-        defer { fixture.remove() }
-        _ = try await fixture.journal.reserve(fixture.record)
-        let bytes = try Data(contentsOf: fixture.journalURL)
-        let images = ESP32P4FirmwareImageInspector(policy: .init(
-            maximumImageSize: ScreenFirmwareLayout.appMaximum, allowedProjectNames: ["lvgl_demo_v9"]))
-        let engine = WorkflowEngineDouble()
-        let device = DeviceFirmwareUpdateCoordinator(
-            screen: fixture.coordinator, controller: engine, screenInspector: images,
-            micInspector: TXRXFirmwareImageInspector(), provider: MicSessionDouble(), journal: MicJournalDouble())
-        let workflow = DeviceFirmwareWorkflowCoordinator(
-            device: device, screen: fixture.coordinator, controller: engine, display: engine)
-        let handler = ScreenFirmwareUpdateControlHandler(
-            coordinator: fixture.coordinator, deviceCoordinator: device, workflowCoordinator: workflow,
-            imageInspector: images)
-
-        #expect(await handler.handle(.init(id: UUID(), command: query)).ok)
-        let response = await handler.handle(.init(id: UUID(), command: .resetFailed))
-
-        #expect(response.ok)
-        #expect(response.workflowSnapshot?.phase == .idle)
-        #expect(try await fixture.journal.load() == nil)
-        #expect(try fixture.archivedRecords() == [bytes])
     }
 
     /// Missing evidence proves nothing until the device has settled, and a device that still reports slots can answer later.
@@ -191,7 +187,7 @@ struct ScreenFirmwareBundleAbortTests {
 
     /// The journal as an App that installed a separate UI resource package wrote it.
     @Test
-    func journalFromTheResourcePackageInstallerLoadsAndCanBeEnded() async throws {
+    func journalFromTheResourcePackageInstallerLoadsAndIsArchivedOnceTheDeviceIsRead() async throws {
         let fixture = AbortFixture(reportsEvidence: false)
         defer { fixture.remove() }
         let digest = String(repeating: "a1", count: 32)
@@ -210,8 +206,7 @@ struct ScreenFirmwareBundleAbortTests {
         let loaded = try #require(try await fixture.journal.load())
         #expect(loaded.imageVersion == "0.3.54")
         #expect(loaded.bundle?.activationEndAttempted == true)
-        #expect(await fixture.coordinator.refreshActivationStatus().phase == .failed)
-        try await fixture.coordinator.resetFailedUpdate()
+        #expect(await fixture.coordinator.refreshActivationStatus() == .idle)
 
         #expect(try await fixture.journal.load() == nil)
         #expect(try fixture.archivedRecords() == [legacy])
@@ -299,6 +294,24 @@ struct AbortFixture {
 
     func remove() { try? FileManager.default.removeItem(at: directory) }
 
+    /// The command socket in front of the same coordinator, as the composition builds it.
+    func control() -> (handler: ScreenFirmwareUpdateControlHandler,
+                       workflow: DeviceFirmwareWorkflowCoordinator,
+                       device: DeviceFirmwareUpdateCoordinator) {
+        let images = ESP32P4FirmwareImageInspector(policy: .init(
+            maximumImageSize: ScreenFirmwareLayout.appMaximum, allowedProjectNames: ["lvgl_demo_v9"]))
+        let engine = WorkflowEngineDouble()
+        let device = DeviceFirmwareUpdateCoordinator(
+            screen: coordinator, controller: engine, screenInspector: images,
+            micInspector: TXRXFirmwareImageInspector(), provider: MicSessionDouble(), journal: MicJournalDouble())
+        let workflow = DeviceFirmwareWorkflowCoordinator(
+            device: device, screen: coordinator, controller: engine, display: engine)
+        let handler = ScreenFirmwareUpdateControlHandler(
+            coordinator: coordinator, deviceCoordinator: device, workflowCoordinator: workflow,
+            imageInspector: images)
+        return (handler, workflow, device)
+    }
+
     func archivedRecords() throws -> [Data] {
         try FileManager.default.contentsOfDirectory(
             at: directory.appendingPathComponent("Archived"), includingPropertiesForKeys: nil
@@ -309,8 +322,13 @@ struct AbortFixture {
 actor AbortInspector: ScreenFirmwareDeviceInspector {
     /// `nil` = the device cannot be read.
     private var observation: ScreenFirmwareDeviceObservation?
-    init(observation: ScreenFirmwareDeviceObservation?) { self.observation = observation }
+    private let device: ScreenFirmwareDeviceObservation?
+    init(observation: ScreenFirmwareDeviceObservation?) {
+        self.observation = observation
+        device = observation
+    }
     func disconnect() { observation = nil }
+    func reconnect() { observation = device }
     func queryRunningFirmwareVersion() throws -> String { throw ScreenFirmwareDeviceInspectionError.deviceNotReady }
     func inspectCurrentDevice() throws -> ScreenFirmwareDeviceObservation {
         guard let observation else { throw ScreenFirmwareDeviceInspectionError.deviceNotReady }

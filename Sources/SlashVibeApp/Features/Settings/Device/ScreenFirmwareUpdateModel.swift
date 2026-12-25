@@ -106,17 +106,12 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
         // The service is activated but has never made a verdict (the automatic first check did not land): do a check as soon as the page opens.
         if uiState.remote.status == .notChecked, isServiceActive() {
             await runCheck()
-        } else {
-            await checkAfterConcludedInstall()
         }
     }
 
-    /// An install that ended unconfirmed leaves the verdict at `.staged`. Once the workflow is idle again nothing else reads
-    /// the versions, and the page would offer the update that has just been installed.
+    /// Once a pending record concludes, nothing else reads the versions, and whatever verdict the page holds predates it.
     private func checkAfterConcludedInstall() async {
-        let status = await remoteFlow.snapshot().status
-        let phase = await coordinator.snapshot().phase
-        guard status == .staged, phase == .idle, isServiceActive() else { return }
+        guard await coordinator.snapshot().phase == .idle, isServiceActive() else { return }
         await runCheck()
     }
 
