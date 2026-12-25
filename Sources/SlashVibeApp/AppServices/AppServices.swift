@@ -69,6 +69,9 @@ final class AppServices: ObservableObject {
     /// Account, quota and payment (`/app/v1/account/*`). The sidebar, overlays and settings chapters each observe it,
     /// not forwarded by AppServices.
     let account: AccountCoordinator
+    /// Makes the model of one opening of the problem report dialog; nil in a build without problem reports, which is
+    /// the only thing the entry points check.
+    let makeProblemReportModel: (@MainActor () -> ProblemReportModel)?
     /// Error floating window (global errors and event notices other than the recording capsule). The main window and the menu bar each observe it, not forwarded by AppServices.
     let notices = NoticeCenter()
     /// Subscription for plugin errors into the floating window; lives as long as AppServices.
@@ -114,7 +117,8 @@ final class AppServices: ObservableObject {
         keymap: KeymapCoordinator,
         loginItem: LoginItemController,
         keymapRecordingShield: KeymapRecordingShield,
-        account: AccountCoordinator
+        account: AccountCoordinator,
+        makeProblemReportModel: (@MainActor () -> ProblemReportModel)?
     ) {
         self.recording = recording
         self.credentials = credentials
@@ -152,6 +156,7 @@ final class AppServices: ObservableObject {
         self.loginItem = loginItem
         self.keymapRecordingShield = keymapRecordingShield
         self.account = account
+        self.makeProblemReportModel = makeProblemReportModel
         self.pluginNoticeFeed = PluginNoticeFeed(center: notices, coordinator: devicePlugins)
         self.accountActivity = AccountActivityBinding(account: account, credentials: credentials, recording: recording)
         hookIntegration.notices = notices

@@ -51,6 +51,9 @@
          (OSS mode in build_app.sh), no update check and no update entry. -->
     <key>SlashVibeSoftwareUpdate</key>
     <string>$(SLASHVIBE_SOFTWARE_UPDATE)</string>
+    <!-- YES = offer "report a problem"; NO until the backend endpoint for reports is live. -->
+    <key>SlashVibeProblemReport</key>
+    <string>$(SLASHVIBE_PROBLEM_REPORT)</string>
     <!-- slashvibe://open: the "Open SlashVibe" button on the browser sign-in callback page, which brings the app back to the front
          (BrowserSignInConfiguration.appLink). Only open is accepted; all other links are ignored. -->
     <key>CFBundleURLTypes</key>

@@ -25,6 +25,7 @@ Install the first `ai.slashvibe.desktop` build manually after quitting the old a
 | `slashvibe.auth.username` / `slashvibe.auth.displayName` | Cached profile, cleared when the active backend changes (`slashvibe.auth.origin`) |
 | `agentIntegration.enabledProviders` | Set of agents that agreed to install hooks (string array) |
 | `agentIntegration.grokBotEnabled` | Grok Bot read-only source switch; a corrupted or wrong-type value is treated as true |
+| `problemReport.logCollectionStart` | When [problem reports](problem-report.md) may start reading the log. Written at launch when absent, ahead of the clock or unreadable; deleting it narrows the next report to entries from the next launch on. |
 | `device.firmware.versionRecord.v1` | [Completed installs](../Device/update-distribution.md) for background update planning. Live probes never write this record. Discard corrupt JSON. |
 | Other UI / settings keys (language, audio device, voice config, etc.) | See [AppPreferenceKeys.swift](../../../Sources/SlashVibeApp/Stores/AppPreferenceKeys.swift) (each key carries a doc comment) |
 
