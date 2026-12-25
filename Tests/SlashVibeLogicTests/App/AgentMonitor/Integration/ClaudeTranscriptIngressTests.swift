@@ -325,6 +325,34 @@ import SlashVibeDomain
     }
 
     @Test
+    func aSessionEvictedWhileItsEntryIsRefreshedStaysEvicted() async throws {
+        let name = "evicted-mid-refresh"
+        let modifiedAt = Self.now.addingTimeInterval(-3_600)
+        let app = HeldAppRunning()
+        let world = try await ClaudeReadLayerWorld.make(appRunning: app, clock: { Self.now }) { dirs in
+            _ = try ClaudeReadLayerWorld.writeTranscript(
+                dirs: dirs, name: name, lines: [humanLine], modifiedAt: modifiedAt)
+        }
+        defer { Task { await world.teardown() } }
+        let entry = SessionManifestEntry(
+            sessionID: SessionID(product: .claudeCode, productSessionID: name), title: nil, lastActivityAt: modifiedAt,
+            recordPath: ClaudeReadLayerWorld.transcriptURL(dirs: world.dirs, name: name))
+        await world.ingress.admit(entry, origin: .registry, now: Self.now)
+        #expect(await world.ingress.isTracked(sessionKey: name))
+
+        // The desktop list delivers the session, which has no jump anchor yet, so the refresh asks whether the app runs.
+        world.nextProbeRound()
+        await app.holdAnswers()
+        async let refresh: Void = world.ingress.admit(entry, origin: .gui, now: Self.now)
+        await eventuallyHolds("the refresh waits for the desktop app's state") { await app.isAsked }
+        await world.ingress.stopTracking(entry.sessionID)
+        await app.answer()
+        await refresh
+
+        #expect(!(await world.ingress.isTracked(sessionKey: name)))
+    }
+
+    @Test
     func evictSkippedWhileDeactivated() async throws {
         // While the gate is deactivated the eviction tick must idle: no eviction, no reachability probe (pgrep, etc.) —
         // the eviction tick is globally registered by the engine, and the guard is the only stop-reading gate after the provider closes.
@@ -361,3 +389,31 @@ import SlashVibeDomain
     }
 }
 
+/// A running desktop app whose answer can be held back, so a test can act while the ingress waits for it.
+private actor HeldAppRunning: AgentAppRunStateSource {
+    private var isHolding = false
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    var isAsked: Bool { waiting != nil }
+
+    func holdAnswers() {
+        isHolding = true
+    }
+
+    func answer() {
+        isHolding = false
+        waiting?.resume()
+        waiting = nil
+    }
+
+    func isRunning() async -> Bool {
+        await runningHostProcess() != nil
+    }
+
+    func runningHostProcess() async -> AgentHostProcess? {
+        if isHolding {
+            await withCheckedContinuation { waiting = $0 }
+        }
+        return AgentHostProcess(pid: 1000, launchTime: nil)
+    }
+}
