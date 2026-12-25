@@ -12,7 +12,7 @@ Install only managed `server.js` and `tui.js` under `~/.config/opencode/plugins/
 
 ### Perception
 
-An absent service proves absence for every session. With a running service, viewer evidence is best effort. Validate PID and start time to exclude reused processes. A missing viewer directory holds nothing. An unreadable directory yields no verdict. Skip and log individual unreadable records.
+The terminal starts the service as `opencode serve`, the desktop App as `opencode-cli serve`. Whichever comes second attaches to the running one. An absent service proves absence for every session. With a running service, viewer evidence is best effort. Validate PID and start time to exclude reused processes. A missing viewer directory holds nothing. An unreadable directory yields no verdict. Skip and log individual unreadable records.
 
 ### Discovery
 
