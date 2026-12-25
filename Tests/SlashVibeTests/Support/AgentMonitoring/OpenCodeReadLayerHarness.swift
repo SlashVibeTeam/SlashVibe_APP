@@ -31,7 +31,7 @@ enum OpenCodeReadLayerHarness {
         let all: [(String, String)] = [
             ("id", "TEXT PRIMARY KEY"), ("parent_id", "TEXT"), ("title", "TEXT"),
             ("directory", "TEXT"), ("time_busy", "INTEGER"), ("time_idle", "INTEGER"),
-            ("time_archived", "INTEGER"),
+            ("time_archived", "INTEGER"), ("idle_outcome", "TEXT"),
         ]
         let columns = all.filter { !dropColumns.contains($0.0) }
             .map { "\($0.0) \($0.1)" }
@@ -60,6 +60,31 @@ enum OpenCodeReadLayerHarness {
         VALUES ('\(id)', \(title.map { "'\($0)'" } ?? "NULL"), \
         \(directory.map { "'\($0)'" } ?? "NULL"), \(value(busyMS)), \(value(idleMS)), \(value(archivedMS)));
         """)
+    }
+
+    /// Writes a row's last turn: its start, and the end time and outcome the row holds.
+    static func setTurn(dirs: FixtureDirs, id: String, busyMS: Double?, idleMS: Double?, outcome: String?) throws {
+        let db = try open(dirs.databaseURL)
+        defer { sqlite3_close(db) }
+        func value(_ v: Double?) -> String { v.map { "\($0)" } ?? "NULL" }
+        try exec(db, """
+        UPDATE session_v2 SET time_busy = \(value(busyMS)), time_idle = \(value(idleMS)), \
+        idle_outcome = \(outcome.map { "'\($0)'" } ?? "NULL") WHERE id = '\(id)';
+        """)
+    }
+
+    /// Drops a column, as an older schema version lacks it.
+    static func dropColumn(dirs: FixtureDirs, name: String) throws {
+        let db = try open(dirs.databaseURL)
+        defer { sqlite3_close(db) }
+        try exec(db, "ALTER TABLE session_v2 DROP COLUMN \(name);")
+    }
+
+    /// Deletes a session row, as deleting the session in OpenCode does.
+    static func deleteSession(dirs: FixtureDirs, id: String) throws {
+        let db = try open(dirs.databaseURL)
+        defer { sqlite3_close(db) }
+        try exec(db, "DELETE FROM session_v2 WHERE id = '\(id)';")
     }
 
     /// Writes a TUI holder record (Codable keys = property names, same as the format the TUI plugin writes).

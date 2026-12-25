@@ -113,7 +113,7 @@ import Testing
     /// All-column shape (2.2): the column definitions correspond one to one with the list read surface.
     private static let fullColumns = """
     id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, directory TEXT,
-    time_busy INTEGER, time_idle INTEGER, time_archived INTEGER
+    time_busy INTEGER, time_idle INTEGER, idle_outcome TEXT, time_archived INTEGER
     """
 
     @Test
@@ -148,6 +148,64 @@ import Testing
         #expect(byID["ses-untitled"]?.title == nil)
         // Delivery order = activity time descending (newest first).
         #expect(entries.first?.sessionID.productSessionID == "ses-busy")
+        await source.shutdown()
+    }
+
+    /// How `ses-x` leaves the rows the index lists.
+    enum Disappearance: Sendable, CaseIterable {
+        case deletedFromAShortList, deletedFromAFullList, pushedPastTheLimit
+
+        var endsTheSession: Bool { self != .pushedPastTheLimit }
+    }
+
+    @Test(arguments: Disappearance.allCases)
+    func onlyADeletedSessionIsDeliveredAsArchived(_ disappearance: Disappearance) async throws {
+        let base = Self.baseMS
+        let limit = OpenCodeSessionIndexOwner.deliveredRowsLimit
+        func row(_ id: String, idle: Int) -> String {
+            "INSERT INTO session_v2 (id, time_idle) VALUES ('\(id)', \(idle));"
+        }
+        /// `count` rows, each newer than `base`.
+        func newer(_ count: Int) -> String {
+            """
+            INSERT INTO session_v2 (id, time_idle) \
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < \(count)) \
+            SELECT 'newer-' || i, \(base) + i FROM n;
+            """
+        }
+        let delete = "DELETE FROM session_v2 WHERE id = 'ses-x';"
+        let rows: [String]
+        let change: String
+        switch disappearance {
+        case .deletedFromAShortList:
+            rows = [row("ses-x", idle: base), newer(1)]
+            change = delete
+        case .deletedFromAFullList:
+            // One row past the limit, so the list is still full once `ses-x`, its newest, is gone.
+            rows = [row("ses-x", idle: base + limit + 1), newer(limit)]
+            change = delete
+        case .pushedPastTheLimit:
+            rows = [row("ses-x", idle: base), newer(limit - 1)]
+            change = row("latest", idle: base + limit)
+        }
+        let url = try makeDatabase(columns: Self.fullColumns, inserts: rows)
+        let source = OpenCodeSessionIndexOwner(databaseURL: url)
+        let collector = EntryCollector()
+        collector.attach(source)
+        await source.activate()
+        let listed = await collector.takeNew().map(\.sessionID.productSessionID)
+        #expect(listed.contains("ses-x"))
+
+        var db: OpaquePointer?
+        try #require(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK)
+        let connection = try #require(db)
+        defer { sqlite3_close(connection) }
+        sqlite3_busy_timeout(connection, 2_000)
+        try Self.exec(connection, change)
+        await source.reconcile()
+
+        let archived = await collector.takeNew().filter(\.isArchived).map(\.sessionID.productSessionID)
+        #expect(archived == (disappearance.endsTheSession ? ["ses-x"] : []))
         await source.shutdown()
     }
 
