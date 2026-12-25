@@ -49,7 +49,7 @@ P4 uses one application image and two `0x7F0000` app slots. See the SDK's [parti
 
 1. **Clear stale session.** After both layout checks pass, send one idempotent ABORT before BEGIN.
 2. **Write image.** Send `screenBegin` with the 32-byte image digest and transfer chunks up to `min(deviceLimit, 512)`. An ACK timeout is reconciled with `screenStatus`. Advance if the chunk was written, resend if no bytes advanced, and fail on any other offset. Limit DATA recoveries to six. Before END, require an active, incomplete session with the complete expected byte count and target `ota_0` or `ota_1`.
-3. **Activate.** Persist the activation journal, send `screenEnd` once, and verify the ACK and `0x83` DONE. Restart and poll inspection until the new slot converges, retrying restart at most twice while the device remains committed without rebooting.
+3. **Activate.** Persist the activation journal, send `screenEnd` once, and verify the ACK and `0x83` DONE. Restart and poll inspection until the new slot converges; a device that stays committed without rebooting is restarted again within the [restart budget](#when-a-pending-record-is-checked).
 
 ### OTA page control
 
@@ -76,15 +76,27 @@ P4 conclusions come from the pure function `ScreenFirmwareActivationVerifier.ver
 | Observed device facts | Verdict | Action and journal |
 | --- | --- | --- |
 | `running == configured == target`, matching app/version, `health=valid`, `pending_verify=0`, and matching ELF when required by the journal | `installed` | Resolve journal; done |
-| `configured == target`, `running != target` | `awaitingRestart` | Keep journal; restart and re-verify (up to 2 restarts) |
+| `configured == target`, `running != target` | `awaitingRestart` | Keep journal; restart and re-verify within the [restart budget](#when-a-pending-record-is-checked) |
 | `recovered=1` and `!pending_verify`, back on old slot with `last_invalid == target` | `rolledBack` | Resolve journal; allow reinstall |
 | Still on old slot uncommitted, or on target slot with mismatched version/evidence | `notApplied` | Resolve journal; allow reinstall |
-| `pending_verify=1`, device unreachable, legacy Recovery, or insufficient image evidence | `inconclusive` | Keep journal; re-read on reconnect or after self-verification |
+| Legacy bundle journal, `running == configured`, `health=valid`, `pending_verify=0`, not legacy Recovery, and no `SVDBG:UI_ASSETS` or `SVDBG:UI_OTA` evidence | `unverifiable` | Archive journal without recording success; go on to the normal version check |
+| `pending_verify=1`, device unreachable, legacy Recovery, or insufficient image evidence | `inconclusive` | Keep journal; re-read at the next [check](#when-a-pending-record-is-checked) |
 
-An unresolved journal from a legacy UI resource bundle must be reconciled with compatible software before ROM migration when the live device cannot confirm its outcome.
+A legacy bundle journal (`formatVersion` 2) comes from an app that installed an application image and a separate UI resource package. Only resource evidence can confirm it. While the device still reports that evidence, a record it cannot conclude, such as one awaiting restart, must be reconciled with compatible software before ROM migration. Single-image firmware reports none, so no later observation can answer. The read that gives that verdict archives the record, writes nothing to the device and records no success: the page shows only the outcome of the normal version check, and installs are admitted. An explicit reconcile command returns the result as unknown. If archiving fails, the record stays, installs stay blocked, and the update snapshot and one `update` error line per record carry the file-system error. Without the verdict the record stays and both Retry and `ota reset-failed` are refused: before the device has been read, while it is unreachable or still settling, and while it can still answer.
+
+### When a pending record is checked
+
+A Screen (P4) record is read against the device each time the physical Screen gets a new ready binding ([`ScreenFirmwareReconnectCoordinator`](../../../Sources/SlashVibeApplication/FirmwareUpdate/ScreenFirmwareReconnectCoordinator.swift)), when the firmware page opens or is refreshed, and on an engineering status query. No pending record means no device read. A batch or another firmware operation that holds the Screen at that moment takes precedence.
+
+New firmware verifies itself for up to 20 s after its first boot before it confirms or rolls back. A check on a new binding that leaves the outcome unknown is therefore repeated every 3 s, up to 8 more times, while that binding lasts. A newer binding starts over without waiting for the older one's repeats. While voice is busy, this check neither reads nor restarts the Screen; it waits, without using up its repeats. Voice that starts during a check holds [the restart](#when-a-pending-record-is-checked) that check would send; the repeats send it once voice is idle. A check that still cannot conclude waits for the next binding or for the page.
+
+Restart budget: besides the restart that follows END, one pending record gets at most two more, counted over every check until the app quits, so automatic checks cannot keep restarting a device that never boots the new image. An attempt counts even when it then fails, as a rebooting Screen often makes it, unless the error shows nothing was written: the Screen not ready, maintenance active, or another restart in progress. Each counted attempt and the exhausted budget leave an `update` line in the log.
+
+None of these restarts is sent while voice is busy, whatever asked for the check: voice is asked again right before the restart. A held restart is not counted and leaves an `update` line. The record stays pending; the reconnect check's repeats, the next binding or the next opening or refresh of the page sends it.
 
 Boundaries:
-- **Corrupted journals.** On P4 refresh, an unreadable `screen-activation.json` is archived verbatim into `Archived/` so the user can retry. An unreadable `mic-activation.json` returns an error until archived via `reset-failed`.
+- **Corrupted journals.** On P4 refresh, an unreadable `screen-activation.json` is archived verbatim into `Archived/` and shown as an unknown earlier result, so the user can retry. An unreadable `mic-activation.json` returns an error, shown the same way, until Retry or `reset-failed` archives it.
+- **Archive trace.** Every archived journal leaves an `update` warning in the log with the original and archived file names, the image version for a readable Screen record, the reasons when the app archived it by itself, and that archiving confirms no result.
 - **TX/RX proof ceiling.** TX and RX expose no running-image digest; confirmation proves only a stable `revision` match.
 - **Mid-batch recovery.** Already completed targets are not reflashed on retry; incomplete targets retry according to live observation. Offline devices retain pending journals because local records cannot prove a slot switch.
 
@@ -106,6 +118,7 @@ Failure UI targets developers: one screenshot must identify the target, stage, e
 | `app` | App version, channel, macOS version (`FirmwareDiagnosticsHost`), and ISO-8601 timestamp | Always shown |
 
 - `ScreenFirmwareUpdateFailure` stores optional `diagnostic` (`String(reflecting: error)` as a stable grep key; `localizedDescription` serves user-facing messages). Screen, per-target, workflow snapshots, and `slashvibe-device-bridge` wire DTOs share this type, so CLI JSON exposes the same `failure.diagnostic` value.
+- An earlier record that cannot be read uses the failure page, but its title and conclusion say the previous update could not be confirmed. An `activationUnverifiable` result reaches that page only when `ota workflow-reconcile` asked for it.
 - Pending commits (`outcomeUnknown`) and confirmed failures (`failed`) are rendered separately; see [firmware page states and buttons](update-distribution.md#firmware-page-states-and-buttons).
 - User-facing copy states only verified conclusions without guessing causes; the technical block stays untranslated and untruncated.
 
@@ -131,7 +144,7 @@ HELPER=./dist/SlashVibe.app/Contents/Resources/Helpers/slashvibe-device-bridge
 
 - **Arguments.** For TX and RX, omitting `--manifest` looks up `<image>.manifest.json` and fails if absent. P4 also needs a sidecar containing `sha256` and `layout_sha256`. Start an install only after preflight succeeds.
 - **`ota txusb`.** Borrows the CDC maintenance reservation over `screen-ota.sock`, sends `SVDBG:TXUSB STATUS` to wake P4's lazy USB Host, waits 3 seconds, then sends `SVDBG:TXUSB STATUS` and `SVDBG:TXUSB TEST`, finishing on a `SVDBG:TXUSB TEST ` line or `start=0` (8-second overall timeout) without flashing or restarting P4. `ok: true` reports only that the diagnostic exchange completed; judge TX readiness from `state`, `usb_now`, `enum`, `protocol`, and `cdc` in `diagnostics`, and treat `ESP_ERR_NOT_SUPPORTED` as an unsupported probe rather than an unplugged controller.
-- **Reconciliation and reset.** Single-target `ota reconcile --target <p4|tx|rx>` reads live device state against the existing journal without retransmitting or replaying END. `reset-failed` moves pending journals verbatim into `Archived/` in the same directory without sending BEGIN, END, or restart and without recording success. The product assumes one device set per Mac; after an app restart, pending installs are verified directly through P4 without manual identity confirmation.
+- **Reconciliation and reset.** Single-target `ota reconcile --target <p4|tx|rx>` reads live device state against the existing journal without retransmitting or replaying END. `reset-failed` moves pending journals verbatim into `Archived/` in the same directory without sending BEGIN, END, or restart and without recording success. It is refused while maintenance is in progress, and for a legacy bundle journal, which only a [device observation](#observation-driven-convergence) ends. The product assumes one device set per Mac; after an app restart, pending installs are verified directly through P4 without manual identity confirmation.
 - **Control socket and constraints.** Commands talk to the app's private `screen-ota.sock`, enforcing peer UID, request ID, response size, and timeout checks. Workflow commands reject target and path flags and return `workflowSnapshot`; explicit `--target` commands return `deviceSnapshot`. Errors return JSON and a non-zero exit code; exiting the CLI does not cancel an accepted request. Because a maintenance reservation degrades the regular HostLink binding, connection health during installation follows maintenance disconnect events and write ownership rather than regular HostLink readiness. If macOS blocks a dev build from reading Desktop paths, copy the image and matching manifest into `~/Library/Application Support/SlashVibe/FirmwareUpdate/` first.
 
 ## Shipping mode and device inspection

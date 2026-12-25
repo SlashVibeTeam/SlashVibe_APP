@@ -22,6 +22,7 @@ public final class TXPowerCoordinator: ObservableObject {
 
     private let reader: any TXBatterySource
     private let endpoints: any DeviceEndpointSource
+    private let currentScreenEndpoint: @Sendable () async -> DeviceEndpointSnapshot?
     /// Whether the current Screen endpoint is a loopback endpoint (simulated device): it has no controller, so battery level cannot be read.
     private let isSimulatedEndpoint: @MainActor () -> Bool
     private let now: () -> ContinuousClock.Instant
@@ -30,13 +31,19 @@ public final class TXPowerCoordinator: ObservableObject {
     private var queryInFlight = false
     private var expirationTask: Task<Void, Never>?
     private var expiresAt: ContinuousClock.Instant?
+    /// The binding last observed ready. It is cleared while the Screen is not ready, so that the next
+    /// ready is read again, also on a binding already seen connecting or degraded.
     private var observedBinding: EndpointBindingGeneration?
 
+    /// `currentScreenEndpoint` is the Screen endpoint in the numbering `reader` answers in,
+    /// nil while no physical Screen holds the endpoint.
     public init(reader: any TXBatterySource, endpoints: any DeviceEndpointSource,
+                currentScreenEndpoint: @escaping @Sendable () async -> DeviceEndpointSnapshot?,
                 isSimulatedEndpoint: @escaping @MainActor () -> Bool = { false },
                 now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }) {
         self.reader = reader
         self.endpoints = endpoints
+        self.currentScreenEndpoint = currentScreenEndpoint
         self.isSimulatedEndpoint = isSimulatedEndpoint
         self.now = now
         connectionSubscription = endpoints.endpointRegistryPublisher.sink { [weak self] _ in
@@ -64,16 +71,17 @@ public final class TXPowerCoordinator: ObservableObject {
             clear(.unavailable)
             return
         }
-        let changed = observedBinding != endpoint?.bindingGeneration
-        observedBinding = endpoint?.bindingGeneration
+        let readyBinding = endpoint?.status == .ready ? endpoint?.bindingGeneration : nil
+        let changed = observedBinding != readyBinding
+        observedBinding = readyBinding
         if endpoint?.status == .disconnected || endpoint?.status == .connecting || endpoint?.status == .failed {
             clear(.disconnected)
         } else if endpoint?.status != .ready {
             clear(.unavailable)
         } else if changed {
             clear(.unknown)
-            // The device announces only changes. A binding that just became ready has seen no
-            // announcement yet, so read the current sample once.
+            // The device announces only changes. A Screen that just became ready may have announced
+            // nothing yet, so read the current sample once.
             Task { await refresh() }
         }
     }
@@ -89,26 +97,40 @@ public final class TXPowerCoordinator: ObservableObject {
             clear(.unavailable)
             return
         }
+        queryInFlight = true
+        await read(from: endpoint.bindingGeneration)
+        queryInFlight = false
+        // A binding that took over during the read had its own read skipped. The new task is not
+        // cancelled along with the caller of this one.
+        if endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]?.bindingGeneration
+            != endpoint.bindingGeneration {
+            Task { await refresh() }
+        }
+    }
+
+    private func read(from binding: EndpointBindingGeneration) async {
         let revision = observationRevision
         // The sample's age starts when the device produced the reply. Counting from the moment
         // the read was sent charges the round trip to the sample, so it never outlives its window.
         let requestedAt = now()
-        queryInFlight = true
-        defer { queryInFlight = false }
         do {
             let observation = try await reader.readTXBattery()
+            let answering = await currentScreenEndpoint()
             guard !Task.isCancelled, observationRevision == revision else { return }
             let current = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
+            // Both are needed: the reply carries the reader's number, which a restarted runtime can repeat.
             guard current?.status == .ready,
-                  current?.bindingGeneration == endpoint.bindingGeneration,
-                  observation.bindingGeneration == endpoint.bindingGeneration else {
+                  current?.bindingGeneration == binding,
+                  observation.bindingGeneration == answering?.bindingGeneration else {
                 connectionChanged(current)
                 return
             }
-            observedBinding = endpoint.bindingGeneration
+            observedBinding = binding
             ingest(observation.battery, receivedAt: requestedAt)
         } catch {
-            guard !Task.isCancelled, observationRevision == revision else { return }
+            guard !Task.isCancelled, observationRevision == revision,
+                  endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]?.bindingGeneration
+                    == binding else { return }
             switch error {
             case ScreenDebugCommandError.runtimeSuspended:
                 clear(.paused)

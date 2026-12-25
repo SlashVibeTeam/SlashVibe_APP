@@ -37,6 +37,7 @@ public actor ScreenFirmwareActivationCoordinator {
         }
     }
 
+    /// Ends the pending record on request. A legacy bundle record is not ended this way: only a device observation concludes it.
     public func archiveFailedUpdate() async throws {
         guard !activationInProgress, !reconciliationInProgress else {
             throw ScreenFirmwareActivationError.activationAlreadyInProgress
@@ -46,7 +47,7 @@ public actor ScreenFirmwareActivationCoordinator {
         if let record = try? await journal.load(), record.bundle != nil {
             throw ScreenFirmwareActivationError.pendingActivationRequiresReconciliation(record.operationID)
         }
-        try await journal.archiveFailedUpdate()
+        try await journal.archiveFailedUpdate(reasons: [])
     }
 
     @discardableResult
@@ -154,6 +155,13 @@ public actor ScreenFirmwareActivationCoordinator {
             )
         case .inconclusive(let reasons):
             throw ScreenFirmwareActivationError.reconciliationInconclusive(reasons)
+        case .unverifiable(let reasons):
+            // Nothing can ever confirm this record, so it must not keep the user waiting. Still thrown: nobody saw it succeed.
+            try await journal.archiveFailedUpdate(reasons: reasons)
+            throw ScreenFirmwareActivationError.activationUnverifiable(
+                imageVersion: record.imageVersion,
+                reasons: reasons
+            )
         }
     }
 

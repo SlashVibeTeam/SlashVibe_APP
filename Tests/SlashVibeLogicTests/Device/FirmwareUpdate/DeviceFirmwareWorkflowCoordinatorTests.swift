@@ -1,7 +1,7 @@
 import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
-import SlashVibeApplication
+@testable import SlashVibeApplication
 import Testing
 
 @Suite
@@ -416,6 +416,36 @@ struct DeviceFirmwareWorkflowCoordinatorTests {
         }
     }
 
+    /// A P4 failure that needs no reconciliation, such as an earlier record whose result cannot be checked.
+    @Test
+    func refreshShowsASettledScreenFailure() async {
+        let engine = WorkflowEngineDouble()
+        await engine.settleScreenFailure()
+        let workflow = make(engine: engine)
+
+        await workflow.refresh()
+
+        let shown = await workflow.snapshot()
+        #expect(shown.phase == .failed)
+        #expect(shown.currentTarget == .p4)
+        #expect(shown.currentUpdate?.phase == .failed)
+        #expect(shown.failure?.description == "Earlier Screen result unknown")
+    }
+
+    @Test(arguments: [nil, DeviceFirmwareTarget.rx])
+    func refreshKeepsTheBatchOutcomeAlreadyShown(failing: DeviceFirmwareTarget?) async throws {
+        let engine = WorkflowEngineDouble(failingTarget: failing)
+        let workflow = make(engine: engine)
+        // Returns after the batch task has ended, so the refresh below is not skipped as busy.
+        let shown = try await workflow.installStagedUpdate(files: staged([.rx]))
+        #expect(shown.phase == (failing == nil ? .succeeded : .failed))
+        await engine.settleScreenFailure()
+
+        await workflow.refresh()
+
+        #expect(await workflow.snapshot() == shown)
+    }
+
     private func waitForCheck(
         _ engine: WorkflowEngineDouble,
         sourceLocation: SourceLocation = #_sourceLocation
@@ -512,6 +542,10 @@ actor WorkflowEngineDouble: DeviceFirmwareWorkflowPort, ControllerUSBSource, Dev
         return value
     }
     func setRunning(target: DeviceFirmwareTarget, major: Int) { running[target.rawValue] = major }
+    func settleScreenFailure() {
+        current = .init(target: .p4, phase: .failed)
+        current.failure = .init(description: "Earlier Screen result unknown", requiresReconciliation: false)
+    }
     func allowRetry() { failingTarget = nil; installed = []; installedFiles = [] }
     func rejectReconciliation() { reconciliationFails = true }
     func connect() { connected = true }

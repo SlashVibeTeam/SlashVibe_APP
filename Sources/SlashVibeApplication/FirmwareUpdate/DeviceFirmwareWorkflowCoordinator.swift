@@ -60,6 +60,9 @@ public actor DeviceFirmwareWorkflowCoordinator {
             if pending.failure?.requiresReconciliation == true {
                 value.phase = .outcomeUnknown; value.currentTarget = pending.target
                 value.currentUpdate = pending; value.failure = pending.failure
+            } else if pending.phase == .failed, value.phase == .idle || value.phase == .outcomeUnknown {
+                value.phase = .failed; value.currentTarget = pending.target
+                value.currentUpdate = pending; value.failure = pending.failure
             } else if value.phase == .outcomeUnknown {
                 value.phase = .idle; value.failure = nil
             }

@@ -9,6 +9,7 @@ public final class ScreenLEDCoordinator: ObservableObject {
 
     private let port: any ScreenLEDPort
     private let endpoints: any DeviceEndpointSource
+    private let currentScreenEndpoint: @Sendable () async -> DeviceEndpointSnapshot?
     private var subscription: AnyCancellable?
     private var observedBinding: EndpointBindingGeneration?
     private var wasReady = false
@@ -17,9 +18,16 @@ public final class ScreenLEDCoordinator: ObservableObject {
     private var activeRequest: UUID?
     private var requestTask: Task<Void, Never>?
 
-    public init(port: any ScreenLEDPort, endpoints: any DeviceEndpointSource) {
+    /// `currentScreenEndpoint` is the Screen endpoint in the numbering `port` answers in,
+    /// nil while no physical Screen holds the endpoint.
+    public init(
+        port: any ScreenLEDPort,
+        endpoints: any DeviceEndpointSource,
+        currentScreenEndpoint: @escaping @Sendable () async -> DeviceEndpointSnapshot?
+    ) {
         self.port = port
         self.endpoints = endpoints
+        self.currentScreenEndpoint = currentScreenEndpoint
         let endpoint = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
         observedBinding = endpoint?.bindingGeneration
         wasReady = endpoint?.status == .ready
@@ -87,13 +95,22 @@ public final class ScreenLEDCoordinator: ObservableObject {
         }
         let revision = self.revision
         commit(.init(state: .working, enabled: snapshot.enabled))
+        // The port always talks to the physical Screen, also while the simulated device holds the endpoint.
+        let target = await currentScreenEndpoint()
+        guard !Task.isCancelled, self.revision == revision else { return }
+        guard target != nil else {
+            commit(.init(state: .disconnected))
+            return
+        }
         do {
             let observation = try await port.requestLED(enabled: enabled)
+            let answering = await currentScreenEndpoint()
             guard !Task.isCancelled, self.revision == revision else { return }
             let current = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
+            // Both are needed: the reply carries the port's number, which a restarted runtime can repeat.
             guard current?.status == .ready,
                   current?.bindingGeneration == endpoint.bindingGeneration,
-                  observation.bindingGeneration == endpoint.bindingGeneration else {
+                  observation.bindingGeneration == answering?.bindingGeneration else {
                 commit(.init(state: .disconnected))
                 return
             }
