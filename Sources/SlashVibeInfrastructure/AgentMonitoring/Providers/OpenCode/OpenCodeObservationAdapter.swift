@@ -61,6 +61,8 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
             return formCreated(frame)
         case "form.replied", "form.cancelled":
             return formEnded(frame)
+        case "slashvibe.reply.failed":
+            return .failure(replyFailed(frame))
         default:
             return .failure(frame.reject("unknown event type: \(decoded.type)"))
         }
@@ -330,6 +332,18 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
                 requestKey: formID, kind: .question, update: .resolved(resolution)
             ))
         ))])
+    }
+
+    // MARK: - Plugin reports
+
+    /// No plugin instance accepted a decision made on the Screen (design/agents/opencode.md "Write-back"). The report has
+    /// nothing to reduce: rejecting it is how it reaches the log. The error kind is outside text, so only an identifier
+    /// passes.
+    private static func replyFailed(_ frame: Frame) -> HookAdapterRejection {
+        let cause = frame.dataString("cause").flatMap { name in
+            name.count <= 64 && name.allSatisfy { $0.isASCII && $0.isLetter } ? name : nil
+        }
+        return frame.reject("permission reply accepted by no plugin instance cause=\(cause ?? "other")")
     }
 
     // MARK: - Helpers
