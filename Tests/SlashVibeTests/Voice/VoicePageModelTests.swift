@@ -18,6 +18,7 @@ struct VoicePageModelTests {
             ),
             speechSettings: makeIsolatedSpeechSettingsStore(),
             permissions: makePermissions(),
+            onboarding: makeOnboarding(),
             calendar: .current,
             clock: { Date() }
         )
@@ -40,6 +41,7 @@ struct VoicePageModelTests {
             capabilitiesProvider: MockCapabilitiesProvider(capabilities: caps, error: SpeechCapabilitiesError.invalidResponse),
             speechSettings: settings,
             permissions: makePermissions(),
+            onboarding: makeOnboarding(),
             uiState: VoicePageUIState(monthlyUsageDuration: 0, caps: caps)
         )
         await model.refresh()
@@ -67,6 +69,7 @@ struct VoicePageModelTests {
             ),
             speechSettings: store,
             permissions: makePermissions(),
+            onboarding: makeOnboarding(),
             calendar: .current,
             clock: { Date() }
         )
@@ -87,7 +90,8 @@ struct VoicePageModelTests {
             usageStatsStore: TestUsageStatsStore(monthly: MonthlyUsageStats(voiceTotalDuration: 0)),
             capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
             speechSettings: store,
-            permissions: makePermissions()
+            permissions: makePermissions(),
+            onboarding: makeOnboarding()
         )
 
         await model.refresh()
@@ -100,6 +104,11 @@ struct VoicePageModelTests {
     private func makePermissions() -> OnboardingPermissionMonitor {
         OnboardingPermissionMonitor(openSettingsPane: { _ in }, accessibilityCheck: { false },
                                     screenRecordingCheck: { false }, freshScreenRecordingCheck: { false })
+    }
+
+    @MainActor
+    private func makeOnboarding() -> OnboardingStateStore {
+        OnboardingStateStore(defaults: makeEphemeralDefaults().defaults, screenRecordingGrantedAtLaunch: false)
     }
 
     /// An isolated UserDefaults suite, to avoid polluting .standard and other tests.

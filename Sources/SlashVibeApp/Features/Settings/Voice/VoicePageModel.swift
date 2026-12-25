@@ -27,6 +27,7 @@ final class VoicePageModel: ObservableObject {
     private let capabilitiesProvider: any SpeechCapabilitiesSource
     private let speechSettings: SpeechSettingsStore
     private let permissions: OnboardingPermissionMonitor
+    private let onboarding: OnboardingStateStore
     private let calendar: Calendar
     private let clock: () -> Date
     private var refreshGeneration = 0
@@ -37,6 +38,7 @@ final class VoicePageModel: ObservableObject {
         capabilitiesProvider: any SpeechCapabilitiesSource,
         speechSettings: SpeechSettingsStore,
         permissions: OnboardingPermissionMonitor,
+        onboarding: OnboardingStateStore,
         uiState: VoicePageUIState = .initial,
         calendar: Calendar = .current,
         clock: @escaping () -> Date = { Date() }
@@ -45,6 +47,7 @@ final class VoicePageModel: ObservableObject {
         self.capabilitiesProvider = capabilitiesProvider
         self.speechSettings = speechSettings
         self.permissions = permissions
+        self.onboarding = onboarding
         self.uiState = uiState
         self.calendar = calendar
         self.clock = clock
@@ -129,6 +132,16 @@ final class VoicePageModel: ObservableObject {
         }
     }
 
+    /// A grant made while the app was running reaches screen capture only after a restart.
+    var screenRecordingNeedsRestart: Bool {
+        onboarding.offersScreenRecordingRestart(for: permissions.screenRecording)
+    }
+
+    /// What a screen text switch shows for its saved value: off while capture waits for a restart. The value stays saved.
+    func showsScreenTextOn(saved: Bool) -> Bool {
+        saved && !screenRecordingNeedsRestart
+    }
+
     func setUseAXContext(_ enabled: Bool) {
         setContextSwitch(enabled, requiring: [.accessibility], save: speechSettings.setUseAXApplicationContext)
     }
@@ -147,6 +160,7 @@ final class VoicePageModel: ObservableObject {
 
     /// Turning a context switch on needs every listed permission. While one is missing nothing is saved, so the switch
     /// stays off, and System Settings opens for the first missing one. A later grant does not turn the switch on.
+    /// A Screen Recording grant that still waits for a restart saves nothing either.
     /// Turning it off needs no permission.
     private func setContextSwitch(
         _ enabled: Bool, requiring required: [OnboardingSettingsGuide.Permission], save: (Bool) -> Void
@@ -157,6 +171,7 @@ final class VoicePageModel: ObservableObject {
                 permissions.openSystemSettings(for: missing)
                 return
             }
+            if required.contains(.screen), screenRecordingNeedsRestart { return }
         }
         save(enabled)
     }
