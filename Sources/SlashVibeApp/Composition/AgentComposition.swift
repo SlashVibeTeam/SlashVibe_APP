@@ -13,6 +13,8 @@ enum AgentComposition {
         let deviceEndpoint: ActiveDeviceEndpoint
         let screenSettingsCoordinator: ScreenSettingsCoordinator
         let txPowerCoordinator: TXPowerCoordinator
+        /// The Screen endpoint in the runtime's numbering, for whatever compares it with a runtime reply.
+        let currentScreenEndpoint: @Sendable () async -> DeviceEndpointSnapshot?
         let wirelessHallCoordinator: WirelessHallCalibrationCoordinator
         let deviceInitializationCoordinator: DeviceInitializationCoordinator
         let deviceFirmwareWorkflowCoordinator: DeviceFirmwareWorkflowCoordinator
@@ -58,14 +60,8 @@ enum AgentComposition {
             log: { SlashVibeLog.log($0, category: .voice, level: $1) }
         )
         weak var screenCoordinator: ScreenCoordinator?
-        let txPowerCoordinator = TXPowerCoordinator(
-            reader: DeviceRuntimeIPCDebugAdapter(transport: debugPort),
-            endpoints: deviceEndpointStore,
-            // The loopback endpoint (simulated device) has no controller to read: do not send reads to the real device's debug port.
-            isSimulatedEndpoint: {
-                screenCoordinator?.connectionState.isLoopback == true
-            }
-        )
+        // Built below, once the endpoint its reads are checked against exists.
+        weak var txBatteryReceiver: TXPowerCoordinator?
         let keymapCoordinator = KeymapComposition.makeCoordinator()
         let screen = ScreenComposition.make(
             monitor: monitor.coordinator,
@@ -96,7 +92,7 @@ enum AgentComposition {
             undoCurrentInputHandler: { voiceCoordinator.undoCurrentInput() },
             voiceInputResetHandler: { deviceVoice.reset() },
             txBatteryHandler: { battery, generation in
-                txPowerCoordinator.receive(battery, bindingGeneration: generation)
+                txBatteryReceiver?.receive(battery, bindingGeneration: generation)
             },
             tokenMetricsObservation: monitor.tokenMetrics,
             externalAppFocus: DeviceHostApplicationFocusAdapter(),
@@ -137,12 +133,23 @@ enum AgentComposition {
             speakerRouteChanged: speakerRouteChanged,
             log: { SlashVibeLog.log($0, category: .display, level: $1) }
         )
-        // A device inspection reports the runtime's generation; the registry holds the endpoint's.
+        // A runtime reply (device inspection, TX battery, Screen LED) carries the runtime's generation;
+        // the registry holds the endpoint's.
         let currentScreenEndpoint: @Sendable () async -> DeviceEndpointSnapshot? = {
             [deviceEndpointStore, deviceEndpoint = screen.deviceEndpoint] in
             await deviceEndpoint.runtimeScreenEndpoint(
                 await deviceEndpointStore.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID])
         }
+        let txPowerCoordinator = TXPowerCoordinator(
+            reader: DeviceRuntimeIPCDebugAdapter(transport: debugPort),
+            endpoints: deviceEndpointStore,
+            currentScreenEndpoint: currentScreenEndpoint,
+            // The loopback endpoint (simulated device) has no controller to read: do not send reads to the real device's debug port.
+            isSimulatedEndpoint: {
+                screenCoordinator?.connectionState.isLoopback == true
+            }
+        )
+        txBatteryReceiver = txPowerCoordinator
         let isVoiceBusy: @Sendable () async -> Bool = { await voiceCoordinator.isBusyForDeviceMaintenance }
         let screenFirmwareUpdate = ScreenFirmwareUpdateComposition.make(
             provider: maintenancePort,
@@ -162,6 +169,7 @@ enum AgentComposition {
             deviceEndpoint: screen.deviceEndpoint,
             screenSettingsCoordinator: screenSettingsCoordinator,
             txPowerCoordinator: txPowerCoordinator,
+            currentScreenEndpoint: currentScreenEndpoint,
             wirelessHallCoordinator: screenFirmwareUpdate.hallCoordinator,
             deviceInitializationCoordinator: screenFirmwareUpdate.initializationCoordinator,
             deviceFirmwareWorkflowCoordinator: screenFirmwareUpdate.workflowCoordinator,

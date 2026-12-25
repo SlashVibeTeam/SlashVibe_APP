@@ -22,6 +22,7 @@ public final class TXPowerCoordinator: ObservableObject {
 
     private let reader: any TXBatterySource
     private let endpoints: any DeviceEndpointSource
+    private let currentScreenEndpoint: @Sendable () async -> DeviceEndpointSnapshot?
     /// Whether the current Screen endpoint is a loopback endpoint (simulated device): it has no controller, so battery level cannot be read.
     private let isSimulatedEndpoint: @MainActor () -> Bool
     private let now: () -> ContinuousClock.Instant
@@ -32,11 +33,15 @@ public final class TXPowerCoordinator: ObservableObject {
     private var expiresAt: ContinuousClock.Instant?
     private var observedBinding: EndpointBindingGeneration?
 
+    /// `currentScreenEndpoint` is the Screen endpoint in the numbering `reader` answers in,
+    /// nil while no physical Screen holds the endpoint.
     public init(reader: any TXBatterySource, endpoints: any DeviceEndpointSource,
+                currentScreenEndpoint: @escaping @Sendable () async -> DeviceEndpointSnapshot?,
                 isSimulatedEndpoint: @escaping @MainActor () -> Bool = { false },
                 now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }) {
         self.reader = reader
         self.endpoints = endpoints
+        self.currentScreenEndpoint = currentScreenEndpoint
         self.isSimulatedEndpoint = isSimulatedEndpoint
         self.now = now
         connectionSubscription = endpoints.endpointRegistryPublisher.sink { [weak self] _ in
@@ -97,11 +102,13 @@ public final class TXPowerCoordinator: ObservableObject {
         defer { queryInFlight = false }
         do {
             let observation = try await reader.readTXBattery()
+            let answering = await currentScreenEndpoint()
             guard !Task.isCancelled, observationRevision == revision else { return }
             let current = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
+            // Both are needed: the reply carries the reader's number, which a restarted runtime can repeat.
             guard current?.status == .ready,
                   current?.bindingGeneration == endpoint.bindingGeneration,
-                  observation.bindingGeneration == endpoint.bindingGeneration else {
+                  observation.bindingGeneration == answering?.bindingGeneration else {
                 connectionChanged(current)
                 return
             }

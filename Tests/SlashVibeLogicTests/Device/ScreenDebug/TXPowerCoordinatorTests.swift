@@ -13,7 +13,9 @@ struct TXPowerCoordinatorTests {
     func controllerCommunicationRequiresFreshSampleAndCurrentScreenBinding() {
         let clock = PowerClock()
         let endpoints = PowerEndpoints()
-        let coordinator = TXPowerCoordinator(reader: PowerPort(), endpoints: endpoints, now: { clock.instant })
+        let coordinator = TXPowerCoordinator(
+            reader: PowerPort(), endpoints: endpoints, currentScreenEndpoint: endpoints.screenEndpoint,
+            now: { clock.instant })
         coordinator.receive(battery(age: 14_000), bindingGeneration: .init(rawValue: 1))
         #expect(coordinator.hasVerifiedDeviceCommunication)
         // Do not wait for the deferred endpoint publication to clear the battery.
@@ -87,8 +89,10 @@ struct TXPowerCoordinatorTests {
     func aSimulatedScreenEndpointIsNeverRead() async {
         let clock = PowerClock()
         let port = PowerPort { reading(percent: 77) }
+        let endpoints = PowerEndpoints()
         let coordinator = TXPowerCoordinator(
-            reader: port, endpoints: PowerEndpoints(), isSimulatedEndpoint: { true }, now: { clock.instant })
+            reader: port, endpoints: endpoints, currentScreenEndpoint: endpoints.screenEndpoint,
+            isSimulatedEndpoint: { true }, now: { clock.instant })
 
         coordinator.connectionChanged(endpoint())
         await coordinator.refresh()
@@ -195,6 +199,10 @@ private func endpoint(status: DeviceEndpointStatus = .ready, generation: UInt64 
 private final class PowerEndpoints: DeviceEndpointSource {
     @Published var endpointRegistry = DeviceEndpointRegistry(endpoints: [DeviceEndpointStore.primaryScreenEndpointID: endpoint()])
     var endpointRegistryPublisher: AnyPublisher<DeviceEndpointRegistry, Never> { $endpointRegistry.eraseToAnyPublisher() }
+    /// The port double numbers its replies as this registry does.
+    var screenEndpoint: @Sendable () async -> DeviceEndpointSnapshot? {
+        { await self.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID] }
+    }
 }
 
 @MainActor
@@ -220,7 +228,10 @@ private final class PowerPort: TXBatterySource, @unchecked Sendable {
 
 @MainActor
 private func makeCoordinator(clock: PowerClock, port: PowerPort = PowerPort()) -> TXPowerCoordinator {
-    TXPowerCoordinator(reader: port, endpoints: PowerEndpoints(), now: { clock.instant })
+    let endpoints = PowerEndpoints()
+    return TXPowerCoordinator(
+        reader: port, endpoints: endpoints, currentScreenEndpoint: endpoints.screenEndpoint,
+        now: { clock.instant })
 }
 
 actor PowerQueryGate {

@@ -10,7 +10,7 @@ import Testing
 struct ScreenLEDCoordinatorTests {
     @Test func failedSetClearsConfirmedValueWithoutOptimisticSuccess() async throws {
         let port = LEDPortDouble()
-        let coordinator = ScreenLEDCoordinator(port: port, endpoints: LEDEndpoints())
+        let coordinator = makeCoordinator(port: port, endpoints: LEDEndpoints())
         coordinator.appear()
         try await ledCoordinatorEventually { await port.requests.count == 1 }
         await port.complete(.success(.init(enabled: false, bindingGeneration: .init(rawValue: 1))))
@@ -31,7 +31,7 @@ struct ScreenLEDCoordinatorTests {
     @Test func reconnectWhileVisibleReadsNewDeviceAndLeavingCancelsLateCommit() async throws {
         let port = LEDPortDouble()
         let endpoints = LEDEndpoints()
-        let coordinator = ScreenLEDCoordinator(port: port, endpoints: endpoints)
+        let coordinator = makeCoordinator(port: port, endpoints: endpoints)
         coordinator.appear()
         try await ledCoordinatorEventually { await port.requests.count == 1 }
         await port.complete(.success(.init(enabled: true, bindingGeneration: .init(rawValue: 1))))
@@ -55,7 +55,7 @@ struct ScreenLEDCoordinatorTests {
         // A reply from another binding generation must not overwrite the state.
         let stalePort = LEDPortDouble()
         let staleEndpoints = LEDEndpoints()
-        let staleCoordinator = ScreenLEDCoordinator(port: stalePort, endpoints: staleEndpoints)
+        let staleCoordinator = makeCoordinator(port: stalePort, endpoints: staleEndpoints)
         let stalePending = Task { await staleCoordinator.request(enabled: nil) }
         try await ledCoordinatorEventually { await stalePort.requests.count == 1 }
         staleEndpoints.set(generation: 2)
@@ -69,7 +69,7 @@ struct ScreenLEDCoordinatorTests {
     @Test(arguments: [ScreenLEDError.busy, .unsupported, .disconnected, .deviceFailure("ESP_FAIL")])
     func errorsExposeUnavailableStateAndNoValue(error: ScreenLEDError) async throws {
         let port = LEDPortDouble()
-        let coordinator = ScreenLEDCoordinator(port: port, endpoints: LEDEndpoints())
+        let coordinator = makeCoordinator(port: port, endpoints: LEDEndpoints())
         let pending = Task { await coordinator.request(enabled: nil) }
         try await ledCoordinatorEventually { await port.requests.count == 1 }
         await port.complete(.failure(error))
@@ -110,6 +110,14 @@ private final class LEDEndpoints: DeviceEndpointSource {
             descriptor: .init(logicalEndpointID: DeviceEndpointStore.primaryScreenEndpointID, role: .screen),
             bindingGeneration: .init(rawValue: generation), status: status
         )])
+    }
+}
+
+/// The port double numbers its replies as the registry double does.
+@MainActor
+private func makeCoordinator(port: LEDPortDouble, endpoints: LEDEndpoints) -> ScreenLEDCoordinator {
+    ScreenLEDCoordinator(port: port, endpoints: endpoints) {
+        await endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
     }
 }
 
