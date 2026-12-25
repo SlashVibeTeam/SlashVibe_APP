@@ -22,6 +22,8 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
     /// GUI session file path (`local_*.json`) — shared by transcript tailing and location for GUI-only discovery
     /// and the session→file mapping of the liveness evidence source.
     public let fileURL: URL
+    /// Modification date of the session file: orders two files of one session whose activity time is equal.
+    public let fileModifiedAt: Date?
     /// GUI store `priorCliSessionIds`: the CLI sessions this conversation has left. A rewind continues the conversation in a
     /// new CLI session from the fork point and moves the old `cliSessionId` here; its transcript stays on disk at the round
     /// the conversation left it.
@@ -36,6 +38,7 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
         createdAt: Date? = nil,
         isArchived: Bool,
         fileURL: URL,
+        fileModifiedAt: Date? = nil,
         priorCliSessionIDs: [String] = []
     ) {
         self.sessionID = sessionID
@@ -46,6 +49,7 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
         self.createdAt = createdAt
         self.isArchived = isArchived
         self.fileURL = fileURL
+        self.fileModifiedAt = fileModifiedAt
         self.priorCliSessionIDs = priorCliSessionIDs
     }
 }
@@ -127,7 +131,7 @@ public struct ClaudeCodeGUISessionStoreReader: @unchecked Sendable {
 
     /// `local_<uuid>` → `<uuid>`; no `local_` prefix or empty after stripping → nil.
     ///
-    /// jump fire semantics (GUI store source snapshot port `guiFireSessionID`):
+    /// jump fire semantics (`ClaudeGUISessionStoreOwner.lookUpSession`):
     /// `claude://resume?session=<id>` goes through `importCliSession`,
     /// whose de-dup key is `local_ + <id>`; the in-memory key of a GUI-launched session is its own
     /// `sessionId` (`local_<uuid-A>`), which is a different uuid from `cliSessionId` (`<uuid-B>`).
@@ -159,6 +163,7 @@ public struct ClaudeCodeGUISessionStoreReader: @unchecked Sendable {
             createdAt: Self.epochMilliseconds(object["createdAt"]),
             isArchived: object["isArchived"] as? Bool ?? false,
             fileURL: url,
+            fileModifiedAt: (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
             priorCliSessionIDs: (object["priorCliSessionIds"] as? [Any] ?? [])
                 .compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
         )
