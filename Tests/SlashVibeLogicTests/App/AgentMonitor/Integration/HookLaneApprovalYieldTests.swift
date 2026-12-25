@@ -185,6 +185,25 @@ import Testing
         #expect(harness.yieldEvents.all.isEmpty)
     }
 
+    /// Nothing reports the end of an interrupted subagent, so a card waiting for its request could wait forever.
+    @Test func aCodexSubagentPermissionRequestLeavesTheCardWorking() async throws {
+        let harness = await makeHarness()
+        await seedCodexSession(in: harness.coordinator, policy: .approvalPolicy(.askAlways, raw: nil, reviewer: .user))
+        await harness.coordinator.ingest([AgentObservation(
+            sessionID: sessionID, occurredAt: baseTime.addingTimeInterval(5), observedAt: baseTime.addingTimeInterval(5),
+            evidence: .directEvent,
+            payload: .turn(turnKey: "agent-1", parentTurnKey: "turn-1", observation: .started(TurnStartObservation()))
+        )])
+
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(codexPermissionFrame(agentID: "agent-1"), on: connection)
+
+        try #require(await eventuallyHolds { await harness.probe.closed == [connection] })
+        #expect(await harness.probe.responses.isEmpty, "released without a decision")
+        let snapshot = await harness.coordinator.latestSnapshot()
+        #expect(snapshot?.presences[sessionID]?.status == .working)
+    }
+
     @Test func yieldedApprovalNeverCreatesCardAtTurnCompletion() async throws {
         // A yielded card must not become a ghost card: after codex's own flow decides, the rollout turn terminal state closes the loop as usual.
         let harness = await makeHarness()
@@ -511,11 +530,14 @@ import Testing
     private func codexPermissionFrame(
         frameID: String = "codex-perm-1",
         deliveryMode: DeliveryMode = .blocking,
-        desktop: Bool = false
+        desktop: Bool = false,
+        agentID: String? = nil
     ) -> HookIngestFrame {
+        let subagent = agentID.map { #""agent_id": "\#($0)","# } ?? ""
         let payload = """
         {
           "hook_event_name": "PermissionRequest",
+          \(subagent)
           "session_id": "conv-1",
           "transcript_path": "/tmp/rollout-conv-1.jsonl",
           "turn_id": "turn-1",

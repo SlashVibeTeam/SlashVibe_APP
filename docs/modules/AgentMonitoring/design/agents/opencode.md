@@ -30,7 +30,7 @@ Reject frames missing `sessionID` or tool frames missing their name during plugi
 
 ## How events become turns
 
-Use native session IDs. Child turns belong to the parent's current turn and never create independent cards.
+Use native session IDs. A child session never creates its own card. Each of its runs is a subagent turn of the parent session that owns its tools, approvals and questions. The `subagent` tool returns at once, so the parent's turn usually ends, and may be replaced, while the child still waits for an approval.
 
 ### Judgment
 
