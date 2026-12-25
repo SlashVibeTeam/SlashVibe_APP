@@ -248,7 +248,7 @@ struct SimulatedDeviceTests {
             sleepClock: ImmediateSleepClock(),
             snapshotRebuildMinimumInterval: 0)
         await device.activate(bindingGeneration: EndpointBindingGeneration(rawValue: 1))
-        coordinator.start()
+        await coordinator.start()
         do {
             try await exerciseTutorial(device: device, coordinator: coordinator)
         } catch {
@@ -259,16 +259,16 @@ struct SimulatedDeviceTests {
     }
 
     private func exerciseTutorial(device: SimulatedDevice, coordinator: ScreenCoordinator) async throws {
-        try #require(await eventuallyHolds { await MainActor.run { coordinator.connectionState.phase == .ready } })
+        try #require(await eventuallyHolds { await MainActor.run { coordinator.snapshot.connectionState.phase == .ready } })
 
         // Onboarding stays on the detail page of the practice task, waiting for the user to open a session on the screen.
         let tutorial = DeviceTutorialCoordinator()
         tutorial.setPracticeHandlers { [weak coordinator] in coordinator?.setTutorialBoard($0) }
-        tutorial.boardIsAcknowledged = { [weak coordinator] in coordinator?.tutorialBoardAcknowledged == true }
+        tutorial.boardIsAcknowledged = { [weak coordinator] in coordinator?.practice.tutorialBoardAcknowledged == true }
         tutorial.practiceTargetIsFocused = { true }
         let focusRequests = FocusCounter()
         tutorial.focusPractice = { focusRequests.value += 1 }
-        coordinator.tutorial = tutorial
+        coordinator.practice.tutorial = tutorial
         tutorial.start()
         var saved = tutorial.snapshot
         saved.step = .openConversation
@@ -278,7 +278,7 @@ struct SimulatedDeviceTests {
             page: .detail,
             detailTaskID: TaskCardInteractionIdentifiers.taskID(for: "onboarding-A"),
             viewedSnapshotNumber: 1))
-        try #require(await eventuallyHolds { await MainActor.run { coordinator.tutorialBoardAcknowledged } })
+        try #require(await eventuallyHolds { await MainActor.run { coordinator.practice.tutorialBoardAcknowledged } })
 
         let binding = OnboardingInputDiagnosticsBinding()
         binding.start(inputDiagnostics: device.inputDiagnostics, display: coordinator)

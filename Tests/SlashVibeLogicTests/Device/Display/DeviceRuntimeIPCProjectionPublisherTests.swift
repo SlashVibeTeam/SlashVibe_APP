@@ -45,6 +45,29 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
         #expect(applied.last == .applied(binding: Self.generation, snapshotNumber: 3, snapshot: changed))
     }
 
+    @Test(.bug(id: "screen-recovery-unchanged-board", "An unchanged board stayed unusable after recovery"),
+          arguments: [false, true])
+    func recoveryNeedsANewCommitEvenOnTheSameWireBinding(previouslyApplied: Bool) async throws {
+        let harness = Harness()
+        defer { harness.stop() }
+        let original = Self.snapshot(1, elapsed: 1)
+        let recovered = Self.snapshot(2, elapsed: 1)
+        let connection = UUID()
+        #expect(await harness.publish(original, connectionID: UUID()) == .submitted)
+        if previouslyApplied {
+            try await harness.commit(at: 0)
+            _ = await harness.commits.wait(until: 1)
+        }
+        try #require(await harness.publish(recovered, connectionID: connection) == .submitted)
+        let retry = try await harness.transactionWritten(at: 1)
+        #expect(retry.mode == .full && retry.snapshotNumber == 2)
+        if !previouslyApplied { try await harness.commit(at: 0) }
+        try await harness.commit(at: 1)
+        let applied = await harness.commits.wait(until: previouslyApplied ? 2 : 1)
+        #expect(applied.last == .applied(binding: Self.generation, snapshotNumber: 2, snapshot: recovered))
+        #expect(await harness.publish(Self.snapshot(3, elapsed: 1), connectionID: connection) == .unchanged)
+    }
+
     @Test
     func resultsThatDoNotMatchTheInFlightSnapshotAreIgnored() async throws {
         let harness = Harness()
@@ -372,11 +395,13 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
 
         func publish(
             _ snapshot: DisplaySnapshot,
-            generation: EndpointBindingGeneration = DeviceRuntimeIPCProjectionPublisherTests.generation
+            generation: EndpointBindingGeneration = DeviceRuntimeIPCProjectionPublisherTests.generation,
+            connectionID: UUID? = nil
         ) async -> DisplayProjectionReceipt {
             await publisher.publish(DisplayProjectionEnvelope(
                 target: LogicalEndpointID(rawValue: "primary-screen"),
                 bindingGeneration: generation,
+                connectionID: connectionID,
                 snapshot: snapshot))
         }
 

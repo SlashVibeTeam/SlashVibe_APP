@@ -6,21 +6,21 @@ import SlashVibeDeviceProtocols
 @testable import SlashVibeInfrastructure
 @testable import SlashVibeApplication
 
-@MainActor
+@HostConversationActor
 @Suite
 struct ClaudeConversationScrollAdapterTests {
     final class Observation: ConversationScrollWindowSubscription {
         var cancelled = false
         func cancel() { cancelled = true }
     }
-    @MainActor
+    @HostConversationActor
     private final class Fixture {
         let trusted = OSAllocatedUnfairLock(initialState: true)
         var current = true
         var validationPause: ScrollProbePause?
         var resolutions = 0
         var pixels: [Int] = []
-        var changed: (@MainActor () -> Void)?
+        var changed: (@HostConversationActor () -> Void)?
         var observations: [Observation] = []
         var pid: pid_t = 99999
         private func resolve(pid: pid_t, gui: String) -> ConversationScrollTarget {
@@ -34,7 +34,7 @@ struct ClaudeConversationScrollAdapterTests {
         lazy var adapter = ClaudeConversationScrollAdapter(
             window: ConversationScrollWindow(
                 foregroundPID: { [unowned self] in pid },
-                isForeground: { _ in true },
+                isForeground: { [unowned self] in pid == $0 },
                 send: { [unowned self] value, _ in pixels.append(value) },
                 observe: { [unowned self] _, callback in
                     changed = { callback(.focusChanged) }
@@ -98,6 +98,21 @@ struct ClaudeConversationScrollAdapterTests {
         try await f.adapter.prepare(for: anchor)
         f.trusted.withLock { $0 = false }
         await #expect(throws: HostConversationScrollError.targetChanged) { try await f.adapter.scroll(pixels: 10) }
+        #expect(f.pixels.isEmpty)
+    }
+
+    @Test(.bug(id: "scroll-focus-during-validation", "An old frame can reach the new foreground application before its notification"))
+    func losingForegroundDuringValidationDropsTheFrameWithoutANotification() async throws {
+        let f = Fixture()
+        f.adapter.bind(cliSessionID: "cli", guiSessionID: "gui")
+        try await f.adapter.prepare(for: anchor)
+        let pause = ScrollProbePause()
+        f.validationPause = pause
+        let frame = Task { try await f.adapter.scroll(pixels: 8) }
+        try #require(await eventuallyHolds { await pause.entered })
+        f.pid = 99998
+        pause.resume()
+        await #expect(throws: HostConversationScrollError.targetChanged) { try await frame.value }
         #expect(f.pixels.isEmpty)
     }
 

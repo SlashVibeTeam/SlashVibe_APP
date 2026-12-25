@@ -51,10 +51,8 @@ enum AgentMonitorComposition {
         let tokenMetrics: AgentQuotaTokenMetricsProjection
         let sessionTokenUsageTracker: SessionTokenUsageTracker
         let registrations: [AgentRegistration]
-        /// Read by the display layer: the session jump target and the host conversation scroll.
-        let jumpExecutor: any JumpAnchorExecutionPort
-        let claudeGuiSessionID: @Sendable (String) async -> String?
-        let claudeScroll: ClaudeConversationScrollAdapter
+        /// The Screen and the monitor resolve targets against the same stores.
+        let jumpExecutor: JumpAnchorExecutor
     }
 
     /// One recipe for the product and for the integration tests: the product passes the machine's inputs, a test a sandbox's.
@@ -109,12 +107,11 @@ enum AgentMonitorComposition {
                     directoryURL: url, projectsRootURL: inputs.claude.projectsDirectory))
             }
         let claudeGuiSessionStoreOwners = claudeGuiSessionStores.map(\.owner)
-        let claudeScroll = ClaudeConversationScrollAdapter()
-        let claudeGuiSessionID: @Sendable (String) async -> String? = { [claudeGuiSessionStoreOwners, claudeScroll] cliSessionID in
+        let claudeGuiSessionID: @Sendable (String) async -> String? = { [claudeGuiSessionStoreOwners] cliSessionID in
             // A session record exists only in the store of the subscription form that created it; the first hit in candidate-root order wins.
             for owner in claudeGuiSessionStoreOwners {
+                guard !Task.isCancelled else { return nil }
                 if let sessionID = await owner.guiFireSessionID(forCliSessionID: cliSessionID) {
-                    await claudeScroll.bind(cliSessionID: cliSessionID, guiSessionID: sessionID)
                     return sessionID
                 }
             }
@@ -124,7 +121,7 @@ enum AgentMonitorComposition {
         // jump reads only holder records and goes through the session store.
         let openCodeViewerRegistry = OpenCodeViewerRegistry()
         // The product's jump executor resolves the anchor against the GUI stores and the TUI holder records, then starts the agent's app.
-        let jumpExecutor: any JumpAnchorExecutionPort = inputs.jumpPort ?? JumpAnchorExecutor.makeProduction(
+        let jumpExecutor = JumpAnchorExecutor.makeProduction(
             claudeGuiSessionIdResolver: claudeGuiSessionID,
             openCodeTuiResolver: { [openCodeViewerRegistry] sessionID in
                 await openCodeViewerRegistry.jumpTarget(sessionID: sessionID)
@@ -134,7 +131,7 @@ enum AgentMonitorComposition {
             drainPort: agentMonitorRouteRuntime,
             completionPort: completionAdapter,
             writebackPort: agentMonitorRouteRuntime,
-            jumpPort: jumpExecutor,
+            jumpPort: inputs.jumpPort ?? jumpExecutor,
             processLaunchTime: inputs.processLaunchTime,
             probeDiagnostic: { SlashVibeLog.log($0, category: .agent, level: .debug) }
         )
@@ -214,9 +211,7 @@ enum AgentMonitorComposition {
             tokenMetrics: tokenMetrics,
             sessionTokenUsageTracker: sessionTokenUsageTracker,
             registrations: registrations,
-            jumpExecutor: jumpExecutor,
-            claudeGuiSessionID: claudeGuiSessionID,
-            claudeScroll: claudeScroll
+            jumpExecutor: jumpExecutor
         )
     }
 

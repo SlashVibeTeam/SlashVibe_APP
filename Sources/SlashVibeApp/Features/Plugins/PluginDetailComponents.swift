@@ -110,7 +110,7 @@ enum PluginDuration {
 
 /// A read-only fact row below the page header: what the device screen shows (built-in / plugin / name picture) and who is using the microphone.
 struct PluginDeviceFactsLine: View {
-    @ObservedObject var device: ScreenCoordinator
+    @ObservedObject var device: ScreenPresentationModel
     @ObservedObject var store: DevicePluginStore
     let micText: String
 

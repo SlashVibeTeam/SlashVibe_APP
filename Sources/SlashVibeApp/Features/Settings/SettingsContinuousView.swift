@@ -87,7 +87,7 @@ struct SettingsContinuousView: View {
                             case .voice: voiceContent
                             case .software: softwareContent
                             case .device:
-                                SettingsDeviceOverview(device: appServices.screenCoordinator,
+                                SettingsDeviceOverview(device: appServices.screenPresentation,
                                     updateBadge: appServices.updateBadgeStore,
                                     power: appServices.txPowerCoordinator,
                                     isFirmwarePresented: showFirmware,
@@ -96,7 +96,7 @@ struct SettingsContinuousView: View {
                                     onConnectionHelp: { connectionHelpPresented = true })
                                 ScreenBrightnessSection(screenSettingsCoordinator: appServices.screenSettingsCoordinator)
                                 SpeakerVolumeSection(screenSettingsCoordinator: appServices.screenSettingsCoordinator,
-                                    device: appServices.screenCoordinator)
+                                    device: appServices.screenPresentation)
                                 // Ordering of the Agent session list on the device (it belongs to the device section).
                                 sessionOrderingSection
                                 // Ordinary users need only these in this chapter: whether it is connected, the firmware version, whether there is an update (the overview above).
@@ -148,7 +148,7 @@ struct SettingsContinuousView: View {
                 if showFirmware {
                     FirmwarePageView(coordinator: appServices.deviceFirmwareWorkflowCoordinator,
                         remoteFlow: appServices.deviceFirmwareRemoteUpdateFlow,
-                        device: appServices.screenCoordinator,
+                        device: appServices.screenPresentation,
                         isServiceActive: { appServices.credentials.isLoggedIn },
                         onBack: { showFirmware = false },
                         onUpdateApp: {
@@ -246,7 +246,7 @@ struct SettingsContinuousView: View {
                         get: { AgentSessionOrdering(rawValue: sessionOrdering) ?? .default },
                         set: {
                             sessionOrdering = $0.rawValue
-                            appServices.screenCoordinator.sessionOrderingDidChange()
+                            Task { await appServices.screenCoordinator.sessionOrderingDidChange() }
                         }))
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }

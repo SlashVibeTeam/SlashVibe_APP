@@ -2,154 +2,12 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-/// The input reader commits the registry and grant in a single turn. The lock
-/// also fences synchronous tutorial changes, host callbacks and stop against that turn.
-final class ScreenInputBinding: @unchecked Sendable {
-    struct Grant: Sendable {
-        let id = UUID()
-        // A gesture reset replaces id but keeps the connection. A disconnect
-        // revokes both, even though the transport still reports the same generation.
-        let connectionID: UUID
-        let policy: DeviceEndpointPolicy
-        let tutorial: Bool
-    }
-
-    private let lock = NSLock()
-    // Only changes are emitted. The last two alternating values retain a disconnect
-    // even if a reconnect arrives while the monitor is releasing a previous approval.
-    private let route = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingNewest(2))
-    private var inputAvailable = false
-    var inputAvailability: AsyncStream<Bool> { route.stream }
-
-    deinit {
-        stepSubmission?.cancel()
-        route.continuation.finish()
-    }
-
-    private var current: Grant?
-    private var tutorial = false
-    private var blockedTask: UInt64?
-    private var pendingAdmission: UUID?
-
-    private var stepSubmission: Task<Void, Never>?
-
-    // A tutorial can take over while a mapped wait is sleeping, with no
-    // subsequent key edge. Revoke at the change of grant itself. Cancellation
-    // handlers can run synchronously, so never invoke them under the lock.
-    private func changingGrant<Result>(_ update: () -> Result) -> Result {
-        var expired: Task<Void, Never>?
-        let result = lock.withLock {
-            let previous = current?.id
-            let result = update()
-            if previous != current?.id {
-                expired = stepSubmission
-                stepSubmission = nil
-            }
-            return result
-        }
-        expired?.cancel()
-        return result
-    }
-
-    @VoiceCaptureActor
-    func submit(_ steps: [KeymapStep], to runner: KeymapStepRunner, for grant: Grant) {
-        // The input reader is the only submitter. A revocation can race it
-        // between cancelling the previous chain and registering the next.
-        let previous = lock.withLock { current?.id == grant.id ? stepSubmission : nil }
-        previous?.cancel()
-        lock.withLock {
-            guard current?.id == grant.id else { return }
-            stepSubmission = runner.submit(steps, replacing: nil)
-        }
-    }
-
-    func setBlockedTask(_ id: UInt64?) {
-        lock.withLock { blockedTask = id }
-    }
-
-    // A still-queued host jump or inline question must be validated before
-    // a following voice press. A release of an existing take never waits.
-    func deferAdmission() -> UUID {
-        let id = UUID()
-        lock.withLock { pendingAdmission = id }
-        return id
-    }
-
-    func finishAdmission(_ id: UUID) {
-        lock.withLock { if pendingAdmission == id { pendingAdmission = nil } }
-    }
-
-    func canStartOrdinaryInput(task: UInt64?) -> Bool {
-        lock.withLock { pendingAdmission == nil && (task == nil || task != blockedTask) }
-    }
-
-    var grant: Grant? { lock.withLock { current } }
-    var isAwaitingAdmission: Bool { lock.withLock { pendingAdmission != nil } }
-
-    struct Change: Sendable {
-        let state: ScreenConnectionState
-        let policy: DeviceEndpointPolicy
-        let replacingGrant: Bool
-    }
-
-    func commit(_ state: ScreenConnectionState, to store: DeviceEndpointStore) -> Change? {
-        changingGrant {
-            guard !Task.isCancelled else { return nil }
-            let ingestion = store.ingestScreenConnectionState(state)
-            guard ingestion.accepted else { return nil }
-            let policy = DeviceEndpointPolicy(registry: store.endpointRegistry,
-                                              expectedBindingGeneration: state.bindingGeneration)
-            let replacing = current?.policy.isReady != true || !policy.isReady
-                || current?.policy.expectedBindingGeneration != policy.expectedBindingGeneration
-            if replacing {
-                if current != nil { publishAvailabilityLocked(false) }
-                current = Grant(connectionID: UUID(), policy: policy, tutorial: tutorial)
-                blockedTask = nil
-                pendingAdmission = nil
-            }
-            publishAvailabilityLocked(policy.isReady && state.deviceInfo?.supportsInputReturn == true)
-            var connection = state
-            connection.phase = ScreenConnectionPhase(status: ingestion.currentEndpoint.status)
-            connection.bindingGeneration = ingestion.currentBindingGeneration == .initial ? nil : ingestion.currentBindingGeneration
-            return Change(state: connection, policy: policy, replacingGrant: replacing)
-        }
-    }
-
-    private func publishAvailabilityLocked(_ available: Bool) {
-        guard inputAvailable != available else { return }
-        inputAvailable = available
-        route.continuation.yield(available)
-    }
-
-    func setTutorial(_ value: Bool) {
-        changingGrant {
-            tutorial = value
-            if let current {
-                self.current = Grant(connectionID: current.connectionID, policy: current.policy, tutorial: value)
-            }
-        }
-    }
-
-    func invalidateGestures(_ grant: Grant) {
-        changingGrant {
-            guard current?.id == grant.id else { return }
-            current = Grant(connectionID: grant.connectionID, policy: grant.policy, tutorial: tutorial)
-        }
-    }
-
-    func revoke() {
-        changingGrant {
-            current = nil
-            publishAvailabilityLocked(false)
-        }
-    }
-}
-
 /// One reader runs mapping, chords and timers in input order. Only admission
-/// (handoff, tutorial or inline question), navigation and host actions need the UI.
+/// for contextual Mac keys and tutorial gestures needs the UI.
 @VoiceCaptureActor
 final class ScreenInputPipeline {
     nonisolated let binding: ScreenInputBinding
+    private let host: ScreenHostSession
     private let deviceVoice: ScreenVoiceInputCoordinator?
     private let txBatteryHandler: @Sendable (USBTXBattery, EndpointBindingGeneration) -> Void
     private let keymap: (@Sendable () -> Keymap)?
@@ -171,9 +29,11 @@ final class ScreenInputPipeline {
     private var mapping = Keymap()
     private var application: String?
     private var resetting = false
+    private var voiceAdmission: Task<Void, Never>?
+    private var voicePress: ScreenVoiceInputCoordinator.Press?
 
     nonisolated init(
-        binding: ScreenInputBinding,
+        host: ScreenHostSession,
         deviceVoice: ScreenVoiceInputCoordinator?,
         txBatteryHandler: @escaping @Sendable (USBTXBattery, EndpointBindingGeneration) -> Void,
         keymap: (@Sendable () -> Keymap)?,
@@ -183,7 +43,8 @@ final class ScreenInputPipeline {
         stepRunner: KeymapStepRunner?,
         log: @escaping @Sendable (String, LogLevel) -> Void
     ) {
-        self.binding = binding
+        self.host = host
+        self.binding = host.binding
         self.txBatteryHandler = txBatteryHandler
         self.deviceVoice = deviceVoice
         self.keymap = keymap
@@ -199,8 +60,8 @@ final class ScreenInputPipeline {
         if supportsChord {
             chordHandler = { [weak self] pressed in self?.post(.chord(pressed)) }
         }
-        return ScreenInputRouter(contextualHandler: { [weak self] kind, event in
-            self?.route(kind, input: event)
+        return ScreenInputRouter(contextualHandler: { [weak self] kind, event, mode in
+            self?.route(kind, input: event, mode: mode)
         }, newConversationChordHandler: chordHandler, key3DoubleClickHandler: { [weak self] in
             self?.post(.undo)
         })
@@ -216,7 +77,7 @@ final class ScreenInputPipeline {
         guard let self else { return }
         switch output {
         case .forward(let input): router.handle(input)
-        case .dispatch(let kind, let input): router.dispatch(kind, input: input)
+        case .dispatch(let kind, let input, let mode): router.dispatch(kind, input: input, mode: mode)
         case .undo: router.undo()
         case .perform(.builtin(let builtin)): post(.builtin(builtin))
         case .perform(.steps(let steps)):
@@ -232,22 +93,21 @@ final class ScreenInputPipeline {
     }
 
     func receiveConnection(
-        _ state: ScreenConnectionState, store: DeviceEndpointStore,
-        screen: ScreenCoordinator, session: UUID
-    ) {
-        guard let change = binding.commit(state, to: store) else { return }
+        _ state: ScreenConnectionState, store: DeviceEndpointStore, afterSequence: UInt64,
+        screen: ScreenCoordinator
+    ) async {
+        guard let change = binding.commit(state, to: store, afterSequence: afterSequence) else { return }
         if change.replacingGrant {
             reset(interrupt: true)
             deviceVoice?.clearPendingConfirmation()
         }
-        // Mirror connection and input on the same FIFO as contextual host actions.
-        // Neither reader waits for a redraw, even on the first ready of a new binding.
-        DispatchQueue.main.async { [weak screen] in
-            screen?.presentConnection(change, session: session)
-        }
+        guard let grant = binding.grant else { return }
+        await screen.receiveConnection(change, grant: grant)
+        if change.replacingGrant { await host.synchronizeConnection(grant) }
     }
 
-    func receive(_ observation: ScreenInboundObservation, screen: ScreenCoordinator, session: UUID) {
+    func receive(_ observation: ScreenInboundObservation, screen: ScreenCoordinator,
+                 requests: ScreenDisplayRequests) async {
         guard let grant = binding.grant,
               ScreenCoordinator.acceptsInboundObservation(observation, policy: grant.policy) else { return }
         if case .txBattery(let battery) = observation.event {
@@ -259,18 +119,27 @@ final class ScreenInputPipeline {
             reset(interrupt: false)
             current = grant
         }
-        // Navigation and semantic replies belong to the binding, even if the
-        // controller subsequently establishes a new button baseline.
-        let barrier: UUID?
+        // Process host edges in reader order. Long-running effects only report
+        // their result back to the session. Tutorial actions stay local.
         switch observation.event {
-        case .semanticInteraction(let action) where action.kind == .openHostSession || action.kind == .returnHostSession:
-            barrier = binding.deferAdmission()
-        default: barrier = nil
+        case .hostScroll where !grant.tutorial:
+            await host.consume(observation, grant: grant, requests: requests)
+            return
+        case .semanticInteraction(let action) where !grant.tutorial &&
+                (action.kind == .openHostSession || action.kind == .returnHostSession):
+            await host.consume(observation, grant: grant, requests: requests)
+            return
+        case .navigationState where !grant.tutorial:
+            await host.consume(observation, grant: grant, requests: requests)
+        default: break
         }
-        DispatchQueue.main.async { [weak screen, binding] in
-            defer { if let barrier { binding.finishAdmission(barrier) } }
-            guard binding.grant?.connectionID == grant.connectionID else { return }
-            screen?.presentObservation(observation, session: session)
+        guard !Task.isCancelled, binding.grant?.connectionID == grant.connectionID else { return }
+        if grant.tutorial {
+            enqueue(on: screen) { [binding] screen in
+                guard binding.grant?.connectionID == grant.connectionID,
+                      binding.grant?.tutorial == true else { return }
+                screen.practice.receive(observation)
+            }
         }
         switch observation.event {
         case .physicalInput(let input):
@@ -284,18 +153,30 @@ final class ScreenInputPipeline {
             } else {
                 router.handle(input)
             }
+            binding.noteDeviceInput()
+            return
+        case .joystickDirection:
+            binding.noteDeviceInput()
+            return
         case .navigationState(let state): onDetail = state.page == .detail
         case .inputStateInvalidated:
             binding.invalidateGestures(grant)
             deviceVoice?.clearPendingConfirmation()
             reset(interrupt: true, preserveNavigation: true)
             current = binding.grant
+            await host.consume(observation, grant: grant, requests: requests)
         default: break
         }
+        // Release, source loss and host control above never wait for rendering,
+        // a reply or AppKit. Only the short business decision is ordered here.
+        await screen.receive(observation, grant: grant)
     }
 
     func reset(interrupt: Bool, preserveNavigation: Bool = false) {
         if interrupt { deviceVoice?.interrupt() }
+        voiceAdmission?.cancel()
+        voiceAdmission = nil
+        voicePress = nil
         resetting = true
         gate.reset()
         router.reset()
@@ -304,47 +185,97 @@ final class ScreenInputPipeline {
         if !preserveNavigation { onDetail = false }
     }
 
-    private func route(_ kind: PhysicalControlEventKind, input: ScreenInputEvent?) {
+    private func route(_ kind: PhysicalControlEventKind, input: ScreenInputEvent?, mode: PushToTalkMode?) {
         // Balancing a legacy button callback on reset may never authorize a
         // physical microphone release. Device loss is an interruption.
         if resetting, deviceVoice != nil { return }
         guard resetting || binding.grant?.id == current?.id else { return }
-        if let deviceVoice, current?.tutorial == false {
+        if let deviceVoice, let current, !current.tutorial {
+            if kind == .pushToTalkReleased {
+                if let input { voicePress?.release(at: input.sampleMilliseconds) }
+                // KEY3 or a second tap can already be queued behind this press.
+                if !binding.isAwaitingAdmission { voicePress = nil }
+                return
+            }
+            let pending = binding.isAwaitingAdmission ? voicePress : nil
             if deviceVoice.handleActive(kind) { return }
-            if kind == .pushToTalkPressed {
-                if input?.otherCandidate == nil, binding.canStartOrdinaryInput(task: input?.target?.taskID) {
-                    deviceVoice.beginOrdinaryInput()
+            if let pending, kind == .pressSecondary || kind == .dismissSelected {
+                // KEY2 and KEY3 belong to this press even before it reserves the microphone.
+                if kind == .dismissSelected { pending.cancel() }
+                return
+            }
+            if kind == .pushToTalkPressed, let input {
+                let previous = voicePress
+                let press = ScreenVoiceInputCoordinator.Press(
+                    voice: deviceVoice, down: input.sampleMilliseconds, mappedMode: mode)
+                voicePress = press
+                if let admission = binding.deferVoiceStart(input) {
+                    // A following press can stop an Other answer even after
+                    // leaving its page. Keep both destinations in input order.
+                    voiceAdmission = Task { [voiceAdmission, binding, log, weak screen] in
+                        defer { binding.finishAdmission(admission.id) }
+                        await voiceAdmission?.value
+                        guard !Task.isCancelled, binding.grant?.id == current.id else { return }
+                        if input.otherCandidate != nil {
+                            await screen?.admitOther(input, grant: current, press: press, previous: previous)
+                        } else {
+                            press.admit(after: previous, while: { binding.grant?.id == current.id }) {
+                                guard !admission.blocked, !binding.handoff.shouldBlockVoiceStart(
+                                    taskID: input.target?.taskID, activity: deviceVoice.voiceActivity
+                                ) else {
+                                    log("Device voice capture rejected: host session is not ready", .warning)
+                                    return nil
+                                }
+                                return deviceVoice.beginOrdinaryInput()
+                            }
+                        }
+                    }
                 } else {
-                    let id = binding.deferAdmission()
-                    post(.control(kind, input), admission: id)
+                    press.admit(while: { binding.grant?.id == current.id }) { deviceVoice.beginOrdinaryInput() }
                 }
                 return
             }
-            // A release for a rejected press cannot stop a later take. Only
-            // a pending contextual admission can still acquire this gesture.
-            if !binding.isAwaitingAdmission {
-                if kind == .pushToTalkReleased { return }
-                if kind == .dismissSelected {
-                    post(.control(kind, input, requiresIdle: true))
-                    return
-                }
+            if kind == .dismissSelected {
+                post(.control(kind, input, requiresIdle: true))
+                return
             }
+        }
+        if kind == .pushToTalkPressed, let input, input.otherCandidate != nil,
+           let current, !current.tutorial, let screen {
+            Task { await screen.admitOther(input, grant: current) }
+            return
         }
         post(.control(kind, input))
     }
 
-    // This is the same FIFO as connection changes and semantic replies.
     // A reset still balances the old press. It cannot grant a new one.
-    private func post(_ intent: Intent, admission: UUID? = nil) {
-        guard let current else {
-            if let admission { binding.finishAdmission(admission) }
-            return
-        }
+    private func post(_ intent: Intent) {
+        guard let current else { return }
         let balancing = resetting
-        DispatchQueue.main.async { [weak screen, binding] in
-            defer { if let admission { binding.finishAdmission(admission) } }
+        let validate: (@Sendable () -> Bool)?
+        switch intent {
+        case .undo, .control(.pressPrimary, _, _), .control(.pressSecondary, _, _), .control(.dismissSelected, _, _):
+            validate = current.tutorial ? nil : deviceVoice?.systemKeyValidator()
+        default: validate = nil
+        }
+        enqueue(on: screen) { [binding, log] screen in
             guard balancing || binding.grant?.id == current.id else { return }
-            screen?.presentInput(intent)
+            if let validate, !validate() {
+                log("Discarded queued Screen key because its app or recording changed", .debug)
+                return
+            }
+            screen.presentInput(intent)
+        }
+    }
+
+    // Practice and contextual Mac input retain their FIFO. A busy UI delays
+    // these effects, never live questions or an active recording's release.
+    nonisolated func enqueue(
+        on screen: ScreenCoordinator?,
+        _ present: @escaping @MainActor @Sendable (ScreenCoordinator) -> Void
+    ) {
+        DispatchQueue.main.async { [weak screen] in
+            if let screen { present(screen) }
         }
     }
 }

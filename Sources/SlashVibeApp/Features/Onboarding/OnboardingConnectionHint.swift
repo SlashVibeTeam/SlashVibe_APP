@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Uses the same fresh P4/RX/TX evidence as Dashboard; no separate connection truth.
 struct OnboardingConnectionHint: View {
-    @ObservedObject var device: ScreenCoordinator
+    @ObservedObject var device: ScreenPresentationModel
     @ObservedObject var power: TXPowerModel
     @Environment(\.locale) private var interfaceLocale
 

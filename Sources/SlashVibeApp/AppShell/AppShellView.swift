@@ -123,7 +123,7 @@ struct AppShellView: View {
             DashboardPageView(
                 coordinator: appServices.dictationHistory,
                 dictionary: appServices.userDictionary,
-                device: appServices.screenCoordinator,
+                device: appServices.screenPresentation,
                 homeStats: appServices.homeStats,
                 contentWidth: contentWidth,
                 onNavigate: { selectedNavItem = $0 },
@@ -204,7 +204,7 @@ struct AppShellView: View {
         case .firmware:
             FirmwarePageView(coordinator: appServices.deviceFirmwareWorkflowCoordinator,
                 remoteFlow: appServices.deviceFirmwareRemoteUpdateFlow,
-                device: appServices.screenCoordinator,
+                device: appServices.screenPresentation,
                 isServiceActive: { appServices.credentials.isLoggedIn },
                 onBack: { presentedUpdateDialog = nil },
                 onUpdateApp: { presentedUpdateDialog = .app })

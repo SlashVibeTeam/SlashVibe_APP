@@ -20,7 +20,7 @@ enum KeymapComposition {
         KeymapStepPerformer.frontmostBundleIdentifier()
     }
 
-    static func builtinHandler(voiceCoordinator: VoiceSessionCoordinator) -> (KeymapBuiltin) -> Void {
+    static func builtinHandler(voiceCoordinator: VoiceSessionCoordinator) -> ScreenCoordinator.KeymapHandler {
         { builtin in
             switch builtin {
             case .windowNext:

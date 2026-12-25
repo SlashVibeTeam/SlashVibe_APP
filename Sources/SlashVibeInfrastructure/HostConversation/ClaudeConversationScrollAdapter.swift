@@ -2,36 +2,32 @@ import AppKit
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-@MainActor
+@HostConversationActor
 public final class ClaudeConversationScrollAdapter: HostConversationScrollPort {
     private var session: (cli: String, gui: String)?
     private var target: ConversationScrollTarget?
     private var observation: (any ConversationScrollWindowSubscription)?
     private var revision: UInt64 = 0
-    nonisolated(unsafe) private var activationObserver: NSObjectProtocol?
     private let window: ConversationScrollWindow
     private let resolve: @Sendable (pid_t, String) async throws -> ConversationScrollTarget
     private let current: @Sendable (ConversationScrollTarget, String) async -> Bool
     private let trusted: @Sendable () -> Bool
 
-    public convenience init() {
+    public nonisolated convenience init() {
         self.init(
             window: .live(bundleID: "com.anthropic.claudefordesktop"),
             resolve: { try await ConversationScrollTargetResolver.shared.resolveClaude(pid: $0, guiSessionID: $1) },
             current: { await ConversationScrollTargetResolver.shared.isCurrent($0, guiSessionID: $1) },
             trusted: { AXIsProcessTrusted() }
         )
-        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.resetTarget() }
-        }
     }
 
-    init(window: ConversationScrollWindow,
-         resolve: @escaping @Sendable (pid_t, String) async throws -> ConversationScrollTarget,
-         current: @escaping @Sendable (ConversationScrollTarget, String) async -> Bool,
-         trusted: @escaping @Sendable () -> Bool) {
+    nonisolated init(
+        window: ConversationScrollWindow,
+        resolve: @escaping @Sendable (pid_t, String) async throws -> ConversationScrollTarget,
+        current: @escaping @Sendable (ConversationScrollTarget, String) async -> Bool,
+        trusted: @escaping @Sendable () -> Bool
+    ) {
         self.window = window
         self.resolve = resolve
         self.current = current
@@ -39,6 +35,7 @@ public final class ClaudeConversationScrollAdapter: HostConversationScrollPort {
     }
 
     public func bind(cliSessionID: String, guiSessionID: String) {
+        guard !Task.isCancelled else { return }
         resetTarget()
         session = (cliSessionID, guiSessionID)
     }
@@ -97,9 +94,5 @@ public final class ClaudeConversationScrollAdapter: HostConversationScrollPort {
         target = nil
         observation?.cancel()
         observation = nil
-    }
-
-    deinit {
-        if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
     }
 }

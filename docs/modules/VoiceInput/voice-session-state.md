@@ -10,6 +10,8 @@ Right Command and the global recording shortcut each request a toggle. When idle
 
 Only Screen KEY1 latches. A release inside the 400 ms decision window is a tap and leaves capture running until the next press. A hold or Mac press-to-talk ends on release. If the Screen release is lost, pressing again can end the recording.
 
+Measure a Screen gesture from its original press. Key mapping and destination checks cannot restart the decision window. A short tap can still start recording after validation. A hold released before admission expires without opening the microphone.
+
 ## Transition matrix
 
 | State | Input | Result |

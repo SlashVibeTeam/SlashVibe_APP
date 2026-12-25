@@ -58,6 +58,12 @@ struct PublishedInteractionBindings: Equatable {
         return snapshotNumber >= first && snapshotNumber <= latestSequence
     }
 
+    // Both the press and the completed dictation must still belong to this question.
+    func shows(_ candidate: USBInputReport.OtherCandidate, on target: USBInputReport.Target?) -> Bool {
+        guard let target, shows(taskID: target.taskID, snapshotNumber: target.snapshotNumber) else { return false }
+        return otherTarget(for: candidate)?.taskID == target.taskID
+    }
+
     func hasSelectableWaitingOptions(forTaskID taskID: UInt64) -> Bool {
         guard let interaction = binding(forTaskID: taskID) else { return false }
         return (interaction.kind == .waiting || interaction.kind == .approval) && !interaction.options.isEmpty

@@ -12,6 +12,7 @@ final class ScreenDisplayRequests: Sendable {
 
     init(after sequence: UInt64) { previousSequence = sequence }
 
+    var content: ScreenDisplay.Content? { requests.retainedValue?.content }
     var sequence: UInt64 { requests.retainedValue?.sequence ?? previousSequence }
     var stream: AsyncStream<ScreenDisplay.Request> { requests.subscribe(.bufferingNewest(1)) }
 

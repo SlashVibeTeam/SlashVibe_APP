@@ -12,18 +12,18 @@ struct OnboardingInteractionBindingTests {
     @Test func validWaitingAnswerPassesTheRenderedQuestionBinding() {
         let action = ScreenSemanticInteractionAction(kind: .submitWaitingOption,
             taskID: 1, snapshotSequence: 1, waitingID: 500, optionID: 9001)
-        #expect(ScreenCoordinator.tutorialInteractionMatches(action, rendered: question))
+        #expect(ScreenTutorial.tutorialInteractionMatches(action, rendered: question))
     }
     @Test(arguments: [(UInt64(501), UInt64(9001)), (UInt64(500), UInt64(9002))])
     func staleQuestionOrUnknownOptionCannotReachTutorial(waitingID: UInt64, optionID: UInt64) {
         let action = ScreenSemanticInteractionAction(kind: .submitWaitingOption,
             taskID: 1, snapshotSequence: 1, waitingID: waitingID, optionID: optionID)
-        #expect(!ScreenCoordinator.tutorialInteractionMatches(action, rendered: question))
+        #expect(!ScreenTutorial.tutorialInteractionMatches(action, rendered: question))
     }
     @Test func hostOpenCannotMasqueradeAsAQuestionAnswer() {
         let action = ScreenSemanticInteractionAction(kind: .openHostSession, taskID: 1, snapshotSequence: 1)
-        #expect(!ScreenCoordinator.tutorialInteractionMatches(action, rendered: question))
+        #expect(!ScreenTutorial.tutorialInteractionMatches(action, rendered: question))
         let handoff = TaskCardInteractionSnapshot(kind: .hostHandoff, waitingID: 0, question: "", options: [])
-        #expect(ScreenCoordinator.tutorialInteractionMatches(action, rendered: handoff))
+        #expect(ScreenTutorial.tutorialInteractionMatches(action, rendered: handoff))
     }
 }

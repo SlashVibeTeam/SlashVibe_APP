@@ -3,7 +3,7 @@ import SlashVibeDeviceProtocols
 
 @VoiceCaptureActor
 final class ScreenInputRouter {
-    private let handler: @VoiceCaptureActor (PhysicalControlEventKind, ScreenInputEvent?) -> Void
+    private let handler: @VoiceCaptureActor (PhysicalControlEventKind, ScreenInputEvent?, PushToTalkMode?) -> Void
     private let newConversationChordHandler: (@VoiceCaptureActor (Bool) -> Void)?
     private var key2Held: ScreenInputEvent?
     private var key1Held = false
@@ -21,7 +21,7 @@ final class ScreenInputRouter {
     private lazy var key3Gesture = Button3GestureCoordinator(clock: key3SleepClock,
         singleClick: { [weak self] in
             guard let self else { return }
-            self.handler(.dismissSelected, self.pendingKey3Input)
+            self.handler(.dismissSelected, self.pendingKey3Input, nil)
             self.pendingKey3Input = nil
         }, doubleClick: { [weak self] in
             self?.pendingKey3Input = nil
@@ -32,13 +32,13 @@ final class ScreenInputRouter {
     init(key3DoubleClickHandler: @escaping @VoiceCaptureActor () -> Void = {},
          key3SleepClock: any SleepClock = ContinuousSleepClock(),
          handler: @escaping @VoiceCaptureActor (PhysicalControlEventKind) -> Void) {
-        self.handler = { kind, _ in handler(kind) }
+        self.handler = { kind, _, _ in handler(kind) }
         self.newConversationChordHandler = nil
         self.key3DoubleClickHandler = key3DoubleClickHandler
         self.key3SleepClock = key3SleepClock
     }
 
-    init(contextualHandler: @escaping @VoiceCaptureActor (PhysicalControlEventKind, ScreenInputEvent?) -> Void,
+    init(contextualHandler: @escaping @VoiceCaptureActor (PhysicalControlEventKind, ScreenInputEvent?, PushToTalkMode?) -> Void,
          newConversationChordHandler: (@VoiceCaptureActor (Bool) -> Void)? = nil,
          key3DoubleClickHandler: @escaping @VoiceCaptureActor () -> Void = {},
          key3SleepClock: any SleepClock = ContinuousSleepClock()) {
@@ -57,15 +57,13 @@ final class ScreenInputRouter {
         switch input.kind {
         case .key1Down where input != lastPushToTalkInput:
             lastPushToTalkInput = input
-            pushToTalkActive = true
-            handler(.pushToTalkPressed, input)
+            dispatch(.pushToTalkPressed, input: input)
         case .key1Up where input != lastPushToTalkInput && pushToTalkActive:
             lastPushToTalkInput = input
-            pushToTalkActive = false
-            handler(.pushToTalkReleased, input)
+            dispatch(.pushToTalkReleased, input: input)
         case .key2Down where input != lastKey2Down:
             lastKey2Down = input
-            handler(.pressSecondary, input)
+            handler(.pressSecondary, input, nil)
         case .key3Down where key3Held == nil && input != lastKey3Down:
             lastKey3Down = input
             key3Held = input
@@ -104,7 +102,7 @@ final class ScreenInputRouter {
         case .key2Up:
             guard let down = key2Held else { return true }
             key2Held = nil
-            if !key2Consumed && !chordLatched { handler(.pressSecondary, down) }
+            if !key2Consumed && !chordLatched { handler(.pressSecondary, down, nil) }
             if !key1Held && chordLatched {
                 chordLatched = false
                 newConversationChordHandler?(false)
@@ -152,10 +150,16 @@ final class ScreenInputRouter {
         }
     }
 
-    /// The action already decided by the key mapping is handled in its original context (see `KeymapInputGate`).
-    func dispatch(_ kind: PhysicalControlEventKind, input: ScreenInputEvent?) {
+    /// A mapped speech action already chose tap or hold. Raw presses keep the decision open.
+    func dispatch(_ kind: PhysicalControlEventKind, input: ScreenInputEvent?, mode: PushToTalkMode? = nil) {
         switch kind {
         case .pushToTalkPressed:
+            // A pending click belongs to the preceding take, even if its double-click window is still open.
+            if pendingKey3Input != nil {
+                key3Gesture.reset()
+                pendingKey3Input = nil
+                key3Held = nil
+            }
             pushToTalkActive = true
         case .pushToTalkReleased:
             guard pushToTalkActive else { return }
@@ -163,7 +167,7 @@ final class ScreenInputRouter {
         default:
             break
         }
-        handler(kind, input)
+        handler(kind, input, mode)
     }
 
     func undo() {
@@ -177,8 +181,7 @@ final class ScreenInputRouter {
         pendingKey1 = nil
         guard input != lastPushToTalkInput else { return }
         lastPushToTalkInput = input
-        pushToTalkActive = true
-        handler(.pushToTalkPressed, input)
+        dispatch(.pushToTalkPressed, input: input)
     }
 
     func reset() {
@@ -191,7 +194,7 @@ final class ScreenInputRouter {
         if chordLatched { newConversationChordHandler?(false) }
         if pushToTalkActive {
             pushToTalkActive = false
-            handler(.pushToTalkReleased, nil)
+            handler(.pushToTalkReleased, nil, nil)
         }
         key2Held = nil
         key1Held = false

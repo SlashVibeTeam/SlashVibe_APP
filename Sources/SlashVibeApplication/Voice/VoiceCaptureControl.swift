@@ -25,6 +25,7 @@ final class VoiceCaptureControl: @unchecked Sendable {
 
     private let lock = NSLock()
     private var reservation: VoiceCaptureReservation?
+    private var lastSettledID: UUID?
     private var unconfirmedPaste = false
     private var started = false
     private var pending: [Command] = []
@@ -101,6 +102,10 @@ final class VoiceCaptureControl: @unchecked Sendable {
     }
 
     var active: VoiceCaptureReservation? { lock.withLock { reservation } }
+    // A complete take can fit between enqueue and delivery of a Screen key.
+    var screenKeyTarget: (active: UUID?, settled: UUID?) {
+        lock.withLock { (reservation?.id, lastSettledID) }
+    }
     var hasSession: Bool { lock.withLock { reservation != nil || phase == .failed } }
     var isRecordingInput: Bool {
         lock.withLock { reservation != nil && (!started || [.preparing, .connecting, .recording].contains(phase)) }
@@ -262,6 +267,7 @@ final class VoiceCaptureControl: @unchecked Sendable {
         let capture = lock.withLock {
             defer {
                 unconfirmedPaste = reservation?.isOrdinaryDictation == true && completion.outcome == .pasted
+                lastSettledID = reservation?.id
                 reservation = nil
                 started = false
                 pending.removeAll()

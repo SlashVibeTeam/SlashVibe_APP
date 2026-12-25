@@ -40,7 +40,7 @@ struct KeymapInputGateTests {
             outputs.map {
                 switch $0 {
                 case .forward(let input): "forward:\(input.kind.rawValue)"
-                case .dispatch(let kind, _): "dispatch:\(kind.rawValue)"
+                case .dispatch(let kind, _, _): "dispatch:\(kind.rawValue)"
                 case .undo: "undo"
                 case .perform(let action): "perform:\(action)"
                 }
@@ -189,6 +189,16 @@ struct KeymapInputGateTests {
         #expect(harness.kinds == ["dispatch:pushToTalkPressed"])
         harness.send(.key1Up)
         #expect(harness.kinds == ["dispatch:pushToTalkPressed", "dispatch:pushToTalkReleased"])
+    }
+
+    @Test(.bug(id: "voice-backlogged-mapped-hold", "A completed hold drained from the reader as a toggle and opened the microphone"))
+    func aHoldReleasedBeforeItsTimerCanRunNeverBecomesATap() async {
+        let harness = Harness()
+        harness.keymap.set(.builtin(.windowNext), for: .single(.key1, .double), app: nil)
+        harness.gate.handle(.init(kind: .key1Down, sequence: 1, sampleMilliseconds: .max - 199))
+        harness.gate.handle(.init(kind: .key1Up, sequence: 2, sampleMilliseconds: 200))
+        await harness.elapse()
+        #expect(harness.outputs.isEmpty)
     }
 
     @Test

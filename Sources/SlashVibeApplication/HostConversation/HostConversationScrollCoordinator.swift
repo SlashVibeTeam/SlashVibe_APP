@@ -14,7 +14,7 @@ struct HostConversationScrollCoordinator {
         let anchor: JumpAnchor
         var direction: HostConversationScrollMotion.Direction
         var phase = Phase.waitingForHandoff
-        var released = false
+        var releasedAt: TimeInterval?
     }
 
     private var gesture: Gesture?
@@ -27,20 +27,20 @@ struct HostConversationScrollCoordinator {
         _ directive: HostScrollDirective, anchor: JumpAnchor?, allowed: Bool, now: TimeInterval
     ) -> Input {
         if directive.direction == .none {
-            guard let current = gesture, !current.released else { return .unchanged }
+            guard let current = gesture, current.releasedAt == nil else { return .unchanged }
             // A tap released before the host took over never starts. A tap admitted
             // before calibration finishes still gets its minimum displacement.
             if current.phase == .waitingForHandoff && !allowed {
                 cancel()
                 return .stop
             }
-            gesture?.released = true
+            gesture?.releasedAt = now
             if current.phase == .moving { motion.end(now: now) }
             return .unchanged
         }
         guard let target = directive.target else { return .unchanged }
         let direction: HostConversationScrollMotion.Direction = directive.direction == .up ? .up : .down
-        if let current = gesture, !current.released, current.taskID == target.taskID {
+        if let current = gesture, current.releasedAt == nil, current.taskID == target.taskID {
             // The Screen can adopt a newer snapshot while the same key is held.
             if current.direction != direction {
                 gesture?.direction = direction
@@ -59,8 +59,9 @@ struct HostConversationScrollCoordinator {
 
     mutating func nextFrame(allowed: Bool, now: TimeInterval) -> Frame {
         guard let current = gesture else { return .wait }
+        guard !expired(at: now) else { return .stop }
         guard allowed else {
-            if current.phase == .waitingForHandoff && !current.released { return .wait }
+            if current.phase == .waitingForHandoff && current.releasedAt == nil { return .wait }
             return .stop
         }
         switch current.phase {
@@ -80,7 +81,14 @@ struct HostConversationScrollCoordinator {
         guard let current = gesture, current.phase == .calibrating else { return }
         gesture?.phase = .moving
         motion.begin(current.direction, now: now)
-        if current.released { motion.end(now: now) }
+        if let release = current.releasedAt { motion.end(now: release) }
+    }
+
+    // Calibration and window validation must not restart a released gesture.
+    func expired(at now: TimeInterval) -> Bool {
+        guard let gesture, let release = gesture.releasedAt else { return false }
+        if gesture.phase == .moving { return motion.hasEnded(at: now) }
+        return now >= release + HostConversationScrollMotion.tapDuration
     }
 
     mutating func cancel() {

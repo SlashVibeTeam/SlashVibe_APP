@@ -58,7 +58,7 @@ struct ScreenCompositionTests {
         }) {
             // Started as the product starts it: the endpoint stream is connected, the display starts, the simulated device takes over, its window appears.
             assembly.deviceEndpoint.follow(endpoints.stream)
-            assembly.screenCoordinator.start()
+            await assembly.screenCoordinator.start()
             endpoints.continuation.yield(.simulator)
             screen.show()
 

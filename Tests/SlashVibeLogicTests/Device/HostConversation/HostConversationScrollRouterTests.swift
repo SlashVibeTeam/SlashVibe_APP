@@ -3,7 +3,7 @@ import SlashVibeDomain
 import SlashVibeDeviceProtocols
 @testable import SlashVibeApplication
 
-@MainActor
+@HostConversationActor
 @Suite
 struct HostConversationScrollRouterTests {
     private func directive(_ direction: USBInputReport.HostScroll) -> HostScrollDirective {

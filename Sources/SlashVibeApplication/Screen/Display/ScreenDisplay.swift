@@ -256,7 +256,7 @@ actor ScreenDisplay {
         guard let snapshot = rendered, snapshot.taskBoard != nil else { return false }
         guard let policy = renderedPolicy, policy.isReady,
               let generation = policy.expectedBindingGeneration,
-              output.binding.grant?.policy.permitsDisplay(generation) == true else {
+              output.binding.grant?.permitsDisplay(generation, sequence: snapshot.sequence) == true else {
             output.diagnostic("screen.gate", ["status": "blocked", "reason": "endpoint_not_ready"])
             return false
         }
@@ -280,13 +280,15 @@ actor ScreenDisplay {
             diagnosticFields["secondary_\(index)"] = String(metric.expandedSecondaryValue)
         }
         output.diagnostic("screen.send", diagnosticFields)
-        guard !Task.isCancelled, output.binding.grant?.policy.permitsDisplay(generation) == true else { return }
+        guard !Task.isCancelled, let grant = output.binding.grant,
+              grant.permitsDisplay(generation, sequence: snapshot.sequence) else { return }
         let receipt = await output.publisher.publish(DisplayProjectionEnvelope(
             target: DeviceEndpointStore.primaryScreenEndpointID,
             bindingGeneration: generation,
+            connectionID: grant.connectionID,
             snapshot: snapshot
         ))
-        guard !Task.isCancelled, output.binding.grant?.policy.permitsDisplay(generation) == true else { return }
+        guard !Task.isCancelled, output.binding.grant?.permitsDisplay(generation, sequence: snapshot.sequence) == true else { return }
         diagnosticFields["receipt"] = String(describing: receipt)
         output.diagnostic("screen.receipt", diagnosticFields)
         switch receipt {
@@ -312,11 +314,11 @@ actor ScreenDisplay {
     func record(_ commit: DisplayProjectionCommit, binding: ScreenInputBinding) {
         switch commit {
         case .applied(let generation, _, let snapshot):
-            guard binding.grant?.policy.permitsDisplay(generation) == true, snapshot.taskBoard != nil else { return }
+            guard binding.grant?.permitsDisplay(generation, sequence: snapshot.sequence) == true, snapshot.taskBoard != nil else { return }
             applied = (generation, Self.contentComparableSnapshot(snapshot))
             consecutiveTransportFailures = 0
         case .rejected(let generation, let sequence, let reason):
-            guard binding.grant?.policy.permitsDisplay(generation) == true else { return }
+            guard binding.grant?.permitsDisplay(generation, sequence: sequence) == true else { return }
             consecutiveTransportFailures += 1
             logHandler?(
                 "device rejected display snapshot sequence=\(sequence) reason=\(reason) failureCount=\(consecutiveTransportFailures)",

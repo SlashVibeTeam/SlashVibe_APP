@@ -5,9 +5,21 @@ import Testing
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-@MainActor
+@HostConversationActor
 @Suite
 struct HostSessionHandoffCoordinatorTests {
+    @Test(.bug(id: "early-return-failed-open"))
+    func returningBeforeAnOpenFailsUnblocksTheNextDictation() {
+        var handoff = HostSessionHandoffCoordinator()
+        let id = UUID()
+        handoff.begin(id: id, action: action(1), anchor: anchor(1), openedFromWaiting: true) { 42 }
+        let early = handoff.requestReturn(action(1, returning: true))
+        #expect(early == .idle)
+        let failure = handoff.finish(id, outcome: .failed)
+        #expect(failure == .idle)
+        #expect(!handoff.shouldBlockVoiceStart(taskID: 1, activity: .idle))
+    }
+
     @Test
     nonisolated func aRepeatedOpenOfTheSameTaskCannotRestoreOrCalibrateItsPredecessor() {
         var handoff = HostSessionHandoffCoordinator()
@@ -38,10 +50,11 @@ struct HostSessionHandoffCoordinatorTests {
         let input = ScreenInputBinding()
         let pending = ScreenHostSession(
             externalAppFocus: HandoffFocusDouble(), jumpPort: jump, log: { _, _ in },
-            onVoiceBlockChanged: { input.setBlockedTask($0) })
+            binding: input)
         pending.open(action: action(1), anchor: anchor(1), bindingGeneration: generation)
-        #expect(!input.canStartOrdinaryInput(task: 1))
-        #expect(input.canStartOrdinaryInput(task: 2))
+        let blocked = try #require(input.deferVoiceStart(voiceInput(taskID: 1, sequence: 1)))
+        input.finishAdmission(blocked.id)
+        #expect(input.deferVoiceStart(voiceInput(taskID: 2, sequence: 2)) == nil)
         #expect(pending.handoff.shouldBlockVoiceStart(taskID: 1, activity: .idle))
         #expect(pending.handoff.shouldBlockVoiceStart(taskID: 1, activity: .failed))
         #expect(!pending.handoff.shouldBlockVoiceStart(taskID: 2, activity: .idle))
@@ -51,8 +64,24 @@ struct HostSessionHandoffCoordinatorTests {
         try await wait { jump.opened.count == 1 }
         jump.finish()
         try await wait { pending.handoff.voiceInputTarget(for: 1) == .focusedInput }
+        // Finishing a jump while presentation is busy cannot authorize
+        // the press that arrived before the jump succeeded.
+        #expect(blocked.blocked)
         #expect(!pending.handoff.shouldBlockVoiceStart(taskID: 1, activity: .idle))
-        #expect(input.canStartOrdinaryInput(task: 1))
+        #expect(input.deferVoiceStart(voiceInput(taskID: 1, sequence: 3)) == nil)
+    }
+
+    @Test
+    func anEarlierAdmissionCannotReleaseTheVoicePressWaitingBehindIt() throws {
+        let input = ScreenInputBinding()
+        input.handoff.begin(id: UUID(), action: action(1), anchor: anchor(1), openedFromWaiting: false) { nil }
+        let handoff = try #require(input.deferVoiceStart(voiceInput(taskID: 1, sequence: 1)))
+        let first = try #require(input.deferVoiceStart(nil))
+        input.finishAdmission(handoff.id)
+        let second = try #require(input.deferVoiceStart(nil))
+        input.finishAdmission(first.id)
+        input.finishAdmission(second.id)
+        #expect(input.deferVoiceStart(nil) == nil)
     }
 
     @Test
@@ -331,6 +360,36 @@ struct HostSessionHandoffCoordinatorTests {
         #expect(focus.restored == [100])
     }
 
+    @Test(.bug(id: "detail-handoff-after-question", "Host scrolling resumed without a new handoff after a question disappeared"))
+    func aQuestionEndsOrdinaryDetailControlButKeepsTheOriginalReturn() {
+        var card = TaskCardSnapshot(id: "codex:a", providerCode: .codexApp, title: "Task",
+                                    boardState: .run, progressText: "Working")
+        let task = TaskCardInteractionIdentifiers.taskID(for: card.id)
+        let detail = TaskCardInteractionSnapshot(kind: .hostHandoff, waitingID: 1, question: "Open on Mac", options: [])
+        var handoff = HostSessionHandoffCoordinator()
+        let id = UUID()
+        handoff.begin(id: id, action: action(task, operation: 7), anchor: anchor(1), openedFromWaiting: false) { 42 }
+        _ = handoff.finish(id, outcome: .opened)
+
+        var bindings = PublishedInteractionBindings()
+        card.interaction = detail
+        bindings.record(TaskBoardSnapshot(cards: [card]), sequence: 1)
+        _ = handoff.observeBoard(bindings)
+        #expect(handoff.scrollAnchor(taskID: task, requireCompleted: true) == anchor(1))
+        card.interaction = TaskCardInteractionSnapshot(
+            kind: .waiting, waitingID: 2, question: "Continue?", options: [.init(id: 3, label: "Yes", kind: .normal)])
+        bindings.record(TaskBoardSnapshot(cards: [card]), sequence: 2)
+        _ = handoff.observeBoard(bindings)
+        #expect(handoff.voiceInputTarget(for: task) == nil)
+
+        card.interaction = detail
+        bindings.record(TaskBoardSnapshot(cards: [card]), sequence: 3)
+        _ = handoff.observeBoard(bindings)
+        #expect(handoff.scrollAnchor(taskID: task, requireCompleted: true) == nil)
+        let returned = handoff.requestReturn(action(task, sequence: 3, returning: true, operation: 7))
+        #expect(returned == .restore(42))
+    }
+
     @Test
     func aReturnOnlyEndsTheOpenItNames() async throws {
         let focus = HandoffFocusDouble()
@@ -352,7 +411,7 @@ struct HostSessionHandoffCoordinatorTests {
     }
 
     private func voiceInput(taskID: UInt64, sequence: UInt64) -> ScreenInputEvent {
-        ScreenInputEvent(kind: .key3Down, sequence: 1, sampleMilliseconds: 100,
+        ScreenInputEvent(kind: .key1Down, sequence: 1, sampleMilliseconds: 100,
             target: USBInputReport.Target(taskID: taskID, snapshotNumber: sequence))
     }
 
@@ -374,16 +433,16 @@ struct HostSessionHandoffCoordinatorTests {
 
     private func wait(
         sourceLocation: SourceLocation = #_sourceLocation,
-        _ condition: @escaping @MainActor () -> Bool
+        _ condition: @escaping @HostConversationActor @Sendable () -> Bool
     ) async throws {
         try #require(
-            await eventuallyHolds(sourceLocation: sourceLocation) { await MainActor.run { condition() } },
+            await eventuallyHolds(sourceLocation: sourceLocation) { await condition() },
             sourceLocation: sourceLocation
         )
     }
 }
 
-@MainActor
+@HostConversationActor
 private final class HandoffFocusDouble: HostApplicationFocusPort {
     var currentPID: pid_t = 100
     var captureCount = 0
@@ -397,7 +456,7 @@ private final class HandoffFocusDouble: HostApplicationFocusPort {
     }
 }
 
-@MainActor
+@HostConversationActor
 final class HandoffJumpDouble: JumpAnchorExecutionPort {
     var opened: [JumpAnchor] = []
     var completed = 0

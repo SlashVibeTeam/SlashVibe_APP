@@ -13,7 +13,7 @@ struct ScreenInputRouterTests {
         var chords: [Bool] = []
         var stops = 0
         let chordHandler: @VoiceCaptureActor (Bool) -> Void = { chords.append($0) }
-        let router = ScreenInputRouter(contextualHandler: { kind, input in
+        let router = ScreenInputRouter(contextualHandler: { kind, input, _ in
             events.append(kind)
             if let input { physicalInputs.append(input.kind) }
         }, newConversationChordHandler: chordsEnabled ? chordHandler : nil,
@@ -45,7 +45,7 @@ struct ScreenInputRouterTests {
     func recordingAndSendChordConsumesSingleKeyActions(_ recordingFirst: Bool, _ recordingReleasedFirst: Bool) {
         var events: [PhysicalControlEventKind] = []
         var chords: [Bool] = []
-        let router = ScreenInputRouter(contextualHandler: { kind, _ in
+        let router = ScreenInputRouter(contextualHandler: { kind, _, _ in
             events.append(kind)
         }, newConversationChordHandler: { chords.append($0) })
 
@@ -68,7 +68,7 @@ struct ScreenInputRouterTests {
     func cancelKeySuppressesPendingRecordingAndSend() async throws {
         var events: [PhysicalControlEventKind] = []
         var chords: [Bool] = []
-        let router = ScreenInputRouter(contextualHandler: { kind, _ in
+        let router = ScreenInputRouter(contextualHandler: { kind, _, _ in
             events.append(kind)
         }, newConversationChordHandler: { chords.append($0) })
 
@@ -105,11 +105,28 @@ struct ScreenInputRouterTests {
         #expect(events == [.pushToTalkPressed, .pressSecondary, .pushToTalkReleased])
     }
 
+    @Test(.bug(id: "voice-cancel-crossed-takes", "A delayed KEY3 click could cancel a later recording or absorb its cancel"))
+    func cancelClicksOnOppositeSidesOfARecordingStartCannotFormAnUndo() async {
+        var events: [PhysicalControlEventKind] = []
+        var undos = 0
+        let router = ScreenInputRouter(key3DoubleClickHandler: { undos += 1 }) { events.append($0) }
+        router.handle(input(.key3Down, timestamp: 10))
+        router.handle(input(.key3Up, timestamp: 20))
+        router.handle(input(.key1Down, timestamp: 30))
+        router.handle(input(.key3Down, timestamp: 40))
+        router.handle(input(.key3Up, timestamp: 50))
+        let eventCount: @VoiceCaptureActor () -> Int = { events.count }
+        await eventuallyHolds { await eventCount() >= 2 }
+        #expect(undos == 0)
+        #expect(events == [.pushToTalkPressed, .dismissSelected])
+        router.reset()
+    }
+
     @Test
     func connectionResetDropsHeldSendUntilAFreshPress() async throws {
         var events: [PhysicalControlEventKind] = []
         let router = ScreenInputRouter(
-            contextualHandler: { kind, _ in events.append(kind) },
+            contextualHandler: { kind, _, _ in events.append(kind) },
             newConversationChordHandler: { _ in }
         )
         router.handle(input(.key2Down, timestamp: 10))

@@ -2,10 +2,9 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-/// Screen revokes input on the same executor as window focus and the final event post.
-/// A busy main loop delays frames. Releasing a session invalidates its jump immediately,
-/// but the next OS jump must still wait for the old one.
-@MainActor
+/// The input reader awaits only short decisions. No jump, calibration or frame
+/// can hold the reader while waiting for another process or for presentation.
+@HostConversationActor
 final class ScreenHostSession {
     /// An open from the device has a result: `taken` being true means the host has taken over this session.
     typealias OpenSettledHandler = @Sendable (
@@ -13,7 +12,11 @@ final class ScreenHostSession {
     ) -> Void
 
     private let scrollRouter: HostConversationScrollRouter?
-    private let hasSelectableOptions: (UInt64) -> Bool
+    let binding: ScreenInputBinding
+    private var connectionID: UUID?
+    private var appliedOrder: [String] = []
+    private(set) var published = PublishedInteractionBindings()
+    private var previousNavigation: DisplayNavigationState?
     private let automaticFrames: Bool
     private var scroll = HostConversationScrollCoordinator()
     private var frameTask: Task<Void, Never>?
@@ -22,38 +25,75 @@ final class ScreenHostSession {
     private let externalAppFocus: (any HostApplicationFocusPort)?
     private let jumpPort: (any JumpAnchorExecutionPort)?
     private let log: @Sendable (String, LogLevel) -> Void
-    private let onVoiceBlockChanged: @Sendable (UInt64?) -> Void
     private(set) var handoff = HostSessionHandoffCoordinator() {
-        didSet { onVoiceBlockChanged(handoff.blockedTask) }
+        didSet { binding.handoff = handoff }
     }
     private var jumpTask: Task<Void, Never>?
 
-    init(
+    nonisolated init(
         externalAppFocus: (any HostApplicationFocusPort)?,
         jumpPort: (any JumpAnchorExecutionPort)?,
         scrollRouter: HostConversationScrollRouter? = nil,
-        hasSelectableOptions: @escaping (UInt64) -> Bool = { _ in false },
         automaticFrames: Bool = true,
         log: @escaping @Sendable (String, LogLevel) -> Void,
-        onVoiceBlockChanged: @escaping @Sendable (UInt64?) -> Void = { _ in },
+        binding: ScreenInputBinding = ScreenInputBinding(),
         onOpenSettled: @escaping OpenSettledHandler = { _, _, _ in }
     ) {
         self.externalAppFocus = externalAppFocus
         self.jumpPort = jumpPort
         self.log = log
-        self.onVoiceBlockChanged = onVoiceBlockChanged
+        self.binding = binding
         self.scrollRouter = scrollRouter
-        self.hasSelectableOptions = hasSelectableOptions
         self.automaticFrames = automaticFrames
         self.onOpenSettled = onOpenSettled
     }
 
     deinit {
+        jumpTask?.cancel()
         frameTask?.cancel()
         calibrationTask?.cancel()
     }
 
-    var canOpen: Bool { jumpPort != nil }
+    func consume(_ observation: ScreenInboundObservation, grant: ScreenInputBinding.Grant,
+                 requests: ScreenDisplayRequests, receivedAt: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard !Task.isCancelled, binding.grant?.connectionID == grant.connectionID else { return }
+        synchronizeConnection(grant)
+        if case .inputStateInvalidated = observation.event {
+            cancelScroll()
+            return
+        }
+        guard !grant.tutorial, binding.grant?.id == grant.id else { return }
+        switch observation.event {
+        case .navigationState(let state): observeNavigation(state)
+        case .hostScroll(let directive): receive(directive, now: receivedAt)
+        case .semanticInteraction(let action) where action.kind == .openHostSession:
+            open(action, generation: observation.bindingGeneration, requests: requests)
+        case .semanticInteraction(let action) where action.kind == .returnHostSession:
+            requestReturn(action)
+        default: preconditionFailure("Expected Screen host input")
+        }
+    }
+
+    /// Use the same feed as the renderer. Receipt history identifies the
+    /// displayed interaction, while the live source can only revoke it.
+    private func open(_ action: ScreenSemanticInteractionAction, generation: EndpointBindingGeneration,
+              requests: ScreenDisplayRequests) {
+        guard jumpPort != nil,
+              let rendered = published.binding(for: action),
+              let content = requests.content,
+              let anchor = content.openTarget(action, rendered: rendered, order: appliedOrder) else {
+            log("rejected Screen host-session action: no current published target", .warning)
+            onOpenSettled(action, generation, false)
+            return
+        }
+        let fromWaiting = rendered.kind == .waiting || rendered.kind == .approval
+        open(action: action, anchor: anchor, bindingGeneration: generation, openedFromWaiting: fromWaiting) {
+            [weak self, connectionID] in
+            guard let self, let grant = self.binding.grant, grant.connectionID == connectionID, !grant.tutorial,
+                  self.published.binding(for: action) == rendered else { return false }
+            return requests.content?.openTarget(action, rendered: rendered, order: self.appliedOrder) == anchor
+        }
+    }
 
     func open(
         action: ScreenSemanticInteractionAction,
@@ -72,24 +112,29 @@ final class ScreenHostSession {
                 return nil
             }
         }
+        // Cancellation closes future submissions. Already submitted work
+        // still drains in order, including a superseded intermediate jump.
         let previousJump = jumpTask
+        previousJump?.cancel()
         jumpTask = Task { [weak self] in
             await previousJump?.value
             guard let self, self.handoff.owns(id) else { return }
             let outcome: HostSessionHandoffCoordinator.Outcome
-            if stillCurrent() {
+            if !Task.isCancelled && stillCurrent() {
                 do {
                     try await jumpPort.open(anchor)
                     guard self.handoff.owns(id) else { return }
-                    outcome = stillCurrent() ? .opened : .stale(opened: true)
+                    outcome = !Task.isCancelled && stillCurrent() ? .opened : .stale(opened: true)
                 } catch {
+                    guard self.handoff.owns(id) else { return }
                     self.log("failed to open host session from Screen detail: \(error)", .warning)
-                    outcome = .failed
+                    outcome = Task.isCancelled ? .stale(opened: false) : .failed
                 }
             } else {
                 outcome = .stale(opened: false)
             }
-            guard let effect = self.handoff.finish(id, outcome: outcome) else { return }
+            guard self.binding.grant?.connectionID == self.connectionID,
+                  let effect = self.handoff.finish(id, outcome: outcome) else { return }
             self.jumpTask = nil
             // A held gesture cannot gain permission after its jump failed or went stale.
             if outcome != .opened { self.stopMotion() }
@@ -103,7 +148,28 @@ final class ScreenHostSession {
 
     @discardableResult
     func observeNavigation(_ state: DisplayNavigationState) -> Bool {
-        handoff.observeNavigation(state)
+        if previousNavigation?.page != state.page || previousNavigation?.detailTaskID != state.detailTaskID {
+            cancelScroll()
+        }
+        previousNavigation = state
+        return handoff.observeNavigation(state)
+    }
+
+    // Connection reports and inbound observations arrive on different streams.
+    // Whichever sees the new connection first retires the old one exactly once.
+    func synchronizeConnection(_ grant: ScreenInputBinding.Grant) {
+        guard connectionID != grant.connectionID else { return }
+        reset()
+        connectionID = grant.connectionID
+    }
+
+    func applied(_ board: TaskBoardSnapshot, number: UInt64) {
+        appliedOrder = board.cards.map(\.id)
+        published.record(board, sequence: number)
+        if handoff.observeBoard(published) {
+            jumpTask?.cancel()
+            cancelScroll()
+        }
     }
 
     @discardableResult
@@ -118,6 +184,11 @@ final class ScreenHostSession {
     }
 
     func reset() {
+        jumpTask?.cancel()
+        previousNavigation = nil
+        appliedOrder.removeAll()
+        published.removeAll()
+        connectionID = nil
         cancelScroll()
         handoff.reset()
     }
@@ -135,7 +206,7 @@ final class ScreenHostSession {
         guard let externalAppFocus else { return }
         do {
             try externalAppFocus.activate(processIdentifier: processIdentifier)
-            log("restored application after Screen ended host control", .info)
+            log("requested application restoration after Screen ended host control", .info)
         } catch {
             log("failed to restore application after Screen ended host control: \(error)", .warning)
         }
@@ -145,11 +216,13 @@ final class ScreenHostSession {
 
     /// A selectable question owns the joystick until its own handoff succeeds.
     func optionsOwnScroll(taskID: UInt64) -> Bool {
-        hasSelectableOptions(taskID) && !handoff.controlsWaitingScroll(taskID: taskID)
+        published.hasSelectableWaitingOptions(forTaskID: taskID) && !handoff.controlsWaitingScroll(taskID: taskID)
     }
 
     private func canScroll(_ taskID: UInt64) -> Bool {
-        handoff.scrollAnchor(taskID: taskID, requireCompleted: true) != nil && !optionsOwnScroll(taskID: taskID)
+        let grant = binding.grant
+        return grant?.connectionID == connectionID && grant?.tutorial != true
+            && handoff.scrollAnchor(taskID: taskID, requireCompleted: true) != nil && !optionsOwnScroll(taskID: taskID)
     }
 
     func receive(_ directive: HostScrollDirective, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
@@ -225,6 +298,7 @@ final class ScreenHostSession {
             case .send(let pixels):
                 try await port.scroll(pixels: pixels) {
                     self.scroll.revision == frame && self.canScroll(task)
+                        && !self.scroll.expired(at: now ?? ProcessInfo.processInfo.systemUptime)
                 }
             }
         } catch {
@@ -271,5 +345,27 @@ final class ScreenHostSession {
             }
         }
         try await port.prepare(for: anchor)
+    }
+}
+
+private extension ScreenDisplay.Content {
+    func openTarget(_ action: ScreenSemanticInteractionAction,
+                    rendered: TaskCardInteractionSnapshot, order: [String]) -> JumpAnchor? {
+        guard tutorial == nil else { return nil }
+        let task = action.taskID
+        if rendered.kind == .waiting || rendered.kind == .approval {
+            guard rendered.waiting?.metadata?.canOpen == true, action.waitingID == rendered.waitingID,
+                  !questions.contains(where: { card, progress in
+                      progress.pending != nil && TaskCardInteractionIdentifiers.taskID(for: card) == task
+                  }) else { return nil }
+        } else {
+            guard rendered.kind == .hostHandoff, rendered.waiting?.metadata?.canOpen != false,
+                  action.waitingID == 0 || action.waitingID == rendered.waitingID else { return nil }
+        }
+        let board = projection.makeTaskBoard(
+            from: snapshot, previousOrder: order, questionProgressByCardID: questions)
+        let matches = board.cards.filter { TaskCardInteractionIdentifiers.taskID(for: $0.id) == task }
+        guard matches.count == 1, matches.first?.interaction == rendered else { return nil }
+        return AgentTaskBoardProjection.jumpAnchor(forTaskID: task, in: snapshot)
     }
 }

@@ -244,6 +244,31 @@ import Testing
         #expect(activated.bundles == ["com.anthropic.claudefordesktop"])
     }
 
+    @Test(.bug(id: "cancelled-platform-jump", "A revoked jump could still switch the terminal session"),
+          arguments: [false, true])
+    func cancellationDuringOpenCodeLookupOrActivationStopsLaterEffects(duringActivation: Bool) async {
+        let effects = ActivatedCapture()
+        let executor = JumpAnchorExecutor(calls: JumpPlatformCalls(
+            runAppleScript: { _ in .failed },
+            activate: { bundle in
+                effects.append(bundle)
+                if duringActivation { withUnsafeCurrentTask { $0?.cancel() } }
+                return true
+            },
+            openURL: { _ in false },
+            runProcess: { _, _ in false },
+            writeFileAtomic: { path, _ in effects.append(path); return true }
+        ), claudeGuiSessionIdResolver: { _ in nil }, openCodeTuiResolver: { _ in
+            if !duringActivation { withUnsafeCurrentTask { $0?.cancel() } }
+            return OpenCodeTUIJumpTarget(terminal: .application(.appleTerminal), commandPath: "switch.json")
+        })
+        let jump = Task {
+            try await executor.open(.terminal(.openCodeSession(host: .appleTerminal, sessionID: "session")))
+        }
+        await #expect(throws: JumpAnchorExecutionError.executionFailed) { try await jump.value }
+        #expect(effects.bundles == (duringActivation ? ["com.apple.Terminal"] : []))
+    }
+
     // MARK: - Helpers
 
     private func makeExecutor(capture: ScriptCapture) -> JumpAnchorExecutor {

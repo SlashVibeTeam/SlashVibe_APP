@@ -61,7 +61,7 @@ struct ScreenQuestionWorkflowTests {
     ) throws -> TaskCardSnapshot {
         let board = AgentTaskBoardProjection().makeTaskBoard(
             from: snapshot, questionProgressByCardID: workflow.questionProgressByCardID)
-        workflow.applied(board, snapshotNumber: snapshotNumber)
+        workflow.bindings.record(board, sequence: snapshotNumber)
         return try #require(board.cards.first)
     }
 

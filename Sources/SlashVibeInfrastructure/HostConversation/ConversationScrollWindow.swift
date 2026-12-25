@@ -3,13 +3,12 @@ import SlashVibeDeviceProtocols
 
 /// Focus checks and event posting must be synchronous with gesture cancellation.
 /// Window notifications can outlive a gesture and must return to the same executor.
-@MainActor
-struct ConversationScrollWindow {
-    let foregroundPID: () throws -> pid_t
-    let isForeground: (pid_t) -> Bool
-    let send: (Int, CGPoint) throws -> Void
-    let observe: @MainActor (
-        ConversationScrollTarget, @escaping @MainActor (ConversationScrollWindowChange) -> Void
+struct ConversationScrollWindow: Sendable {
+    let foregroundPID: @HostConversationActor @Sendable () throws -> pid_t
+    let isForeground: @HostConversationActor @Sendable (pid_t) -> Bool
+    let send: @HostConversationActor @Sendable (Int, CGPoint) throws -> Void
+    let observe: @HostConversationActor @Sendable (
+        ConversationScrollTarget, @escaping @HostConversationActor @Sendable (ConversationScrollWindowChange) -> Void
     ) async throws -> any ConversationScrollWindowSubscription
 
     static func live(bundleID: String) -> Self {

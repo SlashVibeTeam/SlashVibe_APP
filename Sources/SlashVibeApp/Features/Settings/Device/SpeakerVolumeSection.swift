@@ -8,11 +8,11 @@ struct SpeakerVolumeSection: View {
     @Environment(\.locale) private var interfaceLocale
     @AppStorage(AppPreferenceKeys.DeviceSpeaker.volume, store: AppPreferenceStore.current) private var hostVolume = SpeakerVolume.defaultValue
     @StateObject private var model: ScreenSettingsModel
-    @ObservedObject var device: ScreenCoordinator
+    @ObservedObject var device: ScreenPresentationModel
     @State private var isEditing = false
     @State private var dragPercentage: Double?
 
-    init(screenSettingsCoordinator: ScreenSettingsCoordinator, device: ScreenCoordinator) {
+    init(screenSettingsCoordinator: ScreenSettingsCoordinator, device: ScreenPresentationModel) {
         _model = StateObject(wrappedValue: ScreenSettingsModel(coordinator: screenSettingsCoordinator))
         self.device = device
     }

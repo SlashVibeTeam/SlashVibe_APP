@@ -3,7 +3,7 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-@MainActor
+@HostConversationActor
 public final class CodexConversationScrollAdapter: HostConversationScrollPort {
     private var target: ConversationScrollTarget?
     private var anchor: JumpAnchor?
@@ -18,7 +18,7 @@ public final class CodexConversationScrollAdapter: HostConversationScrollPort {
     private let focusedFrame: @Sendable (ConversationScrollTarget) async -> CGRect?
     private let isTrusted: @Sendable () -> Bool
 
-    public convenience init() {
+    public nonisolated convenience init() {
         self.init(
             window: .live(bundleID: "com.openai.codex"),
             resolveTarget: { try await ConversationScrollTargetResolver.shared.resolve(pid: $0) },
@@ -27,10 +27,12 @@ public final class CodexConversationScrollAdapter: HostConversationScrollPort {
         )
     }
 
-    init(window: ConversationScrollWindow,
-         resolveTarget: @escaping @Sendable (pid_t) async throws -> ConversationScrollTarget,
-         focusedFrame: @escaping @Sendable (ConversationScrollTarget) async -> CGRect?,
-         isTrusted: @escaping @Sendable () -> Bool) {
+    nonisolated init(
+        window: ConversationScrollWindow,
+        resolveTarget: @escaping @Sendable (pid_t) async throws -> ConversationScrollTarget,
+        focusedFrame: @escaping @Sendable (ConversationScrollTarget) async -> CGRect?,
+        isTrusted: @escaping @Sendable () -> Bool
+    ) {
         self.window = window
         self.resolveTarget = resolveTarget
         self.focusedFrame = focusedFrame

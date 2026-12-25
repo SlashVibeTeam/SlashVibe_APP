@@ -135,7 +135,7 @@ final class VoiceCaptureSessionRunner {
         sceneClassifier: any SceneClassifier,
         sleepClock: any SleepClock,
         minimumRecordingDuration: Duration = .milliseconds(500),
-        tapHoldDecisionWindow: Duration = .milliseconds(400),
+        tapHoldDecisionWindow: Duration = PushToTalkMode.decisionWindow,
         failureRecoveryDelay: Duration = .milliseconds(1400),
         asrContextFallbackBudget: Duration = .seconds(2.5),
         logHandler: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in },

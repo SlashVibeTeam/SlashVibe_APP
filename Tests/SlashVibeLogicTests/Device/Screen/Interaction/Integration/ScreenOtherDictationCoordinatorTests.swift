@@ -21,11 +21,11 @@ struct ScreenOtherDictationCoordinatorTests {
         let other = try #require(interaction.options.first(where: { $0.kind == .other }))
         let candidate = USBInputReport.OtherCandidate(
             waitingID: interaction.waitingID, optionID: other.id, round: 1)
-        workflow.applied(board, snapshotNumber: 1)
+        workflow.bindings.record(board, sequence: 1)
         let old = EndpointBindingGeneration(rawValue: 1)
         let new = EndpointBindingGeneration(rawValue: 2)
         var received = 0
-        func start(_ generation: EndpointBindingGeneration) -> Bool {
+        func start(_ generation: EndpointBindingGeneration) -> UUID? {
             coordinator.begin(candidate, generation: generation, current: { _ in snapshot }) { id in
                 let completion: @MainActor @Sendable (VoiceSessionCompletion) -> Void = { value in
                     coordinator.complete(id, completion: value) { _ in snapshot }
@@ -36,12 +36,12 @@ struct ScreenOtherDictationCoordinatorTests {
                 }
             }
         }
-        try #require(start(old))
+        try #require(start(old) != nil)
         try #require(await eventuallyHolds { await device.results(for: old).count == 1 })
         coordinator.reset()
         workflow.reset()
-        workflow.applied(board, snapshotNumber: 1)
-        try #require(start(new))
+        workflow.bindings.record(board, sequence: 1)
+        try #require(start(new) != nil)
         try #require(await eventuallyHolds { await device.results(for: new).count == 1 })
         try #require(voice.completionCount == 2)
         voice.finish(0, text: "Old answer")
@@ -53,7 +53,7 @@ struct ScreenOtherDictationCoordinatorTests {
         #expect(results.last?.text == "New answer")
     }
 
-    @Test(arguments: [ScreenOtherStart.started, .stoppedPrevious])
+    @Test(arguments: [ScreenOtherStart.started(UUID()), .stoppedPrevious])
     func synchronousCompletionWaitsForAcceptance(_ decision: ScreenOtherStart) async throws {
         let device = Device()
         let workflow = ScreenQuestionWorkflow()
@@ -65,22 +65,23 @@ struct ScreenOtherDictationCoordinatorTests {
         let other = try #require(interaction.options.first(where: { $0.kind == .other }))
         let candidate = USBInputReport.OtherCandidate(
             waitingID: interaction.waitingID, optionID: other.id, round: 1)
-        workflow.applied(board, snapshotNumber: 1)
+        workflow.bindings.record(board, sequence: 1)
         let generation = EndpointBindingGeneration(rawValue: 3)
         let completion = VoiceSessionCompletion(
             kind: .deliveredToScreen(result: .init(original: "Answer", polished: "Answer")),
             startedAt: Date(), sessionDuration: 1, audio: nil)
-        let consumed = coordinator.begin(candidate, generation: generation, current: { _ in snapshot }) { id in
+        let capture = coordinator.begin(candidate, generation: generation, current: { _ in snapshot }) { id in
             coordinator.complete(id, completion: completion) { _ in snapshot }
             return decision
         }
-        #expect(consumed)
-        if decision == .started {
+        if case .started(let id) = decision {
+            #expect(capture == id)
             try #require(await eventuallyHolds { await device.results(for: generation).count == 2 })
             let results = await device.results(for: generation)
             #expect(results.map(\.status) == [.captureStarted, .finalText])
             #expect(results.last?.text == "Answer")
         } else {
+            #expect(capture == nil)
             #expect(workflow.questionProgressByCardID.values.allSatisfy { $0.otherDictation.isEmpty })
             #expect(await device.results(for: generation).isEmpty)
         }
@@ -115,7 +116,7 @@ struct ScreenOtherDictationCoordinatorTests {
             completion: @escaping @Sendable (VoiceSessionCompletion) -> Void
         ) throws(VoiceCaptureStartError) -> ScreenOtherStart {
             completions.withLock { $0.append(completion) }
-            return .started
+            return .started(UUID())
         }
 
         func finish(_ index: Int, text: String) {

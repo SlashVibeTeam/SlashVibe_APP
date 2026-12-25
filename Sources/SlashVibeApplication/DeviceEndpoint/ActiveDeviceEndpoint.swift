@@ -202,6 +202,7 @@ public final class ActiveDeviceEndpoint:
             return await realPublisher.publish(DisplayProjectionEnvelope(
                 target: envelope.target,
                 bindingGeneration: generation,
+                connectionID: envelope.connectionID,
                 snapshot: envelope.snapshot))
         case .none:
             return .superseded

@@ -27,7 +27,9 @@ public struct JumpAnchorExecutor: JumpAnchorExecutionPort {
         self.openCodeTuiResolver = openCodeTuiResolver
     }
 
+    @concurrent
     public func open(_ anchor: JumpAnchor) async throws(JumpAnchorExecutionError) {
+        guard !Task.isCancelled else { throw .executionFailed }
         switch anchor {
         case .terminal(let terminal):
             try await openTerminal(terminal)
@@ -108,12 +110,12 @@ public struct JumpAnchorExecutor: JumpAnchorExecutionPort {
         case .openCodeSession(_, let sessionID):
             // Two-step jump: first locate the terminal hosting the TUI, then write the switch command so the TUI switches to the target session.
             // If no TUI can be selected → `.targetNotFound`, and do not degrade to just activating the terminal (the no-silent-degradation contract).
-            guard let target = await openCodeTuiResolver(sessionID) else {
-                throw JumpAnchorExecutionError.targetNotFound
-            }
+            let target = await openCodeTuiResolver(sessionID)
+            guard !Task.isCancelled else { throw .executionFailed }
+            guard let target else { throw .targetNotFound }
             try await openTerminal(target.terminal)
             guard let command = openCodeSwitchCommand(sessionID: sessionID),
-                  await calls.writeFileAtomic(target.commandPath, command) else {
+                  !Task.isCancelled, await calls.writeFileAtomic(target.commandPath, command) else {
                 throw JumpAnchorExecutionError.executionFailed
             }
         }
@@ -143,29 +145,28 @@ public struct JumpAnchorExecutor: JumpAnchorExecutionPort {
             try await activate(host: .grokBot)
 
         case .claudeDesktopSession(let sessionID):
-            // fire-only: the open-url handler of `claude://resume` itself activates Claude
-            // and focuses the window (V.show()/focus() at the end), so no raise is needed; Claude Desktop is a
-            // single-window Electron app with no per-session window to raise. sessionID is cliSessionId,
-            // and it is looked up in the GUI store before firing and resolved to the GUI sessionId (strip local_) — only the GUI sessionId
-            // hits the importCliSession de-dup key; using cliSessionId would trigger an import that creates a new one (a duplicate).
-            // Resolution failure (store missing or unreadable / entry missing) → degrade to activating the app, and do not fire a duplicate.
-            if let fireID = await claudeGuiSessionIdResolver(sessionID) {
-                let url = URL(string: "claude://resume?session=\(fireID)")!
-                guard await calls.openURL(url) else {
-                    throw JumpAnchorExecutionError.hostUnavailable
-                }
-            } else {
-                guard let bundleID = applicationBundleID(.claudeDesktop),
-                      await calls.activate(bundleID) else {
-                    throw JumpAnchorExecutionError.hostUnavailable
-                }
+            // Only the monitor can settle for app activation when the exact session is unknown.
+            if try await openClaudeSession(sessionID) == nil {
+                try await activate(host: .claudeDesktop)
             }
         }
+    }
+
+    /// The Screen needs the ID used in the URL for both composer focus and scrolling.
+    /// Another lookup can return a different target after the store refreshes.
+    func openClaudeSession(_ cliSessionID: String) async throws(JumpAnchorExecutionError) -> String? {
+        let guiSessionID = await claudeGuiSessionIdResolver(cliSessionID)
+        guard !Task.isCancelled else { throw .executionFailed }
+        guard let guiSessionID, !guiSessionID.isEmpty else { return nil }
+        guard let url = URL(string: "claude://resume?session=\(guiSessionID)"),
+              await calls.openURL(url) else { throw .hostUnavailable }
+        return guiSessionID
     }
 
     // MARK: - Shared platform actions
 
     private func activate(host: TerminalHost) async throws(JumpAnchorExecutionError) {
+        guard !Task.isCancelled else { throw .executionFailed }
         guard let bundleID = terminalBundleID(host) else {
             throw JumpAnchorExecutionError.hostUnavailable
         }
@@ -175,6 +176,7 @@ public struct JumpAnchorExecutor: JumpAnchorExecutionPort {
     }
 
     private func activate(host: ApplicationHost) async throws(JumpAnchorExecutionError) {
+        guard !Task.isCancelled else { throw .executionFailed }
         guard let bundleID = applicationBundleID(host) else {
             throw JumpAnchorExecutionError.hostUnavailable
         }
@@ -186,6 +188,7 @@ public struct JumpAnchorExecutor: JumpAnchorExecutionPort {
     /// Exact selection script (iTerm session / Terminal tab): script execution failure = execution error;
     /// `targetNotFound` is triggered by the script's `"not-found"` return when no matching tab or window exists.
     private func runSelectScript(_ source: String) async throws(JumpAnchorExecutionError) {
+        guard !Task.isCancelled else { throw .executionFailed }
         switch await calls.runAppleScript(source) {
         case .success:
             return
@@ -199,6 +202,7 @@ public struct JumpAnchorExecutor: JumpAnchorExecutionPort {
     private func runTmuxSelectPane(paneID: String) async -> Bool {
         let candidates = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "tmux"]
         for path in candidates {
+            guard !Task.isCancelled else { return false }
             if await calls.runProcess(path, ["select-pane", "-t", paneID]) {
                 return true
             }
@@ -232,14 +236,7 @@ public struct JumpAnchorExecutor: JumpAnchorExecutionPort {
         end tell
         return "not-found"
         """
-        switch await calls.runAppleScript(script) {
-        case .success:
-            return
-        case .targetNotFound:
-            throw JumpAnchorExecutionError.targetNotFound
-        case .failed:
-            throw JumpAnchorExecutionError.executionFailed
-        }
+        try await runSelectScript(script)
     }
 
     /// osascript prints the script's return value on stdout. The selection scripts return `"not-found"`
@@ -284,7 +281,7 @@ public struct JumpPlatformCalls: Sendable {
     public let activate: @Sendable (String) async -> Bool
     public let openURL: @Sendable (URL) async -> Bool
     public let runProcess: @Sendable (String, [String]) async -> Bool
-    /// Atomically write a small file (`.partial` + rename). Used only by the OpenCode TUI switch command;
+    /// Atomically write a small file. Used only by the OpenCode TUI switch command;
     /// fails by default, so tests that do not care about this path need not inject it.
     public let writeFileAtomic: @Sendable (String, Data) async -> Bool
 
@@ -332,6 +329,7 @@ extension JumpAnchorExecutor {
                 let pipe = Pipe()
                 task.standardOutput = pipe
                 task.standardError = pipe
+                guard !Task.isCancelled else { return .failed }
                 do {
                     try task.run()
                 } catch {
@@ -348,7 +346,7 @@ extension JumpAnchorExecutor {
                 )
             },
             activate: { bundleID in
-                guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+                guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID), !Task.isCancelled else {
                     return false
                 }
                 do {
@@ -359,7 +357,7 @@ extension JumpAnchorExecutor {
                 }
             },
             openURL: { url in
-                NSWorkspace.shared.open(url)
+                !Task.isCancelled && NSWorkspace.shared.open(url)
             },
             runProcess: { executable, arguments in
                 let task = Process()
@@ -368,6 +366,7 @@ extension JumpAnchorExecutor {
                 let devNull = FileHandle(forWritingAtPath: "/dev/null")
                 task.standardOutput = devNull ?? Pipe().fileHandleForWriting
                 task.standardError = devNull ?? Pipe().fileHandleForWriting
+                guard !Task.isCancelled else { return false }
                 do {
                     try task.run()
                     task.waitUntilExit()
@@ -377,17 +376,15 @@ extension JumpAnchorExecutor {
                 }
             },
             writeFileAtomic: { path, data in
+                guard !Task.isCancelled else { return false }
                 let url = URL(fileURLWithPath: path)
-                let partial = url.deletingLastPathComponent()
-                    .appendingPathComponent(".\(url.lastPathComponent).partial")
                 do {
                     try FileManager.default.createDirectory(
                         at: url.deletingLastPathComponent(),
                         withIntermediateDirectories: true
                     )
-                    try data.write(to: partial)
-                    try? FileManager.default.removeItem(at: url)
-                    try FileManager.default.moveItem(at: partial, to: url)
+                    guard !Task.isCancelled else { return false }
+                    try data.write(to: url, options: .atomic)
                     return true
                 } catch {
                     return false

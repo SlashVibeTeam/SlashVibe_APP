@@ -72,6 +72,7 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     /// The simulated device's speaker (the output device the user selected), from which the firmware's cue sounds are emitted; cue sounds are dropped when there is none.
     public let speaker: (any DevicePluginSpeakerSinkPort)?
     private var chain = USBSnapshotTransactionChain()
+    private var connectionID: UUID?
     /// Binding generation while it is the current device endpoint; nil after yielding, and upstream events are dropped accordingly.
     private var bindingGeneration: EndpointBindingGeneration?
     private var inputSequence: UInt8 = 0
@@ -139,6 +140,10 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     public func publish(_ envelope: DisplayProjectionEnvelope) async -> DisplayProjectionReceipt {
         // During an endpoint switch the coordinator may still hold an old generation: this snapshot belongs to a binding that has already yielded.
         guard envelope.bindingGeneration == bindingGeneration else { return .superseded }
+        if connectionID != envelope.connectionID {
+            connectionID = envelope.connectionID
+            chain.dropBaseline()
+        }
         switch submit(envelope.snapshot) {
         case .noScreen: return .screenUnavailable
         case .unchanged: return .unchanged

@@ -15,6 +15,7 @@ struct HostConversationScrollMotion {
         var travelled: Double = 0
         var releaseDistance: Double?
     }
+    static let tapDuration: TimeInterval = 0.22
     static let baseSpeed: Double = 480
     static let maximumSpeed: Double = baseSpeed * 4
     static let minimumTapDistance: Double = 144
@@ -35,13 +36,18 @@ struct HostConversationScrollMotion {
             // Finish a short tap over ~220ms with a useful minimum displacement.
             // Hermite velocity joins the current speed and ends at zero.
             let remaining = max(0, Self.minimumTapDistance - current.travelled)
-            current.releaseDuration = max(0.1, 0.22 - age, 1.5 * remaining / Self.maximumSpeed)
+            current.releaseDuration = max(0.1, Self.tapDuration - age, 1.5 * remaining / Self.maximumSpeed)
             current.releaseDistance = remaining
             current.releaseSpeed = min(current.releaseSpeed, 3 * remaining / current.releaseDuration)
         } else {
             current.releaseDuration = 0.08
         }
         stroke = current
+    }
+
+    func hasEnded(at now: TimeInterval) -> Bool {
+        guard let stroke, let releasedAt = stroke.releasedAt else { return false }
+        return now >= releasedAt + stroke.releaseDuration
     }
 
     mutating func cancel() { stroke = nil }

@@ -73,4 +73,28 @@ struct ClaudeComposerSearchTests {
         #expect(tree.search.composers(in: tree.window(history: 10).window, guiSessionID: "other")?.isEmpty == true)
         #expect(tree.search.composers(in: tree.window(history: 10, extraComposer: true).window, guiSessionID: "gui")?.count == 2)
     }
+
+    @Test func theFoundComposerLosesFocusPermissionWhenItsWindowSessionOrForegroundChanges() throws {
+        let tree = Tree()
+        let app = tree.add(.init())
+        let target = tree.window(history: 1)
+        let other = tree.window(history: 1)
+        let web = try #require(tree.nodes[tree.id(target.window)]?.children.first)
+        func mayFocus(window: AXUIElement, frontmost: Bool) -> Bool {
+            let search = ClaudeComposerSearch(attribute: { node, key in
+                switch key {
+                case kAXFrontmostAttribute: return frontmost as NSNumber
+                case kAXFocusedWindowAttribute: return window
+                case kAXParentAttribute: return web
+                default: return tree.search.attribute(node, key)
+                }
+            }, frame: tree.search.frame, valueIsSettable: tree.search.valueIsSettable)
+            return search.canFocus(target.composer, in: target.window, app: app, guiSessionID: "gui")
+        }
+        #expect(mayFocus(window: target.window, frontmost: true))
+        #expect(!mayFocus(window: other.window, frontmost: true))
+        #expect(!mayFocus(window: target.window, frontmost: false))
+        tree.nodes[tree.id(web)]?.url = URL(string: "https://claude.ai/epitaxy/local_other")
+        #expect(!mayFocus(window: target.window, frontmost: true))
+    }
 }

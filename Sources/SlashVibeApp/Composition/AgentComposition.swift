@@ -51,6 +51,7 @@ enum AgentComposition {
         let deviceVoice = ScreenVoiceInputCoordinator(
             capture: voiceCoordinator,
             voiceState: voiceCoordinator,
+            foregroundPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
             log: { SlashVibeLog.log($0, category: .voice, level: $1) }
         )
         weak var screenCoordinator: ScreenCoordinator?
@@ -60,6 +61,7 @@ enum AgentComposition {
         )
         let txPowerCoordinator = TXPowerModel(coordinator: powerCoordinator)
         let keymapCoordinator = KeymapComposition.makeCoordinator()
+        let claudeScroll = ClaudeConversationScrollAdapter()
         let screen = ScreenComposition.make(
             monitor: monitor.coordinator,
             deviceEndpointStore: deviceEndpointStore,
@@ -69,17 +71,10 @@ enum AgentComposition {
             projectionPort: projectionPort,
             simulatedDevice: simulatedDevice,
             voiceCoordinator: deviceVoice,
-            voiceInputHandler: { kind, target, otherCandidate in
-                if let otherCandidate, kind == .pushToTalkPressed {
-                    // Dictation inside the Screen's Other row is started by the Screen coordinator, which reports to the device.
-                    if screenCoordinator?.beginScreenOtherDictation(otherCandidate) == false {
-                        deviceVoice.repeatActiveCapture()
-                    }
-                    return
-                }
+            voiceInputHandler: { kind, target in
                 // Tutorial owns its capture target. The physical-control branch's contextual
                 // voice path must not bypass its interceptor into a real host session.
-                if screenCoordinator?.tutorial != nil {
+                if screenCoordinator?.practice.tutorial != nil {
                     voiceCoordinator.routePhysicalControlEvent(PhysicalControlEvent(source: .screen, kind: kind))
                     return
                 }
@@ -95,10 +90,11 @@ enum AgentComposition {
             },
             tokenMetricsObservation: monitor.tokenMetrics,
             externalAppFocus: DeviceHostApplicationFocusAdapter(),
-            jumpPort: DeviceHostSessionJumpAdapter(
-                otherHosts: monitor.jumpExecutor, claudeGuiSessionID: monitor.claudeGuiSessionID),
+            jumpPort: DeviceHostSessionJumpAdapter(executor: monitor.jumpExecutor) { cli, gui in
+                await claudeScroll.bind(cliSessionID: cli, guiSessionID: gui)
+            },
             hostScrollRouter: HostConversationScrollRouter(
-                codex: CodexConversationScrollAdapter(), claude: monitor.claudeScroll),
+                codex: CodexConversationScrollAdapter(), claude: claudeScroll),
             logHandler: { message, level in
                 SlashVibeLog.log(message, category: .display, level: level)
             },

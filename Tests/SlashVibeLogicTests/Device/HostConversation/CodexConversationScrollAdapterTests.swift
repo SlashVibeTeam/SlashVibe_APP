@@ -5,7 +5,7 @@ import SlashVibeDomain
 import SlashVibeDeviceProtocols
 @testable import SlashVibeInfrastructure
 
-@MainActor
+@HostConversationActor
 @Suite
 struct CodexConversationScrollAdapterTests {
     final class Observation: ConversationScrollWindowSubscription {
@@ -13,7 +13,7 @@ struct CodexConversationScrollAdapterTests {
         func cancel() { cancelled = true }
     }
 
-    @MainActor
+    @HostConversationActor
     private final class Fixture {
         let node = AXUIElementCreateApplication(99999)
         var resolutions = 0
@@ -25,7 +25,7 @@ struct CodexConversationScrollAdapterTests {
         var sampledFrame: CGRect? { sameWindow ? frame : nil }
         var focusPause: ScrollProbePause?
         var failResolution = false
-        var changes: (@MainActor (ConversationScrollWindowChange) -> Void)?
+        var changes: (@HostConversationActor (ConversationScrollWindowChange) -> Void)?
         var observations: [Observation] = []
         var points: [CGPoint] = []
         lazy var adapter = CodexConversationScrollAdapter(
@@ -59,6 +59,22 @@ struct CodexConversationScrollAdapterTests {
         }
     }
     private let first = JumpAnchor.application(.codexThread(id: "first"))
+
+    @Test(.bug(id: "scroll-waits-for-presentation", "A busy SlashVibe window stalled host gesture delivery"))
+    func aScrollFrameReachesTheHostBeforePresentationResumes() async throws {
+        let frame = await MainActor.run {
+            let posted = DispatchSemaphore(value: 0)
+            let frame = Task { @HostConversationActor in
+                let f = Fixture()
+                try await f.adapter.prepare(for: .application(.codexThread(id: "first")))
+                try await f.adapter.scroll(pixels: 8)
+                if f.points.count == 1 { posted.signal() }
+            }
+            #expect(posted.wait(timeout: .now() + 1) == .success)
+            return frame
+        }
+        try await frame.value
+    }
 
     @Test
     func moveAcrossDisplaysTranslatesRelativePointWithoutResolution() async throws {

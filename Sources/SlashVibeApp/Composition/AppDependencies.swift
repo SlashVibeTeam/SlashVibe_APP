@@ -235,8 +235,9 @@ struct AppDependencies {
         // Subscribe synchronously before activation. Neither endpoint input stream replays events.
         let pluginInput = agent.deviceEndpoint.pluginInputEvents
         let sourceRequests = agent.deviceEndpoint.inboundEvents
+        let screenPresentation = ScreenPresentationModel(coordinator: agent.screenCoordinator)
         DeviceWindowPanel.shared.bind(
-            display: agent.screenCoordinator,
+            display: screenPresentation,
             availability: devicePlugins.availability,
             device: simulatedDevice,
             defaults: AppPreferenceStore.current,
@@ -252,7 +253,7 @@ struct AppDependencies {
         )
         speech.coordinator.setUndoInputInterceptor {
             [weak display = agent.screenCoordinator] in
-            guard let tutorial = display?.tutorial else { return false }
+            guard let tutorial = display?.practice.tutorial else { return false }
             tutorial.undoCurrentInput()
             return true
         }
@@ -285,7 +286,7 @@ struct AppDependencies {
         self.screenFirmwareImageInspector = agent.screenFirmwareImageInspector
         let screenRuntimeLifecycle = ScreenRuntimeLifecycle(
             waitForInput: { [keymap = agent.keymapCoordinator] in await keymap.waitUntilLoaded() },
-            startDisplayRuntime: { agent.screenCoordinator.start() },
+            startDisplayRuntime: { await agent.screenCoordinator.start() },
             stopDisplayRuntime: {
                 // The on-screen session is released before the display runtime: the release hands the picture back to the dashboard via the device link, which cannot deliver once the link is closed.
                 await devicePlugins.deviceLeaving()
@@ -361,6 +362,7 @@ struct AppDependencies {
             audioInputSettings: physicalControls.audioInputSettingsStore,
             audioInputRoutingDiagnostics: physicalControls.audioInputRoutingDiagnosticsStore,
             screenCoordinator: agent.screenCoordinator,
+            screenPresentation: screenPresentation,
             screenSettingsCoordinator: agent.screenSettingsCoordinator,
             txPowerCoordinator: agent.txPowerCoordinator,
             screenBoardLEDCoordinator: ScreenLEDCoordinator(
@@ -385,7 +387,7 @@ struct AppDependencies {
                 begin: { [activationGate] in activationGate.beginVoicePreview() },
                 end: { [activationGate] in activationGate.endVoicePreview() },
                 prepareTutorial: { [activationGate, speech, agent] tutorial in
-                    tutorial.boardIsAcknowledged = { [weak display = agent.screenCoordinator] in display?.tutorialBoardAcknowledged == true }
+                    tutorial.boardIsAcknowledged = { [weak display = agent.screenCoordinator] in display?.practice.tutorialBoardAcknowledged == true }
                     tutorial.voiceIsRecording = { [weak coordinator = speech.coordinator] in coordinator?.snapshot.state == .recording }
                     tutorial.setPracticeHandlers(
                         boardChanged: { [weak display = agent.screenCoordinator] board in
@@ -395,10 +397,10 @@ struct AppDependencies {
                             coordinator?.cancelCaptureFromOverlay()
                         }
                     )
-                    agent.screenCoordinator.tutorial = tutorial
+                    agent.screenCoordinator.practice.tutorial = tutorial
                     speech.coordinator.setPhysicalControlEventInterceptor {
                         [weak screenCoordinator = agent.screenCoordinator] event in
-                        return screenCoordinator?.routePhysicalControlEventForTutorial(event) ?? false
+                        return screenCoordinator?.practice.routePhysicalControlEventForTutorial(event) ?? false
                     }
                     tutorialInputDiagnosticsBinding.start(
                         inputDiagnostics: agent.deviceEndpoint.inputDiagnostics,
@@ -413,15 +415,15 @@ struct AppDependencies {
                 finishTutorial: { [activationGate, speech, agent] completing in
                     tutorialInputDiagnosticsBinding.stop()
                     await speech.coordinator.cancelCaptureAndWait()
-                    agent.screenCoordinator.tutorial?.stop()
-                    agent.screenCoordinator.tutorial = nil
+                    agent.screenCoordinator.practice.tutorial?.stop()
+                    agent.screenCoordinator.practice.tutorial = nil
                     speech.coordinator.setPhysicalControlEventInterceptor(nil)
                     speech.coordinator.tutorialCompletionHandler = nil
                     await activationGate.endTutorialPreview(completing: completing)
                 },
                 pollTutorialDevice: { [weak endpoint = agent.deviceEndpoint, weak display = agent.screenCoordinator] in
                     // The source of truth for step → request composition is DeviceTutorialCoordinator.devicePollPlan; here only a mechanical plan → transport translation is done.
-                    switch display?.tutorial?.devicePollPlan {
+                    switch display?.practice.tutorial?.devicePollPlan {
                     case .diagnostics: try? await endpoint?.requestInputDiagnostics()
                     case .idle, nil: break
                     }

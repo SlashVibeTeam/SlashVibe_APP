@@ -30,14 +30,10 @@ final class ScreenQuestionWorkflow {
         var progress: ScreenQuestionProgress
     }
 
-    private(set) var bindings = PublishedInteractionBindings()
+    var bindings = PublishedInteractionBindings()
     private(set) var questionProgressByCardID: [String: ScreenQuestionProgress] = [:]
     private var pendingApprovals: [UserInputID: UInt64] = [:]
     private var attempt: UInt64 = 0
-
-    func applied(_ board: TaskBoardSnapshot?, snapshotNumber: UInt64) {
-        bindings.record(board, sequence: snapshotNumber)
-    }
 
     func reset() {
         bindings.removeAll()
@@ -71,29 +67,6 @@ final class ScreenQuestionWorkflow {
             progress.draftShown = nil
             questionProgressByCardID[cardID] = progress
         }
-    }
-
-    func hasPendingAnswer(taskID: UInt64) -> Bool {
-        questionProgressByCardID.contains { cardID, progress in
-            progress.pending != nil && TaskCardInteractionIdentifiers.taskID(for: cardID) == taskID
-        }
-    }
-
-    func currentInteraction(
-        forTaskID taskID: UInt64,
-        snapshot: AgentMonitorSnapshot,
-        previousOrder: [String]
-    ) -> TaskCardInteractionSnapshot? {
-        let board = AgentTaskBoardProjection().makeTaskBoard(
-            from: snapshot,
-            previousOrder: previousOrder,
-            questionProgressByCardID: questionProgressByCardID
-        )
-        let matches = board.cards.filter {
-            TaskCardInteractionIdentifiers.taskID(for: $0.id) == taskID
-        }
-        guard matches.count == 1 else { return nil }
-        return matches[0].interaction
     }
 
     func handle(
@@ -268,8 +241,7 @@ final class ScreenQuestionWorkflow {
         text: String,
         snapshot: AgentMonitorSnapshot
     ) -> Bool {
-        guard bindings.shows(taskID: applied.taskID, snapshotNumber: applied.snapshotNumber),
-              bindings.otherTarget(for: candidate)?.taskID == applied.taskID,
+        guard bindings.shows(candidate, on: applied),
               let rendered = bindings.binding(forTaskID: applied.taskID),
               var target = target(taskID: applied.taskID, rendered: rendered, snapshot: snapshot),
               target.progress.pending == nil,

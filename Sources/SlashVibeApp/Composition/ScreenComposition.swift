@@ -29,9 +29,9 @@ enum ScreenComposition {
         projectionPort: any DisplayProjectionTransport,
         simulatedDevice: (any SimulatedEndpointLifecycle)?,
         voiceCoordinator: any DisplayVoiceStateSource,
-        voiceInputHandler: ((PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)? = nil,
+        voiceInputHandler: ScreenCoordinator.VoiceInputHandler? = nil,
         screenOtherDictation: (any ScreenOtherDictationPort)? = nil,
-        undoCurrentInputHandler: @escaping () -> Void = {},
+        undoCurrentInputHandler: @escaping ScreenCoordinator.UndoHandler = {},
         deviceVoice: ScreenVoiceInputCoordinator? = nil,
         txBatteryHandler: @escaping @Sendable (USBTXBattery, EndpointBindingGeneration) -> Void = { _, _ in },
         tokenMetricsObservation: (any TokenMetricsStreamSource)? = nil,
@@ -43,7 +43,7 @@ enum ScreenComposition {
         keymap: (@Sendable () -> Keymap)? = nil,
         frontmostApplication: @escaping @Sendable () -> String? = { nil },
         keymapStepRunner: KeymapStepRunner? = nil,
-        keymapBuiltinHandler: @escaping (KeymapBuiltin) -> Void = { _ in }
+        keymapBuiltinHandler: @escaping ScreenCoordinator.KeymapHandler = { _ in }
     ) -> Result {
         // The coordinator talks only to the "current device endpoint": real device and simulated device are relayed through it.
         let deviceEndpoint = ActiveDeviceEndpoint(

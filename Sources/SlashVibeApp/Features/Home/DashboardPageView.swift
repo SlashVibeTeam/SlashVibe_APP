@@ -12,7 +12,7 @@ struct DashboardPageView: View {
     @State private var history = DictationHistoryCoordinator.Snapshot.empty
     let dictionary: UserDictionaryCoordinator
     @State private var dictionarySnapshot = UserDictionarySnapshot.empty
-    @ObservedObject var device: ScreenCoordinator
+    let device: ScreenPresentationModel
     let homeStats: HomeStatsStore
     let contentWidth: CGFloat
     let onNavigate: (NavItemID) -> Void

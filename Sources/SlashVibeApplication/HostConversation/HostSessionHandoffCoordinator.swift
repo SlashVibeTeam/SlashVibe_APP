@@ -63,8 +63,12 @@ struct HostSessionHandoffCoordinator: Sendable {
         guard var pending = pendingReturn, pending.id == id else { return nil }
         switch outcome {
         case .failed:
-            pending.phase = .failed
-            pendingReturn = pending
+            if pending.phase == .returning {
+                pendingReturn = nil
+            } else {
+                pending.phase = .failed
+                pendingReturn = pending
+            }
             return .idle
         case .stale(let opened):
             pendingReturn = nil
@@ -86,6 +90,21 @@ struct HostSessionHandoffCoordinator: Sendable {
 
     func controlsWaitingScroll(taskID: UInt64) -> Bool {
         pendingReturn?.openedFromWaiting == true && scrollAnchor(taskID: taskID, requireCompleted: true) != nil
+    }
+
+    /// A new question ends the previous handoff permanently, even if the
+    /// original detail later comes back. Return still names the original open.
+    mutating func observeBoard(_ bindings: PublishedInteractionBindings) -> Bool {
+        // LIST revokes input before Return arrives. An unfinished jump still
+        // needs cancellation when the question it was opening is superseded.
+        guard let pending = pendingReturn,
+              pending.navigationCurrent || pending.phase == .opening || pending.phase == .returning else { return false }
+        let superseded = pending.openedFromWaiting
+            ? bindings.binding(forTaskID: pending.taskID)?.waitingID != pending.action.waitingID
+            : bindings.hasSelectableWaitingOptions(forTaskID: pending.taskID)
+        guard superseded else { return false }
+        pendingReturn?.navigationCurrent = false
+        return true
     }
 
     /// Screen keeps the detail card visible after opening its host conversation.

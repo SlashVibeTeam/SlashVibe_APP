@@ -12,14 +12,14 @@ final class KeymapInputGate {
         /// Handed to the router as is.
         case forward(ScreenInputEvent)
         /// Executed as the router's semantic events (speak, confirm, cancel).
-        case dispatch(PhysicalControlEventKind, ScreenInputEvent?)
+        case dispatch(PhysicalControlEventKind, ScreenInputEvent?, mode: PushToTalkMode? = nil)
         case undo
         /// Actions that do not go through the router: switch window, open SlashVibe, step string.
         case perform(KeymapAction)
     }
 
     static let doublePressWindow: Duration = .milliseconds(300)
-    static let holdThreshold: Duration = .milliseconds(400)
+    static let holdThreshold = PushToTalkMode.decisionWindow
 
     private struct Gesture {
         let down: ScreenInputEvent
@@ -158,7 +158,8 @@ final class KeymapInputGate {
             return
         }
         guard let gesture = gestures.removeValue(forKey: key) else { return }
-        holdTasks.removeValue(forKey: key)?.cancel()
+        let pendingHold = holdTasks.removeValue(forKey: key)
+        pendingHold?.cancel()
         if gesture.consumed { return }
         if gesture.holdFired {
             if gesture.streamingHold { emit(.dispatch(.pushToTalkReleased, input)) }
@@ -166,6 +167,13 @@ final class KeymapInputGate {
         }
         if gesture.modifier == nil, comboModifiersUsed.remove(key) != nil { return }
         let modifier = gesture.modifier
+        // Both edges can arrive together after a stall. The unstarted speech
+        // hold has ended and can no longer authorize a tap or open a microphone.
+        if pendingHold != nil,
+           context.action(for: context.trigger(key, .hold, modifier: modifier)) == .builtin(.sayHold),
+           PushToTalkMode.measured(down: gesture.down.sampleMilliseconds, up: input.sampleMilliseconds) == .hold {
+            return
+        }
         let tap = context.action(for: context.trigger(key, .tap, modifier: modifier))
         guard context.action(for: context.trigger(key, .double, modifier: modifier)) != .none else {
             run(tap, down: gesture.down, up: input)
@@ -185,7 +193,7 @@ final class KeymapInputGate {
         gesture.holdFired = true
         if action == .builtin(.sayHold) {
             gesture.streamingHold = true
-            emit(.dispatch(.pushToTalkPressed, down))
+            emit(.dispatch(.pushToTalkPressed, down, mode: .hold))
         } else {
             run(action, down: down, up: nil)
         }
@@ -212,7 +220,7 @@ final class KeymapInputGate {
         }
         switch builtin {
         case .sayToggle, .sayHold:
-            emit(.dispatch(.pushToTalkPressed, down))
+            emit(.dispatch(.pushToTalkPressed, down, mode: .tap))
             emit(.dispatch(.pushToTalkReleased, up ?? down))
         case .confirm:
             emit(.dispatch(.pressSecondary, down))

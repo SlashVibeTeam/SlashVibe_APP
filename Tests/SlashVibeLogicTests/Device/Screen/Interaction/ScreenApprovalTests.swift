@@ -59,7 +59,7 @@ struct ScreenApprovalTests {
                   snapshotSequence: viewed, waitingID: interaction.waitingID, choices: 1, operationNumber: 5)
         }
 
-        workflow.applied(first, snapshotNumber: 7)
+        workflow.bindings.record(first, sequence: 7)
         guard case .submit(let obsolete) = workflow.handle(
             allow(old, viewed: 7), snapshot: original, canSubmit: true) else {
             Issue.record("Expected an approval for the original request"); return
@@ -67,7 +67,7 @@ struct ScreenApprovalTests {
         #expect(!workflow.canDispatch(obsolete, snapshot: snapshot(makePresence(capability: .sourceOnly))))
         #expect(!workflow.canDispatch(obsolete, snapshot: replacement))
         workflow.reconcile(with: replacement)
-        workflow.applied(second, snapshotNumber: 8)
+        workflow.bindings.record(second, sequence: 8)
         guard case .rejected = workflow.handle(
             allow(current, viewed: 7), snapshot: replacement, canSubmit: true) else {
             Issue.record("A bitmap from the old board authorized the replacement"); return
@@ -84,7 +84,7 @@ struct ScreenApprovalTests {
         #expect(workflow.canDispatch(retry, snapshot: replacement))
         workflow.reset()
         #expect(!workflow.canDispatch(retry, snapshot: replacement))
-        workflow.applied(second, snapshotNumber: 8)
+        workflow.bindings.record(second, sequence: 8)
         guard case .rejected = workflow.handle(action, snapshot: replacement, canSubmit: true) else {
             Issue.record("Reconnecting repeated a decision awaiting a receipt"); return
         }

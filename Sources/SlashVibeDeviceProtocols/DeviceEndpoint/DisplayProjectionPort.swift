@@ -1,15 +1,21 @@
+import Foundation
+
 public struct DisplayProjectionEnvelope: Sendable, Equatable {
     public let target: LogicalEndpointID
     public let bindingGeneration: EndpointBindingGeneration
+    /// A recovered Screen needs a new commit even when the wire binding survives.
+    public let connectionID: UUID?
     public let snapshot: DisplaySnapshot
 
     public init(
         target: LogicalEndpointID,
         bindingGeneration: EndpointBindingGeneration,
+        connectionID: UUID? = nil,
         snapshot: DisplaySnapshot
     ) {
         self.target = target
         self.bindingGeneration = bindingGeneration
+        self.connectionID = connectionID
         self.snapshot = snapshot
     }
 }

@@ -2,8 +2,8 @@ import AppKit
 import Foundation
 import SlashVibeDeviceProtocols
 
-/// The main actor holds geometry and opaque identities. Only the shared resolver sends
-/// AX messages through these handles, including observer registration.
+/// The host session holds geometry and opaque identities. Only the shared resolver
+/// sends AX messages through these handles, including observer registration.
 struct ConversationScrollTarget: @unchecked Sendable {
     let pid: pid_t
     let window: AXUIElement
@@ -28,13 +28,21 @@ actor ConversationScrollTargetResolver {
 
     func isCurrent(_ target: ConversationScrollTarget, guiSessionID: String) -> Bool {
         !Task.isCancelled && ClaudeConversationScrollTargetResolver().isCurrent(target, guiSessionID: guiSessionID)
+            && isFrontmost(AXUIElementCreateApplication(target.pid))
     }
 
     func focusedFrame(_ target: ConversationScrollTarget) -> CGRect? {
         guard !Task.isCancelled, AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(target.pid)
-        guard let window = element(app, kAXFocusedWindowAttribute), CFEqual(window, target.window) else { return nil }
-        return Self.frame(window)
+        guard let window = element(app, kAXFocusedWindowAttribute), CFEqual(window, target.window),
+              let frame = Self.frame(window), isFrontmost(app) else { return nil }
+        return frame
+    }
+
+    // A background app can retain its focused window. Check the foreground
+    // independently of notifications waiting on the application's run loop.
+    private func isFrontmost(_ application: AXUIElement) -> Bool {
+        (Self.attribute(application, kAXFrontmostAttribute) as? Bool) == true
     }
 
     func resolve(pid: pid_t) throws -> ConversationScrollTarget {

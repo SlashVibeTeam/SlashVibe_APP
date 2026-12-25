@@ -18,7 +18,7 @@ struct ClaudeComposerSearch {
         var visited: [AXUIElement] = []
         var composers: [AXUIElement] = []
         while let (node, inSession, parentBody) = stack.popLast() {
-            guard ContinuousClock.now < deadline, visited.count < 1600 else { return nil }
+            guard !Task.isCancelled, ContinuousClock.now < deadline, visited.count < 1600 else { return nil }
             if visited.contains(where: { CFEqual($0, node) }) { continue }
             visited.append(node)
             if attribute(node, "AXHidden") as? Bool == true { continue }
@@ -49,6 +49,38 @@ struct ClaudeComposerSearch {
             }
         }
         return composers
+    }
+
+    /// AX traversal can outlast a window switch, even within the same process.
+    /// Query the foreground directly so a queued workspace notification cannot authorize focus.
+    func canFocus(_ composer: AXUIElement, in window: AXUIElement, app: AXUIElement, guiSessionID: String) -> Bool {
+        guard !Task.isCancelled, let contextURL = containingWebAreaURL(composer),
+              ClaudeDesktopSessionFocus.acceptsComposer(
+                role: attribute(composer, kAXRoleAttribute) as? String,
+                enabled: attribute(composer, kAXEnabledAttribute) as? Bool,
+                valueSettable: valueIsSettable(composer), contextURL: contextURL, guiSessionID: guiSessionID),
+              let current = element(app, kAXFocusedWindowAttribute), CFEqual(current, window),
+              attribute(app, kAXFrontmostAttribute) as? Bool == true else { return false }
+        return !Task.isCancelled
+    }
+
+    private func containingWebAreaURL(_ element: AXUIElement) -> URL? {
+        var node = element
+        for _ in 0..<32 {
+            guard !Task.isCancelled else { return nil }
+            if attribute(node, kAXRoleAttribute) as? String == "AXWebArea" {
+                let rawURL = attribute(node, kAXURLAttribute)
+                return (rawURL as? URL) ?? (rawURL as? String).flatMap(URL.init(string:))
+            }
+            guard let parent = self.element(node, kAXParentAttribute) else { return nil }
+            node = parent
+        }
+        return nil
+    }
+
+    func element(_ node: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let value = attribute(node, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
     }
 }
 
@@ -101,15 +133,6 @@ enum ClaudeDesktopSessionFocus {
 
     private static func focusComposer(pid: pid_t, guiSessionID: String) -> Bool {
         let app = AXUIElementCreateApplication(pid)
-        if let focused = element(app, kAXFocusedUIElementAttribute),
-           let contextURL = containingWebAreaURL(focused),
-           acceptsComposer(role: attribute(focused, kAXRoleAttribute) as? String,
-                           enabled: attribute(focused, kAXEnabledAttribute) as? Bool,
-                           valueSettable: valueIsSettable(focused), contextURL: contextURL,
-                           guiSessionID: guiSessionID) {
-            return true
-        }
-        guard let window = element(app, kAXFocusedWindowAttribute) else { return false }
         let search = ClaudeComposerSearch(
             attribute: { attribute($0, $1) },
             frame: { node in
@@ -117,27 +140,19 @@ enum ClaudeDesktopSessionFocus {
                 return ConversationScrollTargetResolver.frame(node)
             },
             valueIsSettable: { valueIsSettable($0) })
+        guard let window = search.element(app, kAXFocusedWindowAttribute) else { return false }
+        if let focused = search.element(app, kAXFocusedUIElementAttribute),
+           search.canFocus(focused, in: window, app: app, guiSessionID: guiSessionID) {
+            return true
+        }
         // The input box is not guessed by position; a search box or multiple editors must not take over session input.
         guard let composers = search.composers(in: window, guiSessionID: guiSessionID),
               composers.count == 1, let composer = composers.first else { return false }
-        guard !Task.isCancelled,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              search.canFocus(composer, in: window, app: app, guiSessionID: guiSessionID) else { return false }
         _ = AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        guard let focused = element(app, kAXFocusedUIElementAttribute) else { return false }
+        guard let focused = search.element(app, kAXFocusedUIElementAttribute) else { return false }
         return CFEqual(focused, composer)
-    }
-
-    private static func containingWebAreaURL(_ element: AXUIElement) -> URL? {
-        var node = element
-        for _ in 0..<32 {
-            if attribute(node, kAXRoleAttribute) as? String == "AXWebArea" {
-                let rawURL = attribute(node, kAXURLAttribute)
-                return (rawURL as? URL) ?? (rawURL as? String).flatMap(URL.init(string:))
-            }
-            guard let parent = self.element(node, kAXParentAttribute) else { return nil }
-            node = parent
-        }
-        return nil
     }
 
     private static func valueIsSettable(_ node: AXUIElement) -> Bool {
@@ -152,10 +167,5 @@ enum ClaudeDesktopSessionFocus {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(node, name as CFString, &value) == .success else { return nil }
         return value
-    }
-
-    private static func element(_ node: AXUIElement, _ name: String) -> AXUIElement? {
-        guard let value = attribute(node, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
     }
 }

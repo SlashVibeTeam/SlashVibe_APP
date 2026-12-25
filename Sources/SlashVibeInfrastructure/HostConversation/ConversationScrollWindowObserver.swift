@@ -1,25 +1,25 @@
 import AppKit
 import SlashVibeDeviceProtocols
 
-enum ConversationScrollWindowChange {
+enum ConversationScrollWindowChange: Sendable {
     case moved
     case resized
     case focusChanged
     case destroyed
 }
 
-@MainActor
-protocol ConversationScrollWindowSubscription: AnyObject {
+@HostConversationActor
+protocol ConversationScrollWindowSubscription: AnyObject, Sendable {
     func cancel()
 }
 
-@MainActor
+@HostConversationActor
 final class ConversationScrollWindowObserver: ConversationScrollWindowSubscription {
     private var registration: WindowRegistration?
-    private let onChange: @MainActor (ConversationScrollWindowChange) -> Void
+    private let onChange: @HostConversationActor (ConversationScrollWindowChange) -> Void
 
     init(target: ConversationScrollTarget,
-         onChange: @escaping @MainActor (ConversationScrollWindowChange) -> Void) async throws {
+         onChange: @escaping @HostConversationActor (ConversationScrollWindowChange) -> Void) async throws {
         self.onChange = onChange
         let registration = try await ConversationScrollTargetResolver.shared.register(target, owner: self)
         try Task.checkCancellation()
@@ -32,7 +32,7 @@ final class ConversationScrollWindowObserver: ConversationScrollWindowSubscripti
         switch notification {
         case kAXWindowMovedNotification: onChange(.moved)
         case kAXWindowResizedNotification: onChange(.resized)
-        case kAXFocusedWindowChangedNotification: onChange(.focusChanged)
+        case kAXFocusedWindowChangedNotification, kAXApplicationDeactivatedNotification: onChange(.focusChanged)
         case kAXUIElementDestroyedNotification: onChange(.destroyed)
         default: break
         }
@@ -46,12 +46,28 @@ final class ConversationScrollWindowObserver: ConversationScrollWindowSubscripti
     deinit { registration?.removeSource() }
 }
 
-/// Registration finishes before the main run loop takes sole ownership of the observer.
-private struct WindowRegistration: @unchecked Sendable {
+/// AX does not retain its callback context. The subscription owns it until
+/// cancellation, then the removal block holds it through the last possible
+/// callback on the same run loop. A cancelled subscription ignores late changes.
+private final class WindowRegistration: @unchecked Sendable {
     let observer: AXObserver
+    private weak var owner: ConversationScrollWindowObserver?
+
+    init(observer: AXObserver, owner: ConversationScrollWindowObserver) {
+        self.observer = observer
+        self.owner = owner
+    }
+
+    func notify(_ name: String) {
+        Task { @HostConversationActor [weak owner] in owner?.receive(name) }
+    }
 
     func removeSource() {
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        DispatchQueue.main.async {
+            withExtendedLifetime(self) {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(self.observer), .commonModes)
+            }
+        }
     }
 }
 
@@ -62,17 +78,16 @@ fileprivate extension ConversationScrollTargetResolver {
         var created: AXObserver?
         let result = AXObserverCreate(target.pid, { @Sendable _, _, notification, context in
             guard let context else { return }
-            let owner = Unmanaged<ConversationScrollWindowObserver>.fromOpaque(context).takeUnretainedValue()
-            let name = notification as String
-            // The source is installed only on the main run loop.
-            MainActor.assumeIsolated { owner.receive(name) }
+            let registration = Unmanaged<WindowRegistration>.fromOpaque(context).takeUnretainedValue()
+            registration.notify(notification as String)
         }, &created)
         guard result == .success, let created else {
             throw ProbeError.unavailable("Window observation is unavailable")
         }
         let app = AXUIElementCreateApplication(target.pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
-        let context = Unmanaged.passUnretained(owner).toOpaque()
+        let registration = WindowRegistration(observer: created, owner: owner)
+        let context = Unmanaged.passUnretained(registration).toOpaque()
         for (element, notification) in [
             (target.window, kAXWindowMovedNotification),
             (target.window, kAXWindowResizedNotification),
@@ -82,8 +97,9 @@ fileprivate extension ConversationScrollTargetResolver {
                 throw ProbeError.unavailable("Window change notifications are unavailable")
             }
         }
-        // Destruction is additionally observed where the target supports it.
+        // Optional hints. Each frame independently verifies foreground and window identity.
+        _ = AXObserverAddNotification(created, app, kAXApplicationDeactivatedNotification as CFString, context)
         _ = AXObserverAddNotification(created, target.window, kAXUIElementDestroyedNotification as CFString, context)
-        return WindowRegistration(observer: created)
+        return registration
     }
 }

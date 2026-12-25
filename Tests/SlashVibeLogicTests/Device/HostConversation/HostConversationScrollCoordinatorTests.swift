@@ -4,7 +4,7 @@ import SlashVibeDomain
 import SlashVibeDeviceProtocols
 @testable import SlashVibeApplication
 
-@MainActor
+@HostConversationActor
 @Suite
 struct HostConversationScrollCoordinatorTests {
     private let anchor = JumpAnchor.application(.codexThread(id: "target"))
@@ -37,6 +37,18 @@ struct HostConversationScrollCoordinatorTests {
         let frame = scroll.nextFrame(allowed: true, now: 0.35)
         guard case .send(let pixels) = frame else { Issue.record("Expected a scroll frame"); return }
         #expect(pixels > 0)
+    }
+
+    @Test(.bug(id: "expired-host-scroll-tap"))
+    func aTapCannotStartAfterItsEntireMotionWindowElapsedDuringCalibration() {
+        var scroll = HostConversationScrollCoordinator()
+        _ = scroll.receive(directive(.down), anchor: anchor, allowed: true, now: 0)
+        let frame = scroll.nextFrame(allowed: true, now: 0)
+        #expect(frame == .prepare)
+        _ = scroll.receive(directive(.none), anchor: nil, allowed: true, now: 0.01)
+        scroll.prepared(now: 1)
+        let late = scroll.nextFrame(allowed: true, now: 1.05)
+        #expect(late == .stop)
     }
 
     @Test
@@ -231,7 +243,7 @@ struct HostConversationScrollCoordinatorTests {
     }
 }
 
-@MainActor
+@HostConversationActor
 struct ScrollFixture {
     let session: ScreenHostSession
     private let jump = HandoffJumpDouble()
@@ -264,7 +276,7 @@ struct ScrollFixture {
     }
 }
 
-@MainActor
+@HostConversationActor
 final class ScrollPortDouble: HostConversationScrollPort {
     var prepared: [JumpAnchor] = []
     var preparations: Int { prepared.count }
@@ -289,7 +301,7 @@ final class ScrollPortDouble: HostConversationScrollPort {
 }
 
 /// The next probe can stay in flight while the Screen or the foreground window changes.
-@MainActor
+@HostConversationActor
 final class ScrollProbePause {
     private var pending: CheckedContinuation<Void, Never>?
     private(set) var entered = false

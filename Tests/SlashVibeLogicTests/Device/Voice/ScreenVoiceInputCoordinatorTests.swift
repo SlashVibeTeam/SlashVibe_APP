@@ -178,7 +178,8 @@ struct ScreenVoiceInputCoordinatorTests {
             #expect(device.activeCaptureID == nil)
             returned.signal()
         }
-        try #require(first == .started)
+        let capture = try #require(device.activeCaptureID)
+        try #require(first == .started(capture))
         try #require(f.audio.startedWhilePresentationWasBusy())
         let second = try port.beginScreenOtherDictation { _ in Issue.record("A stop cannot own the answer") }
         try #require(second == .stoppedPrevious)

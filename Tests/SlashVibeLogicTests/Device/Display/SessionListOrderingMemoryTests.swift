@@ -217,6 +217,24 @@ struct SessionListOrderingMemoryTests {
         #expect(board.hiddenCount == 101)
     }
 
+    @Test
+    func deviceInputRestartsTheListBrowsingQuietPeriodAndDetailRemainsFrozen() {
+        var memory = SessionListOrderingMemory(startedAt: launch)
+        #expect(memory.nextChange(after: launch) == nil)
+
+        memory.noteDeviceInput(at: launch)
+        #expect(memory.nextChange(after: launch) == launch.addingTimeInterval(5))
+        memory.noteDeviceInput(at: launch.addingTimeInterval(3))
+        // A buffered joystick edge from before the navigation may reach the next rebuild later.
+        memory.noteDeviceInput(at: launch.addingTimeInterval(1))
+        #expect(memory.nextChange(after: launch.addingTimeInterval(3)) == launch.addingTimeInterval(8))
+
+        #expect(memory.isBrowsing(detailVisible: false, now: launch.addingTimeInterval(7)))
+        #expect(!memory.isBrowsing(detailVisible: false, now: launch.addingTimeInterval(8)))
+        #expect(memory.isBrowsing(detailVisible: true, now: launch.addingTimeInterval(20)))
+        #expect(memory.nextChange(after: launch.addingTimeInterval(8)) == nil)
+    }
+
     // MARK: Helpers
 
     private func titles(_ ordering: AgentSessionOrdering, _ memory: SessionListOrderingMemory,

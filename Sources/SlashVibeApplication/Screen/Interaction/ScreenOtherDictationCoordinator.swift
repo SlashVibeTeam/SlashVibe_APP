@@ -42,42 +42,43 @@ final class ScreenOtherDictationCoordinator {
         active = nil
     }
 
-    /// Only a repeated press can stop an existing capture. Consume rejected candidates
-    /// so they can never fall through to a paste into the foreground application.
+    /// Rejected or repeated candidates never grant a new recording to the press.
+    /// They cannot fall through to a paste into the foreground application.
     func begin(
         _ candidate: USBInputReport.OtherCandidate,
         generation: EndpointBindingGeneration,
         current: (UInt64) -> AgentMonitorSnapshot?,
         start: (UUID) throws -> ScreenOtherStart
-    ) -> Bool {
-        guard active == nil else { return false }
+    ) -> UUID? {
+        guard active == nil else { return nil }
         guard let displayed = questionWorkflow.bindings.otherTarget(for: candidate),
               let snapshot = current(displayed.taskID),
               let target = questionWorkflow.otherTarget(for: candidate, snapshot: snapshot) else {
             logHandler("rejected Screen Other candidate: not on the current published question", .warning)
-            return true
+            return nil
         }
         let round = Round(candidate, target: target, generation: generation)
         active = round
         do {
             let result = try start(round.id)
-            guard active === round else { return true }
+            guard active === round else { return nil }
             switch result {
-            case .started:
+            case .started(let capture):
                 round.startSend = send(round, status: .captureStarted)
                 if let completion = round.earlyCompletion {
                     complete(round.id, completion: completion, current: current)
                 }
+                return capture
             case .stoppedPrevious:
                 active = nil
             }
         } catch {
-            guard active === round else { return true }
+            guard active === round else { return nil }
             active = nil
             logHandler("Screen Other dictation failed to start: \(error)", .warning)
             send(round, status: .failed)
         }
-        return true
+        return nil
     }
 
     func complete(

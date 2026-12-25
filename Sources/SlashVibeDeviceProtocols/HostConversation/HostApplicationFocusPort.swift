@@ -6,7 +6,7 @@ public enum HostApplicationFocusError: Error, Sendable, Equatable {
     case activationFailed
 }
 
-@MainActor
+@HostConversationActor
 public protocol HostApplicationFocusPort: AnyObject, Sendable {
     /// Capture the actual foreground app, including the handoff destination.
     func captureExternalProcessIdentifier(beforeOpening anchor: JumpAnchor) throws(HostApplicationFocusError) -> pid_t
