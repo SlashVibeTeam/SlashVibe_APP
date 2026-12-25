@@ -412,23 +412,28 @@ struct VoiceCaptureSessionRunnerTests {
             useAXApplicationContext: true,
             useScreenOCRContext: false
         )
+        // The start frame carries the AX lines only when they resolve before it is built, so the scene waits for them here.
+        let (axResolved, axResolvedSignal) = AsyncStream<Void>.makeStream()
         let runner = makeTestVoiceRunner(
             starter: starter,
             capabilities: TestFixtures.speechCapabilities(polishScenes: [Scene.ai.rawValue]),
             settings: settings,
             sceneClassifier: FixedAISceneClassifier(),
-            sceneCapturer: ImmediateAISceneCapturer(axLines: ["AX line"]),
+            sceneCapturer: ImmediateAISceneCapturer(axLines: ["AX line"], identityWaitsFor: axResolved),
             minimumRecordingDuration: .zero,
-            delegate: delegate
+            delegate: delegate,
+            logHandler: { message, _ in
+                if message.hasPrefix("ax context resolved") { axResolvedSignal.finish() }
+            }
         )
 
         await runner.handleKeyDown(source: .onScreenButton)
         try await eventually { delegate.lastSnapshot?.state == .recording }
-        // AX parses instantly + OCR off (final state synthesized) → both sources are complete before the start frame is built,
-        // and the AX-only lines are merged into the start frame's sceneContext (first-priority channel, no context.polish)
-        #expect(starter.startRequests.first?.sceneContext?.screenLines == ["AX line"])
         try await eventually { starter.client.asrContexts.count == 1 }
         #expect(starter.client.asrContexts.first == ["AX line"])
+        // AX resolved + OCR off (final state synthesized) → both sources are complete before the start frame is built,
+        // and the AX-only lines are merged into the start frame's sceneContext (first-priority channel, no context.polish)
+        #expect(starter.startRequests.first?.sceneContext?.screenLines == ["AX line"])
         #expect(starter.client.contextUpdates.isEmpty)
         await runner.cancel()
     }
@@ -1029,13 +1034,19 @@ private struct FixedSceneClassifier: SceneClassifier {
 private struct ImmediateAISceneCapturer: SceneEnvironmentSource {
     /// The AX lines produced by captureScreenContext; empty = capture-failure semantics (returns nil, consistent with the original stand-in).
     let axLines: [String]
+    /// The app identity is returned once this stream finishes; nil = at once.
+    let identityWaitsFor: AsyncStream<Void>?
 
-    init(axLines: [String] = []) {
+    init(axLines: [String] = [], identityWaitsFor: AsyncStream<Void>? = nil) {
         self.axLines = axLines
+        self.identityWaitsFor = identityWaitsFor
     }
 
     func captureAppIdentity(includeBrowserURL: Bool) async -> AppIdentity {
-        AppIdentity(bundleId: "com.example.ai")
+        if let identityWaitsFor {
+            for await _ in identityWaitsFor {}
+        }
+        return AppIdentity(bundleId: "com.example.ai")
     }
 
     func captureScreenContext() async -> HostScreenTextContext? {
