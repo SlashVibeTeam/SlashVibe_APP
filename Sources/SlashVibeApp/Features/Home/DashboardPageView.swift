@@ -79,7 +79,6 @@ struct DashboardPageView: View {
                         VStack(alignment: .leading, spacing: n(20)) {
                             header
                             if showsPermissionBanner { permissionBanner }
-                            AgentConsentBanner(store: appServices.hookIntegration)
                             usageReview
                             recordsPreview(wide: wideLayout, width: availableWidth)
                             // The permission cards take up space, and the home page stays one screen: while the permission banner shows, the personal dictionary is not shown.
@@ -91,7 +90,7 @@ struct DashboardPageView: View {
             }
             .background(Theme.Colors.mainBackground)
             .task {
-                permissions.startPolling(owner: pollingID, showsSettingsGuide: true)
+                permissions.startPolling(owner: pollingID)
                 reconcileDismissedPermissionBanner()
                 do {
                     try await coordinator.load()
@@ -324,14 +323,14 @@ struct DashboardPageView: View {
                 }
                 if !permissions.accessibilityGranted {
                     permissionAction(OnboardingCopy.accessibility, hint: CreatorCopy.permissionInsertionHint,
-                                     icon: "DashboardAccessibility", action: permissions.openAccessibilitySettings)
+                                     icon: "DashboardAccessibility") { permissions.openSystemSettings(for: .accessibility) }
                 }
                 if permissions.screenRecording != .granted {
                     let restart = appServices.onboarding.offersScreenRecordingRestart(for: permissions.screenRecording)
                     let label = permissions.screenRecording == .denied ? CreatorCopy.permissionAuthorize : CreatorCopy.settings
                     permissionAction(OnboardingCopy.screen, hint: CreatorCopy.permissionContextHint,
                                      icon: "DashboardScreenRecording", label: restart ? AppCopy.restart : label) {
-                        if restart { appServices.requestRelaunch?() } else { permissions.openScreenRecordingSettings() }
+                        if restart { appServices.requestRelaunch?() } else { permissions.openSystemSettings(for: .screen) }
                     }
                 }
             }

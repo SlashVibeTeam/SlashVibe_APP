@@ -115,7 +115,7 @@ struct SettingsContinuousView: View {
                             case .buttons:
                                 SettingsButtonsChapter(keymap: appServices.keymap,
                                     accessibilityGranted: permissions.accessibilityGranted,
-                                    openAccessibilitySettings: permissions.openAccessibilitySettings,
+                                    openAccessibilitySettings: { permissions.openSystemSettings(for: .accessibility) },
                                     reviewImport: { pendingKeymapImport = $0 },
                                     editScript: { keymapScriptEdit = $0 },
                                     recordingShield: appServices.keymapRecordingShield)
@@ -142,6 +142,8 @@ struct SettingsContinuousView: View {
                     await Task.yield()
                     navigating = false
                 }
+                // The page keeps polling across chapters, and another chapter can open an unrelated System Settings pane.
+                .onChange(of: selected) { _ in permissions.dismissSettingsGuide() }
                 .onDisappear { permissions.stopPolling(owner: pollingID) }
                 .allowsHitTesting(!isShowingPageOverlay)
                 .overlay {
@@ -213,6 +215,8 @@ struct SettingsContinuousView: View {
                 usageStatsStore: appServices.usageStatsStore,
                 capabilitiesProvider: appServices.capabilitiesProvider,
                 speechSettings: appServices.speechSettings,
+                permissions: permissions,
+                onboarding: appServices.onboarding,
                 devicePlugins: appServices.devicePlugins,
                 pluginStore: appServices.devicePluginStore
             )
@@ -446,11 +450,11 @@ struct SettingsContinuousView: View {
                 action: permissions.requestMicrophone),
             PermissionItem(title: OnboardingCopy.accessibility, need: AppCopy.permissionNeedAccessibility,
                 granted: permissions.accessibilityGranted, actionTitle: CreatorCopy.openSystemSettings,
-                action: permissions.openAccessibilitySettings),
+                action: { permissions.openSystemSettings(for: .accessibility) }),
             PermissionItem(title: OnboardingCopy.screen, need: AppCopy.permissionNeedScreen, granted: screen == .granted,
                 actionTitle: restart ? L10n.AppOnboarding.onboardingPermissionsScreenRecordingRestart : CreatorCopy.openSystemSettings,
                 extraHint: CreatorCopy.restartHint, recoveryHint: screen.recoveryHint ?? (restart ? CreatorCopy.restartHint : nil)) {
-                    if restart { appServices.requestRelaunch?() } else { permissions.openScreenRecordingSettings() }
+                    if restart { appServices.requestRelaunch?() } else { permissions.openSystemSettings(for: .screen) }
                 }
         ]
     }

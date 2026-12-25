@@ -15,12 +15,6 @@ import Testing
             == [.hooks(.claudeCode), .hooks(.codex), .hooks(.openCode), .readOnly])
     }
 
-    @Test
-    func homePromptConnectsTheAgentsItsCopyNames() {
-        // The prompt's copy names Claude Code and Codex (`AgentConsentBanner`); OpenCode is turned on only from settings.
-        #expect(HookIntegrationStore.Provider.allCases.filter(\.connectedByPrompt) == [.claudeCode, .codex])
-    }
-
     @Test @MainActor
     func agentRowShowsTheIconTheDeviceDrawsForThatAgentsCards() throws {
         // The firmware's provider code -> icon table, as the export read it from the pinned SlashVibe_Screen revision.

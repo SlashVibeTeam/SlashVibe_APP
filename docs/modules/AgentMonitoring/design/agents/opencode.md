@@ -54,7 +54,7 @@ Both OpenCode and Screen can answer an approval. First answer wins. `permission.
 
 ## What runs while enabled
 
-Opt in through Settings → Agent connections. The home Connect prompt excludes OpenCode. There is no quota, viewed state or token usage.
+Opt in on the onboarding agents page or in Settings → Agent connections. There is no quota, viewed state or token usage.
 
 ### Resources
 

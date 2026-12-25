@@ -10,7 +10,8 @@ import Testing
 /// machine. The sandbox holds the directories Claude Code keeps its state in: a real capture of a transcript
 /// (`Tests/Fixtures/AgentMonitor/replay/claude/transcript/`), its entry in Claude Code's session registry, and the answers to what
 /// the plane asks the OS: which `claude` process is live, when it started, and that the desktop app is closed. The runtime is
-/// `HookLaneScenario`'s, hook lane included. Claude's monitoring switch is on, as it is after onboarding.
+/// `HookLaneScenario`'s, hook lane included. Claude's monitoring switch is on, as it is after onboarding; its settings file is
+/// in the sandbox too, so the switch can be turned off.
 ///
 /// Entry: the runtime's lifecycle verbs, and the transcript as Claude Code appends to it. Exit: the published snapshot, and the
 /// completion notifications the outside world receives.
@@ -100,8 +101,11 @@ final class ClaudeDataPlaneScenario {
         claude.processDetector = ClaudeProcessDetector(runExecutable: { _, _ in "\(pid)\n" })
         claude.appRunning = AppNotRunning()
         claude.processStartTime = { _ in launchedAt }
+        let settingsDirectory = root.appendingPathComponent("settings", isDirectory: true)
+        try FileManager.default.createDirectory(at: settingsDirectory, withIntermediateDirectories: true)
         let lane = try await HookLaneScenario.start(
-            jumpPort: RecordingJumpExecutor(), consented: [.claudeCode], claude: claude)
+            jumpPort: RecordingJumpExecutor(), consented: [.claudeCode], claude: claude,
+            hooks: [try HookLaneScenario.claudeHooks(in: settingsDirectory)])
         return ClaudeDataPlaneScenario(transcript: transcript, lane: lane, root: root, capture: capture)
     }
 

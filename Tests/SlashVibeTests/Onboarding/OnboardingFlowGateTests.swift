@@ -7,32 +7,75 @@ import SlashVibeDeviceProtocols
 struct OnboardingFlowGateTests {
     typealias Step = DeviceTutorialCoordinator.Step
 
-    @Test func onlyPreparationShowsPermissionPage() {
-        for step in Step.allCases {
-            #expect(OnboardingFlowGate.showsPermissions(step: step) == (step == .preparation))
+    private func page(_ step: Step = .preparation, preview: Bool = false, signedIn: Bool = false,
+                      skipped: Bool = false, passed: Bool = false) -> OnboardingFlowGate.PreparationPage? {
+        OnboardingFlowGate.preparationPage(step: step, isPreview: preview, signedIn: signedIn,
+                                           accountSkipped: skipped, permissionsPassed: passed)
+    }
+
+    @Test func setupAsksForTheAccountThenThePermissionsThenTheAgents() {
+        #expect(OnboardingFlowGate.PreparationPage.allCases == [.account, .permissions, .agents])
+        #expect(page() == .account)
+        #expect(page(passed: true) == .account)
+        #expect(page(signedIn: true) == .permissions)
+        #expect(page(skipped: true) == .permissions)
+        #expect(page(signedIn: true, passed: true) == .agents)
+        #expect(page(skipped: true, passed: true) == .agents)
+    }
+
+    @Test func aResumedLessonShowsNoSetupPage() {
+        for step in Step.allCases where step != .preparation {
+            #expect(page(step) == nil)
+            #expect(page(step, signedIn: true, passed: true) == nil)
         }
     }
 
-    @Test("The account page opens the flow for a signed-out user and leaves once signed in or passed")
-    func accountPageComesFirstUntilSignedInOrPassed() {
-        func shows(_ step: Step = .preparation, preview: Bool = false, signedIn: Bool = false, passed: Bool = false) -> Bool {
-            OnboardingFlowGate.showsAccount(step: step, isPreview: preview, signedIn: signedIn, passed: passed)
-        }
-        #expect(shows())
-        #expect(!shows(signedIn: true))
-        #expect(!shows(passed: true))
-        #expect(!shows(preview: true))
-        for step in Step.allCases where step != .preparation { #expect(!shows(step)) }
+    @Test func thePreviewStaysOnThePermissionPage() {
+        #expect(page(preview: true) == .permissions)
+        #expect(page(preview: true, signedIn: true, passed: true) == .permissions)
     }
 
     @Test(.bug(id: "onboarding-progress-stalls-on-first-pages",
                "The first five pages showed the same progress, so the bar looked stuck"))
     func progressMovesOnEveryPageAndEndsFull() {
-        let account = OnboardingFlowGate.progress(step: .preparation, onAccountPage: true)
-        let values = [account] + Step.allCases.map { OnboardingFlowGate.progress(step: $0, onAccountPage: false) }
-        #expect(account > 0)
+        let setup = OnboardingFlowGate.PreparationPage.allCases.map {
+            OnboardingFlowGate.progress(step: .preparation, page: $0)
+        }
+        let lessons = Step.allCases.filter { $0 != .preparation }.map {
+            OnboardingFlowGate.progress(step: $0, page: nil)
+        }
+        let values = setup + lessons
+        #expect(values[0] > 0)
         #expect(zip(values, values.dropFirst()).allSatisfy { $0 < $1 })
         #expect(values.last == 1)
+    }
+
+    @Test func onlyThePermissionPageContinuesByItselfOnceEverythingIsThere() {
+        func continues(_ page: OnboardingFlowGate.PreparationPage? = .permissions, permissions: Bool = true,
+                       connected: Bool = true, active: Bool = true) -> Bool {
+            OnboardingFlowGate.continuesAutomatically(page: page, allPermissions: permissions,
+                                                      connectionConfirmed: connected, sceneActive: active)
+        }
+        #expect(continues())
+        #expect(!continues(permissions: false))
+        #expect(!continues(connected: false))
+        #expect(!continues(active: false))
+        #expect(!continues(.account))
+        #expect(!continues(.agents))
+        #expect(!continues(nil))
+    }
+
+    @Test func backFromTheAgentsPageNeverLandsOnAPageThatBouncesForward() {
+        func target(permissions: Bool, connected: Bool, account: Bool) -> OnboardingFlowGate.PreparationPage? {
+            OnboardingFlowGate.agentsBackTarget(allPermissions: permissions, connectionConfirmed: connected,
+                                                returnsToAccount: account)
+        }
+        for account in [false, true] {
+            #expect(target(permissions: false, connected: true, account: account) == .permissions)
+            #expect(target(permissions: true, connected: false, account: account) == .permissions)
+        }
+        #expect(target(permissions: true, connected: true, account: true) == .account)
+        #expect(target(permissions: true, connected: true, account: false) == nil)
     }
 
     @Test func nextStaysAvailableWithoutPermissionsOrDevice() {

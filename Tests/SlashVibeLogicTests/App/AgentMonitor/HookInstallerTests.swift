@@ -38,12 +38,13 @@ import SlashVibeInfrastructure
     }
 
     private func codexSpec(
+        configPath: String? = nil,
         featureFlagPath: String? = nil,
         managesHookTrust: Bool = false
     ) -> HookInstaller.ProviderSpec {
         .init(
             provider: "codex",
-            configPath: dir.appendingPathComponent("codex-hooks.json").path,
+            configPath: configPath ?? dir.appendingPathComponent("codex-hooks.json").path,
             socketPath: "/tmp/test-codex-cli.sock",
             managedEvents: HookConfigInstaller.codexManagedEvents,
             format: .grouped,
@@ -284,6 +285,108 @@ import SlashVibeInfrastructure
         }
         let after = try String(contentsOf: URL(fileURLWithPath: flagPath), encoding: .utf8)
         #expect(after == original)
+    }
+
+    /// `hooks = false` counts with a comment after it too, and the refused install leaves no hooks file behind.
+    @Test
+    func disabledHooksWithATrailingCommentAreRespectedAndNoHookIsWritten() async throws {
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let codex = codexSpec(featureFlagPath: flagPath)
+        let original = Data("[features]\nhooks = false # not now\n".utf8)
+        try original.write(to: URL(fileURLWithPath: flagPath))
+
+        await #expect(throws: HookInstaller.InstallError.userDisabledCodexHooks) {
+            try await makeCoordinator(providers: [codex]).installProvider(named: "codex")
+        }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: flagPath)) == original)
+        #expect(!FileManager.default.fileExists(atPath: codex.configPath))
+    }
+
+    /// Hooks turned off in `config.toml` after Codex was connected: Codex runs none of them although `hooks.json` is complete.
+    /// The check must not read as healthy, or the row says connected while no event arrives. The repair gives the reason and leaves
+    /// the user's file alone; the next round after the line is removed connects again.
+    @Test(.bug(id: "codex-hooks-turned-off-after-connecting-reads-as-healthy", "the check compared hooks.json only"))
+    func hooksTurnedOffAfterConnectingAreReportedUntilTheUserRemovesTheLine() async throws {
+        let flagURL = dir.appendingPathComponent("codex-config.toml")
+        let codex = codexSpec(featureFlagPath: flagURL.path, managesHookTrust: true)
+        let coordinator = makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+        _ = try await coordinator.installProvider(named: "codex")
+        let connected = try String(contentsOf: flagURL, encoding: .utf8)
+        let turnedOff = connected.replacingOccurrences(of: "hooks = true", with: "hooks = false")
+        #expect(turnedOff != connected)
+        try turnedOff.write(to: flagURL, atomically: true, encoding: .utf8)
+
+        let report = await coordinator.startupHealthCheck(consentedProviders: ["codex"])
+        let refused = try await coordinator.reconcileHealthReport(report)
+
+        guard case .failed(HookInstaller.InstallError.userDisabledCodexHooks) = try #require(refused.providers["codex"]) else {
+            Issue.record("expected userDisabledCodexHooks, got \(String(describing: refused.providers["codex"]))")
+            return
+        }
+        #expect(try String(contentsOf: flagURL, encoding: .utf8) == turnedOff)
+
+        try connected.replacingOccurrences(of: "hooks = true\n", with: "").write(to: flagURL, atomically: true, encoding: .utf8)
+        let retried = try await coordinator.reconcileHealthReport(
+            await coordinator.startupHealthCheck(consentedProviders: ["codex"])
+        )
+
+        guard case .connected(trustPending: nil) = try #require(retried.providers["codex"]) else {
+            Issue.record("expected a connection, got \(String(describing: retried.providers["codex"]))")
+            return
+        }
+        #expect(try String(contentsOf: flagURL, encoding: .utf8).contains("hooks = true"))
+    }
+
+    /// The flag goes into the user's own `[features]` table, also when its header carries a comment: a second `[features]` would
+    /// make Codex reject the whole file. The `hooks` keys the user has in other tables stay; only the flag misplaced in
+    /// `[hooks.state]` goes.
+    @Test
+    func codexFlagJoinsTheUsersFeaturesTableAndKeepsTheirOtherHooksKeys() async throws {
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let codex = codexSpec(featureFlagPath: flagPath)
+        try """
+        [features] # mine
+        web = true
+
+        [profiles.work.features]
+        hooks = false
+
+        [mcp_servers.docs.env]
+        hooks_url = "https://example.com/#a"
+
+        [hooks.state]
+        hooks = true
+
+        """.write(toFile: flagPath, atomically: true, encoding: .utf8)
+
+        try await makeCoordinator(providers: [codex]).installProvider(named: "codex")
+
+        let lines = try String(contentsOfFile: flagPath, encoding: .utf8)
+            .components(separatedBy: "\n").filter { !$0.isEmpty }
+        #expect(lines == [
+            "[features] # mine", "hooks = true", "web = true",
+            "[profiles.work.features]", "hooks = false",
+            "[mcp_servers.docs.env]", "hooks_url = \"https://example.com/#a\"",
+            "[hooks.state]",
+        ])
+    }
+
+    /// `features` set by a top-level key takes no second definition: install fails naming the file and leaves it as it is.
+    @Test
+    func codexConfigWithInlineFeaturesIsNotGivenASecondFeaturesTable() async throws {
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let codex = codexSpec(featureFlagPath: flagPath)
+        let original = Data("features = { web = true }\n".utf8)
+        try original.write(to: URL(fileURLWithPath: flagPath))
+
+        await #expect {
+            try await makeCoordinator(providers: [codex]).installProvider(named: "codex")
+        } throws: { error in
+            guard case HookInstaller.InstallError.configUnreadable(flagPath, _) = error else { return false }
+            return true
+        }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: flagPath)) == original)
+        #expect(!FileManager.default.fileExists(atPath: codex.configPath))
     }
 
     /// Self-healing: a stray `hooks = true` left by an earlier version (inside another table, forming a duplicate TOML key that makes
@@ -570,6 +673,421 @@ import SlashVibeInfrastructure
         #expect(FileManager.default.fileExists(atPath: codex.configPath))
         let saved = try #require(HookManifestJournal.load(url: manifestURL))
         #expect(saved.entries.map(\.provider) == ["codex"])
+    }
+
+    // MARK: - backups and originals (design/mechanisms.md "Hook installation")
+
+    /// An agent's configuration is backed up before SlashVibe changes it. Each file holds, in its backup, what it was right before
+    /// the latest change: before install the user's own file, before uninstall the installed one. Its original stays the user's
+    /// own file through disconnect, reconnect and repair.
+    @Test
+    func everyChangeBacksUpEachFileAsItWasAndTheOriginalStaysTheUsers() async throws {
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let codex = codexSpec(featureFlagPath: flagPath, managesHookTrust: true)
+        let userHooks = Data("{\"hooks\":{}}".utf8)
+        let userToml = Data("model = \"o3\"\n".utf8)
+        try userHooks.write(to: URL(fileURLWithPath: codex.configPath))
+        try userToml.write(to: URL(fileURLWithPath: flagPath))
+        let coordinator = makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+
+        _ = try await coordinator.installProvider(named: "codex")
+        #expect(FileManager.default.contents(atPath: codex.configPath + ".slashvibe-backup") == userHooks)
+        #expect(FileManager.default.contents(atPath: flagPath + ".slashvibe-backup") == userToml)
+
+        let installedHooks = try Data(contentsOf: URL(fileURLWithPath: codex.configPath))
+        let installedToml = try Data(contentsOf: URL(fileURLWithPath: flagPath))
+        #expect(installedToml != userToml)
+        try await coordinator.uninstallProvider(named: "codex")
+        #expect(FileManager.default.contents(atPath: codex.configPath + ".slashvibe-backup") == installedHooks)
+        #expect(FileManager.default.contents(atPath: flagPath + ".slashvibe-backup") == installedToml)
+
+        // Reconnected, then another tool replaces the hooks file and the next check repairs it.
+        _ = try await coordinator.installProvider(named: "codex")
+        try Data("{\"theme\":\"dark\"}".utf8).write(to: URL(fileURLWithPath: codex.configPath))
+        try await coordinator.reconcileHealthReport(await coordinator.startupHealthCheck(consentedProviders: ["codex"]))
+        #expect(try hookKeys(ofConfigAt: codex.configPath).count == HookConfigInstaller.codexManagedEvents.count)
+        #expect(FileManager.default.contents(atPath: codex.configPath + ".slashvibe-original") == userHooks)
+        #expect(FileManager.default.contents(atPath: flagPath + ".slashvibe-original") == userToml)
+    }
+
+    enum FirstChangeAfterUpgrade: CaseIterable {
+        case launchCheck, disconnect
+    }
+
+    /// Connected by a version that kept only the rolling backup: while that backup still holds the user's own file, it becomes
+    /// the original before it is overwritten. `config.toml` carries no marker, so none is claimed for it.
+    @Test(arguments: FirstChangeAfterUpgrade.allCases)
+    func anEarlierConnectionKeepsTheOriginalItsBackupStillHolds(_ first: FirstChangeAfterUpgrade) async throws {
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let codex = codexSpec(featureFlagPath: flagPath)
+        let userHooks = Data("{\"theme\":\"dark\"}".utf8)
+        try installConfigToDisk(codex)
+        try userHooks.write(to: URL(fileURLWithPath: codex.configPath + ".slashvibe-backup"))
+        try Data("[features]\nhooks = true\n".utf8).write(to: URL(fileURLWithPath: flagPath))
+        try HookManifestJournal.save(
+            .init(version: 1, slashvibeVersion: "test", installedAt: Date(), entries: [try manifestEntry(for: codex)]),
+            url: manifestURL
+        )
+        let coordinator = makeCoordinator(providers: [codex])
+
+        switch first {
+        case .launchCheck:
+            try await coordinator.reconcileHealthReport(await coordinator.startupHealthCheck(consentedProviders: ["codex"]))
+        case .disconnect:
+            try await coordinator.uninstallProvider(named: "codex")
+        }
+
+        #expect(FileManager.default.contents(atPath: codex.configPath + ".slashvibe-original") == userHooks)
+        #expect(!FileManager.default.fileExists(atPath: flagPath + ".slashvibe-original"))
+    }
+
+    /// The earlier version's backup already holds SlashVibe's hooks, so the user's own file is gone and no original is claimed,
+    /// also when the connected file was broken by hand. The connection after a disconnect keeps the file as it is then.
+    @Test
+    func anEarlierConnectionWithoutTheUsersFileClaimsNoOriginalUntilReconnected() async throws {
+        let codex = codexSpec()
+        let originalPath = codex.configPath + ".slashvibe-original"
+        try installConfigToDisk(codex)
+        let installed = try Data(contentsOf: URL(fileURLWithPath: codex.configPath))
+        try installed.write(to: URL(fileURLWithPath: codex.configPath + ".slashvibe-backup"))
+        try (installed + Data("}".utf8)).write(to: URL(fileURLWithPath: codex.configPath))
+        let coordinator = makeCoordinator(providers: [codex])
+
+        _ = try await coordinator.installProvider(named: "codex")
+        try await coordinator.uninstallProvider(named: "codex")
+        #expect(!FileManager.default.fileExists(atPath: originalPath))
+
+        let ownHooks = Data("{\"theme\":\"dark\"}".utf8)
+        try ownHooks.write(to: URL(fileURLWithPath: codex.configPath))
+        _ = try await coordinator.installProvider(named: "codex")
+        #expect(FileManager.default.contents(atPath: originalPath) == ownHooks)
+    }
+
+    /// No configuration file is changed without its original: when the one of `config.toml` cannot be written, the connection
+    /// fails and neither file changes.
+    @Test
+    func aFileIsNotChangedWhenItsOriginalCannotBeWritten() async throws {
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let codex = codexSpec(featureFlagPath: flagPath)
+        let userHooks = Data("{\"theme\":\"dark\"}".utf8)
+        let userToml = Data("model = \"o3\"\n".utf8)
+        try userHooks.write(to: URL(fileURLWithPath: codex.configPath))
+        try userToml.write(to: URL(fileURLWithPath: flagPath))
+        try FileManager.default.createDirectory(atPath: flagPath + ".slashvibe-original", withIntermediateDirectories: true)
+
+        await #expect {
+            try await makeCoordinator(providers: [codex]).installProvider(named: "codex")
+        } throws: { error in
+            guard case HookInstaller.InstallError.backupFailed(flagPath, _) = error else { return false }
+            return true
+        }
+
+        #expect(try Data(contentsOf: URL(fileURLWithPath: codex.configPath)) == userHooks)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: flagPath)) == userToml)
+    }
+
+    /// The earlier version's backup may be the only copy of the user's file: one that cannot be read is not overwritten, and
+    /// the failure is not reported as an unreadable configuration, which the automatic shutoff would complete on.
+    @Test
+    func anEarlierBackupThatCannotBeReadIsNotOverwritten() async throws {
+        let codex = codexSpec()
+        let backupPath = codex.configPath + ".slashvibe-backup"
+        let userHooks = Data("{\"theme\":\"dark\"}".utf8)
+        try installConfigToDisk(codex)
+        let installed = try Data(contentsOf: URL(fileURLWithPath: codex.configPath))
+        try userHooks.write(to: URL(fileURLWithPath: backupPath))
+        #expect(chmod(backupPath, 0) == 0)
+        defer { chmod(backupPath, 0o644) }
+
+        await #expect {
+            try await makeCoordinator(providers: [codex]).uninstallProvider(named: "codex")
+        } throws: { error in
+            guard case HookInstaller.InstallError.backupFailed(codex.configPath, _) = error else { return false }
+            return true
+        }
+
+        #expect(chmod(backupPath, 0o644) == 0)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: backupPath)) == userHooks)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: codex.configPath)) == installed)
+    }
+
+    /// Dotfiles managers link an agent's configuration to a file of their own: install and uninstall change that file and leave the
+    /// link, and Codex trust stays keyed by the path Codex reads.
+    @Test
+    func aLinkedConfigurationStaysALinkAndItsTargetIsChanged() async throws {
+        let dotfiles = dir.appendingPathComponent("dotfiles", isDirectory: true)
+        try FileManager.default.createDirectory(at: dotfiles, withIntermediateDirectories: true)
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let codex = codexSpec(featureFlagPath: flagPath, managesHookTrust: true)
+        let realHooks = dotfiles.appendingPathComponent("hooks.json")
+        let realToml = dotfiles.appendingPathComponent("config.toml")
+        try Data("{\"theme\":\"dark\"}".utf8).write(to: realHooks)
+        try Data("model = \"o3\"\n".utf8).write(to: realToml)
+        try FileManager.default.createSymbolicLink(atPath: codex.configPath, withDestinationPath: realHooks.path)
+        try FileManager.default.createSymbolicLink(atPath: flagPath, withDestinationPath: realToml.path)
+        let coordinator = makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+
+        try await coordinator.installProvider(named: "codex")
+        #expect(try String(contentsOf: realHooks, encoding: .utf8).contains("slashvibe"))
+        #expect(try String(contentsOf: realToml, encoding: .utf8).contains("[hooks.state.\"\(codex.configPath):"))
+
+        try await coordinator.uninstallProvider(named: "codex")
+        #expect(try !String(contentsOf: realHooks, encoding: .utf8).contains("slashvibe"))
+        #expect(try !String(contentsOf: realToml, encoding: .utf8).contains("[hooks.state."))
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: codex.configPath) == realHooks.path)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: flagPath) == realToml.path)
+    }
+
+    /// A linked configuration that held nothing but SlashVibe's hooks: turning the agent off and on again keeps the link.
+    @Test
+    func aLinkSurvivesTurningTheAgentOffAndOnAgain() async throws {
+        let dotfiles = dir.appendingPathComponent("dotfiles", isDirectory: true)
+        try FileManager.default.createDirectory(at: dotfiles, withIntermediateDirectories: true)
+        let codex = codexSpec(featureFlagPath: dir.appendingPathComponent("codex-config.toml").path)
+        let realHooks = dotfiles.appendingPathComponent("hooks.json")
+        try Data("{}".utf8).write(to: realHooks)
+        try FileManager.default.createSymbolicLink(
+            atPath: codex.configPath, withDestinationPath: "dotfiles/hooks.json")
+        let coordinator = makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+
+        try await coordinator.installProvider(named: "codex")
+        try await coordinator.uninstallProvider(named: "codex")
+        try await coordinator.installProvider(named: "codex")
+
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: codex.configPath) == "dotfiles/hooks.json")
+        #expect(try String(contentsOf: realHooks, encoding: .utf8).contains("slashvibe"))
+    }
+
+    /// The whole configuration directory is linked, and the file in it is a relative link: `..` starts at the real directory.
+    @Test
+    func aRelativeLinkInsideALinkedDirectoryLeadsToTheFileTheAgentReads() async throws {
+        let real = dir.appendingPathComponent("dots/codex", isDirectory: true)
+        let shared = dir.appendingPathComponent("dots/shared", isDirectory: true)
+        let bystander = dir.appendingPathComponent("shared", isDirectory: true)
+        for directory in [real, shared, bystander] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: directory.appendingPathComponent("hooks.json"))
+        }
+        let config = real.appendingPathComponent("linked.json")
+        try FileManager.default.createSymbolicLink(atPath: config.path, withDestinationPath: "../shared/hooks.json")
+        let linkedDirectory = dir.appendingPathComponent("codex-home")
+        try FileManager.default.createSymbolicLink(at: linkedDirectory, withDestinationURL: real)
+        let codex = codexSpec(
+            configPath: linkedDirectory.appendingPathComponent("linked.json").path,
+            featureFlagPath: dir.appendingPathComponent("codex-config.toml").path)
+
+        try await makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+            .installProvider(named: "codex")
+
+        #expect(try String(contentsOf: config, encoding: .utf8).contains("slashvibe"))
+        #expect(try Data(contentsOf: bystander.appendingPathComponent("hooks.json")) == Data("{}".utf8))
+    }
+
+    /// Codex's config.toml cannot be changed: the install fails before it puts a hook in hooks.json.
+    @Test
+    func noHookIsLeftBehindWhenTheCodexFeatureFlagCannotBeWritten() async throws {
+        let store = dir.appendingPathComponent("store", isDirectory: true)
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        let stored = store.appendingPathComponent("config.toml")
+        try Data("model = \"o3\"\n".utf8).write(to: stored)
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        try FileManager.default.createSymbolicLink(atPath: flagPath, withDestinationPath: stored.path)
+        let codex = codexSpec(featureFlagPath: flagPath)
+        #expect(chmod(store.path, 0o555) == 0)
+        defer { chmod(store.path, 0o755) }
+
+        await #expect(throws: HookInstaller.InstallError.self) {
+            try await makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+                .installProvider(named: "codex")
+        }
+        #expect(!FileManager.default.fileExists(atPath: codex.configPath))
+    }
+
+    /// A link into a read-only store, as Nix makes them: the install names the file it cannot change.
+    @Test
+    func aConfigurationThatCannotBeWrittenIsNamed() async throws {
+        let store = dir.appendingPathComponent("store", isDirectory: true)
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        let codex = codexSpec(featureFlagPath: dir.appendingPathComponent("codex-config.toml").path)
+        let stored = store.appendingPathComponent("hooks.json")
+        try Data("{}".utf8).write(to: stored)
+        try FileManager.default.createSymbolicLink(atPath: codex.configPath, withDestinationPath: stored.path)
+        #expect(chmod(store.path, 0o555) == 0)
+        defer { chmod(store.path, 0o755) }
+
+        await #expect {
+            try await makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+                .installProvider(named: "codex")
+        } throws: { error in
+            guard case HookInstaller.InstallError.configUnwritable(codex.configPath, _) = error else { return false }
+            return true
+        }
+        #expect(try Data(contentsOf: stored) == Data("{}".utf8))
+    }
+
+    /// A config.toml with CRLF line ends keeps them, and a second install finds the trust entries of the first.
+    @Test
+    func codexConfigWithCRLFLineEndsIsNotRespacedOrGivenASecondTrustTable() async throws {
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let codex = codexSpec(featureFlagPath: flagPath, managesHookTrust: true)
+        try Data("model = \"o3\"\r\nnotes = \"x\"\r\n".utf8).write(to: URL(fileURLWithPath: flagPath))
+        let coordinator = makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+
+        try await coordinator.installProvider(named: "codex")
+        let first = try String(contentsOfFile: flagPath, encoding: .utf8)
+        #expect(first.hasPrefix("model = \"o3\"\r\nnotes = \"x\"\r\n"))
+
+        // An editor saves the whole file with CRLF line ends.
+        let saved = first.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
+        try Data(saved.utf8).write(to: URL(fileURLWithPath: flagPath))
+        try await coordinator.installProvider(named: "codex")
+
+        #expect(try String(contentsOfFile: flagPath, encoding: .utf8) == saved)
+    }
+
+    /// A configuration only its owner can read has copies only its owner can read, also over a backup that was open to others.
+    @Test
+    func aPrivateConfigurationHasAPrivateBackup() async throws {
+        let claude = claudeSpec()
+        let backupPath = claude.configPath + ".slashvibe-backup"
+        try Data("{\"env\":{\"KEY\":\"secret\"}}".utf8).write(to: URL(fileURLWithPath: claude.configPath))
+        try Data("{}".utf8).write(to: URL(fileURLWithPath: backupPath))
+        #expect(chmod(claude.configPath, 0o600) == 0)
+        #expect(chmod(backupPath, 0o644) == 0)
+
+        try await makeCoordinator(providers: [claude]).installProvider(named: "claude")
+
+        for path in [backupPath, claude.configPath + ".slashvibe-original", claude.configPath] {
+            #expect(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int == 0o600)
+        }
+    }
+
+    /// No configuration file is changed without its backup: when the backup cannot be written, install and uninstall both fail
+    /// and leave the file as it was.
+    @Test
+    func aFileIsNotChangedWhenItsBackupCannotBeWritten() async throws {
+        let claude = claudeSpec()
+        let original = Data("{\"theme\":\"dark\"}".utf8)
+        try original.write(to: URL(fileURLWithPath: claude.configPath))
+        let backupPath = claude.configPath + ".slashvibe-backup"
+        try FileManager.default.createDirectory(atPath: backupPath, withIntermediateDirectories: true)
+        let coordinator = makeCoordinator(providers: [claude])
+
+        await #expect(throws: (any Error).self) { try await coordinator.installProvider(named: "claude") }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: claude.configPath)) == original)
+
+        try FileManager.default.removeItem(atPath: backupPath)
+        try await coordinator.installProvider(named: "claude")
+        let installed = try Data(contentsOf: URL(fileURLWithPath: claude.configPath))
+        try FileManager.default.removeItem(atPath: backupPath)
+        try FileManager.default.createDirectory(atPath: backupPath, withIntermediateDirectories: true)
+        await #expect(throws: (any Error).self) { try await coordinator.uninstallProvider(named: "claude") }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: claude.configPath)) == installed)
+    }
+
+    /// The startup check connects every agent in the consent set; an agent whose backup cannot be written is left as it
+    /// was and the others are connected (design/mechanisms.md "Hook installation").
+    @Test
+    func anAgentWhoseBackupCannotBeWrittenIsSkippedAndTheOthersConnect() async throws {
+        let claude = claudeSpec()
+        let codex = codexSpec()
+        let original = Data("{\"theme\":\"dark\"}".utf8)
+        try original.write(to: URL(fileURLWithPath: claude.configPath))
+        try FileManager.default.createDirectory(atPath: claude.configPath + ".slashvibe-backup", withIntermediateDirectories: true)
+        let coordinator = makeCoordinator(providers: [claude, codex])
+
+        let report = await coordinator.startupHealthCheck(consentedProviders: ["claude", "codex"])
+        try await coordinator.reconcileHealthReport(report)
+
+        #expect(try Data(contentsOf: URL(fileURLWithPath: claude.configPath)) == original)
+        let codexConfig = try String(contentsOf: URL(fileURLWithPath: codex.configPath), encoding: .utf8)
+        #expect(codexConfig.contains("slashvibe"))
+        let saved = try #require(HookManifestJournal.load(url: manifestURL))
+        #expect(saved.entries.map(\.provider) == ["codex"])
+    }
+
+    // MARK: - unreadable configuration (design/mechanisms.md "Hook installation")
+
+    /// A settings.json that exists but cannot be read is not the same as none: the connection fails with
+    /// `configUnreadable` naming the file, and the file keeps every byte, with no backup and no manifest entry written.
+    @Test
+    func unreadableClaudeSettingsIsNotReplaced() async throws {
+        let claude = claudeSpec()
+        let original = Data("{\"theme\":\"dark\",\"model\":\"opus\"}".utf8)
+        try original.write(to: URL(fileURLWithPath: claude.configPath))
+        #expect(chmod(claude.configPath, 0) == 0)
+        defer { chmod(claude.configPath, 0o644) }
+        let coordinator = makeCoordinator(providers: [claude])
+
+        let report = await coordinator.startupHealthCheck(consentedProviders: ["claude"])
+        let result = try await coordinator.reconcileHealthReport(report)
+        guard case .failed(let error) = try #require(result.providers["claude"]),
+              case HookInstaller.InstallError.configUnreadable(let path, _) = error
+        else {
+            Issue.record("expected configUnreadable, got \(String(describing: result.providers["claude"]))")
+            return
+        }
+        #expect(path == claude.configPath)
+        // The text goes to the system log: the file's name and the error codes, not the directory with the user's account name.
+        let file = (claude.configPath as NSString).lastPathComponent
+        #expect("\(error)" == "configUnreadable file=\(file) reason=NSCocoaErrorDomain 257, NSPOSIXErrorDomain 13")
+        await #expect(throws: (any Error).self) { try await coordinator.installProvider(named: "claude") }
+
+        #expect(chmod(claude.configPath, 0o644) == 0)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: claude.configPath)) == original)
+        #expect(!FileManager.default.fileExists(atPath: claude.configPath + ".slashvibe-backup"))
+        #expect(HookManifestJournal.load(url: manifestURL)?.entries.isEmpty ?? true)
+    }
+
+    /// A Codex config.toml that is not UTF-8 text cannot be edited line by line: install fails and neither file is touched.
+    @Test
+    func codexConfigThatIsNotTextIsNotReplaced() async throws {
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let codex = codexSpec(featureFlagPath: flagPath, managesHookTrust: true)
+        let original = Data([0xFF, 0xFE, 0x00, 0x68, 0x6F])
+        try original.write(to: URL(fileURLWithPath: flagPath))
+        let coordinator = makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+
+        await #expect(throws: HookInstaller.InstallError.configUnreadable(path: flagPath, reason: "not UTF-8 text")) {
+            try await coordinator.installProvider(named: "codex")
+        }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: flagPath)) == original)
+        #expect(!FileManager.default.fileExists(atPath: codex.configPath))
+        #expect(!FileManager.default.fileExists(atPath: flagPath + ".slashvibe-backup"))
+    }
+
+    /// Turning Codex off with a config.toml that stopped being UTF-8 text fails and keeps the file, instead of emptying it.
+    @Test
+    func uninstallKeepsACodexConfigThatIsNotText() async throws {
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let codex = codexSpec(featureFlagPath: flagPath, managesHookTrust: true)
+        let coordinator = makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+        try await coordinator.installProvider(named: "codex")
+        let reencoded = try Data(contentsOf: URL(fileURLWithPath: flagPath)) + Data([0x23, 0xC4, 0xE3, 0x0A])
+        try reencoded.write(to: URL(fileURLWithPath: flagPath))
+
+        await #expect(throws: HookInstaller.InstallError.configUnreadable(path: flagPath, reason: "not UTF-8 text")) {
+            try await coordinator.uninstallProvider(named: "codex")
+        }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: flagPath)) == reencoded)
+    }
+
+    /// config.toml is backed up only by an install that changes it: installing again, as a trust retry does, keeps the backup
+    /// of the user's own file instead of overwriting it with SlashVibe's.
+    @Test
+    func anInstallThatChangesNothingKeepsTheConfigTomlBackup() async throws {
+        let flagPath = dir.appendingPathComponent("codex-config.toml").path
+        let codex = codexSpec(featureFlagPath: flagPath, managesHookTrust: true)
+        let userToml = Data("model = \"o3\"\n".utf8)
+        try userToml.write(to: URL(fileURLWithPath: flagPath))
+        let coordinator = makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
+
+        _ = try await coordinator.installProvider(named: "codex")
+        let installedToml = try Data(contentsOf: URL(fileURLWithPath: flagPath))
+        _ = try await coordinator.installProvider(named: "codex")
+
+        #expect(try Data(contentsOf: URL(fileURLWithPath: flagPath)) == installedToml)
+        #expect(FileManager.default.contents(atPath: flagPath + ".slashvibe-backup") == userToml)
     }
 }
 

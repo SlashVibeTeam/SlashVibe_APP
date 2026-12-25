@@ -147,8 +147,12 @@ final class AgentMonitoringRuntime {
         for plane in planes {
             guard await continueOrSuspend(generation) else { return }
             await plane.attachConsumers()
-            if plane.isEnabled(consented: consented) {
+            // The switches are read as they are now: one can change while this start is still under way. A switch turned off
+            // while suspended never reached `applyConsent`'s collection, so that agent's session cards are collected here.
+            if plane.isEnabled(consented: hookIntegration.enabledProviders) {
                 await activatePlane(plane)
+            } else {
+                await endTrackedSessions(product: plane.product)
             }
         }
 
@@ -337,7 +341,8 @@ final class AgentMonitoringRuntime {
     /// binary version sync belongs to the startup path); CLI not installed (providerNotPresent) is likewise a steady state —
     /// no self-heal, no failure count, and the bootstrap branch installs automatically once the config directory appears; drift is self-healed first
     /// then rechecked, and two consecutive unfixable beats automatically turn off the switch per the user's ruling — the switch state is the user-visible signal,
-    /// with no separate reminder. The healthy beat is a pure file read (manifest + provider config + trust comparison);
+    /// with no separate reminder. Hooks the user turned off in Codex's own configuration are no failed repair: they do not count, and the
+    /// switch stays on until the user removes the line. The healthy beat is a pure file read (manifest + provider config + trust comparison);
     /// `codex --version` appears only during drift repair, so it can be mounted at high frequency with low overhead.
     func runHookHealthPass() async {
         guard isStarted, !isTerminated, !isHookHealthPassInFlight else { return }
@@ -356,8 +361,13 @@ final class AgentMonitoringRuntime {
             return
         }
 
+        var turnedOffByUser: Set<String> = []
         do {
-            try await hookInstaller.reconcileHealthReport(initial)
+            let result = try await hookInstaller.reconcileHealthReport(initial)
+            hookIntegration.present(result)
+            for case (let provider, .failed(HookInstaller.InstallError.userDisabledCodexHooks)) in result.providers {
+                turnedOffByUser.insert(provider)
+            }
         } catch {
             // A self-heal failure does not interrupt: the recheck result is the basis for the strike count (reconcile may partially succeed).
             SlashVibeLog.log(
@@ -369,7 +379,7 @@ final class AgentMonitoringRuntime {
 
         let after = await hookInstaller.startupHealthCheck(consentedProviders: consented)
         let stillUnhealthy = after.entries
-            .filter { !isSteadyHookStatus($0.status) }
+            .filter { !isSteadyHookStatus($0.status) && !turnedOffByUser.contains($0.provider) }
             .map(\.provider)
         for provider in hookHealthStrikes.recordUnhealthy(providers: stillUnhealthy) {
             hookIntegration.autoDisable(providerNamed: provider)
@@ -392,7 +402,8 @@ final class AgentMonitoringRuntime {
 
     private func reconcileReportLoggingFailures(_ report: HookHealthInspector.Report) async {
         do {
-            try await hookInstaller.reconcileHealthReport(report)
+            let result = try await hookInstaller.reconcileHealthReport(report)
+            hookIntegration.present(result)
         } catch {
             // An install failure (e.g. config directory not writable) must not be silent: monitoring will not work at all, so the field needs a log to check.
             SlashVibeLog.log(

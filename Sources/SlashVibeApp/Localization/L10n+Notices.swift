@@ -116,6 +116,9 @@ extension L10n {
             static func connectFailed(_ name: String) -> String { L10n.string("notice.agent.connectFailed", table: "Errors", arguments: [name]) }
             static func autoDisabled(_ name: String) -> String { L10n.string("notice.agent.autoDisabled", table: "Errors", arguments: [name]) }
             static var claudeSettingsInvalid: String { L10n.string("notice.agent.claudeSettingsInvalid", table: "Errors") }
+            static func configUnreadable(_ path: String) -> String { L10n.string("notice.agent.configUnreadable", table: "Errors", arguments: [path]) }
+            static func configUnwritable(_ path: String) -> String { L10n.string("notice.agent.configUnwritable", table: "Errors", arguments: [path]) }
+            static func backupFailed(_ path: String) -> String { L10n.string("notice.agent.backupFailed", table: "Errors", arguments: [path]) }
         }
 
         enum Account {

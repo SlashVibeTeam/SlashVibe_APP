@@ -23,8 +23,8 @@ Install the first `ai.slashvibe.desktop` build manually after quitting the old a
 | `onboarding.accountSkipped` | The account page was passed signed out; kept across the Screen Recording relaunch, cleared on completion and rerun |
 | `permissions.accessibility.promptRequested` | One-time accessibility-permission prompt flag; if not cleared, the prompt is not shown again |
 | `slashvibe.auth.username` / `slashvibe.auth.displayName` | Cached profile, cleared when the active backend changes (`slashvibe.auth.origin`) |
-| `agentIntegration.enabledProviders` | Set of agents that agreed to install hooks (string array) |
-| `agentIntegration.grokBotEnabled` | Grok Bot read-only source switch; a corrupted or wrong-type value is treated as true |
+| `agentIntegration.enabledProviders` | Set of agents whose hooks are switched on (string array). A new install stores it empty on first launch. Missing on a completed install means the older default, Claude Code and Codex. |
+| `agentIntegration.grokBotEnabled` | Grok Bot read-only source switch. A new install stores false on first launch. A missing, corrupted or wrong-type value is treated as true. |
 | `device.firmware.versionRecord.v1` | [Completed installs](../Device/update-distribution.md) for background update planning. Live probes never write this record. Discard corrupt JSON. |
 | Other UI / settings keys (language, audio device, voice config, etc.) | See [AppPreferenceKeys.swift](../../../Sources/SlashVibeApp/Stores/AppPreferenceKeys.swift) (each key carries a doc comment) |
 
@@ -72,13 +72,13 @@ Note: the current implementation does not write `~/Library/Application Support/S
 
 ## Configuration written into third-party tools
 
-Hook installation writes a SlashVibe section into other tools' config files. **This is the only state that survives after the app is deleted and makes external tools keep calling `hook-relay`:**
+Hook installation writes a SlashVibe section into other tools' config files. **This is the only state that survives after the app is deleted and makes external tools keep calling `hook-relay`.** Next to each of the three files of Claude Code and Codex it can leave `<file>.slashvibe-backup` (before the latest change) and `<file>.slashvibe-original` (before the first one, never removed), which call nothing ([Hook installation](../AgentMonitoring/design/mechanisms.md#hook-installation)):
 
 | File | Content written | Marker / restore |
 |------|----------|-------------|
-| `~/.claude/settings.json` | slashvibe-managed hook group + a managed `statusLine` command (the original command is encoded in that command's comment) | Hook marker `slashvibe-claude-managed`; statusLine marker `# slashvibe-claude-statusline-v1:`, restored on uninstall from that comment |
-| `~/.codex/hooks.json` | codex hooks group | Backup `hooks.json.slashvibe-backup` |
-| `~/.codex/config.toml` | `hooks = true` feature flag + hook trust sub-table `[hooks.state."<key>"]` (`trusted_hash = "sha256:<hex>"`; there is no official installer API, so it is written in Codex's own format) | Idempotent write, can be deleted by hand |
+| `~/.claude/settings.json` | slashvibe-managed hook group + a managed `statusLine` command (the original command is encoded in that command's comment) | Hook marker `slashvibe-claude-managed`; statusLine marker `# slashvibe-claude-statusline-v1:`, restored on uninstall from that comment. Copies `settings.json.slashvibe-backup` and `.slashvibe-original` |
+| `~/.codex/hooks.json` | codex hooks group | Copies `hooks.json.slashvibe-backup` and `.slashvibe-original` |
+| `~/.codex/config.toml` | `hooks = true` feature flag + hook trust sub-table `[hooks.state."<key>"]` (`trusted_hash = "sha256:<hex>"`; there is no official installer API, so it is written in Codex's own format) | Idempotent write, can be deleted by hand. Copies `config.toml.slashvibe-backup` and `.slashvibe-original` |
 | `~/.config/opencode/plugins/slashvibe/` | `server.js` and `tui.js` OpenCode plugin files | Marker-checked files; uninstalled via the in-app OpenCode switch or deleted by hand |
 
 The self-record is `hook-manifest.json`.
@@ -95,7 +95,7 @@ The self-record is `hook-manifest.json`.
 ## Reset for a first-launch test
 
 - The only entry point is `Scripts/dev/reset_first_launch.sh` (usage in [Scripts/README](../../../Scripts/README.md)): it requires the app to quit first (a running app writes defaults back on exit and holds the Runtime lock), then clears defaults, on-disk state and session and legacy Keychain entries. `--snapshot` exports defaults first for upgrade-path replay, `--tcc` also resets the four TCC permissions scoped to the bundle id, and `--dry-run` prints the actions only.
-- Cleared: the defaults domain (including the legacy `.local`), `~/Library/Application Support/SlashVibe` and `StartUpSpeechBar`, `~/.slashvibe/plugin-configs` and `plugin-state.json`, WebKit / Caches / Saved Application State / HTTPStorages, the hook configs in the section above, session items and the old `speech.custom.*` Keychain entries.
+- Cleared: the defaults domain (including the legacy `.local`), `~/Library/Application Support/SlashVibe` and `StartUpSpeechBar`, `~/.slashvibe/plugin-configs` and `plugin-state.json`, WebKit / Caches / Saved Application State / HTTPStorages, the hook configs in the section above, session items and the old `speech.custom.*` Keychain entries. The copies next to the hook configs stay.
 - Preserved: the user-dropped `~/.slashvibe/plugins/` directory and the plugin private data `~/.slashvibe/plugin-data/` (contents are managed by the plugin). `~/.slashvibe/.import-staging/` is not cleared; the next import clears it entirely.
 - Two invariants: delete defaults with `defaults delete` so it goes through cfprefsd — do not `rm` the plist (the cfprefsd cache may write the old values back); clean hook configs by marker namespace, leave only the inert `hooks = true` and trust entries in `~/.codex/config.toml`, and treat the in-app per-agent switch as the authoritative uninstall entry.
 - TCC resets are scoped to the bundle id: `tccutil reset <service>` without a bundle id revokes authorization for all apps. A bare-binary run leaves a TCC entry shown under the executable name (for example "SlashVibeApp"), which a bundle-id reset cannot match and which is harmless. A local ad-hoc build changes the CDHash and triggers re-authorization; a team-signed build's DR does not change across rebuilds (see [System permissions inventory](permissions.md)).

@@ -1,12 +1,8 @@
-import AppKit
 @preconcurrency import ApplicationServices
 import Foundation
 
 public enum AccessibilityPermissionManager {
     private static let promptRequestedDefaultsKey = InfrastructureStorageKeys.Accessibility.promptRequested
-    private static let settingsURL = URL(
-        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-    )!
 
     public static func isTrusted(prompt: Bool = false) -> Bool {
         if prompt, !AXIsProcessTrusted(), shouldPromptForTrust() {
@@ -37,11 +33,6 @@ public enum AccessibilityPermissionManager {
             kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true
         ] as CFDictionary
         return AXIsProcessTrustedWithOptions(options)
-    }
-
-    @MainActor
-    public static func openSystemSettings() {
-        NSWorkspace.shared.open(settingsURL)
     }
 
     /// Electron/Chromium lazy activation: set AXEnhancedUserInterface=true on the target app,

@@ -4,7 +4,7 @@ import SlashVibeDeviceProtocols
 import SlashVibeInfrastructure
 
 /// Source of truth for Agent integration consent and switches: one switch per provider; on = the user consents to install (including Codex
-/// one-click trust), off = uninstall. The one-time prompt on the home page and the Settings "Agent Connections" page share this store.
+/// one-click trust), off = uninstall. The onboarding agents page and the Settings "Agent Connections" page share this store.
 ///
 /// What is persisted is the **consent set** (the desired state); the actual installation on disk is carried out by `HookInstaller`,
 /// and the launch reconcile only covers providers inside the consent set.
@@ -18,19 +18,21 @@ final class HookIntegrationStore: ObservableObject {
 
     @Published private(set) var enabledProviders: Set<String>
     @Published private(set) var providersInFlight: Set<String> = []
-    /// Codex trust pending (installation already succeeded); nil = trust has no anomaly.
+    /// Codex trust pending (installation already succeeded); nil = trust has no anomaly. Set by a switch install, a trust
+    /// retry, and every startup check or patrol that reconciles Codex, so trust it could not write shows too.
     @Published private(set) var codexTrustPendingReason: CodexTrustPendingReason?
-    /// User-readable reason for the most recent operation failure, attributed per provider (the inline red text appears only on
-    /// its own provider row, with no cross-row crosstalk); when a switch operation starts, the old text of the corresponding provider is cleared.
+    /// User-readable reason for the most recent operation failure, attributed per provider (Settings shows it on that provider's
+    /// row, onboarding in a line naming it, whether it is on or off); a switch operation or a trust retry clears its provider's old text when it starts.
     @Published private(set) var lastFailureTexts: [String: String] = [:]
-    /// Error floating window: so people also know when the settings page is not in front of them (clicking connect on the home banner, automatic shutoff by a background health check, a failed trust retry).
+    /// Error floating window: so people also know when the settings page is not in front of them (a switch that fails elsewhere, a failed
+    /// or automatically shut off integration from a background health check, a failed trust retry).
     /// While the settings page is showing, the inline text carries it and the floating window does not pop up again. Wired up by AppServices.
     weak var notices: NoticeCenter?
     /// Providers whose CLI is not installed on this machine: consent remains (the switch stays on), and installation is deferred until the CLI is ready.
     /// Changes only with the config directory on disk and is refreshed when the list appears; shown as inline gray text, distinct from the failure red text.
     @Published private(set) var cliAbsentProviders: Set<String> = []
-    /// Grok Bot is a read-only source: it only reads its local conversation cache and writes no third-party config, so it does not enter the consent set;
-    /// on by default, and can be turned off in settings.
+    /// Grok Bot is a read-only source: it only reads its local conversation cache and writes no third-party config, so it does not enter the consent set.
+    /// Off on a new install; on for an older one that never stored the switch.
     @Published private(set) var grokBotEnabled: Bool
 
     private let defaults: UserDefaults
@@ -44,8 +46,8 @@ final class HookIntegrationStore: ObservableObject {
     init(defaults: UserDefaults, installer: HookInstaller) {
         self.defaults = defaults
         self.installer = installer
-        self.grokBotEnabled = defaults.object(forKey: Self.grokBotEnabledKey) as? Bool ?? true
         if let stored = defaults.stringArray(forKey: Self.enabledProvidersKey) {
+            // The stored choice is the user's, an empty one included.
             self.enabledProviders = Set(stored)
         } else if defaults.bool(forKey: OnboardingStateStore.completionStorageKey) {
             // Onboarding is complete but no choice was ever written: these installs already wrote hooks for Claude Code and Codex
@@ -54,26 +56,17 @@ final class HookIntegrationStore: ObservableObject {
             self.enabledProviders = Set(legacy)
             defaults.set(legacy.sorted(), forKey: Self.enabledProvidersKey)
         } else {
-            // Fresh install: write no third-party config before the user chooses; the home page asks (`needsDecision`).
-            self.enabledProviders = []
-        }
-        self.needsDecision = defaults.stringArray(forKey: Self.enabledProvidersKey) == nil
-    }
-
-    /// The user has not yet made a choice about Agent integration (fresh install); the home page asks once on this basis.
-    @Published private(set) var needsDecision: Bool
-
-    /// Answer to the home page prompt: Connect = turn on the agents the prompt names, those with `connectedByPrompt` (each installs
-    /// on its own); Later = persist an empty choice, and afterwards it is changed only in settings.
-    func decide(connect: Bool) {
-        needsDecision = false
-        if connect {
-            for provider in Provider.allCases where provider.connectedByPrompt {
-                setEnabled(true, for: provider)
+            // New install: nothing is on. Invariant: the choice is stored from the first launch, so skipping onboarding, quitting
+            // midway or relaunching for Screen Recording never leaves an install that reads as an older one.
+            // The Grok Bot key is written first: a launch interrupted between the two takes this branch again.
+            if defaults.object(forKey: Self.grokBotEnabledKey) == nil {
+                defaults.set(false, forKey: Self.grokBotEnabledKey)
             }
-        } else {
-            persistConsent()
+            self.enabledProviders = []
+            defaults.set([String](), forKey: Self.enabledProvidersKey)
         }
+        // Read after the branches, which store it for a new install; a missing key is an older install, where Grok Bot was on.
+        self.grokBotEnabled = defaults.object(forKey: Self.grokBotEnabledKey) as? Bool ?? true
     }
 
     func isEnabled(_ provider: Provider) -> Bool {
@@ -109,6 +102,7 @@ final class HookIntegrationStore: ObservableObject {
         guard enabled != isEnabled(provider) else { return }
         providersInFlight.insert(provider.rawValue)
         lastFailureTexts[provider.rawValue] = nil
+        resolveNotice(provider)
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -137,24 +131,72 @@ final class HookIntegrationStore: ObservableObject {
         }
     }
 
+    /// Presents what a startup check or patrol reconcile did, per consented provider. The reason of a failed install goes to the
+    /// provider's row, and to one notice each time it changes. A provider back in place or not present loses its failure text and
+    /// notice; the Codex trust state goes to the amber row.
+    func present(_ result: HookInstaller.ReconcileResult) {
+        for (name, providerResult) in result.providers {
+            // A switch operation in flight presents its own outcome.
+            guard let provider = Provider(rawValue: name), isEnabled(provider), !isInFlight(provider) else { continue }
+            switch providerResult {
+            case .connected(let trustPending):
+                lastFailureTexts[name] = nil
+                resolveNotice(provider)
+                if provider == .codex {
+                    if trustPending != codexTrustPendingReason {
+                        logTrustPendingIfAny(trustPending, trigger: "reconcile")
+                    }
+                    codexTrustPendingReason = trustPending
+                }
+            case .notPresent:
+                lastFailureTexts[name] = nil
+                resolveNotice(provider)
+                if provider == .codex {
+                    codexTrustPendingReason = nil
+                }
+            case .failed(let error):
+                let text = Self.failureText(for: error)
+                guard lastFailureTexts[name] != text else { continue }
+                lastFailureTexts[name] = text
+                postNotice(provider, level: .warning, title: L10n.Notices.Agent.connectFailed(provider.displayName),
+                           body: text, detail: String(describing: error))
+            }
+        }
+    }
+
     /// Automatic shutoff after the health check repeatedly fails to repair: goes through the same uninstall path to remove consent and managed hooks,
     /// and the inline text explains the reason for the automatic shutoff (distinguished from a manual shutoff). If uninstall fails, consent is not changed — the switch stays
-    /// in place, and the check retries the automatic shutoff on the next tick.
+    /// in place, and the check retries the automatic shutoff on the next tick. A configuration file that cannot be read does not
+    /// count as such a failure: the shutoff completes and leaves the file as it is. A Claude settings file that is not valid JSON
+    /// does: the switch stays on, and the next check after the file is fixed connects again.
     func autoDisable(providerNamed name: String) {
         guard let provider = Provider(rawValue: name) else { return }
         guard !providersInFlight.contains(provider.rawValue), isEnabled(provider) else { return }
         providersInFlight.insert(provider.rawValue)
+        // Why the last repair failed (`present(_:)`): the text shown after the shutoff keeps it, so the user knows what to fix.
+        let reason = lastFailureTexts[provider.rawValue]
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.installer.uninstallProvider(named: provider.rawValue)
+                do {
+                    try await self.installer.uninstallProvider(named: provider.rawValue)
+                } catch let error as HookInstaller.InstallError {
+                    guard case .configUnreadable = error else { throw error }
+                    SlashVibeLog.log(
+                        "hook health auto-disable left an unreadable file as it is provider=\(provider.rawValue): \(error)",
+                        category: .agent,
+                        level: .warning
+                    )
+                }
                 if provider == .codex {
                     self.codexTrustPendingReason = nil
                 }
                 self.removeConsent(provider.rawValue)
-                self.lastFailureTexts[provider.rawValue] = L10n.AppOnboarding.onboardingAgentAutoDisabled
+                // The reason comes first: the Settings row shows one line, and its switch already shows the agent is off.
+                let text = [reason, L10n.AppOnboarding.onboardingAgentAutoDisabled].compactMap { $0 }.joined(separator: "\n")
+                self.lastFailureTexts[provider.rawValue] = text
                 self.postNotice(provider, level: .warning, title: L10n.Notices.Agent.autoDisabled(provider.displayName),
-                                body: L10n.AppOnboarding.onboardingAgentAutoDisabled, detail: nil)
+                                body: text, detail: nil)
             } catch {
                 SlashVibeLog.log(
                     "hook health auto-disable uninstall failed: \(error)",
@@ -171,6 +213,8 @@ final class HookIntegrationStore: ObservableObject {
         let provider = Provider.codex
         guard !providersInFlight.contains(provider.rawValue) else { return }
         providersInFlight.insert(provider.rawValue)
+        lastFailureTexts[provider.rawValue] = nil
+        resolveNotice(provider)
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -181,11 +225,8 @@ final class HookIntegrationStore: ObservableObject {
             } catch {
                 let text = Self.failureText(for: error)
                 self.lastFailureTexts[provider.rawValue] = text
-                // While the switch is still on, no failure text is shown inline: a trust retry failure can only be communicated by the floating window.
-                self.notices?.post(key: "agent.codex.trustRetry.\(UUID().uuidString)", page: "",
-                                   self.noticeContent(provider, level: .error,
-                                                      title: L10n.Notices.Agent.connectFailed(provider.displayName),
-                                                      body: text, detail: String(describing: error)))
+                self.postNotice(provider, level: .error, title: L10n.Notices.Agent.connectFailed(provider.displayName),
+                                body: text, detail: String(describing: error))
                 SlashVibeLog.log(
                     "codex trust retry install failed: \(error)",
                     category: .agent,
@@ -226,7 +267,6 @@ final class HookIntegrationStore: ObservableObject {
     }
 
     private func persistConsent() {
-        needsDecision = false
         defaults.set(Array(enabledProviders).sorted(), forKey: Self.enabledProvidersKey)
         onConsentChanged?(enabledProviders)
     }
@@ -242,9 +282,20 @@ final class HookIntegrationStore: ObservableObject {
             }])
     }
 
+    /// One notice per agent, replaced by a newer one: a failure fixed while the window was hidden must not show up afterwards.
     private func postNotice(_ provider: Provider, level: NoticeCenter.Level, title: String, body: String, detail: String?) {
-        notices?.post(key: "agent.\(provider.rawValue).\(UUID().uuidString)", page: NoticePage.settings,
+        // The queue takes no second notice under a key that is not resolved.
+        resolveNotice(provider)
+        notices?.post(key: Self.noticeKey(provider), page: NoticePage.settings,
                       noticeContent(provider, level: level, title: title, body: body, detail: detail))
+    }
+
+    private func resolveNotice(_ provider: Provider) {
+        notices?.resolve(Self.noticeKey(provider))
+    }
+
+    private static func noticeKey(_ provider: Provider) -> String {
+        "agent.\(provider.rawValue)"
     }
 
     private static func failureText(for error: Error) -> String {
@@ -254,6 +305,12 @@ final class HookIntegrationStore: ObservableObject {
                 return L10n.AppOnboarding.onboardingAgentCodexHooksDisabled
             case .pluginFileConflict:
                 return L10n.AppOnboarding.onboardingAgentOpenCodePluginConflict
+            case .configUnreadable(let path, _):
+                return L10n.Notices.Agent.configUnreadable((path as NSString).abbreviatingWithTildeInPath)
+            case .backupFailed(let path, _):
+                return L10n.Notices.Agent.backupFailed((path as NSString).abbreviatingWithTildeInPath)
+            case .configUnwritable(let path, _):
+                return L10n.Notices.Agent.configUnwritable((path as NSString).abbreviatingWithTildeInPath)
             case .providerNotFound:
                 break
             }
@@ -280,18 +337,6 @@ extension HookIntegrationStore.Provider {
         case .claudeCode: "Claude Code"
         case .codex: "Codex"
         case .openCode: "OpenCode"
-        }
-    }
-
-    /// Whether the home page prompt's Connect turns this agent on. The prompt names Claude Code and Codex; OpenCode is not in the
-    /// prompt text and is turned on only from the settings page.
-    ///
-    /// The switch is exhaustive: an agent added to the consent set says whether the prompt connects it, so the prompt copy and this
-    /// stay in step.
-    var connectedByPrompt: Bool {
-        switch self {
-        case .claudeCode, .codex: true
-        case .openCode: false
         }
     }
 }

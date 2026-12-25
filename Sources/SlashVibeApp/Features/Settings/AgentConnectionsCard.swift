@@ -38,20 +38,20 @@ struct AgentConnectionsCard: View {
 
     /// The switch row of an agent that connects through hooks: on = install hooks (take over events such as approval/questions),
     /// off = uninstall. To the left of the switch the row shows one thing: the spinner while a change is in flight, else the
-    /// session status of a connected agent, else the failure reason of one that is off. Appearing or disappearing does not change
-    /// the row height.
+    /// reason of the last failure, whether the switch is on or off, else the session status of an agent that is on. Appearing or
+    /// disappearing does not change the row height.
     private func hooksRow(for provider: HookIntegrationStore.Provider, product: AgentProduct) -> some View {
         SVSettingsRow(title: provider.displayName) {
             AgentIcon(product: product)
         } trailing: {
             if store.isInFlight(provider) {
                 ProgressView().controlSize(.small)
-            } else if store.isEnabled(provider), store.lastFailureText(for: provider) == nil {
-                AgentSessionStatusWord(display: appServices.screenCoordinator, product: product)
-            } else if let failure = store.lastFailureText(for: provider), !store.isEnabled(provider) {
+            } else if let failure = store.lastFailureText(for: provider) {
                 // One line truncated with hover to see the full text: two lines would stretch this row.
                 Text(failure).font(Typography.caption()).foregroundStyle(Theme.Colors.error)
                     .lineLimit(1).truncationMode(.tail).help(failure)
+            } else if store.isEnabled(provider) {
+                AgentSessionStatusWord(display: appServices.screenCoordinator, product: product)
             }
             SVSwitch(isOn: Binding(get: { store.isEnabled(provider) }, set: { store.setEnabled($0, for: provider) }),
                      label: provider.displayName)

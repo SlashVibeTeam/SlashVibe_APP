@@ -13,6 +13,11 @@ public enum HookConfigInstaller {
     /// do not contain this prefix and are unaffected.
     public static let markerNamespace = "# slashvibe-"
 
+    /// Whether the raw contents name a SlashVibe entry of any generation, also in a file that is not valid JSON.
+    static func holdsManagedEntry(_ contents: Data) -> Bool {
+        contents.range(of: Data(markerNamespace.utf8)) != nil
+    }
+
     // MARK: - command generation
 
     /// `'<relayPath>' --source <source> --socket-path '<socketPath>' [--blocking] <marker>`

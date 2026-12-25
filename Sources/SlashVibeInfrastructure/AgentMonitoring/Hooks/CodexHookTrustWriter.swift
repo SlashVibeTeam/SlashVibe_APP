@@ -336,7 +336,7 @@ public enum CodexHookTrustWriter {
         guard let text = String(data: data, encoding: .utf8) else { return [:] }
         var hashes: [String: String] = [:]
         for (key, range) in trustSectionRanges(in: text) {
-            for line in text[range].split(separator: "\n") {
+            for line in text[range].split(whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 guard trimmed.hasPrefix("trusted_hash"),
                       let equalsIndex = trimmed.firstIndex(of: "=") else { continue }
@@ -386,7 +386,8 @@ public enum CodexHookTrustWriter {
 
     /// Parse the full section of each `[hooks.state."<key>"]` sub-table in config.toml (from the header line to before the next table header).
     private static func trustSectionRanges(in text: String) -> [(String, Range<String.Index>)] {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        // Swift reads CRLF as one character: it ends a line here and still counts as one below.
+        let lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }
 
         // First collect trust sub-table sections by line number [startLine, endLine)
         var blocks: [(key: String, startLine: Int, endLine: Int)] = []
@@ -430,12 +431,13 @@ public enum CodexHookTrustWriter {
         with hash: String
     ) -> String {
         let section = String(text[range])
-        var lines = section.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let lineEnd = section.contains("\r\n" as Character) ? "\r\n" : "\n"
+        var lines = section.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }.map(String.init)
         if let index = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("trusted_hash") }) {
             lines[index] = "trusted_hash = \"\(hash)\""
         } else if let headerIndex = lines.firstIndex(where: { $0.hasPrefix("[hooks.state.") }) {
             lines.insert("trusted_hash = \"\(hash)\"", at: headerIndex + 1)
         }
-        return text[..<range.lowerBound] + lines.joined(separator: "\n") + text[range.upperBound...]
+        return text[..<range.lowerBound] + lines.joined(separator: lineEnd) + text[range.upperBound...]
     }
 }

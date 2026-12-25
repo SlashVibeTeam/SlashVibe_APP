@@ -412,16 +412,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         lastJoystickSampleAt = nil
         verticalInputPath = nil
     }
-    /// Setup starts only after permission admission and verified device communication.
-    public func continueAfterPermissions(granted: Bool, deviceReady: Bool) {
-        guard granted, deviceReady, snapshot.step == .preparation else { return }
-        var next = snapshot
-        next.step = .collection
-        next.ready = false
-        snapshot = next
-        resetPackingIntro()
-    }
-    /// Explicit Next on the permission page. Missing permissions or an absent
+    /// Leaves the setup pages for the lessons. Missing permissions or an absent
     /// device stay real: `ready` remains false until the device reports in.
     public func continueFromPreparation() {
         guard snapshot.step == .preparation else { return }
@@ -493,7 +484,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     }
 
     /// Explicit Next navigation is not evidence of a physical practice action.
-    /// Permission admission stays with continueAfterPermissions; manual browsing
+    /// Leaving `.preparation` stays with continueFromPreparation; manual browsing
     /// also works when the device is disconnected or has not acknowledged a board.
     public func advanceManually() {
         guard active, snapshot.step != .preparation, snapshot.step != .complete else { return }
