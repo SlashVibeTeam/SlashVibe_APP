@@ -28,7 +28,7 @@ struct ScreenVoiceInputCoordinatorTests {
         var completion: VoiceSessionCompletion?
         let subscription = f.host.completionPublisher.sink { completion = $0 }
         defer { subscription.cancel() }
-        f.device.handle(.pushToTalkPressed, target: target)
+        f.handle(.pushToTalkPressed, target: target)
         try await wait { f.host.snapshot.state == .recording }
         try await wait { !f.starter.client.asrContexts.isEmpty }
         try await wait { await f.environment.ocrCalls == 1 }
@@ -38,8 +38,8 @@ struct ScreenVoiceInputCoordinatorTests {
         #expect(f.starter.client.asrContexts == [["foreground AX"]])
         #expect(f.starter.startRequests.first?.sceneContext?.scene == .other)
         // Later page changes do not change the foreground target captured at start, nor trigger IPC delivery.
-        f.device.handle(.pushToTalkReleased, target: .codexConversation(id: "B"))
-        f.device.handle(.pushToTalkPressed, target: .codexConversation(id: "B"))
+        f.handle(.pushToTalkReleased, target: .codexConversation(id: "B"))
+        f.handle(.pushToTalkPressed, target: .codexConversation(id: "B"))
         try await f.complete("paste to captured input")
         #expect(await f.foreground.snapshot() == ["paste to captured input"])
         #expect(f.capturer.clearCallCount == 1)
@@ -54,19 +54,19 @@ struct ScreenVoiceInputCoordinatorTests {
     @Test func contextPrivacySwitchesStillApplyToPhysicalControls() async throws {
         let f = Fixture(contextEnabled: false)
         f.host.start()
-        f.device.handle(.pushToTalkPressed, target: .codexConversation(id: "A"))
+        f.handle(.pushToTalkPressed, target: .codexConversation(id: "A"))
         try await wait { f.host.snapshot.state == .recording }
         #expect(await f.environment.axCalls == 0)
         #expect(await f.environment.ocrCalls == 0)
         #expect(f.starter.client.asrContexts.isEmpty)
-        f.device.handle(.dismissSelected, target: .focusedInput)
+        f.handle(.dismissSelected, target: .focusedInput)
         try await wait { f.host.snapshot.state == .idle }
     }
 
     @Test func deviceDisconnectRetainsOnlyItsOwnedCapture() async throws {
         let f = Fixture()
         f.host.start()
-        f.device.handle(.pushToTalkPressed, target: .focusedInput)
+        f.handle(.pushToTalkPressed, target: .focusedInput)
         try await wait { f.host.snapshot.state == .recording }
         f.audio.emit(AudioChunk(data: Data(repeating: 0x33, count: 320), format: .deepgramLinear16, sequenceNumber: 0))
         f.device.reset()
@@ -90,20 +90,20 @@ struct ScreenVoiceInputCoordinatorTests {
     @Test func reconnectAndStaleReleaseDoNotRestartInterruptedCapture() async throws {
         let f = Fixture()
         f.host.start()
-        f.device.handle(.pushToTalkPressed, target: .focusedInput)
+        f.handle(.pushToTalkPressed, target: .focusedInput)
         try await wait { f.host.snapshot.state == .recording }
         f.audio.emit(AudioChunk(data: Data(repeating: 0x33, count: 320), format: .deepgramLinear16, sequenceNumber: 0))
         f.device.reset()
         try await wait { f.device.activeCaptureID == nil }
         let oldClient = f.starter.client
         let oldAudio = f.recorder.lastSession
-        f.device.handle(.pushToTalkReleased, target: .focusedInput)
+        f.handle(.pushToTalkReleased, target: .focusedInput)
         f.device.reset()
         #expect(f.starter.startRequests.count == 1)
         #expect(oldAudio?.finished == true)
         f.host.cancelCaptureFromOverlay()
         try await wait { f.host.snapshot.state == .idle }
-        f.device.handle(.pushToTalkPressed, target: .focusedInput)
+        f.handle(.pushToTalkPressed, target: .focusedInput)
         try await wait { f.host.snapshot.state == .recording }
         oldClient.emit(.final(text: "old audio", secondPass: nil))
         oldClient.emit(.closed)
@@ -115,7 +115,7 @@ struct ScreenVoiceInputCoordinatorTests {
         #expect(f.starter.startRequests.count == 2)
         #expect(await f.foreground.snapshot().isEmpty)
         #expect(f.enter.snapshot() == 0)
-        f.device.handle(.dismissSelected, target: .focusedInput)
+        f.handle(.dismissSelected, target: .focusedInput)
         try await wait { f.host.snapshot.state == .idle }
         #expect(f.recorder.lastSession?.discarded == true)
     }
@@ -123,7 +123,7 @@ struct ScreenVoiceInputCoordinatorTests {
     @Test func cancellationBeforeQueuedStartNeverOpensASR() async throws {
         let f = Fixture()
         f.host.start()
-        f.device.handle(.pushToTalkPressed, target: .focusedInput)
+        f.handle(.pushToTalkPressed, target: .focusedInput)
         f.host.cancelCaptureFromOverlay()
         try await wait { f.device.activeCaptureID == nil }
         #expect(f.starter.startRequests.isEmpty)
@@ -134,9 +134,9 @@ struct ScreenVoiceInputCoordinatorTests {
         let f = Fixture()
         f.host.start()
         f.host.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .pushToTalkPressed))
-        f.device.handle(.pushToTalkPressed, target: .focusedInput)
+        f.handle(.pushToTalkPressed, target: .focusedInput)
         #expect(f.device.activeCaptureID == nil)
-        f.device.handle(.pushToTalkReleased, target: .focusedInput)
+        f.handle(.pushToTalkReleased, target: .focusedInput)
         try await wait { f.host.snapshot.state == .recording }
         #expect(f.starter.startRequests.count == 1)
         f.host.cancelCaptureFromOverlay()
@@ -166,12 +166,44 @@ struct ScreenVoiceInputCoordinatorTests {
         try await wait { f.host.snapshot.state == .idle }
     }
 
+    @Test func otherReturnsOnlyToItsOwnerWhilePresentationIsBusy() async throws {
+        let f = Fixture()
+        let device = f.device
+        let port: any ScreenOtherDictationPort = device
+        let starter = f.starter
+        let returned = DispatchSemaphore(value: 0)
+        f.host.start()
+        let first = try port.beginScreenOtherDictation { result in
+            #expect(result.result?.original == "inline answer")
+            #expect(device.activeCaptureID == nil)
+            returned.signal()
+        }
+        try #require(first == .started)
+        try #require(f.audio.startedWhilePresentationWasBusy())
+        let second = try port.beginScreenOtherDictation { _ in Issue.record("A stop cannot own the answer") }
+        try #require(second == .stoppedPrevious)
+        let server = Task.detached {
+            guard await eventuallyHolds("Other finalized", timeout: .seconds(2), {
+                !starter.startRequests.isEmpty && starter.client.finalizeCallCount == 1
+            }) else { return }
+            starter.client.emit(.final(text: "inline answer", secondPass: nil))
+            starter.client.emit(.closed)
+        }
+        try #require(settledBeforeRedraw(returned))
+        #expect(f.host.snapshot.state == .idle)
+        await server.value
+        await f.host.cancelCaptureAndWait()
+        #expect(starter.startRequests.count == 1)
+        #expect(await f.foreground.snapshot().isEmpty)
+        #expect(f.recorder.lastSession == nil)
+    }
+
     @Test func immediateRecordingToggleIsNotLostBeforeCaptureStarts() async throws {
         let f = Fixture()
         f.host.start()
-        f.device.handle(.pushToTalkPressed, target: .focusedInput)
-        f.device.handle(.pushToTalkReleased, target: .focusedInput)
-        f.device.handle(.pushToTalkPressed, target: .focusedInput)
+        f.handle(.pushToTalkPressed, target: .focusedInput)
+        f.handle(.pushToTalkReleased, target: .focusedInput)
+        f.handle(.pushToTalkPressed, target: .focusedInput)
         try await f.complete("short gesture")
         #expect(await f.foreground.snapshot() == ["short gesture"])
         #expect(f.device.activeCaptureID == nil)
@@ -185,7 +217,9 @@ struct ScreenVoiceInputCoordinatorTests {
         let voice = f.host
         voice.start()
         var presented = false
-        let id = try voice.beginCapture(source: .globalShortcut, delivery: .focusedInput) { _ in presented = true }
+        let subscription = voice.completionPublisher.sink { _ in presented = true }
+        defer { subscription.cancel() }
+        let id = try voice.beginCapture(source: .globalShortcut, delivery: .focusedInput) { _ in }
         try await wait { voice.snapshot.state == .recording }
         voice.endCapture(id: id)
         try await wait { f.starter.client.finalizeCallCount == 1 }
@@ -201,12 +235,12 @@ struct ScreenVoiceInputCoordinatorTests {
         try #require(settledBeforeRedraw(settled))
         #expect(!presented)
         let detail = VoiceTarget.codexConversation(id: "A")
-        if reset { device.reset() } else { device.handle(.pressSecondary, target: detail) }
+        if reset { device.reset() } else { f.handle(.pressSecondary, target: detail) }
         #expect(f.enter.snapshot() == (reset ? 0 : 1))
 
         await observer.value
         try await wait { presented }
-        device.handle(.pressSecondary, target: detail)
+        f.handle(.pressSecondary, target: detail)
         #expect(f.enter.snapshot() == (reset ? 0 : 1))
     }
 
@@ -217,15 +251,15 @@ struct ScreenVoiceInputCoordinatorTests {
     @Test func detailButtonsPreservePendingPasteWithoutSendingExtraForegroundKeys() async throws {
         let f = Fixture()
         f.host.start()
-        f.device.handle(.pressSecondary, target: .codexConversation(id: "A"))
+        f.handle(.pressSecondary, target: .codexConversation(id: "A"))
         #expect(f.enter.snapshot() == 0)
-        f.device.handle(.pushToTalkPressed, target: .focusedInput)
+        f.handle(.pushToTalkPressed, target: .focusedInput)
         try await wait { f.host.snapshot.state == .recording }
-        f.device.handle(.pushToTalkReleased, target: .codexConversation(id: "B"))
-        f.device.handle(.pushToTalkPressed, target: .codexConversation(id: "B"))
+        f.handle(.pushToTalkReleased, target: .codexConversation(id: "B"))
+        f.handle(.pushToTalkPressed, target: .codexConversation(id: "B"))
         try await f.complete("paste me")
-        f.device.handle(.pressSecondary, target: .codexConversation(id: "B"))
-        f.device.handle(.pressSecondary, target: .codexConversation(id: "B"))
+        f.handle(.pressSecondary, target: .codexConversation(id: "B"))
+        f.handle(.pressSecondary, target: .codexConversation(id: "B"))
         #expect(f.enter.snapshot() == 1)
         #expect(await f.foreground.snapshot() == ["paste me"])
     }
@@ -234,20 +268,20 @@ struct ScreenVoiceInputCoordinatorTests {
     func sendDoesNotEndRecordingInTapOrHoldMode(hold: Bool) async throws {
         let f = Fixture()
         f.host.start()
-        f.device.handle(.pushToTalkPressed, target: .focusedInput)
+        f.handle(.pushToTalkPressed, target: .focusedInput)
         try await wait { f.host.snapshot.state == .recording }
         if hold {
             try await wait { await f.clock.requestedDurations.first == .milliseconds(400) }
             await f.clock.advanceFirst()
             try await wait { f.host.snapshot.pushToTalkMode == .hold }
         } else {
-            f.device.handle(.pushToTalkReleased, target: .focusedInput)
+            f.handle(.pushToTalkReleased, target: .focusedInput)
             try await wait { f.host.snapshot.pushToTalkMode == .tap }
         }
         let captureID = try #require(f.device.activeCaptureID)
 
-        f.device.handle(.pressSecondary, target: .focusedInput)
-        f.device.handle(.pressPrimary, target: .focusedInput)
+        f.handle(.pressSecondary, target: .focusedInput)
+        f.handle(.pressPrimary, target: .focusedInput)
         // Give the existing asynchronous completion path a chance to run; do not only check the moment the key callback returns.
         // wait-exempt: a quiet period: send keys do not end recording for 30 ms.
         for _ in 0..<30 where f.host.snapshot.state == .recording {
@@ -258,12 +292,12 @@ struct ScreenVoiceInputCoordinatorTests {
         #expect(f.enter.snapshot() == 0)
         #expect(await f.foreground.snapshot().isEmpty)
 
-        if !hold { f.device.handle(.pushToTalkPressed, target: .focusedInput) }
-        f.device.handle(.pushToTalkReleased, target: .focusedInput)
+        if !hold { f.handle(.pushToTalkPressed, target: .focusedInput) }
+        f.handle(.pushToTalkReleased, target: .focusedInput)
         try await f.complete("recording stopped by its own button")
         #expect(f.device.activeCaptureID == nil)
         #expect(f.enter.snapshot() == 0)
-        f.device.handle(.pressSecondary, target: .focusedInput)
+        f.handle(.pressSecondary, target: .focusedInput)
         #expect(f.enter.snapshot() == 1)
         #expect(await f.foreground.snapshot() == ["recording stopped by its own button"])
     }
@@ -277,7 +311,7 @@ struct ScreenVoiceInputCoordinatorTests {
 
     @MainActor private final class Fixture {
         let starter = FreshSessionStarter()
-        let audio = MockAudioInputSource()
+        let audio = StopWitness()
         let recorder = MockDictationAudioRecorder()
         let foreground = MockTranscriptPublisher()
         let capturer = MockTranscriptTargetCapturer()
@@ -302,12 +336,14 @@ struct ScreenVoiceInputCoordinatorTests {
             returnKeyHandler: { [enter] in enter.press() },
             usageStatsStore: TestUsageStatsStore(), audioRecorder: recorder, sleepClock: clock, minimumRecordingDuration: .zero
         )
-        lazy var device = ScreenVoiceInputCoordinator(
-            capture: host, voiceState: host,
-            focusedInputHandler: { [unowned self] kind in
-                host.routePhysicalControlEvent(.init(source: .screen, kind: kind))
+        lazy var device = ScreenVoiceInputCoordinator(capture: host, voiceState: host)
+
+        func handle(_ kind: PhysicalControlEventKind, target: VoiceTarget) {
+            if let event = device.handle(kind, target: target) {
+                host.routePhysicalControlEvent(event)
             }
-        )
+        }
+
         func complete(_ text: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
             // A normal server close answers finalize. During drain a close means interrupted speech.
             try await awaitCondition(sourceLocation: sourceLocation) {

@@ -72,7 +72,9 @@ struct VoiceFailureNoticeIntegrationTests {
             withExtendedLifetime(overlay) {}
         }
         var completion: VoiceSessionCompletion?
-        let id = try coordinator.beginCapture(source: .screen, delivery: .focusedInput) { completion = $0 }
+        let subscription = coordinator.completionPublisher.sink { completion = $0 }
+        defer { subscription.cancel() }
+        let id = try coordinator.beginCapture(source: .screen, delivery: .focusedInput) { _ in }
         if scenario != .permissionDenied {
             if networkFails || serviceStartFails {
                 try await wait { logs.messages().contains { $0.contains("connection failure marked") } }

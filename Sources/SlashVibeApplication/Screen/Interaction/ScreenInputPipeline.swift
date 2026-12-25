@@ -7,6 +7,9 @@ import SlashVibeDeviceProtocols
 final class ScreenInputBinding: @unchecked Sendable {
     struct Grant: Sendable {
         let id = UUID()
+        // A gesture reset replaces id but keeps the connection. A disconnect
+        // revokes both, even though the transport still reports the same generation.
+        let connectionID: UUID
         let policy: DeviceEndpointPolicy
         let tutorial: Bool
     }
@@ -65,7 +68,7 @@ final class ScreenInputBinding: @unchecked Sendable {
                 || current?.policy.expectedBindingGeneration != policy.expectedBindingGeneration
             if replacing {
                 if current != nil { publishAvailabilityLocked(false) }
-                current = Grant(policy: policy, tutorial: tutorial)
+                current = Grant(connectionID: UUID(), policy: policy, tutorial: tutorial)
                 blockedTask = nil
                 pendingAdmission = nil
             }
@@ -86,14 +89,16 @@ final class ScreenInputBinding: @unchecked Sendable {
     func setTutorial(_ value: Bool) {
         lock.withLock {
             tutorial = value
-            if let current { self.current = Grant(policy: current.policy, tutorial: value) }
+            if let current {
+                self.current = Grant(connectionID: current.connectionID, policy: current.policy, tutorial: value)
+            }
         }
     }
 
     func invalidateGestures(_ grant: Grant) {
         lock.withLock {
             guard current?.id == grant.id else { return }
-            current = Grant(policy: grant.policy, tutorial: tutorial)
+            current = Grant(connectionID: grant.connectionID, policy: grant.policy, tutorial: tutorial)
         }
     }
 
@@ -215,7 +220,7 @@ final class ScreenInputPipeline {
         }
         DispatchQueue.main.async { [weak screen, binding] in
             defer { if let barrier { binding.finishAdmission(barrier) } }
-            guard binding.grant?.policy.expectedBindingGeneration == observation.bindingGeneration else { return }
+            guard binding.grant?.connectionID == grant.connectionID else { return }
             screen?.presentObservation(observation, session: session)
         }
         switch observation.event {

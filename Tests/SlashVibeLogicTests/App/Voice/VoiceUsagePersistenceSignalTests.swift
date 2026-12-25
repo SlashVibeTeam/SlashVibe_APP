@@ -60,9 +60,7 @@ struct VoiceUsagePersistenceSignalTests {
     }
 
     private func finish(_ coordinator: VoiceSessionCoordinator, _ completion: VoiceSessionCompletion) async throws {
-        let capture = VoiceCaptureReservation(source: .globalShortcut, delivery: .focusedInput,
-                                              completion: nil, tutorial: coordinator.tutorialCompletionHandler)
-        try coordinator.control.reserve(capture, requireEnabled: false)
+        let capture = try coordinator.control.reserve(source: .globalShortcut, delivery: .focusedInput, requireEnabled: false)
         await coordinator.control.captureRunnerDidComplete(completion)
         await coordinator.control.waitForCompletion(id: capture.id)
     }

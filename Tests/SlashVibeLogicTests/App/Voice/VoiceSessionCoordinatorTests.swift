@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import os
 import Testing
 import SlashVibeApplication
 import SlashVibeDomain
@@ -80,7 +81,9 @@ struct VoiceSessionCoordinatorTests {
         defer { subscription.cancel() }
         coordinator.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .pushToTalkPressed))
         coordinator.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .dismissSelected))
-        try #require(await eventuallyHolds { !coordinator.isBusyForDeviceMaintenance })
+        // The microphone is released before its completion reaches the UI queue.
+        try await eventually { !completions.isEmpty }
+        #expect(!coordinator.isBusyForDeviceMaintenance)
         #expect(completions == [.cancelled])
         #expect(stop.snapshot() == 0)
         #expect(audio.startCallCount == 0)
@@ -104,17 +107,21 @@ struct VoiceSessionCoordinatorTests {
             minimumRecordingDuration: .zero
         )
         coordinator.start()
-        var cancelled: [VoiceSessionCompletion.Kind] = []
-        let first = try coordinator.beginCapture(source: .screen, delivery: .focusedInput) { cancelled.append($0.kind) }
+        let cancelled = OSAllocatedUnfairLock(initialState: [VoiceSessionCompletion.Kind]())
+        let first = try coordinator.beginCapture(source: .screen, delivery: .focusedInput) { completion in
+            cancelled.withLock { $0.append(completion.kind) }
+        }
         coordinator.cancelCapture(id: first)
         await coordinator.cancelCaptureAndWait()
-        #expect(cancelled == [.cancelled])
+        #expect(cancelled.withLock { $0 } == [.cancelled])
 
         var publicCompletions: [VoiceSessionCompletion] = []
         let subscription = coordinator.completionPublisher.sink { publicCompletions.append($0) }
         defer { subscription.cancel() }
-        var replies: [VoiceSessionCompletion] = []
-        let second = try coordinator.beginCapture(source: .screen, delivery: .screenOther) { replies.append($0) }
+        let replies = OSAllocatedUnfairLock(initialState: [VoiceSessionCompletion]())
+        let second = try coordinator.beginCapture(source: .screen, delivery: .screenOther) { completion in
+            replies.withLock { $0.append(completion) }
+        }
         coordinator.cancelCapture(id: first)
         coordinator.endCapture(id: first)
         coordinator.releaseCapture(id: second)
@@ -127,9 +134,11 @@ struct VoiceSessionCoordinatorTests {
         starter.client.emit(.final(text: "my answer", secondPass: nil))
         starter.client.emit(.closed)
         try #require(await eventuallyHolds { !coordinator.isBusyForDeviceMaintenance })
-        #expect(replies.count == 1)
-        #expect(replies.first?.result?.original == "my answer")
-        #expect(replies.first?.audio == nil)
+        try #require(await eventuallyHolds { replies.withLock { !$0.isEmpty } })
+        let replySnapshot = replies.withLock { $0 }
+        #expect(replySnapshot.count == 1)
+        #expect(replySnapshot.first?.result?.original == "my answer")
+        #expect(replySnapshot.first?.audio == nil)
         #expect(publicCompletions.isEmpty)
         #expect(await publisher.snapshot().isEmpty)
         #expect(await usage.voiceSessions.isEmpty)
@@ -235,6 +244,21 @@ struct VoiceSessionCoordinatorTests {
         try #require(await eventuallyHolds { await voice.snapshot.state == .finalizing })
         #expect(audio.stopCallCount == 1)
         try #require(await eventuallyHolds { await switcher.snapshot() == [.next] })
+        await voice.cancelCaptureAndWait()
+    }
+
+    @Test
+    func aFinishRequestStopsTheActiveMicrophoneBeforeTheNextRedraw() async throws {
+        let controls = MockPhysicalControlEventSource()
+        let audio = StopWitness()
+        let voice = makeTestVoiceCoordinator(physicalControlSource: controls, audioInputSource: audio)
+        voice.start()
+        controls.send(.init(source: .globalShortcut, kind: .toggleDictation))
+        try #require(audio.startedWhilePresentationWasBusy())
+        let finish = Task.detached { voice.finalizeCaptureFromOverlay() }
+        #expect(audio.stoppedWhilePresentationWasBusy())
+        await finish.value
+        #expect(audio.stopCallCount == 1)
         await voice.cancelCaptureAndWait()
     }
 

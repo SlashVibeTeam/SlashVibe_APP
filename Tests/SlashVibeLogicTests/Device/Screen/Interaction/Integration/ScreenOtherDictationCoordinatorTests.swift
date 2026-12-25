@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 import Testing
@@ -13,10 +14,7 @@ struct ScreenOtherDictationCoordinatorTests {
         let device = Device()
         let workflow = ScreenQuestionWorkflow()
         let coordinator = ScreenOtherDictationCoordinator(
-            voicePort: voice, transport: device, questionWorkflow: workflow,
-            hostSessionHandoff: HostSessionHandoffCoordinator(
-                externalAppFocus: nil, jumpPort: nil, log: { _, _ in }),
-            logHandler: { _, _ in })
+            transport: device, questionWorkflow: workflow, logHandler: { _, _ in })
         let snapshot = question()
         let board = AgentTaskBoardProjection().makeTaskBoard(from: snapshot)
         let interaction = try #require(board.cards.first?.interaction)
@@ -26,20 +24,66 @@ struct ScreenOtherDictationCoordinatorTests {
         workflow.applied(board, snapshotNumber: 1)
         let old = EndpointBindingGeneration(rawValue: 1)
         let new = EndpointBindingGeneration(rawValue: 2)
-        try #require(coordinator.begin(candidate, generation: old) { snapshot })
+        var received = 0
+        func start(_ generation: EndpointBindingGeneration) -> Bool {
+            coordinator.begin(candidate, generation: generation, current: { _ in snapshot }) { id in
+                let completion: @MainActor @Sendable (VoiceSessionCompletion) -> Void = { value in
+                    coordinator.complete(id, completion: value) { _ in snapshot }
+                    received += 1
+                }
+                return try voice.beginScreenOtherDictation { value in
+                    Task { await completion(value) }
+                }
+            }
+        }
+        try #require(start(old))
         try #require(await eventuallyHolds { await device.results(for: old).count == 1 })
         coordinator.reset()
         workflow.reset()
         workflow.applied(board, snapshotNumber: 1)
-        try #require(coordinator.begin(candidate, generation: new) { snapshot })
+        try #require(start(new))
         try #require(await eventuallyHolds { await device.results(for: new).count == 1 })
-        try #require(voice.completions.count == 2)
+        try #require(voice.completionCount == 2)
         voice.finish(0, text: "Old answer")
+        try #require(await eventuallyHolds { @MainActor in received == 1 })
         voice.finish(1, text: "New answer")
         try #require(await eventuallyHolds { await device.results(for: new).count == 2 })
         let results = await device.results(for: new)
         #expect(results.map(\.status) == [.captureStarted, .finalText])
         #expect(results.last?.text == "New answer")
+    }
+
+    @Test(arguments: [ScreenOtherStart.started, .stoppedPrevious])
+    func synchronousCompletionWaitsForAcceptance(_ decision: ScreenOtherStart) async throws {
+        let device = Device()
+        let workflow = ScreenQuestionWorkflow()
+        let coordinator = ScreenOtherDictationCoordinator(
+            transport: device, questionWorkflow: workflow, logHandler: { _, _ in })
+        let snapshot = question()
+        let board = AgentTaskBoardProjection().makeTaskBoard(from: snapshot)
+        let interaction = try #require(board.cards.first?.interaction)
+        let other = try #require(interaction.options.first(where: { $0.kind == .other }))
+        let candidate = USBInputReport.OtherCandidate(
+            waitingID: interaction.waitingID, optionID: other.id, round: 1)
+        workflow.applied(board, snapshotNumber: 1)
+        let generation = EndpointBindingGeneration(rawValue: 3)
+        let completion = VoiceSessionCompletion(
+            kind: .deliveredToScreen(result: .init(original: "Answer", polished: "Answer")),
+            startedAt: Date(), sessionDuration: 1, audio: nil)
+        let consumed = coordinator.begin(candidate, generation: generation, current: { _ in snapshot }) { id in
+            coordinator.complete(id, completion: completion) { _ in snapshot }
+            return decision
+        }
+        #expect(consumed)
+        if decision == .started {
+            try #require(await eventuallyHolds { await device.results(for: generation).count == 2 })
+            let results = await device.results(for: generation)
+            #expect(results.map(\.status) == [.captureStarted, .finalText])
+            #expect(results.last?.text == "Answer")
+        } else {
+            #expect(workflow.questionProgressByCardID.values.allSatisfy { $0.otherDictation.isEmpty })
+            #expect(await device.results(for: generation).isEmpty)
+        }
     }
 
     private func question() -> AgentMonitorSnapshot {
@@ -62,19 +106,21 @@ struct ScreenOtherDictationCoordinatorTests {
         return AgentMonitorSnapshot(presences: [session: presence])
     }
 
-    @MainActor
     private final class Voice: ScreenOtherDictationPort {
-        var completions: [@MainActor (VoiceSessionCompletion) -> Void] = []
+        private let completions = OSAllocatedUnfairLock(initialState: [@Sendable (VoiceSessionCompletion) -> Void]())
+
+        var completionCount: Int { completions.withLock { $0.count } }
 
         func beginScreenOtherDictation(
-            completion: @escaping @MainActor (VoiceSessionCompletion) -> Void
+            completion: @escaping @Sendable (VoiceSessionCompletion) -> Void
         ) throws(VoiceCaptureStartError) -> ScreenOtherStart {
-            completions.append(completion)
+            completions.withLock { $0.append(completion) }
             return .started
         }
 
         func finish(_ index: Int, text: String) {
-            completions[index](VoiceSessionCompletion(
+            let callback = completions.withLock { $0[index] }
+            callback(VoiceSessionCompletion(
                 kind: .deliveredToScreen(result: VoiceTranscriptResult(original: text, polished: text)),
                 startedAt: Date(), sessionDuration: 1, audio: nil))
         }

@@ -1,29 +1,23 @@
-import Combine
-import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-// MARK: - Existing Host-side types directly satisfy the Device ports
-//
-// These conformances belong to Host/Application, not Device/Application.
-// If Device is later split into a separate module, this file can stay on the Host side and be changed to import the Device module.
-
 extension VoiceSessionCoordinator: DisplayVoiceStateSource {
-    public var voiceActivity: DisplayVoiceActivity {
-        Self.displayVoiceActivity(from: snapshot.state)
+    public nonisolated var voiceActivity: DisplayVoiceActivity {
+        control.displayUpdates.retainedValue?.activity ?? .idle
     }
 
-    public var voiceActivityPublisher: AnyPublisher<DisplayVoiceActivity, Never> {
-        $snapshot
-            .map(\.state)
-            .map(Self.displayVoiceActivity(from:))
-            .eraseToAnyPublisher()
+    public nonisolated var displayAudioLevels: [AudioLevelSample] {
+        control.displayLevels.retainedValue ?? []
     }
 
-    private static func displayVoiceActivity(
-        from state: VoiceSessionState
-    ) -> DisplayVoiceActivity {
-        switch state {
+    public nonisolated func makeVoiceActivityStream() -> AsyncStream<DisplayVoiceUpdate> {
+        control.displayUpdates.subscribe(.bufferingNewest(1))
+    }
+}
+
+extension DisplayVoiceActivity {
+    init(_ state: VoiceSessionState) {
+        self = switch state {
         case .idle: .idle
         case .preparing: .preparing
         case .connecting: .connecting

@@ -4,8 +4,8 @@ import SlashVibeDeviceProtocols
 
 /// Answer progress of one card: current question index, staged answers, and the draft sent down when entering this question.
 /// A synchronous question is answered question by question by `cursor` and submitted as a whole group; an asynchronous question is submitted question by question, and `cursor` is computed from the unanswered items.
-public struct ScreenQuestionProgress: Equatable {
-    struct StagedAnswer: Equatable {
+public struct ScreenQuestionProgress: Equatable, Sendable {
+    struct StagedAnswer: Equatable, Sendable {
         let answer: QuestionAnswer
         /// The dictation round adopted when Other is chosen in the answer.
         let otherRound: UInt32?
@@ -19,13 +19,13 @@ public struct ScreenQuestionProgress: Equatable {
         }
     }
 
-    struct OtherDictation: Equatable {
+    struct OtherDictation: Equatable, Sendable {
         let optionID: UInt64
         let round: UInt32
         let text: String
     }
 
-    struct PendingAnswer: Equatable {
+    struct PendingAnswer: Equatable, Sendable {
         let attempt: UInt64
         let questionID: QuestionID
     }

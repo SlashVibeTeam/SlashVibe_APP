@@ -151,6 +151,65 @@ struct VoiceSettlementTests {
         await voice.cancelCaptureAndWait()
     }
 
+    @Test
+    func ownerCanCancelAndReopenBeforePresentationHandlesEitherTake() async throws {
+        let audio = StopWitness()
+        let voice = coordinator(MockPhysicalControlEventSource(), audio, TwoTakes(), MockTranscriptPublisher())
+        let port: any VoiceCapturePort = voice
+        var presented: [VoiceSessionCompletion.Kind] = []
+        let observation = voice.completionPublisher.sink { presented.append($0.kind) }
+        defer { observation.cancel() }
+        voice.start()
+        let cancelled = DispatchSemaphore(value: 0)
+        func settled() -> Bool { cancelled.wait(timeout: .now() + 2) == .success }
+        let first = try port.beginCapture(source: .globalShortcut, delivery: .focusedInput, isolation: nil) { completion in
+            #expect(completion.kind == .cancelled)
+            #expect(!voice.isBusyForDeviceMaintenance)
+            cancelled.signal()
+        }
+        try #require(audio.startedWhilePresentationWasBusy())
+        port.cancelCapture(id: first)
+        try #require(settled())
+        let second = try port.beginCapture(source: .screen, delivery: .screenOther, isolation: nil) { completion in
+            #expect(completion.kind == .cancelled)
+            cancelled.signal()
+        }
+        port.endCapture(id: first)
+        port.cancelCapture(id: first)
+        try #require(audio.startedWhilePresentationWasBusy())
+        #expect(voice.isBusyForDeviceMaintenance)
+        port.cancelCapture(id: second)
+        try #require(settled())
+        #expect(presented.isEmpty)
+        await voice.cancelCaptureAndWait()
+        #expect(presented == [.cancelled])
+        #expect(audio.startCallCount == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func leavingPracticeWaitsForItsOwnCancellationEvenAfterTheMicrophoneStopped(_ settled: Bool) async throws {
+        let audio = StopWitness()
+        let voice = coordinator(MockPhysicalControlEventSource(), audio, TwoTakes(), MockTranscriptPublisher())
+        var outcomes: [VoiceSessionCompletion.Kind] = []
+        var ordinary = 0
+        let observation = voice.completionPublisher.sink { _ in ordinary += 1 }
+        defer { observation.cancel() }
+        voice.tutorialCompletionHandler = { outcomes.append($0.kind) }
+        voice.start()
+        voice.routePhysicalControlEvent(.init(source: .screen, kind: .pushToTalkPressed))
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        voice.tutorialCompletionHandler = nil
+        if settled {
+            voice.cancelCaptureFromOverlay()
+            try #require(audio.stoppedWhilePresentationWasBusy())
+            #expect(outcomes.isEmpty)
+        }
+        await voice.cancelCaptureAndWait()
+        #expect(!voice.isBusyForDeviceMaintenance)
+        #expect(outcomes == [.cancelled])
+        #expect(ordinary == 0)
+    }
+
     private func coordinator(
         _ controls: MockPhysicalControlEventSource, _ audio: StopWitness, _ speech: TwoTakes,
         _ publisher: MockTranscriptPublisher, recorder: WAVDictationAudioRecorder? = nil,

@@ -23,11 +23,12 @@ struct ScreenCaptureControlTests {
         let clock = ManualSleepClock()
         let voice = makeTestVoiceCoordinator(audioInputSource: audio, sleepClock: clock)
         voice.start()
-        let device = ScreenVoiceInputCoordinator(capture: voice, voiceState: voice, focusedInputHandler: { _ in })
+        let device = ScreenVoiceInputCoordinator(capture: voice, voiceState: voice)
+        let publisher = EndpointProjectionPublisherDouble()
         let screen = ScreenCoordinator(
             voiceCoordinator: device, transport: client.runtime,
-            projectionPublisher: EndpointProjectionPublisherDouble(), endpointStore: DeviceEndpointStore(),
-            voiceInputHandler: { kind, target, _ in device.handle(kind, target: target) },
+            projectionPublisher: publisher, endpointStore: DeviceEndpointStore(),
+            voiceInputHandler: { kind, target, _ in _ = device.handle(kind, target: target) },
             deviceVoice: device,
             keymap: {
                 var map = Keymap()
@@ -46,6 +47,9 @@ struct ScreenCaptureControlTests {
         ), bindingGeneration: binding)
         harness.runtime.emit(ready)
         try #require(await eventuallyHolds { await screen.connectionState.phase == .ready })
+        if finish == .heldRelease {
+            try #require(await eventuallyHolds { publisher.lastSnapshot != nil })
+        }
         if finish == .freshBaseline {
             harness.runtime.emit(.init(event: .inputStateInvalidated, bindingGeneration: binding))
         }
@@ -53,6 +57,11 @@ struct ScreenCaptureControlTests {
             kind: .key1Down, sequence: 1, sampleMilliseconds: 0,
             target: finish == .taskDetail ? .init(taskID: 42, snapshotNumber: 1) : nil)), bindingGeneration: binding))
         #expect(audio.startedWhilePresentationWasBusy())
+        #expect(device.voiceActivity != .idle)
+        if finish == .heldRelease {
+            #expect(publisher.sentRecordingWhilePresentationWasBusy())
+        }
+        #expect(voice.snapshot.state == .idle)
         if finish == .routingStopped {
             voice.stop()
         } else {

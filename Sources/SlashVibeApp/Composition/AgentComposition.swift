@@ -51,9 +51,6 @@ enum AgentComposition {
         let deviceVoice = ScreenVoiceInputCoordinator(
             capture: voiceCoordinator,
             voiceState: voiceCoordinator,
-            focusedInputHandler: { kind in
-                voiceCoordinator.routePhysicalControlEvent(PhysicalControlEvent(source: .screen, kind: kind))
-            },
             log: { SlashVibeLog.log($0, category: .voice, level: $1) }
         )
         weak var screenCoordinator: ScreenCoordinator?
@@ -86,7 +83,9 @@ enum AgentComposition {
                     voiceCoordinator.routePhysicalControlEvent(PhysicalControlEvent(source: .screen, kind: kind))
                     return
                 }
-                deviceVoice.handle(kind, target: target)
+                if let event = deviceVoice.handle(kind, target: target) {
+                    voiceCoordinator.routePhysicalControlEvent(event)
+                }
             },
             screenOtherDictation: deviceVoice,
             undoCurrentInputHandler: { voiceCoordinator.undoCurrentInput() },

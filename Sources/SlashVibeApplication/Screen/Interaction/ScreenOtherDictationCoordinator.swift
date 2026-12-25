@@ -2,19 +2,17 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-/// Owns the voice callback and orders its confirmation and terminal result. The Screen
-/// workflow authorizes the candidate both before capture and at backfill.
-@MainActor
+/// Synchronous state owned alongside the Screen's question workflow. Only a round ID
+/// crosses the recording boundary. Admission and completion each ask for live authority.
 final class ScreenOtherDictationCoordinator {
     private let transport: any ScreenOtherDictationResultPort
     private let questionWorkflow: ScreenQuestionWorkflow
-    private let hostSessionHandoff: HostSessionHandoffCoordinator
     private let logHandler: @Sendable (String, LogLevel) -> Void
-    private let voicePort: (any ScreenOtherDictationPort)?
 
     /// The device can reuse every candidate field after a reset. Each acceptance gets a
     /// distinct identity even on the same connection.
     private final class Round {
+        let id = UUID()
         let candidate: USBInputReport.OtherCandidate
         let target: USBInputReport.Target
         let generation: EndpointBindingGeneration
@@ -31,16 +29,12 @@ final class ScreenOtherDictationCoordinator {
     private var active: Round?
 
     init(
-        voicePort: (any ScreenOtherDictationPort)?,
         transport: any ScreenOtherDictationResultPort,
         questionWorkflow: ScreenQuestionWorkflow,
-        hostSessionHandoff: HostSessionHandoffCoordinator,
         logHandler: @escaping @Sendable (String, LogLevel) -> Void
     ) {
-        self.voicePort = voicePort
         self.transport = transport
         self.questionWorkflow = questionWorkflow
-        self.hostSessionHandoff = hostSessionHandoff
         self.logHandler = logHandler
     }
 
@@ -53,33 +47,26 @@ final class ScreenOtherDictationCoordinator {
     func begin(
         _ candidate: USBInputReport.OtherCandidate,
         generation: EndpointBindingGeneration,
-        current: @escaping @MainActor () -> AgentMonitorSnapshot?
+        current: (UInt64) -> AgentMonitorSnapshot?,
+        start: (UUID) throws -> ScreenOtherStart
     ) -> Bool {
         guard active == nil else { return false }
-        guard let port = voicePort, let snapshot = current(),
-              let target = questionWorkflow.otherTarget(for: candidate, snapshot: snapshot),
-              !hostSessionHandoff.controlsWaitingScroll(taskID: target.taskID) else {
+        guard let displayed = questionWorkflow.bindings.otherTarget(for: candidate),
+              let snapshot = current(displayed.taskID),
+              let target = questionWorkflow.otherTarget(for: candidate, snapshot: snapshot) else {
             logHandler("rejected Screen Other candidate: not on the current published question", .warning)
             return true
         }
         let round = Round(candidate, target: target, generation: generation)
         active = round
         do {
-            let start = try port.beginScreenOtherDictation { [weak self] completion in
-                guard let self, self.active === round else { return }
-                // The port can finish synchronously. Confirm acceptance before sending a result.
-                if round.startSend == nil {
-                    round.earlyCompletion = completion
-                } else {
-                    self.finish(round, completion: completion, current: current)
-                }
-            }
+            let result = try start(round.id)
             guard active === round else { return true }
-            switch start {
+            switch result {
             case .started:
                 round.startSend = send(round, status: .captureStarted)
                 if let completion = round.earlyCompletion {
-                    finish(round, completion: completion, current: current)
+                    complete(round.id, completion: completion, current: current)
                 }
             case .stoppedPrevious:
                 active = nil
@@ -93,11 +80,18 @@ final class ScreenOtherDictationCoordinator {
         return true
     }
 
-    private func finish(
-        _ round: Round,
+    func complete(
+        _ id: UUID,
         completion: VoiceSessionCompletion,
-        current: @MainActor () -> AgentMonitorSnapshot?
+        current: (UInt64) -> AgentMonitorSnapshot?
     ) {
+        guard let round = active, round.id == id else { return }
+        // A synchronous terminal callback cannot overtake the acceptance or
+        // confirm a press which only stopped the preceding capture.
+        guard round.startSend != nil else {
+            if round.earlyCompletion == nil { round.earlyCompletion = completion }
+            return
+        }
         active = nil
         guard case .deliveredToScreen(let result) = completion.kind else {
             send(round, status: .failed)
@@ -112,8 +106,7 @@ final class ScreenOtherDictationCoordinator {
             send(round, status: .failed)
             return
         }
-        guard let snapshot = current(),
-              !hostSessionHandoff.controlsWaitingScroll(taskID: round.target.taskID),
+        guard let snapshot = current(round.target.taskID),
               questionWorkflow.stageOtherDictation(
                   round.candidate, for: round.target, text: text, snapshot: snapshot) else {
             logHandler("dropped Screen Other answer: the question moved on", .warning)

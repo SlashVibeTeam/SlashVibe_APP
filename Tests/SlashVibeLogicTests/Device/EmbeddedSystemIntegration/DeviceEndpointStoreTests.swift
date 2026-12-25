@@ -413,6 +413,45 @@ struct DeviceEndpointStoreTests {
         await coordinator.stop()
     }
 
+    @Test(.bug(id: "screen-navigation-after-revocation",
+               "A queued page change must not reach the host after the Screen disconnects"))
+    func disconnectDiscardsNavigationAlreadyQueuedForPresentation() async throws {
+        let transport = EndpointTransportDouble()
+        let ingested = DispatchSemaphore(value: 0)
+        let revoked = DispatchSemaphore(value: 0)
+        let screen = makeScreenCoordinator(transport: transport, store: DeviceEndpointStore(),
+                                           txBatteryHandler: { _, _ in ingested.signal() })
+        let changes = screen.inputAvailability
+        let reader = Task.detached {
+            for await available in changes where !available {
+                revoked.signal()
+                return
+            }
+        }
+        defer { reader.cancel() }
+        var pages: [DisplayNavigationState.Page] = []
+        let observer = screen.navigationStates.compactMap { $0?.page }.sink { pages.append($0) }
+        defer { observer.cancel() }
+        let generation = EndpointBindingGeneration(rawValue: 1)
+        screen.start()
+        try await eventually { transport.startCallCount == 1 }
+        transport.emit(.init(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: generation))
+        try await eventually { screen.connectionState.phase == .ready }
+
+        // The battery event follows navigation on the same reader and can signal
+        // that the page is queued while presentation is still held.
+        transport.emit(.navigationState(.init(page: .list)), generation: generation)
+        transport.emit(.txBattery(.init(freshness: .fresh, isValid: true, percent: 55,
+                                       isCharging: false, hasExternalPower: false, ageMilliseconds: 0)),
+                       generation: generation)
+        try #require(revokedBeforeRedraw(ingested))
+        transport.emit(.init(phase: .disconnected, bindingGeneration: generation))
+        try #require(revokedBeforeRedraw(revoked))
+        try await eventually { screen.connectionState.phase == .disconnected }
+        #expect(pages.isEmpty)
+        await screen.stop()
+    }
+
     private func revokedBeforeRedraw(_ signal: DispatchSemaphore) -> Bool {
         signal.wait(timeout: .now() + 2) == .success
     }
@@ -687,6 +726,25 @@ struct DeviceEndpointStoreTests {
 
     /// Switching the ordering setting reorders with the new strategy right away, in one snapshot: the device never sees an
     /// intermediate board.
+    @Test
+    func aRequestedPracticeBoardCanReachTheDeviceWhilePresentationIsBusy() async throws {
+        let transport = EndpointTransportDouble()
+        let publisher = EndpointProjectionPublisherDouble()
+        let coordinator = makeScreenCoordinator(transport: transport, store: DeviceEndpointStore(), publisher: publisher)
+        coordinator.start()
+        try await eventually { transport.startCallCount == 1 }
+        transport.emit(.init(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: .init(rawValue: 1)))
+        try await eventually { publisher.lastSnapshot != nil }
+        let previous = try #require(publisher.lastSnapshot?.sequence)
+        let board = TaskBoardSnapshot()
+        coordinator.setTutorialBoard(board)
+        // A normal update queued immediately afterwards may coalesce the request, never its force.
+        coordinator.sessionOrderingDidChange()
+        #expect(publisher.sentWhilePresentationWasBusy(after: previous))
+        #expect(publisher.lastSnapshot?.taskBoard == board)
+        await coordinator.stop()
+    }
+
     @Test
     func switchingTheSessionOrderingRepublishesTheBoardInOneSnapshot() async throws {
         let transport = EndpointTransportDouble()
@@ -1717,26 +1775,38 @@ private enum QuestionResponseFailure: Error {
     case unavailable
 }
 
-@MainActor
 private final class ScreenOtherDictationDouble: ScreenOtherDictationPort {
-    private(set) var starts = 0
-    var nextStart: ScreenOtherStart = .started
-    private var completion: (@MainActor (VoiceSessionCompletion) -> Void)?
+    private struct State {
+        var starts = 0
+        var nextStart: ScreenOtherStart = .started
+        var completion: (@Sendable (VoiceSessionCompletion) -> Void)?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var starts: Int { state.withLock { $0.starts } }
+    var nextStart: ScreenOtherStart {
+        get { state.withLock { $0.nextStart } }
+        set { state.withLock { $0.nextStart = newValue } }
+    }
 
     func beginScreenOtherDictation(
-        completion: @escaping @MainActor (VoiceSessionCompletion) -> Void
+        completion: @escaping @Sendable (VoiceSessionCompletion) -> Void
     ) throws(VoiceCaptureStartError) -> ScreenOtherStart {
-        starts += 1
-        guard nextStart == .started else {
-            nextStart = .started
-            return .stoppedPrevious
+        state.withLock { state in
+            state.starts += 1
+            guard state.nextStart == .started else {
+                state.nextStart = .started
+                return .stoppedPrevious
+            }
+            state.completion = completion
+            return .started
         }
-        self.completion = completion
-        return .started
     }
 
     func finish(_ completion: VoiceSessionCompletion) {
-        self.completion?(completion)
+        let callback = state.withLock { $0.completion }
+        callback?(completion)
     }
 }
 
@@ -1917,6 +1987,23 @@ final class EndpointProjectionPublisherDouble: DisplayProjectionPort, @unchecked
     private let lock = NSLock()
     private let commitContinuation: AsyncStream<DisplayProjectionCommit>.Continuation
     private var storedEnvelopes: [DisplayProjectionEnvelope] = []
+    private let published = DispatchSemaphore(value: 0)
+
+    func sentRecordingWhilePresentationWasBusy() -> Bool {
+        waitForSnapshot { $0?.waveform?.recordingState == "recording" }
+    }
+
+    func sentWhilePresentationWasBusy(after sequence: UInt64) -> Bool {
+        waitForSnapshot { ($0?.sequence ?? 0) > sequence }
+    }
+
+    private func waitForSnapshot(_ condition: (DisplaySnapshot?) -> Bool) -> Bool {
+        let deadline = DispatchTime.now() + 2
+        while !condition(lastSnapshot) {
+            guard published.wait(timeout: deadline) == .success else { return false }
+        }
+        return true
+    }
 
     let commits: AsyncStream<DisplayProjectionCommit>
 
@@ -1932,6 +2019,7 @@ final class EndpointProjectionPublisherDouble: DisplayProjectionPort, @unchecked
     func publish(_ envelope: DisplayProjectionEnvelope) async -> DisplayProjectionReceipt {
         lock.withLock {
             storedEnvelopes.append(envelope)
+            published.signal()
             return .submitted
         }
     }

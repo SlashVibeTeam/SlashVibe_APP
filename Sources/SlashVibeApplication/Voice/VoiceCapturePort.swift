@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import SlashVibeDomain
 
@@ -10,15 +9,16 @@ public enum VoiceCaptureDelivery: Sendable, Equatable {
     case screenOther
 }
 
-/// Reserves recording ownership for device debugging; the recording still uses ordinary dictation's context, paste and completion status.
-/// The session ID only authorizes the corresponding caller to control its own recording; an expired ID does not affect later recordings.
-@MainActor
-public protocol VoiceCapturePort: AnyObject {
-    var completionPublisher: AnyPublisher<VoiceSessionCompletion, Never> { get }
+/// Each ID controls one take. The owner receives its terminal result once, after
+/// the reservation is released. Hand off any slow work outside the callback.
+public protocol VoiceCapturePort: AnyObject, Sendable {
+    /// A caller can defer startup until the end of its input turn with `#isolation`.
+    /// Pass nil for immediate scheduling on the capture actor.
     func beginCapture(
         source: PhysicalControlSourceKind,
         delivery: VoiceCaptureDelivery,
-        completion: @escaping @MainActor (VoiceSessionCompletion) -> Void
+        isolation: isolated (any Actor)?,
+        completion: @escaping @Sendable (VoiceSessionCompletion) -> Void
     ) throws(VoiceCaptureStartError) -> UUID
     func repeatCapturePress(id: UUID)
     func releaseCapture(id: UUID)

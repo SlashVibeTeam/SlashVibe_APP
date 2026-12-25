@@ -1,15 +1,21 @@
-import Combine
-import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-/// The voice state port that the host provides to ScreenCoordinator.
-///
-/// This is the inversion point of the reverse dependency between Device and Host: `ScreenCoordinator`
-/// depends only on this protocol, no longer directly on `VoiceSessionCoordinator`, nor on `VoiceSessionSnapshot`.
-@MainActor
-public protocol DisplayVoiceStateSource: AnyObject {
+/// A slow display may skip intermediate pictures. The revision preserves a forced
+/// refresh even if the voice phase has already returned to the previous value.
+/// Recording commands and terminal results never travel on this stream.
+public struct DisplayVoiceUpdate: Sendable, Equatable {
+    public let activity: DisplayVoiceActivity
+    public let revision: UInt64
+
+    public init(activity: DisplayVoiceActivity, revision: UInt64) {
+        self.activity = activity
+        self.revision = revision
+    }
+}
+
+public protocol DisplayVoiceStateSource: AnyObject, Sendable {
     var voiceActivity: DisplayVoiceActivity { get }
-    var audioLevelWindow: [AudioLevelSample] { get }
-    var voiceActivityPublisher: AnyPublisher<DisplayVoiceActivity, Never> { get }
+    var displayAudioLevels: [AudioLevelSample] { get }
+    func makeVoiceActivityStream() -> AsyncStream<DisplayVoiceUpdate>
 }

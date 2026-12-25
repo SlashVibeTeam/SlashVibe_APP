@@ -3,7 +3,9 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-/// Coordinates the active Screen endpoint. Task actions must match an applied display transaction.
+/// Publishes Screen presentation and resolves tutorial, question and host actions
+/// against the same applied board. Link admission, projection and device writes
+/// advance independently of these synchronous UI callbacks.
 @MainActor
 public final class ScreenCoordinator: ObservableObject {
     // Connection observers must not receive a new event for every board refresh.
@@ -12,7 +14,6 @@ public final class ScreenCoordinator: ObservableObject {
 
     private var storedLastSentAt: Date?
     private var storedLastAppliedSequence: UInt64?
-    private var lastPublishedContent: DisplaySnapshot?
     // Do not use @Published: navigation state is subscribed to separately, so changing pages does not trigger a whole-page SwiftUI refresh of views observing this coordinator.
     private var storedNavigationState: DisplayNavigationState? {
         didSet { if oldValue != storedNavigationState { navigationSubject.send(storedNavigationState) } }
@@ -44,14 +45,18 @@ public final class ScreenCoordinator: ObservableObject {
     private let hostSessionHandoff: HostSessionHandoffCoordinator
     private let questionWorkflow: ScreenQuestionWorkflow
     private let screenOtherDictation: ScreenOtherDictationCoordinator
+    private let otherVoice: (any ScreenOtherDictationPort)?
     private let projector: any DisplayProjector
     private let tokenMetricsObservation: (any TokenMetricsStreamSource)?
     private let quotaDiagnostic: @Sendable (String, [String: String]) -> Void
     /// Read each time the list is rebuilt; after a change in Settings, `sessionOrderingDidChange()` triggers a rebuild.
     private let sessionOrdering: @Sendable () -> AgentSessionOrdering
-    private let snapshotScheduler: DisplaySnapshotScheduler
+    private let display: ScreenDisplay
+    private var displayRequests: ScreenDisplayRequests?
+    private var displayTask: Task<Void, Never>?
+    private var presentationTask: Task<Void, Never>?
 
-    private var cancellables: Set<AnyCancellable> = []
+    private var voiceTask: Task<Void, Never>?
     private var inboundTask: Task<Void, Never>?
     private var commitTask: Task<Void, Never>?
     private var taskObservationTask: Task<Void, Never>?
@@ -60,11 +65,7 @@ public final class ScreenCoordinator: ObservableObject {
     private var tokenMetricsTask: Task<Void, Never>?
     private var hasStarted = false
     private var presentationSession = UUID()
-    private var sequence: UInt64 = 0
-    private var consecutiveTransportFailures = 0
-    private var preferredPage: DisplayPage = .glance
-    private var selectedTokenProvider: AgentProvider?
-    private var lastObservedVoiceState: DisplayVoiceActivity = .idle
+    private var previousSequence: UInt64 = 0
     private var tokenMetricsSnapshot = TokenMetricsSnapshot()
     private var agentMonitorSnapshot = AgentMonitorSnapshot()
     private var readyCompletionAfter: Date = .distantFuture
@@ -127,7 +128,7 @@ public final class ScreenCoordinator: ObservableObject {
         self.projector = projector
         self.tokenMetricsObservation = tokenMetricsObservation
         self.quotaDiagnostic = quotaDiagnostic
-        self.snapshotScheduler = DisplaySnapshotScheduler(
+        self.display = ScreenDisplay(
             sleepClock: sleepClock,
             rebuildDebounceDuration: snapshotRebuildDebounceDuration,
             rebuildMinimumInterval: snapshotRebuildMinimumInterval,
@@ -149,9 +150,9 @@ public final class ScreenCoordinator: ObservableObject {
             }
         )
         self.hostSessionHandoff = hostSessionHandoff
+        self.otherVoice = screenOtherDictation
         self.screenOtherDictation = ScreenOtherDictationCoordinator(
-            voicePort: screenOtherDictation, transport: transport, questionWorkflow: questionWorkflow,
-            hostSessionHandoff: hostSessionHandoff, logHandler: resolvedLogHandler)
+            transport: transport, questionWorkflow: questionWorkflow, logHandler: resolvedLogHandler)
         self.inputs = ScreenInputPipeline(
             binding: inputBinding, deviceVoice: deviceVoice, txBatteryHandler: txBatteryHandler,
             keymap: keymap, frontmost: frontmostApplication, clock: keymapClock,
@@ -201,6 +202,9 @@ public final class ScreenCoordinator: ObservableObject {
 
     deinit {
         inboundTask?.cancel()
+        voiceTask?.cancel()
+        displayTask?.cancel()
+        presentationTask?.cancel()
         commitTask?.cancel()
         taskObservationTask?.cancel()
         elapsedTimeTask?.cancel()
@@ -213,7 +217,7 @@ public final class ScreenCoordinator: ObservableObject {
         guard !hasStarted else { return }
         hasStarted = true
 
-        bindInputs()
+        startDisplay()
 
         if let taskObservation {
             taskObservationTask = Task { [weak self] in
@@ -253,7 +257,11 @@ public final class ScreenCoordinator: ObservableObject {
             commitTask = Task { [weak self] in
                 for await commit in commits {
                     guard let self else { return }
-                    if self.hasStarted { self.handleProjectionCommit(commit) }
+                    guard self.hasStarted else { continue }
+                    let session = self.presentationSession
+                    await self.display.record(commit, binding: self.inputs.binding)
+                    guard self.hasStarted, session == self.presentationSession else { continue }
+                    self.handleProjectionCommit(commit)
                 }
             }
         }
@@ -283,7 +291,7 @@ public final class ScreenCoordinator: ObservableObject {
             }
         }
 
-        rebuildSnapshot(reason: "startup", forceSend: true)
+        scheduleSnapshotRebuild(reason: "startup", forceSend: true)
     }
 
     public func stop() async {
@@ -296,7 +304,6 @@ public final class ScreenCoordinator: ObservableObject {
         screenEndpointPolicy = DeviceEndpointPolicy(registry: endpointStore.endpointRegistry, expectedBindingGeneration: nil)
         connectionState = .disconnected
         storedLastAppliedSequence = nil
-        lastPublishedContent = nil
         questionWorkflow.reset()
         readyCompletionAfter = .distantFuture
         orderingWakeTask?.cancel()
@@ -308,24 +315,32 @@ public final class ScreenCoordinator: ObservableObject {
         hostScroll?.resetSession()
         hostSessionHandoff.reset()
 
+        previousSequence = displayRequests?.sequence ?? previousSequence
+        displayRequests = nil
         let tasks = [
+            displayTask,
+            presentationTask,
             inboundTask,
+            voiceTask,
             taskObservationTask,
             elapsedTimeTask,
             connectionTask,
             tokenMetricsTask,
-        ].compactMap { $0 } + snapshotScheduler.cancel()
+        ].compactMap { $0 }
         tasks.forEach { $0.cancel() }
+        displayTask = nil
+        presentationTask = nil
         inboundTask = nil
         taskObservationTask = nil
         elapsedTimeTask = nil
         connectionTask = nil
         tokenMetricsTask = nil
-        cancellables.removeAll()
+        voiceTask = nil
 
+        let sends = await display.cancel()
         await inputs.reset(interrupt: true)
         await transport.stop()
-        for task in tasks {
+        for task in tasks + sends {
             await task.value
         }
     }
@@ -383,7 +398,7 @@ public final class ScreenCoordinator: ObservableObject {
         tutorialBoard = board
         logHandler("tutorial board active=\(board != nil)", .info)
         if changed {
-            tutorialBoardAck.boardChanged(afterSequence: sequence)
+            tutorialBoardAck.boardChanged(afterSequence: displayRequests?.sequence ?? previousSequence)
             tutorial?.invalidateDeviceNavigation()
         }
         scheduleSnapshotRebuild(reason: "tutorial", forceSend: true)
@@ -413,26 +428,6 @@ public final class ScreenCoordinator: ObservableObject {
         let consumed = tutorial.consume(event)
         logHandler("tutorial input source=\(event.source) kind=\(event.kind) ready=\(tutorial.snapshot.ready) step=\(tutorial.snapshot.step) consumed=\(consumed)", .info)
         return wasStartPage || consumed
-    }
-
-    private func bindInputs() {
-        voiceCoordinator.voiceActivityPublisher
-            .dropFirst()
-            .receive(on: RunLoop.main)
-            .sink { [weak self] snapshot in
-                guard let self else { return }
-                let forceSend = snapshot != self.lastObservedVoiceState
-                self.lastObservedVoiceState = snapshot
-                if forceSend {
-                    self.scheduleSnapshotRebuild(
-                        reason: "overlay-phase",
-                        forceSend: true
-                    )
-                } else {
-                    self.scheduleSnapshotRebuild(reason: "overlay-update", forceSend: false)
-                }
-            }
-            .store(in: &cancellables)
     }
 
     /// The ordering setting changed: rebuild the list with the new strategy, merged into one publish by the snapshot scheduler.
@@ -484,161 +479,51 @@ public final class ScreenCoordinator: ObservableObject {
         }
     }
 
-    private func scheduleSnapshotRebuild(reason: String, forceSend: Bool) {
-        snapshotScheduler.scheduleRebuild(reason: reason, forceSend: forceSend) { [weak self] reason, force in
-            self?.rebuildSnapshot(reason: reason, forceSend: force)
-        }
-    }
-
-    private func rebuildSnapshot(reason: String, forceSend: Bool) {
-        sequence += 1
-        let generatedAt = Date()
-        let voiceActivity = voiceCoordinator.voiceActivity
-        let previousSelection = lastSnapshot?.taskBoard?.selectedCardID
-        orderingMemory.observe(agentMonitorSnapshot.presences.values, now: generatedAt)
-        let browsing = isBrowsingDevice(now: generatedAt)
-        scheduleOrderingWake(now: generatedAt, browsing: browsing)
-        var taskBoard = AgentTaskBoardProjection(
-            readyCompletionAfter: readyCompletionAfter, ordering: sessionOrdering(),
-            memory: orderingMemory, frozen: browsing
-        ).makeTaskBoard(
-            from: agentMonitorSnapshot,
-            selectedCardID: previousSelection,
-            previousOrder: lastSnapshot?.taskBoard?.cards.map(\.id) ?? [],
-            questionProgressByCardID: questionWorkflow.questionProgressByCardID,
-            generatedAt: generatedAt
+    private func startDisplay() {
+        let requests = ScreenDisplayRequests(after: previousSequence)
+        let frames = AsyncStream.makeStream(of: DisplayState.self, bufferingPolicy: .bufferingNewest(1))
+        displayRequests = requests
+        voiceTask = requests.followVoice(voiceCoordinator)
+        let output = ScreenDisplay.Output(
+            binding: inputs.binding, publisher: projectionPublisher, projector: projector,
+            voice: voiceCoordinator, diagnostic: quotaDiagnostic, presentation: frames.continuation
         )
-        if let tutorialBoard { taskBoard = tutorialBoard }
-        taskBoard.tokenMetrics = tutorialBoard == nil ? tokenMetricsSnapshot : tutorialBoard?.tokenMetrics
-        let projection = projector.project(
-            sequence: sequence,
-            input: DisplayProjectionInput(
-                preferredPage: preferredPage,
-                selectedTokenProvider: selectedTokenProvider,
-                endpointStatus: screenEndpointPolicy.status,
-                taskBoard: taskBoard,
-                voiceState: voiceActivity,
-                audioLevelWindow: voiceCoordinator.audioLevelWindow
-            ),
-            generatedAt: generatedAt
-        )
-        snapshotScheduler.noteRebuilt()
-        if projection != displayState {
-            displayState = projection
+        displayTask = Task { [display, stream = requests.stream] in
+            await display.run(stream, output: output)
         }
-
-        scheduleSnapshotSend(force: forceSend, reason: reason)
-    }
-
-    private func scheduleSnapshotSend(force: Bool, reason: String) {
-        snapshotScheduler.scheduleSend(force: force, reason: reason) { [weak self] force, reason in
-            guard let self else { return false }
-            let targetSequence = lastSnapshot?.sequence
-            await sendCurrentSnapshot(force: force, reason: reason)
-            return lastSnapshot?.sequence != targetSequence
-        }
-    }
-
-    private static func contentComparableSnapshot(_ snapshot: DisplaySnapshot) -> DisplaySnapshot {
-        var comparable = snapshot
-        comparable.sequence = 0
-        comparable.generatedAt = .distantPast
-        if var metrics = comparable.tokenMetrics {
-            metrics.providers = metrics.providers.map { provider in
-                var provider = provider
-                provider.updatedAt = nil
-                return provider
+        presentationTask = Task { [weak self, stream = frames.stream] in
+            for await frame in stream {
+                guard let self, !Task.isCancelled else { return }
+                if self.displayState != frame { self.displayState = frame }
             }
-            comparable.tokenMetrics = metrics
         }
-        if var waveform = comparable.waveform {
-            waveform.levelBars = []
-            waveform.peak = 0
-            waveform.capturedAt = .distantPast
-            comparable.waveform = waveform
-        }
-        return comparable
     }
 
-    private func sendCurrentSnapshot(force: Bool, reason: String) async {
-        // Only snapshots carrying a dashboard are sent to the device; other display modes are left to the in-app screen view.
-        guard let snapshot = lastSnapshot, snapshot.taskBoard != nil else { return }
-        let endpointPolicy = screenEndpointPolicy
-        guard endpointPolicy.isReady,
-              let generation = endpointPolicy.expectedBindingGeneration,
-              inputs.binding.grant?.policy.permitsDisplay(generation) == true else {
-            quotaDiagnostic("screen.gate", ["status": "blocked", "reason": "endpoint_not_ready"])
-            return
-        }
-        quotaDiagnostic("screen.gate", ["status": "ready", "sequence": String(snapshot.sequence)])
-        guard screenEndpointPolicy == endpointPolicy else { return }
-        let comparable = Self.contentComparableSnapshot(snapshot)
-        guard force || comparable != lastPublishedContent else { return }
-        await publishSnapshot(snapshot, reason: reason, generation: generation, endpointPolicy: endpointPolicy)
-    }
-
-    private func publishSnapshot(
-        _ snapshot: DisplaySnapshot,
-        reason: String,
-        generation: EndpointBindingGeneration,
-        endpointPolicy: DeviceEndpointPolicy
-    ) async {
-        var diagnosticFields = ["sequence": String(snapshot.sequence),
-                                "generation": String(describing: generation)]
-        for (index, metric) in ((snapshot.taskBoard?.tokenMetrics ?? snapshot.tokenMetrics)?.providers ?? []).prefix(2).enumerated() {
-            diagnosticFields["slot_\(index)"] = "\(metric.provider.rawValue):\(metric.billingKind.rawValue)"
-            diagnosticFields["primary_\(index)"] = String(metric.expandedPrimaryValue)
-            diagnosticFields["secondary_\(index)"] = String(metric.expandedSecondaryValue)
-        }
-        quotaDiagnostic("screen.send", diagnosticFields)
-        let receipt = await projectionPublisher.publish(DisplayProjectionEnvelope(
-            target: DeviceEndpointStore.primaryScreenEndpointID,
-            bindingGeneration: generation,
-            snapshot: snapshot
+    private func scheduleSnapshotRebuild(reason: String, forceSend: Bool) {
+        guard let displayRequests else { return }
+        let now = Date()
+        orderingMemory.observe(agentMonitorSnapshot.presences.values, now: now)
+        let browsing = isBrowsingDevice(now: now)
+        scheduleOrderingWake(now: now, browsing: browsing)
+        displayRequests.submit(reason: reason, force: forceSend, content: .init(
+            policy: screenEndpointPolicy,
+            projection: .init(readyCompletionAfter: readyCompletionAfter, ordering: sessionOrdering(),
+                              memory: orderingMemory, frozen: browsing),
+            snapshot: agentMonitorSnapshot, questions: questionWorkflow.questionProgressByCardID,
+            tutorial: tutorialBoard, metrics: tokenMetricsSnapshot
         ))
-        guard screenEndpointPolicy == endpointPolicy else { return }
-        diagnosticFields["receipt"] = String(describing: receipt)
-        quotaDiagnostic("screen.receipt", diagnosticFields)
-        switch receipt {
-        case .submitted:
-            logHandler(
-                "submitted display snapshot reason=\(reason) sequence=\(snapshot.sequence)",
-                .debug
-            )
-        case .unchanged, .superseded:
-            break
-        // The endpoint has no screen to refresh (a simulated device whose build lacks the firmware rendering library): the link is fine and is not counted as a send failure.
-        case .screenUnavailable:
-            break
-        case .rejected, .unavailable:
-            consecutiveTransportFailures += 1
-            logHandler(
-                "failed to send display snapshot reason=\(reason) receipt=\(String(describing: receipt)) failureCount=\(consecutiveTransportFailures)",
-                .error
-            )
-        }
     }
 
-    /// The device's commit result for a sent snapshot. Content that has been committed counts as shown on the device: it updates the send dedup baseline and registers interaction bindings.
+    /// Only the device's applied transaction identifies the options the user can select.
     private func handleProjectionCommit(_ commit: DisplayProjectionCommit) {
-        switch commit {
-        case .applied(let binding, let snapshotNumber, let snapshot):
-            guard screenEndpointPolicy.permitsDisplay(binding), inputs.binding.grant?.policy.permitsDisplay(binding) == true,
-                  snapshot.taskBoard != nil else { return }
-            storedLastAppliedSequence = snapshot.sequence
-            lastPublishedContent = Self.contentComparableSnapshot(snapshot)
-            recordPublishedTaskBindings(snapshot, snapshotNumber: snapshotNumber)
-            storedLastSentAt = Date()
-            consecutiveTransportFailures = 0
-            logHandler("device applied display snapshot sequence=\(snapshot.sequence)", .debug)
-        case .rejected(let binding, let sequence, let reason):
-            guard screenEndpointPolicy.permitsDisplay(binding) else { return }
-            consecutiveTransportFailures += 1
-            logHandler(
-                "device rejected display snapshot sequence=\(sequence) reason=\(reason) failureCount=\(consecutiveTransportFailures)",
-                .error
-            )
-        }
+        guard case .applied(let binding, let snapshotNumber, let snapshot) = commit,
+              screenEndpointPolicy.permitsDisplay(binding),
+              inputs.binding.grant?.policy.permitsDisplay(binding) == true,
+              snapshot.taskBoard != nil else { return }
+        storedLastAppliedSequence = snapshot.sequence
+        recordPublishedTaskBindings(snapshot, snapshotNumber: snapshotNumber)
+        storedLastSentAt = Date()
+        logHandler("device applied display snapshot sequence=\(snapshot.sequence)", .debug)
     }
 
     private func recordPublishedTaskBindings(_ snapshot: DisplaySnapshot, snapshotNumber: UInt64) {
@@ -693,7 +578,6 @@ public final class ScreenCoordinator: ObservableObject {
             readyCompletionAfter = state.updatedAt
         }
         if previousGeneration != endpointPolicy.expectedBindingGeneration {
-            lastPublishedContent = nil
             storedLastAppliedSequence = nil
             voiceTargetResolver.reset()
             storedNavigationState = nil
@@ -708,7 +592,7 @@ public final class ScreenCoordinator: ObservableObject {
         if state != connectionState { connectionState = state }
         if endpointPolicy.isReady,
            previousGeneration != endpointPolicy.expectedBindingGeneration || !wasReady {
-            rebuildSnapshot(reason: "connection-ready", forceSend: true)
+            scheduleSnapshotRebuild(reason: "connection-ready", forceSend: true)
         }
         let level: LogLevel = state.phase == .failed ? .error : .debug
         logHandler(
@@ -968,9 +852,33 @@ public final class ScreenCoordinator: ObservableObject {
             logHandler("rejected Screen Other candidate: no current connection", .warning)
             return true
         }
-        return screenOtherDictation.begin(candidate, generation: generation) { [weak self] in
-            guard let self, self.canRespond(on: generation) else { return nil }
-            return self.agentMonitorSnapshot
+        guard let otherVoice else {
+            logHandler("rejected Screen Other candidate: voice input unavailable", .warning)
+            return true
         }
+        return screenOtherDictation.begin(candidate, generation: generation, current: {
+            otherSnapshot(task: $0, generation: generation)
+        }) { id in
+            try otherVoice.beginScreenOtherDictation { [weak self] completion in
+                // One terminal result per round. The question owner rechecks its identity
+                // and connection after the handoff, even if another round has already opened.
+                Task { [weak self] in
+                    await self?.completeOtherDictation(id, completion: completion, generation: generation)
+                }
+            }
+        }
+    }
+
+    private func completeOtherDictation(
+        _ id: UUID, completion: VoiceSessionCompletion, generation: EndpointBindingGeneration
+    ) {
+        screenOtherDictation.complete(id, completion: completion) {
+            otherSnapshot(task: $0, generation: generation)
+        }
+    }
+
+    private func otherSnapshot(task: UInt64, generation: EndpointBindingGeneration) -> AgentMonitorSnapshot? {
+        guard canRespond(on: generation), !hostSessionHandoff.controlsWaitingScroll(taskID: task) else { return nil }
+        return agentMonitorSnapshot
     }
 }
