@@ -78,6 +78,8 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
     private let remoteFlow: any DeviceFirmwareRemoteFlowCoordination
     private let isServiceActive: () -> Bool
     private var streamTasks: [Task<Void, Never>] = []
+    /// The check started by a pending result that concluded by itself; tests await it.
+    private(set) var concludedInstallCheck: Task<Void, Never>?
 
     init(coordinator: any DeviceFirmwareWorkflowCoordination,
          remoteFlow: any DeviceFirmwareRemoteFlowCoordination,
@@ -106,6 +108,12 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
         }
     }
 
+    /// Once a pending record concludes, nothing else reads the versions, and whatever verdict the page holds predates it.
+    private func checkAfterConcludedInstall() async {
+        guard await coordinator.snapshot().phase == .idle, isServiceActive() else { return }
+        await runCheck()
+    }
+
     private func subscribeStreams() {
         guard streamTasks.isEmpty else { return }
         streamTasks.append(Task { [weak self, remoteFlow] in
@@ -120,37 +128,45 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
         streamTasks.append(Task { [weak self, coordinator] in
             for await snapshot in await coordinator.makeSnapshotStream() {
                 guard let self else { return }
+                let concluded = self.uiState.snapshot.phase == .outcomeUnknown && snapshot.phase == .idle
                 var value = self.uiState
                 value.snapshot = snapshot
                 value.actionErrorMessage = nil
                 value.servicesActive = self.isServiceActive()
                 self.uiState = value
+                // Not awaited here: the stream keeps delivering while the check runs.
+                if concluded {
+                    self.concludedInstallCheck = Task { [weak self] in await self?.checkAfterConcludedInstall() }
+                }
             }
         })
     }
 
-    /// Check entry: optimistic "Checking", handing off to the flow for the three-end connection snapshot (P4 first, voice yields)
-    /// and manifest verdict. When the refreshLive conclusion equals the old state there is no snapshot event, and isChecking is cleared
-    /// based on the await returning.
+    /// Check entry: "Checking" shows at once, since re-reading a pending record takes seconds; then the flow takes the
+    /// three-end connection snapshot (P4 first, voice yields) and the manifest verdict. When the refreshLive conclusion
+    /// equals the old state there is no snapshot event, and isChecking is cleared based on the await returning.
     private func runCheck(resetFailure: Bool = false) async {
+        // Tested and set with no suspension between: a second click, or what the re-read concludes, finds the page busy.
         guard !uiState.isBusy else { return }
-        // Same source as page open: first re-read the workflow source of truth, so pending intents (waiting for device restart) converge at this step,
-        // otherwise "Re-check" can never break through the pending presentation left by the previous round.
-        await coordinator.refresh()
-        // Reset only the batches that explicitly failed this round; pending intents wait for a device observation to conclude, and a refresh must not archive them.
-        let shouldResetFailure = resetFailure && uiState.snapshot.phase == .failed
-        // A re-check revokes the authority of the old error: the copy of the previous round's action failure does not survive across checks,
-        // otherwise red text would still hang on the page after the success state is restored (the remote verdict stream does not clear action errors).
-        if uiState.actionErrorMessage != nil {
-            var value = uiState
-            value.actionErrorMessage = nil
-            uiState = value
-        }
+        let wasShowingFailure = uiState.snapshot.phase == .failed
         var value = uiState
         value.isChecking = true
         value.voiceDeferred = false
+        // A re-check revokes the authority of the old error: the copy of the previous round's action failure does not survive across checks,
+        // otherwise red text would still hang on the page after the success state is restored (the remote verdict stream does not clear action errors).
+        value.actionErrorMessage = nil
         value.servicesActive = isServiceActive()
         uiState = value
+        // Same source as page open: first re-read the workflow source of truth, so pending intents (waiting for device restart) converge at this step,
+        // otherwise "Re-check" can never break through the pending presentation left by the previous round.
+        await coordinator.refresh()
+        // Reset only a failure the page was already showing and that still stands: pending intents wait for a device
+        // observation to conclude, and a failure this re-read has just found is shown before anything is archived.
+        // The coordinator is asked directly because uiState follows a stream and may lag.
+        var shouldResetFailure = false
+        if resetFailure, wasShowingFailure {
+            shouldResetFailure = await coordinator.snapshot().phase == .failed
+        }
         if shouldResetFailure {
             do {
                 try await coordinator.resetFailedUpdate()

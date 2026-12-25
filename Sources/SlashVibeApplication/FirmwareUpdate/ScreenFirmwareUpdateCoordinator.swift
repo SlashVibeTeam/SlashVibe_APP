@@ -3,9 +3,6 @@ import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
 public actor ScreenFirmwareUpdateCoordinator {
-    /// Maximum number of restarts to resend after END is committed; shared by the refresh path and post-install verification.
-    private static let maximumCommittedRestarts = 2
-
     private struct OperationReservation: Equatable, Sendable {
         enum Kind: Sendable {
             case install
@@ -25,6 +22,7 @@ public actor ScreenFirmwareUpdateCoordinator {
     private let transfer: any ScreenFirmwareTransferPort
     private let deviceInspector: any ScreenFirmwareDeviceInspector
     private let restartDevice: @Sendable () async throws -> Void
+    private let restartBudget: ScreenFirmwareRestartBudget
     private let activationCoordinator: ScreenFirmwareActivationCoordinator
     private let currentScreenEndpoint: @Sendable () async -> DeviceEndpointSnapshot?
     private let activationReconciliationAttempts: Int
@@ -58,7 +56,9 @@ public actor ScreenFirmwareUpdateCoordinator {
         restartDevice: @escaping @Sendable () async throws -> Void = {
             throw ScreenFirmwareDeviceRestartError.deviceNotReady
         },
+        isVoiceBusy: @escaping @Sendable () async -> Bool = { false },
         validatePeripheralActivation: @escaping @Sendable () async throws -> Void = {},
+        log: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in },
         activationReconciliationAttempts: Int = 120,
         activationConvergenceAttempts: Int = 3,
         activationReconciliationDelayNanoseconds: UInt64 = 500_000_000,
@@ -70,6 +70,7 @@ public actor ScreenFirmwareUpdateCoordinator {
         self.transfer = transfer
         self.deviceInspector = deviceInspector
         self.restartDevice = restartDevice
+        restartBudget = ScreenFirmwareRestartBudget(restartDevice: restartDevice, isVoiceBusy: isVoiceBusy, log: log)
         self.currentScreenEndpoint = currentScreenEndpoint
         self.activationReconciliationAttempts = max(1, activationReconciliationAttempts)
         self.activationConvergenceAttempts = max(1, activationConvergenceAttempts)
@@ -155,16 +156,19 @@ public actor ScreenFirmwareUpdateCoordinator {
             return currentSnapshot
         }
 
-        let status = await convergePendingActivation(
+        let convergence = await convergePendingActivation(
             status: await activationCoordinator.status(), reservation: reservation)
-        switch status {
+        switch convergence.status {
         case .clear:
             if currentSnapshot.phase == .outcomeUnknown {
                 currentSnapshot = .idle
             }
         case .outcomeUnknown(let record):
             // When the device cannot be observed, keep the intent and the UI presents it as "incomplete"; after reconnecting, the next refresh converges automatically.
-            currentSnapshot = unresolvedSnapshot(record: record)
+            // A record that could not be ended has published why; the generic wording would hide it.
+            if !convergence.endFailed {
+                currentSnapshot = unresolvedSnapshot(record: record)
+            }
         case .journalUnreadable(let detail):
             await discardUnreadableJournal(detail: detail)
         }
@@ -256,7 +260,7 @@ public actor ScreenFirmwareUpdateCoordinator {
             // Release the exclusive transport first, then query the real device state; an ordinary transport failure does not lock upgrades permanently.
             await transfer.release()
             let activationStatus = await convergePendingActivation(
-                status: await activationCoordinator.status(), reservation: reservation)
+                status: await activationCoordinator.status(), reservation: reservation).status
             let requiresReconciliation = activationStatus.blocksInstallation
             // When reconciliation has already given a device-side conclusion (not in effect / rollback / abort), keep that description
             // and do not overwrite it with the transport layer's "commit result unknown".
@@ -301,7 +305,6 @@ public actor ScreenFirmwareUpdateCoordinator {
 
         do {
             try await restartWhenReady(reservation: reservation)
-            var restarts = 0
             var lastError: (any Error)?
             for attempt in 0..<activationReconciliationAttempts {
                 if attempt > 0 {
@@ -321,11 +324,7 @@ public actor ScreenFirmwareUpdateCoordinator {
                 } catch let error as ScreenFirmwareActivationError {
                     switch error {
                     case .activationAwaitingRestart:
-                        guard let next = await attemptCommittedRestart(restarts) else {
-                            lastError = error
-                            continue
-                        }
-                        restarts = next
+                        if !(await restartBudget.restartIfAllowed(operationID: activation.operationID)) { lastError = error }
                     case .activationRolledBack, .activationAborted, .activationNotApplied,
                          .noPendingActivation, .activationJournalUnreadable:
                         // The conclusion is clear: this install did not take, so return a retryable failure immediately instead of idly waiting until timeout.
@@ -451,9 +450,8 @@ public actor ScreenFirmwareUpdateCoordinator {
     /// The conclusion always comes from device facts and does not wait for human confirmation.
     private func convergePendingActivation(
         status: ScreenFirmwareActivationStatus, reservation: OperationReservation
-    ) async -> ScreenFirmwareActivationStatus {
-        guard case .outcomeUnknown = status else { return status }
-        var restarts = 0
+    ) async -> (status: ScreenFirmwareActivationStatus, endFailed: Bool) {
+        guard case .outcomeUnknown(let record) = status else { return (status, false) }
         for attempt in 0..<activationConvergenceAttempts {
             if attempt > 0 {
                 try? await sleep(activationReconciliationDelayNanoseconds)
@@ -464,36 +462,25 @@ public actor ScreenFirmwareUpdateCoordinator {
                     reservation: reservation,
                     publishesPendingOutcome: false
                 )
-                return await activationCoordinator.status()
+                return (await activationCoordinator.status(), false)
             } catch is CancellationError {
-                return await activationCoordinator.status()
+                return (await activationCoordinator.status(), false)
             } catch ScreenFirmwareActivationError.activationAwaitingRestart {
-                guard let next = await attemptCommittedRestart(restarts) else {
-                    return await activationCoordinator.status()
+                guard await restartBudget.restartIfAllowed(operationID: record.operationID) else {
+                    return (await activationCoordinator.status(), false)
                 }
-                restarts = next
             } catch ScreenFirmwareActivationError.reconciliationInconclusive {
                 // While the device is still self-verifying (pending verify) there is briefly no answer; re-read once before concluding.
                 if attempt + 1 >= activationConvergenceAttempts {
-                    return await activationCoordinator.status()
+                    return (await activationCoordinator.status(), false)
                 }
+            } catch ScreenFirmwareActivationError.activationOutcomeUnknown {
+                return (await activationCoordinator.status(), true)
             } catch {
-                return await activationCoordinator.status()
+                return (await activationCoordinator.status(), false)
             }
         }
-        return await activationCoordinator.status()
-    }
-
-    /// END was committed but the device did not reboot: reboot once more and then observe again. The count cap is shared by the two loops;
-    /// quota is consumed only when the reboot command is actually written, and a send failure is left for the next observation round to retry.
-    private func attemptCommittedRestart(_ restarts: Int) async -> Int? {
-        guard restarts < Self.maximumCommittedRestarts else { return nil }
-        do {
-            try await restartDevice()
-        } catch {
-            return nil
-        }
-        return restarts + 1
+        return (await activationCoordinator.status(), false)
     }
 
     /// When the journal cannot be read, the device observation prevails: archive the bad record and allow retry, so a corrupted file does not permanently lock installs.
@@ -566,6 +553,9 @@ public actor ScreenFirmwareUpdateCoordinator {
                 )
             } else {
                 switch error {
+                case ScreenFirmwareActivationError.activationUnverifiable:
+                    // The record is gone and there is nothing for the user to do: publish no failure.
+                    currentSnapshot = .idle
                 case ScreenFirmwareActivationError.activationRolledBack(let targetPartition),
                      ScreenFirmwareActivationError.activationAborted(let targetPartition),
                      ScreenFirmwareActivationError.activationNotApplied(let targetPartition, _):
@@ -631,7 +621,7 @@ public actor ScreenFirmwareUpdateCoordinator {
     }
 
     private func failedSnapshot(
-        image: ScreenFirmwareImageMetadata,
+        image: ScreenFirmwareImageMetadata?,
         progress: ScreenFirmwareTransferProgress?,
         targetPartition: String?,
         error: any Error,
