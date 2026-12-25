@@ -6,12 +6,11 @@ import SlashVibeDomain
 /// manifest × holding records → pair on discovery.
 ///
 /// - The jump anchor comes only from holding records and does not read the manifest: when the session database cannot be read (schema drift, no database file) jumping stays available.
-/// - Discovery gate = the desktop app is open or a live TUI exists (including one parked on the home page): either can reach
-///   sessions of any working directory, the same nature as the Codex GUI list — discover all unarchived sessions in the manifest's
-///   display window; with neither the manifest creates no cards (design/agents/opencode.md "Discovery"), and sessions are brought
-///   onto Screen by live frames. Discovery delivers started + descriptor (`AgentPresenceClaim`), and a jump anchor only from a TUI:
-///   without one the session is `heldWithoutAnchor`.
-///   The same gate holds for over-age eviction: nothing stops being tracked while neither is open.
+/// - Discovery: the open desktop app lists sessions of any working directory, so every unarchived session in the manifest's
+///   display window is discovered; a TUI alone brings in only the session it shows (design/agents/opencode.md "Discovery").
+///   Other sessions are brought onto Screen by live frames. Discovery delivers started + descriptor (`AgentPresenceClaim`), and a
+///   jump anchor only from a TUI: without one the session is `heldWithoutAnchor`.
+///   Over-age eviction takes only the gate, the desktop app or any live TUI: nothing stops being tracked while neither runs.
 ///   Discovery also replays the session's last turn if it started before this activation, the card's status and time after a
 ///   restart (design/agents/opencode.md "Record reading"). A later turn comes from live events: its end replayed ahead of the live
 ///   frame would discard the reply that frame carries. The rows are read at that moment, not taken from the delivered entries: a
@@ -84,8 +83,8 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
 
     // MARK: - Eviction (`PersistedSessionOwner`)
 
-    /// The gate of discovery and eviction (design/agents/opencode.md "Discovery"): neither the desktop app nor a live TUI, including
-    /// one parked on the home page.
+    /// The gate of discovery and eviction (design/agents/opencode.md "Discovery"): the desktop app or any live TUI, whichever page
+    /// it shows.
     public func isAgentProgramRunning() async -> Bool {
         await reachability.snapshot().agentProgramRunning
     }
@@ -120,11 +119,15 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
         guard isStarted, !isStopped else { return }
         let facts = await reachability.snapshot()
         let records = facts.viewers.value ?? []
+        let shown = Set(records.compactMap(\.sessionID))
+        let desktopAppOpen = facts.guiHost != nil
         let agentProgramRunning = facts.agentProgramRunning
         var discoverable: [String] = []
         for (id, entry) in entries {
             let decision = await SessionAdmission.decide(isTracked: tracked.contains(id)) { agentProgramRunning }
             guard decision == .discover, !entry.isArchived else { continue }
+            // The desktop app can open any listed session; a terminal holds only the one it shows.
+            guard desktopAppOpen || shown.contains(id) else { continue }
             guard admission.windowEligible(entry.lastActivityAt, missing: .skip, now: now) else { continue }
             discoverable.append(id)
         }
@@ -154,11 +157,7 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
                 batch.append(contentsOf: lastTurnObservations(row, observedAt: now))
             }
         }
-        var anchorTargets = tracked
-        for record in records {
-            if let id = record.sessionID { anchorTargets.insert(id) }
-        }
-        for id in anchorTargets {
+        for id in tracked.union(shown) {
             guard let host = Self.anchorHost(records, viewing: id) else { continue }
             batch.append(AgentPresenceClaim.persistedJumpAnchorObservation(
                 sessionID: SessionID(product: .openCode, productSessionID: id),
@@ -209,7 +208,6 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
     /// Anchor host: the TUI showing that session first, otherwise the TUI that most recently switched sessions — the same rule as
     /// `OpenCodeViewerRegistry.jumpTarget(sessionID:)` (a TUI can switch to any session, and the executor reselects the TUI by sessionID; the host here is only for the session label). A TUI whose terminal
     /// is unrecognizable does not take part (no unreliable anchor is constructed).
-    /// A TUI whose terminal is unrecognizable does not take part (no unreliable anchor is constructed).
     private nonisolated static func anchorHost(
         _ records: [OpenCodeViewerRecord], viewing sessionID: String
     ) -> TerminalHost? {

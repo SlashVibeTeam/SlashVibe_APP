@@ -39,13 +39,13 @@ import Testing
         case terminalUI, desktopApp
     }
 
-    /// A TUI parked on the home page.
-    private static let parkedTUI: OpenCodeReadLayerWorld.ViewerFixture =
-        (pid: 101, sessionID: nil, updatedAtMSAgo: 1_000, termProgram: "iTerm.app")
+    /// A TUI showing a session, or on its home page with nil.
+    private static func tui(showing sessionID: String?) -> OpenCodeReadLayerWorld.ViewerFixture {
+        (pid: 101, sessionID: sessionID, updatedAtMSAgo: 1_000, termProgram: "iTerm.app")
+    }
 
     @Test(arguments: AgentProgram.allCases)
-    func agentProgramDiscoversTheRecentSessions(_ program: AgentProgram) async throws {
-        // A TUI parked on the home page (sessionID nil) also counts as "present": all unarchived sessions within the display window pass the gate.
+    func discoveryBringsInTheSessionsTheOpenProgramShows(_ program: AgentProgram) async throws {
         let overAgeMS = (AgentMonitorConstants.recentSessionWindow + 3_600) * 1_000
         let world = try await OpenCodeReadLayerWorld.make(
             now: Self.now,
@@ -55,16 +55,23 @@ import Testing
                 (id: "ses-arch", idleMSAgo: 10_000, archived: true),
                 (id: "ses-old", idleMSAgo: overAgeMS, archived: false),
             ],
-            viewers: program == .terminalUI ? [Self.parkedTUI] : [],
+            viewers: program == .terminalUI ? [Self.tui(showing: nil)] : [],
             desktopAppRunning: program == .desktopApp
         )
         defer { Task { await world.teardown() } }
         _ = await world.drainBatches()
 
+        // The desktop app lists every recent session. A TUI brings in the one it shows, and none from its home page.
+        if program == .terminalUI {
+            await world.refresh()
+            #expect(sessionStartedIDs(await world.drainBatches()).isEmpty)
+            try world.setViewer(Self.tui(showing: "ses-a"))
+        }
         await world.refresh()
         let batches = await world.drainBatches()
         let observations = batches.flatMap { $0 }
-        #expect(sessionStartedIDs(batches) == ["ses-a", "ses-b"])  // neither archived nor over-age rows
+        let listed: Set<String> = program == .terminalUI ? ["ses-a"] : ["ses-a", "ses-b"]
+        #expect(sessionStartedIDs(batches) == listed)  // neither archived nor over-age rows
         // Only a TUI is a jump target; the desktop app offers none.
         let jumpHost: TerminalHost? = program == .terminalUI ? .iTerm : nil
         #expect(anchorHost(batches, sessionID: "ses-a") == jumpHost)
@@ -77,6 +84,11 @@ import Testing
             return false
         }
         #expect(hasDescriptor)
+
+        guard program == .terminalUI else { return }
+        try world.setViewer(Self.tui(showing: "ses-b"))
+        await world.refresh()
+        #expect(sessionStartedIDs(await world.drainBatches()) == ["ses-b"])
     }
 
     /// What a session row records of its last turn, and what the card shows of it after a restart.
@@ -285,7 +297,8 @@ import Testing
             viewers: [
                 (pid: 201, sessionID: nil, updatedAtMSAgo: 1_000, termProgram: "ghostty"),
                 (pid: 202, sessionID: "ses-a", updatedAtMSAgo: 60_000, termProgram: "iTerm.app"),
-            ]
+            ],
+            desktopAppRunning: true
         )
         defer { Task { await world.teardown() } }
         _ = await world.drainBatches()
@@ -326,7 +339,7 @@ import Testing
         let world = try await OpenCodeReadLayerWorld.make(
             now: Self.now,
             sessions: [(id: "ses-a", idleMSAgo: 10_000, archived: false)],
-            viewers: program == .terminalUI ? [Self.parkedTUI] : [],
+            viewers: program == .terminalUI ? [Self.tui(showing: "ses-a")] : [],
             desktopAppRunning: program == .desktopApp
         )
         defer { Task { await world.teardown() } }
@@ -337,7 +350,8 @@ import Testing
 
         func setProgram(running: Bool) throws {
             switch program {
-            case .terminalUI: try world.setViewer(running ? Self.parkedTUI : nil)
+            // The gate asks only for a live TUI, so one on its home page opens it.
+            case .terminalUI: try world.setViewer(running ? Self.tui(showing: nil) : nil)
             case .desktopApp: world.setDesktopApp(running: running)
             }
         }

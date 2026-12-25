@@ -28,8 +28,8 @@ public actor OpenCodeReachabilityDetector: ChannelProbe {
             self.guiHost = guiHost
         }
 
-        /// Whether an agent program runs (design/agents/opencode.md "Discovery"): the desktop app or a live TUI, including one
-        /// parked on the home screen.
+        /// Whether an agent program runs, the shared gate of discovery and eviction (design/agents/opencode.md "Discovery"): the
+        /// desktop app or a live TUI, whichever page that TUI shows.
         public var agentProgramRunning: Bool { guiHost != nil || viewers.value?.isEmpty == false }
     }
 
@@ -73,9 +73,10 @@ public actor OpenCodeReachabilityDetector: ChannelProbe {
     /// - Service running: two channels, the desktop app first (`DesktopAppChannelProbe`), then the TUI records, so an open app holds
     ///   every session. The records are decided by the shared decision on their read (`AgentRead.channelResult`). A directory the
     ///   TUI plugin has not written holds nothing, so with the app closed a session stays present only within the activity validity
-    ///   of live activity; one not read yet or not readable leaves the channel `silent`. With a TUI, including one parked on the
-    ///   home screen, every session is `held(bestEffort)` by the TUI showing it, else by the TUI that switched sessions most
-    ///   recently (the rule of jump TUI selection). An unrecognizable terminal only withholds the anchor; the holding fact stands.
+    ///   of live activity; one not read yet or not readable leaves the channel `silent`. A TUI holds only the session it shows,
+    ///   so one on its home page holds nothing; of several TUIs showing a session, the one that started first is the holder, so a
+    ///   later terminal opening it does not change the identity. An unrecognizable terminal only withholds the anchor; the
+    ///   holding fact stands.
     public func probe(_ targets: [LivenessProbeTarget]) async -> [SessionProbeResult] {
         let facts = await snapshot()
         guard facts.serviceRunning else {
@@ -85,8 +86,8 @@ public actor OpenCodeReachabilityDetector: ChannelProbe {
         let guiResult = DesktopAppChannelProbe.result(host: facts.guiHost)
         return targets.map { target in
             let tuiResult = facts.viewers.channelResult(reliability: .bestEffort) { records in
-                let holders = records.sorted { $0.updatedAt > $1.updatedAt }
-                guard let holder = holders.first(where: { $0.sessionID == target.sessionID.productSessionID }) ?? holders.first else {
+                let showing = records.filter { $0.sessionID == target.sessionID.productSessionID }
+                guard let holder = showing.min(by: { ($0.startedAt, $0.pid) < ($1.startedAt, $1.pid) }) else {
                     return .absent(.bestEffort)
                 }
                 return .held(

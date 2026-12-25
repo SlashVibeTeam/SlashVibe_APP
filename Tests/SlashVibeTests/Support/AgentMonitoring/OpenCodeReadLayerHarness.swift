@@ -93,11 +93,12 @@ enum OpenCodeReadLayerHarness {
         pid: Int32,
         sessionID: String?,
         updatedAtMS: Double,
-        termProgram: String = "iTerm.app"
+        termProgram: String = "iTerm.app",
+        startedAtMS: Double = OpenCodeReadLayerHarness.baseMS
     ) throws {
         let object: [String: Any] = [
             "pid": pid,
-            "startedAt": baseMS,
+            "startedAt": startedAtMS,
             "sessionID": sessionID ?? NSNull(),
             "tty": "/dev/ttys000",
             "termProgram": termProgram,
