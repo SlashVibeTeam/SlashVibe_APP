@@ -21,6 +21,7 @@ enum ScreenFirmwareUpdateComposition {
         provider: any FirmwareMaintenanceSessionStarter,
         deviceInspector: any ScreenFirmwareDeviceInspector,
         deviceRestarter: any ScreenFirmwareDeviceRestartPort,
+        lightQueries: any DeviceLightMaintenanceSource,
         currentScreenEndpoint: @escaping @Sendable () async -> DeviceEndpointSnapshot?,
         isVoiceBusy: @escaping @Sendable () async -> Bool,
         journalURL: URL = activationJournalURL(),
@@ -71,7 +72,8 @@ enum ScreenFirmwareUpdateComposition {
         let deviceCoordinator = DeviceFirmwareUpdateCoordinator(screen: coordinator, controller: maintenance,
             screenInspector: imageInspector,
             micInspector: TXRXFirmwareImageInspector(), provider: MicFirmwareMaintenanceSessionStarter(provider: provider),
-            journal: micJournal)
+            journal: micJournal, lightQueries: lightQueries, isVoiceBusy: isVoiceBusy,
+            log: { SlashVibeLog.log($0, category: .update, level: $1) })
         let workflowCoordinator = DeviceFirmwareWorkflowCoordinator(device: deviceCoordinator, screen: coordinator,
             controller: maintenance, display: maintenance,
             log: { SlashVibeLog.log($0, category: .update, level: $1) })

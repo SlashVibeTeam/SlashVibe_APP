@@ -51,6 +51,7 @@ public enum DeviceFirmwareUpdateError: Error, Sendable, Equatable, LocalizedErro
     case invalidRequest(String)
     case unresolvedActivation
     case installationUnverified
+    case updateNotApplied(target: DeviceFirmwareTarget, runningRevision: UInt32)
 
     public var errorDescription: String? {
         switch self {
@@ -58,6 +59,8 @@ public enum DeviceFirmwareUpdateError: Error, Sendable, Equatable, LocalizedErro
         case .invalidRequest(let reason): reason
         case .unresolvedActivation: "Verify the pending device activation, or end the failed task before retrying."
         case .installationUnverified: "The target revision was not continuously confirmed. Verify the result, or end the failed task before retrying."
+        case .updateNotApplied(let target, let runningRevision):
+            "The \(target.rawValue.uppercased()) still runs another version (revision \(runningRevision)). The update can be retried."
         }
     }
 }

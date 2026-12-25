@@ -1,6 +1,7 @@
 import Foundation
 
-/// Written before END; retained until the target revision is observed stable.
+/// Written before END; retained until the device is observed stable on a revision, the target one or another, or the user
+/// ends the task. The installing run itself resolves it only on the target revision.
 public struct MicFirmwareActivationRecord: Codable, Sendable, Equatable {
     public let operationID: UUID
     public let image: DeviceFirmwareImageMetadata

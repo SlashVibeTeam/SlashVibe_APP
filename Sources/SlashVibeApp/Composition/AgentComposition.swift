@@ -39,7 +39,8 @@ enum AgentComposition {
         settingsPort: any ScreenSettingsTransport,
         speakerRouteChanged: @escaping @Sendable (UInt64?, ScreenSettingsCoordinator.SpeakerGainOwner) -> Void,
         debugPort: any ScreenDebugTransport,
-        maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector & ScreenFirmwareDeviceRestartPort,
+        maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector
+            & ScreenFirmwareDeviceRestartPort & DeviceLightMaintenanceSource,
         providerTokenUsageReader: any ProviderTokenUsageSource,
         usageStatsStore: any UsageStatsStore
     ) -> Result {
@@ -133,6 +134,7 @@ enum AgentComposition {
             provider: maintenancePort,
             deviceInspector: screen.deviceEndpoint.renumbering(maintenancePort),
             deviceRestarter: maintenancePort,
+            lightQueries: maintenancePort,
             currentScreenEndpoint: { [deviceEndpointStore] in
                 deviceEndpointStore.endpointRegistry[
                     DeviceEndpointStore.primaryScreenEndpointID
