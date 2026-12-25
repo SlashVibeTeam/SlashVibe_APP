@@ -3,8 +3,9 @@ import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
 /// Zombie-turn check (content layer, design/perception.md "Zombie-turn check"): when a probe reports
-/// a "(re)bind" fact and the agent process recorded on the working main turn is dead (no such pid, or the pid
-/// has been reused by a new process) → end this turn by reusing `.aborted`.
+/// a "(re)bind" fact and the agent process recorded on a working turn is dead (no such pid, or the pid
+/// has been reused by a new process) → end this turn by reusing `.aborted`. Subagent turns are checked like the main
+/// turn: their pending requests keep the card waiting, and a new main turn does not replace them.
 ///
 /// Division of labor between trigger and criterion: the probe axis only reports binding facts (`PresenceReducer.Ingestion.boundHost`
 /// — the same check at three places: first bind / revival / identity change); this reducer holds the death-judgment invariant — a death judgment is
@@ -26,47 +27,63 @@ enum ZombieTurnReducer {
         in registry: AgentPresenceIndex,
         launchTimeOf: (Int32) -> ProcessLaunchTimeQuery
     ) -> AgentMonitorReduction? {
-        guard let record = registry[update.sessionID],
-              let mainTurn = record.presence.currentMainTurn,
-              case .working = mainTurn.state,
-              let executor = mainTurn.executor,
-              let stamped = executor.launchTime else {
-            return nil
-        }
-        switch launchTimeOf(executor.pid) {
-        case .alive(let current) where current == stamped:
-            return nil
-        case .unknown:
-            return nil
-        case .alive, .gone:
-            break
-        }
+        guard let record = registry[update.sessionID] else { return nil }
+        var presence = record.presence
+        var observationState = record.state
+        var drainedRequestIDs: Set<UserInputID> = []
+        var endedTurns: [Turn] = []
 
-        guard let result = TurnTerminationReducer.terminalize(
-            turnID: mainTurn.id,
-            outcome: .aborted,
-            completionText: nil,
-            endedAt: update.checkedAt,
-            priority: ObservationPriority(
-                occurredAt: update.checkedAt,
-                evidence: .persistedRecord
-            ),
-            presence: record.presence,
-            observationState: record.state
-        ) else {
-            return nil
+        for turn in record.presence.turns.values {
+            guard case .working(let lastActivityAt) = turn.state,
+                  let executor = turn.executor,
+                  isDead(executor, launchTimeOf: launchTimeOf),
+                  let result = TurnTerminationReducer.terminalize(
+                      turnID: turn.id,
+                      outcome: .aborted,
+                      completionText: nil,
+                      // An orphaned subagent is not new activity: ending it now would bring an old session back on screen.
+                      endedAt: turn.isSubagent ? lastActivityAt : update.checkedAt,
+                      priority: ObservationPriority(
+                          occurredAt: update.checkedAt,
+                          evidence: .persistedRecord
+                      ),
+                      presence: presence,
+                      observationState: observationState
+                  ) else {
+                continue
+            }
+            presence = result.presence
+            observationState = result.observationState
+            drainedRequestIDs.formUnion(result.drainedRequestIDs)
+            endedTurns.append(turn)
         }
+        guard !endedTurns.isEmpty else { return nil }
 
         var effects: [AgentMonitorEffect] = []
-        if !result.drainedRequestIDs.isEmpty {
-            effects.append(.drainResponseRoutes(requestIDs: result.drainedRequestIDs))
+        if !drainedRequestIDs.isEmpty {
+            effects.append(.drainResponseRoutes(requestIDs: drainedRequestIDs))
         }
-        if mainTurn.parentTurnID == nil {
-            effects.append(.upsertCompletion(presence: result.presence))
+        if endedTurns.contains(where: { $0.parentTurnID == nil }) {
+            effects.append(.upsertCompletion(presence: presence))
         }
 
         var next = registry
-        next.upsert(presence: result.presence, state: result.observationState)
+        next.upsert(presence: presence, state: observationState)
         return AgentMonitorReduction(registry: next, effects: effects)
+    }
+
+    private static func isDead(
+        _ executor: AncestorProcess,
+        launchTimeOf: (Int32) -> ProcessLaunchTimeQuery
+    ) -> Bool {
+        guard let stamped = executor.launchTime else { return false }
+        switch launchTimeOf(executor.pid) {
+        case .alive(let current):
+            return current != stamped
+        case .unknown:
+            return false
+        case .gone:
+            return true
+        }
     }
 }
