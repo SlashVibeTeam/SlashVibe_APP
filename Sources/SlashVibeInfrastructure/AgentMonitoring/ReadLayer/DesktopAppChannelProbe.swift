@@ -2,7 +2,7 @@ import Foundation
 import SlashVibeDomain
 
 /// The desktop app channel of an agent whose running app shows every tracked session: Grok Bot's only channel, and the rule behind
-/// Codex's GUI channel (design/agents/grok-bot.md "Perception", design/agents/codex.md "Perception").
+/// the desktop channels of Codex and OpenCode (design/agents/grok-bot.md, codex.md and opencode.md, "Perception").
 ///
 /// While the app runs, every session is held by its host process, `authoritative`; when it is closed, every session is absent. It is
 /// written over the `AgentAppRunStateSource` port, so a test drives it with a source of its own.

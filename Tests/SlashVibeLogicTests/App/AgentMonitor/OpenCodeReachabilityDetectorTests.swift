@@ -27,6 +27,7 @@ import Testing
                 directoryURL: dirs.viewersDir,
                 launchTime: OpenCodeReadLayerHarness.launchTimeFake()
             ),
+            appRunning: MutableAppRunning(false),
             serviceDetector: service.detector,
             clock: { [clock] in clock.now }
         )
@@ -46,7 +47,7 @@ import Testing
         let first = await detector.snapshot()
         let second = await detector.snapshot()
 
-        #expect(first == OpenCodeReachabilityDetector.Snapshot(serviceRunning: true, viewers: .read([])))
+        #expect(first == OpenCodeReachabilityDetector.Snapshot(serviceRunning: true, viewers: .read([]), guiHost: nil))
         #expect(second == first)
         #expect(service.runs.value == 1)
     }
@@ -97,7 +98,8 @@ import Testing
         serviceRunning: Bool,
         serviceOutput: String? = "4242\n",
         processCommandLine: String? = nil,
-        directory: ViewersDirectory = .present
+        directory: ViewersDirectory = .present,
+        desktopAppRunning: Bool = false
     ) async throws -> [MergedLiveness] {
         let dirs = try OpenCodeReadLayerHarness.makeDirs()
         for viewer in viewers {
@@ -123,6 +125,7 @@ import Testing
                 directoryURL: dirs.viewersDir,
                 launchTime: OpenCodeReadLayerHarness.launchTimeFake()
             ),
+            appRunning: MutableAppRunning(desktopAppRunning),
             serviceDetector: OpenCodeServiceDetector(runExecutable: pgrep)
         )
         let targets = [sessionA, sessionB].map { LivenessProbeTarget(sessionID: $0, recordURL: nil) }
@@ -146,6 +149,24 @@ import Testing
             AgentProcessIdentity(
                 pid: pid, launchTime: Date(timeIntervalSince1970: OpenCodeReadLayerHarness.baseMS / 1_000), kind: .cliWindow),
             reliability: .bestEffort)
+    }
+
+    enum TerminalEvidence: Sendable, CaseIterable {
+        case noTUI, liveTUI, unreadableDirectory
+    }
+
+    @Test(arguments: TerminalEvidence.allCases)
+    func openDesktopAppHoldsEverySessionWhateverTheTerminalsSay(_ terminals: TerminalEvidence) async throws {
+        let results = try await verdicts(
+            viewers: terminals == .liveTUI ? [(pid: 101, sessionID: "ses-a", updatedAtMS: 1_783_000_999_000)] : [],
+            serviceRunning: true,
+            directory: terminals == .unreadableDirectory ? .unreadable : .present,
+            desktopAppRunning: true)
+
+        // `MutableAppRunning` runs the app as pid 1000.
+        let appHold = MergedLiveness.alive(
+            AgentProcessIdentity(pid: 1000, launchTime: nil, kind: .guiApp), reliability: .authoritative)
+        #expect(results == [appHold, appHold])
     }
 
     @Test
@@ -197,6 +218,8 @@ import Testing
         case serviceWithoutTUI
         /// Service absent: every session is authoritatively absent, whatever the holding records say.
         case serviceDown
+        /// Service absent with the desktop app open: the app holds nothing without the executor of its turns.
+        case serviceDownWithDesktopApp
         /// The service probe gives no answer: it reads as not running.
         case serviceProbeFailed
     }
@@ -207,10 +230,11 @@ import Testing
         switch state {
         case .serviceWithoutTUI:
             results = try await verdicts(viewers: [], serviceRunning: true, serviceOutput: "4242\n")
-        case .serviceDown:
+        case .serviceDown, .serviceDownWithDesktopApp:
             results = try await verdicts(
                 viewers: [(pid: 101, sessionID: "ses-a", updatedAtMS: 1_783_000_999_000)],
-                serviceRunning: false, serviceOutput: "")
+                serviceRunning: false, serviceOutput: "",
+                desktopAppRunning: state == .serviceDownWithDesktopApp)
         case .serviceProbeFailed:
             results = try await verdicts(viewers: [], serviceRunning: false, serviceOutput: nil)
         }
