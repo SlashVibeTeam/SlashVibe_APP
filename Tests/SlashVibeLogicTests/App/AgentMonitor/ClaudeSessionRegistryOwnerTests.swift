@@ -38,9 +38,10 @@ import Testing
         sessionID: String,
         entrypoint: String = "cli",
         startedAt: Date = ClaudeSessionRegistryOwnerTests.now,
-        cwd: String = "/tmp/proj"
+        cwd: String = "/tmp/proj",
+        status: String? = nil
     ) throws {
-        let entry: [String: Any] = [
+        var entry: [String: Any] = [
             "pid": Int(pid),
             "sessionId": sessionID,
             "entrypoint": entrypoint,
@@ -48,6 +49,10 @@ import Testing
             "cwd": cwd,
             "name": "Registry \(sessionID.prefix(4))",
         ]
+        if let status {
+            entry["status"] = status
+            entry["statusUpdatedAt"] = Self.now.timeIntervalSince1970 * 1_000
+        }
         try Data(try JSONSerialization.data(withJSONObject: entry))
             .write(to: sessionsDir.appendingPathComponent("\(pid).json"))
     }
@@ -74,6 +79,30 @@ import Testing
         #expect(entry?.recordPath == transcript)
         #expect(entry?.title == "Registry held")
         #expect(entry?.isArchived == false)
+    }
+
+    /// Two processes can hold one session (resumed twice); the dialog may belong to the one still waiting.
+    @Test
+    func dialogsOfASessionHeldTwiceAreClosedOnlyWhenBothProcessesSaySo() async throws {
+        try writeTranscript(name: "twice-1")
+        try writeEntry(pid: 6001, sessionID: "twice-1", entrypoint: "claude-desktop", status: "waiting")
+        try writeEntry(pid: 6002, sessionID: "twice-1", entrypoint: "claude-desktop", status: "idle")
+        let source = ClaudeSessionRegistryOwner(
+            directoryURL: sessionsDir, projectsRootURL: projectsRoot,
+            livePIDs: { [6001, 6002] }, processStartTime: { _ in nil })
+        defer { Task { await source.shutdown() } }
+        let recorder = RegistryEntryRecorder()
+        await recorder.start(source: source)
+        await source.activate()
+        try #require(await eventuallyHolds { await recorder.snapshot().count >= 2 })
+        #expect(await recorder.snapshot().allSatisfy { $0.approvalDialogsClosedAt == nil })
+
+        try writeEntry(pid: 6001, sessionID: "twice-1", entrypoint: "claude-desktop", status: "busy")
+
+        await eventuallyHolds {
+            await source.reconcile()
+            return await recorder.snapshot().last?.approvalDialogsClosedAt == Self.now
+        }
     }
 
     @Test

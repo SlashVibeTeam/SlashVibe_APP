@@ -257,7 +257,9 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
         updatedAt: Date? = nil,
         cwd: String = "/tmp/proj",
         kind: String? = nil,
-        version: String? = nil
+        version: String? = nil,
+        status: String? = nil,
+        statusUpdatedAt: Date? = nil
     ) throws {
         try FileManager.default.createDirectory(
             at: dirs.sessionsDir, withIntermediateDirectories: true)
@@ -276,6 +278,12 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
         }
         if let version {
             entry["version"] = version
+        }
+        if let status {
+            entry["status"] = status
+        }
+        if let statusUpdatedAt {
+            entry["statusUpdatedAt"] = statusUpdatedAt.timeIntervalSince1970 * 1_000
         }
         try Data(try JSONSerialization.data(withJSONObject: entry))
             .write(to: dirs.sessionsDir.appendingPathComponent("\(pid).json"))

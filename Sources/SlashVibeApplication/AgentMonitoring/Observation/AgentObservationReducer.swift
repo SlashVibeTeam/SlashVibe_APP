@@ -131,7 +131,8 @@ public enum AgentObservationReducer {
                     sourceEndAt: nil)
             }
             if case .session(.ended) = observation.payload {
-                return endSession(observation, observationState: existing.state, in: registry)
+                return endSession(
+                    observation, presence: existing.presence, observationState: existing.state, in: registry)
             }
             return ContentFold(
                 reduction: reduceForKnownSession(
