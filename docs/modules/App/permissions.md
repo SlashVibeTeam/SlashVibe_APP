@@ -17,9 +17,13 @@ Denying a permission disables only dependent actions. Recheck on return from Sys
 
 ## Screen Recording
 
-For speech plugins the OCR preference defaults on. Cloud OCR requires separate opt-in and Accessibility to locate the target. Enabling it while unauthorized requests access and saves the change only on success. Revocation preserves the preference. Check permission at each capture. When access is missing, never try another capture method.
+For speech plugins the OCR preference defaults on. Cloud OCR requires separate opt-in and Accessibility to locate the target. Revocation preserves the preference. Check permission at each capture. When access is missing, never try another capture method.
 
 The single-window image stays in memory. Only extracted text can go to the authorized recognizer. See [what can be sent](../VoiceInput/scene-routing.md#privacy-boundary).
+
+## Context switches
+
+Turning on a global plugin switch or a cloud switch for focused input or OCR in Voice settings while a permission it needs is missing saves nothing and opens System Settings for the first missing one, Accessibility before Screen Recording. A later grant does not turn the switch on; the user turns it on again. Turning a switch off needs no permission. The per-plugin switches of the same names check no permission and depend only on the global switch.
 
 ## Shortcut recorder
 
@@ -33,4 +37,5 @@ The single-window image stays in memory. Only extracted text can go to the autho
 - If the old process still sees stale access, a read-only check by the same signed executable may confirm the grant. It cannot take screenshots, prompt or start business services. Log a failed check and retry once. If both attempts fail, keep access unverified across pages. After a confirmed grant, keep Restart SlashVibe available to check again. Otherwise direct the user to System Settings and suggest restarting if access is already on. A confirmed denial or revocation clears the restart offer.
 - Finish cleanup before native termination to avoid blocking the old process from exiting.
 - Accessibility changes take effect without restart. Retry global keyboard capture. Keep onboarding at normal window level during permission dialogs. After the microphone prompt, restore focus once only if the window is still visible, unminimized and unfocused.
+- Every in-app path to System Settings for a missing permission shows the permission guide beside that window. A granted permission gets none. The guide leaves when the grant is seen, when the user closes it, when they leave the page, the setup permission page or the Settings chapter, and when they close the window.
 - A dismissed dashboard warning returns for a newly missing permission, including one granted and later revoked.

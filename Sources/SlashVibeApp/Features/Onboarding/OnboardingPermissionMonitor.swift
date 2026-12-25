@@ -51,13 +51,15 @@ final class OnboardingPermissionMonitor: ObservableObject {
     private var freshScreenRecording: ScreenRecordingAccess = .denied
     private var screenRefreshTask: Task<Void, Never>?
     private var returnToAppCancellable: AnyCancellable?
+    private var windowCloseCancellable: AnyCancellable?
     private weak var permissionWindow: NSWindow?
     private var previousWindowLevel: NSWindow.Level?
     private var permissionReturnPending = false
-    private var showsSettingsGuide = false
     private let settingsGuide = OnboardingSettingsGuide()
+    private let openSettingsPane: (URL) -> Void
 
     init(
+        openSettingsPane: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
         accessibilityCheck: @escaping () -> Bool = { AccessibilityPermissionManager.isTrusted() },
         screenRecordingCheck: @escaping () -> Bool = { ScreenRecordingPermissionManager.preflight() },
         freshScreenRecordingCheck: @escaping () async throws -> Bool = {
@@ -67,6 +69,7 @@ final class OnboardingPermissionMonitor: ObservableObject {
             return try await ScreenRecordingPermissionManager.freshPreflight(executableURL: executableURL)
         }
     ) {
+        self.openSettingsPane = openSettingsPane
         self.accessibilityCheck = accessibilityCheck
         self.accessibilityGranted = accessibilityCheck()
         self.screenRecordingCheck = screenRecordingCheck
@@ -80,10 +83,9 @@ final class OnboardingPermissionMonitor: ObservableObject {
             .sink { _ in onGranted() }
     }
 
-    func startPolling(owner: UUID, showsSettingsGuide: Bool = false) {
+    func startPolling(owner: UUID) {
         if let pollingOwner { stopPolling(owner: pollingOwner) }
         pollingOwner = owner
-        self.showsSettingsGuide = showsSettingsGuide
         poll()
         scheduleFreshScreenRecordingCheck()
         returnToAppCancellable = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
@@ -92,10 +94,25 @@ final class OnboardingPermissionMonitor: ObservableObject {
                 self?.poll()
                 self?.scheduleFreshScreenRecordingCheck()
             }
+        // A closed window can keep its page alive, so the page never stops polling.
+        windowCloseCancellable = NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
+            .sink { [weak self] notification in
+                // Panels are companions of a page, not the window that holds it.
+                guard let window = notification.object as? NSWindow, !(window is NSPanel),
+                      window.styleMask.contains(.titled) else { return }
+                self?.settingsGuide.dismiss()
+            }
         pollingCancellable = Timer.publish(every: 0.75, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
-                self?.poll()
+                guard let self else { return }
+                self.poll()
+                // This process can keep a stale Screen Recording answer while the user is still in System Settings.
+                // Probe per tick only behind a visible screen guide that reads denied: each probe is a child process,
+                // and an unverified answer re-probed would repeat its error log.
+                if self.settingsGuide.isOnScreen, self.guidedPermission == .screen, self.screenRecording == .denied {
+                    self.scheduleFreshScreenRecordingCheck()
+                }
             }
     }
 
@@ -109,6 +126,8 @@ final class OnboardingPermissionMonitor: ObservableObject {
         permissionReturnPending = false
         returnToAppCancellable?.cancel()
         returnToAppCancellable = nil
+        windowCloseCancellable?.cancel()
+        windowCloseCancellable = nil
         screenRefreshTask?.cancel()
         screenRefreshTask = nil
         if let window = permissionWindow, let previousWindowLevel, window.level != previousWindowLevel {
@@ -127,7 +146,23 @@ final class OnboardingPermissionMonitor: ObservableObject {
         if self.microphone != microphone { self.microphone = microphone }
         if accessibilityGranted != accessibility { accessibilityGranted = accessibility }
         if screenRecording != access { screenRecording = access }
-        settingsGuide.updateGranted(accessibility: accessibility, screen: access == .granted, microphone: microphone == .granted)
+        if let guidedPermission, isGranted(guidedPermission) { settingsGuide.dismiss() }
+    }
+
+    func isGranted(_ permission: OnboardingSettingsGuide.Permission) -> Bool {
+        switch permission {
+        case .accessibility: accessibilityGranted
+        case .screen: screenRecording == .granted
+        case .microphone: microphone == .granted
+        }
+    }
+
+    /// The permission the settings guide is showing; nil while there is no guide.
+    var guidedPermission: OnboardingSettingsGuide.Permission? { settingsGuide.permission }
+
+    /// For a page that switches content without disappearing, so that `stopPolling` does not run.
+    func dismissSettingsGuide() {
+        settingsGuide.dismiss()
     }
 
     func refreshScreenRecordingGrant() async {
@@ -218,7 +253,7 @@ final class OnboardingPermissionMonitor: ObservableObject {
         guard !microphoneRequestPending else { return }
         guard currentMicrophoneState() == .undetermined else {
             poll()
-            if microphone == .denied { openMicrophoneSettings() }
+            if microphone == .denied { openSystemSettings(for: .microphone) }
             return
         }
         preparePermissionRequest()
@@ -237,7 +272,7 @@ final class OnboardingPermissionMonitor: ObservableObject {
 
     /// The grant only updates the page. The user decides when to restart.
     func requestScreenRecording() {
-        if showsSettingsGuide { settingsGuide.show(.screen) }
+        showSettingsGuide(for: .screen)
         preparePermissionRequest()
         ScreenRecordingPermissionManager.request()
         poll()
@@ -245,36 +280,22 @@ final class OnboardingPermissionMonitor: ObservableObject {
 
     /// Show the system Accessibility authorization window (first time); after a denial the only path is System Settings.
     func requestAccessibility() {
-        if showsSettingsGuide { settingsGuide.show(.accessibility) }
+        showSettingsGuide(for: .accessibility)
         preparePermissionRequest()
         _ = AccessibilityPermissionManager.requestTrustIfNeeded()
         poll()
     }
 
-    func openAccessibilitySettings() {
-        if showsSettingsGuide { settingsGuide.show(.accessibility) }
+    func openSystemSettings(for permission: OnboardingSettingsGuide.Permission) {
+        showSettingsGuide(for: permission)
         preparePermissionRequest()
-        AccessibilityPermissionManager.openSystemSettings()
+        openSettingsPane(permission.settingsPane)
     }
 
-    func openScreenRecordingSettings() {
-        if showsSettingsGuide { settingsGuide.show(.screen) }
-        preparePermissionRequest()
-        NSWorkspace.shared.open(
-            URL(
-                string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-            )!
-        )
-    }
-
-    func openMicrophoneSettings() {
-        if showsSettingsGuide { settingsGuide.show(.microphone) }
-        preparePermissionRequest()
-        NSWorkspace.shared.open(
-            URL(
-                string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-            )!
-        )
+    /// A granted permission gets no guide. Polls first: the published state can be a timer tick old.
+    private func showSettingsGuide(for permission: OnboardingSettingsGuide.Permission) {
+        poll()
+        if !isGranted(permission) { settingsGuide.show(permission) }
     }
 
     private func currentMicrophoneState() -> OnboardingPermissionState {

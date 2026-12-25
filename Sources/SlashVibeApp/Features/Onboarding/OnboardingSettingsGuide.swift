@@ -3,16 +3,32 @@ import SlashVibeDeviceProtocols
 import Combine
 import SwiftUI
 
-/// A nonactivating companion to System Settings. It never raises the onboarding window.
+/// A nonactivating companion to System Settings. It never raises the app window.
 @MainActor
 final class OnboardingSettingsGuide {
-    enum Permission { case accessibility, screen, microphone }
+    enum Permission {
+        case accessibility, screen, microphone
+
+        /// The System Settings pane that lists the apps holding this permission.
+        var settingsPane: URL {
+            let address = switch self {
+            case .accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            case .screen: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            case .microphone: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            }
+            return URL(string: address)!
+        }
+    }
+
     private var host: SwiftUIFloatingPanelHost<OnboardingSettingsGuideView>?
     private var dragHintHost: SwiftUIFloatingPanelHost<PermissionDragGestureHint>?
     private var timer: AnyCancellable?
-    private var permission: Permission?
+    private(set) var permission: Permission?
     private var isDragging = false
     private let layout = OnboardingSettingsGuideLayout()
+
+    /// False while a shown guide waits for System Settings to come to the front.
+    var isOnScreen: Bool { host?.panel.isVisible == true }
 
     func show(_ permission: Permission) {
         dismiss()
@@ -58,13 +74,6 @@ final class OnboardingSettingsGuide {
         updatePosition()
         timer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in self?.updatePosition() }
-    }
-
-    func updateGranted(accessibility: Bool, screen: Bool, microphone: Bool) {
-        switch permission {
-        case .accessibility where accessibility, .screen where screen, .microphone where microphone: dismiss()
-        default: break
-        }
     }
 
     private func pauseDragHint() {

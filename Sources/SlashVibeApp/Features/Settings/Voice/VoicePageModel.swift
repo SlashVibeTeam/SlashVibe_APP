@@ -26,6 +26,7 @@ final class VoicePageModel: ObservableObject {
     private let usageStatsStore: any UsageStatsStore
     private let capabilitiesProvider: any SpeechCapabilitiesSource
     private let speechSettings: SpeechSettingsStore
+    private let permissions: OnboardingPermissionMonitor
     private let calendar: Calendar
     private let clock: () -> Date
     private var refreshGeneration = 0
@@ -35,6 +36,7 @@ final class VoicePageModel: ObservableObject {
         usageStatsStore: any UsageStatsStore,
         capabilitiesProvider: any SpeechCapabilitiesSource,
         speechSettings: SpeechSettingsStore,
+        permissions: OnboardingPermissionMonitor,
         uiState: VoicePageUIState = .initial,
         calendar: Calendar = .current,
         clock: @escaping () -> Date = { Date() }
@@ -42,6 +44,7 @@ final class VoicePageModel: ObservableObject {
         self.usageStatsStore = usageStatsStore
         self.capabilitiesProvider = capabilitiesProvider
         self.speechSettings = speechSettings
+        self.permissions = permissions
         self.uiState = uiState
         self.calendar = calendar
         self.clock = clock
@@ -126,67 +129,35 @@ final class VoicePageModel: ObservableObject {
         }
     }
 
-    /// AX context sub-switch: turning it on strongly depends on Accessibility authorization — if not authorized, first show the system authorization window;
-    /// it is persisted as on only after authorization succeeds, and on denial/failure it stays off (the UI switch bounces back). Turning off has no authorization semantics and is persisted directly.
     func setUseAXContext(_ enabled: Bool) {
-        setAXContext(enabled, save: speechSettings.setUseAXApplicationContext)
+        setContextSwitch(enabled, requiring: [.accessibility], save: speechSettings.setUseAXApplicationContext)
     }
 
     func setCloudAX(_ enabled: Bool) {
-        setAXContext(enabled, save: speechSettings.setCloudAXEnabled)
+        setContextSwitch(enabled, requiring: [.accessibility], save: speechSettings.setCloudAXEnabled)
     }
-
-    private func setAXContext(_ enabled: Bool, save: (Bool) -> Void) {
-        guard enabled else {
-            save(false)
-            return
-        }
-        if AccessibilityPermissionManager.isTrusted() {
-            save(true)
-            return
-        }
-        _ = AccessibilityPermissionManager.requestTrustIfNeeded()
-        // The authorization window is system-level; the result flows back through polling/reconciliation and is not awaited here.
-    }
-
-    /// OCR context sub-switch: turning it on strongly depends on Screen Recording authorization — if not authorized, first show the system authorization;
-    /// it is persisted as on only after authorization succeeds, and on denial/failure it stays off (the UI switch bounces back). Authorization does not take effect live and requires a restart.
-    /// CGRequestScreenCaptureAccess waits synchronously for the user to click the system dialog, and is detached to run off the main thread,
-    /// so the app UI is not frozen while the dialog is pending.
-    private var requestingScreenRecordingPermission = false
 
     func setUseOCRContext(_ enabled: Bool) {
-        setOCRContext(enabled, save: speechSettings.setUseScreenOCRContext)
+        setContextSwitch(enabled, requiring: [.screen], save: speechSettings.setUseScreenOCRContext)
     }
 
     func setCloudOCR(_ enabled: Bool) {
-        guard !enabled || AccessibilityPermissionManager.isTrusted() else {
-            _ = AccessibilityPermissionManager.requestTrustIfNeeded()
-            return
-        }
-        setOCRContext(enabled, save: speechSettings.setCloudOCREnabled)
+        setContextSwitch(enabled, requiring: [.accessibility, .screen], save: speechSettings.setCloudOCREnabled)
     }
 
-    private func setOCRContext(_ enabled: Bool, save: @escaping (Bool) -> Void) {
-        guard enabled else {
-            save(false)
-            return
-        }
-        guard !requestingScreenRecordingPermission else { return }
-        if ScreenRecordingPermissionManager.preflight() {
-            save(true)
-            return
-        }
-        requestingScreenRecordingPermission = true
-        Task { [weak self] in
-            guard let self else { return }
-            let granted = await Task.detached(priority: .userInitiated) {
-                ScreenRecordingPermissionManager.request()
-            }.value
-            self.requestingScreenRecordingPermission = false
-            if granted {
-                save(true)
+    /// Turning a context switch on needs every listed permission. While one is missing nothing is saved, so the switch
+    /// stays off, and System Settings opens for the first missing one. A later grant does not turn the switch on.
+    /// Turning it off needs no permission.
+    private func setContextSwitch(
+        _ enabled: Bool, requiring required: [OnboardingSettingsGuide.Permission], save: (Bool) -> Void
+    ) {
+        if enabled {
+            permissions.poll()
+            if let missing = required.first(where: { !permissions.isGranted($0) }) {
+                permissions.openSystemSettings(for: missing)
+                return
             }
         }
+        save(enabled)
     }
 }
