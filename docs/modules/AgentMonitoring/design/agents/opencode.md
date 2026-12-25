@@ -18,9 +18,9 @@ The terminal starts the service as `opencode serve`, the desktop App as `opencod
 
 The running desktop App can open any recent unarchived session across directories, so discovery takes them all. Without it, discovery takes only a session a live TUI shows. Live events introduce sessions either way. The desktop App is no jump target.
 
-With the App closed, a session no TUI shows any longer keeps its card only through recent live activity. Any TUI that shows it again restores it. Another TUI takes over the [CLI window binding](../perception.md#bookkeeping) once the old hold has lapsed.
+With the App closed, a session no TUI shows any longer keeps its card through recent live activity, or while an [unanswered request](../perception.md#unanswered-requests) holds it for the running service. Any TUI that shows it again restores it. Another TUI takes over the [CLI window binding](../perception.md#bookkeeping) once the old hold has lapsed.
 
-Over-age eviction runs while the App or any live TUI runs, whichever page it shows. Once all have closed, their evidence expires and only recent activity can keep a card visible.
+Over-age eviction runs while the App or any live TUI runs, whichever page it shows. Once all have closed, their evidence expires and only recent activity or an unanswered request can keep a card visible.
 
 The `session_v2` index supplies at most 200 rows. Require `id` and `parent_id`. Title and directory may be missing. Use the later of busy and idle time. Older 2.0.x versions may supply only `time_idle`. Skip rows with neither. Forks leave the original listed. Reverts keep the same ID.
 
