@@ -357,7 +357,8 @@ final class AgentMonitoringRuntime {
         }
 
         do {
-            try await hookInstaller.reconcileHealthReport(initial)
+            let result = try await hookInstaller.reconcileHealthReport(initial)
+            hookIntegration.present(result)
         } catch {
             // A self-heal failure does not interrupt: the recheck result is the basis for the strike count (reconcile may partially succeed).
             SlashVibeLog.log(
@@ -392,7 +393,8 @@ final class AgentMonitoringRuntime {
 
     private func reconcileReportLoggingFailures(_ report: HookHealthInspector.Report) async {
         do {
-            try await hookInstaller.reconcileHealthReport(report)
+            let result = try await hookInstaller.reconcileHealthReport(report)
+            hookIntegration.present(result)
         } catch {
             // An install failure (e.g. config directory not writable) must not be silent: monitoring will not work at all, so the field needs a log to check.
             SlashVibeLog.log(

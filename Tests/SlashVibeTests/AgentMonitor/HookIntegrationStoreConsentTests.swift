@@ -1,5 +1,7 @@
 import Foundation
+import SlashVibeApplication
 import SlashVibeDeviceProtocols
+import SlashVibeDomain
 import SlashVibeInfrastructure
 @testable import SlashVibeApp
 import Testing
@@ -73,6 +75,240 @@ import Testing
         #expect(store.isEnabled(.codex))
         #expect(!store.needsDecision)
         #expect(ephemeral.defaults.stringArray(forKey: consentKey) == ["claude", "codex"])
+    }
+
+    /// The startup check and the patrol connect agents with no switch operation. When one cannot be connected, its row says why
+    /// (here, the user turned hooks off in Codex's config.toml). A round that connects it clears the reason and withdraws the
+    /// notice still waiting for the window (design/mechanisms.md "Hook installation").
+    @Test
+    func aFailedReconcileShowsItsRealReasonUntilARoundConnects() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let flagPath = try #require(spec.featureFlagPath)
+        try "[features]\nhooks = false\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        let installer = sandbox.installer([spec])
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([HookIntegrationStore.Provider.codex.rawValue], forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: installer)
+        let notices = NoticeCenter()
+        store.notices = notices
+
+        let failing = try await installer.reconcileHealthReport(
+            await installer.startupHealthCheck(consentedProviders: store.enabledProviders)
+        )
+        store.present(failing)
+        #expect(store.isEnabled(.codex))
+        #expect(store.lastFailureText(for: .codex) == L10n.AppOnboarding.onboardingAgentCodexHooksDisabled)
+
+        try "[features]\nhooks = true\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        let fixed = try await installer.reconcileHealthReport(
+            await installer.startupHealthCheck(consentedProviders: store.enabledProviders)
+        )
+        store.present(fixed)
+        #expect(store.lastFailureText(for: .codex) == nil)
+        #expect(sandbox.managedText(spec).contains("slashvibe"))
+        notices.setWindowVisible(true)
+        #expect(notices.snapshot.entries.isEmpty)
+    }
+
+    /// The patrol runs every minute: a notice the user closed is not said again while the reason stays the same.
+    @Test
+    func aClosedNoticeIsNotRepeatedByTheNextRoundThatFailsTheSameWay() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let flagPath = try #require(spec.featureFlagPath)
+        try "[features]\nhooks = false\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        let installer = sandbox.installer([spec])
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([HookIntegrationStore.Provider.codex.rawValue], forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: installer)
+        let notices = NoticeCenter()
+        store.notices = notices
+        notices.setWindowVisible(true)
+        let failing = try await installer.reconcileHealthReport(
+            await installer.startupHealthCheck(consentedProviders: store.enabledProviders)
+        )
+
+        store.present(failing)
+        notices.dismiss(try #require(notices.snapshot.entries.first).id)
+        store.present(failing)
+
+        #expect(notices.snapshot.entries.isEmpty)
+    }
+
+    /// A connection that could not write Codex's trust entries (here, a Codex version outside the known range) shows the amber
+    /// trust row in Settings, as a switch install does; otherwise Codex would skip the hooks unseen.
+    @Test
+    func startupTrustPendingShowsInSettings() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let installer = sandbox.installer([spec], codexVersion: "codex-cli 0.128.0")
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([HookIntegrationStore.Provider.codex.rawValue], forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: installer)
+        #expect(store.codexTrustPendingReason == nil)
+
+        let result = try await installer.reconcileHealthReport(
+            await installer.startupHealthCheck(consentedProviders: store.enabledProviders)
+        )
+        store.present(result)
+
+        guard case .unsupportedCodexVersion = store.codexTrustPendingReason else {
+            Issue.record("expected the trust row for an unsupported Codex, got \(String(describing: store.codexTrustPendingReason))")
+            return
+        }
+        #expect(store.lastFailureText(for: .codex) == nil)
+        #expect(sandbox.managedText(spec).contains("slashvibe"))
+    }
+
+    /// The Codex row shows a failure while its switch is on, so a trust retry that works leaves none of the last one's text.
+    @Test
+    func aTrustRetryThatWorksClearsTheReasonOfTheOneThatFailed() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let flagPath = try #require(spec.featureFlagPath)
+        try "[features]\nhooks = false\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([HookIntegrationStore.Provider.codex.rawValue], forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: sandbox.installer([spec]))
+
+        store.retryCodexTrust()
+        while store.isInFlight(.codex) { await Task.yield() }
+        #expect(store.isEnabled(.codex))
+        #expect(store.lastFailureText(for: .codex) == L10n.AppOnboarding.onboardingAgentCodexHooksDisabled)
+
+        try "[features]\nhooks = true\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        store.retryCodexTrust()
+        while store.isInFlight(.codex) { await Task.yield() }
+        #expect(store.lastFailureText(for: .codex) == nil)
+    }
+
+    /// A notice posted while the main window is hidden waits for it; one whose failure the user has since fixed by switching the
+    /// agent on again must not pop up then.
+    @Test
+    func aFailureFixedBeforeTheWindowAppearsPopsUpNothing() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let flagPath = try #require(spec.featureFlagPath)
+        try "[features]\nhooks = false\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([String](), forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: sandbox.installer([spec]))
+        let notices = NoticeCenter()
+        store.notices = notices
+
+        store.setEnabled(true, for: .codex)
+        while store.isInFlight(.codex) { await Task.yield() }
+        #expect(!store.isEnabled(.codex))
+
+        try "[features]\nhooks = true\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        store.setEnabled(true, for: .codex)
+        while store.isInFlight(.codex) { await Task.yield() }
+        #expect(store.isEnabled(.codex))
+
+        notices.setWindowVisible(true)
+        #expect(notices.snapshot.entries.isEmpty)
+    }
+
+    /// A failure nobody fixed is shown when the window appears, once however many times the switch failed.
+    @Test
+    func anUnfixedFailureIsShownOnceWhenTheWindowAppears() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let flagPath = try #require(spec.featureFlagPath)
+        try "[features]\nhooks = false\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([String](), forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: sandbox.installer([spec]))
+        let notices = NoticeCenter()
+        store.notices = notices
+
+        for _ in 0..<2 {
+            store.setEnabled(true, for: .codex)
+            while store.isInFlight(.codex) { await Task.yield() }
+        }
+
+        notices.setWindowVisible(true)
+        #expect(notices.snapshot.entries.flatMap(\.notices).map(\.content.body)
+                == [L10n.AppOnboarding.onboardingAgentCodexHooksDisabled])
+    }
+
+    /// After two failed repairs the patrol turns the agent off. The row says what to fix as well as that it was turned off, and a
+    /// settings file that cannot be read neither keeps the switch on for good nor is changed.
+    @Test
+    func anAgentTurnedOffByThePatrolSaysWhatToFixAndItsUnreadableFileIsLeftAlone() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.claudeCode.hookSpec))
+        let original = Data("{\"theme\":\"dark\"}".utf8)
+        try original.write(to: URL(fileURLWithPath: spec.configPath))
+        #expect(chmod(spec.configPath, 0) == 0)
+        defer { chmod(spec.configPath, 0o644) }
+        let installer = sandbox.installer([spec])
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([HookIntegrationStore.Provider.claudeCode.rawValue], forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: installer)
+        store.present(try await installer.reconcileHealthReport(
+            await installer.startupHealthCheck(consentedProviders: store.enabledProviders)
+        ))
+        let reason = try #require(store.lastFailureText(for: .claudeCode))
+
+        store.autoDisable(providerNamed: HookIntegrationStore.Provider.claudeCode.rawValue)
+        while store.isInFlight(.claudeCode) { await Task.yield() }
+
+        #expect(!store.isEnabled(.claudeCode))
+        let shown = try #require(store.lastFailureText(for: .claudeCode))
+        // The Settings row shows the first line only.
+        #expect(shown.hasPrefix(reason))
+        #expect(shown.contains(L10n.AppOnboarding.onboardingAgentAutoDisabled))
+        #expect(chmod(spec.configPath, 0o644) == 0)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: spec.configPath)) == original)
+    }
+
+    /// Temporary agent configuration roots: no test touches the real ones.
+    private struct Sandbox {
+        let root: URL
+        let bundledRelay: URL
+
+        init() throws {
+            root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("hook-store-consent-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            bundledRelay = root.appendingPathComponent("bundled-relay")
+            try Data("relay".utf8).write(to: bundledRelay)
+        }
+
+        func installer(
+            _ providers: [HookInstaller.ProviderSpec], codexVersion: String = "codex-cli 0.149.1"
+        ) -> HookInstaller {
+            HookInstaller(
+                relayBundledURL: bundledRelay,
+                relayDestinationURL: root.appendingPathComponent("hook-relay"),
+                manifestURL: root.appendingPathComponent("hook-manifest.json"),
+                providers: providers,
+                slashvibeVersion: "test",
+                codexVersionProbe: { codexVersion }
+            )
+        }
+
+        /// The real spec of an agent with a grouped configuration file, with every path moved under this sandbox; the agent's
+        /// configuration root exists, as after its CLI ran.
+        func mirroring(_ real: HookInstaller.ProviderSpec) -> HookInstaller.ProviderSpec {
+            let configRoot = root.appendingPathComponent(real.provider, isDirectory: true)
+            try? FileManager.default.createDirectory(at: configRoot, withIntermediateDirectories: true)
+            return .init(
+                provider: real.provider, configPath: configRoot.appendingPathComponent("config.json").path,
+                socketPath: root.appendingPathComponent("\(real.provider).sock").path,
+                managedEvents: real.managedEvents, format: real.format,
+                featureFlagPath: real.featureFlagPath.map { _ in configRoot.appendingPathComponent("config.toml").path },
+                managesHookTrust: real.managesHookTrust,
+                statusLineSocketPath: real.statusLineSocketPath.map { _ in root.appendingPathComponent("quota.sock").path }
+            )
+        }
+
+        /// What the agent reads from SlashVibe: its configuration file.
+        func managedText(_ spec: HookInstaller.ProviderSpec) -> String {
+            (try? String(contentsOfFile: spec.configPath, encoding: .utf8)) ?? ""
+        }
     }
 
     @Test

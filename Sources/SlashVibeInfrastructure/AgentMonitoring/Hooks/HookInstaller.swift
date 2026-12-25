@@ -5,14 +5,15 @@ import SlashVibeDeviceProtocols
 /// install / uninstall (the two-switch model of onboarding and the settings page), and at launch runs
 /// `HookHealthInspector` (health check) → drift repair for providers that have **consented to integration**.
 ///
-/// Serial actor: install / uninstall / healthCheck are mutually exclusive to avoid file-system races. Backup is a single rolling file
-/// (`<config>.slashvibe-backup`, overwritten, not accumulated). The manifest is SlashVibe's self-record.
+/// Serial actor: install / uninstall / healthCheck are mutually exclusive to avoid file-system races. Each configuration file
+/// has a rolling backup and a kept original next to it (`HookConfigBackup`). The manifest is SlashVibe's self-record.
 ///
 /// Consent model: install happens only after the user explicitly turns on a provider switch; startup reconcile also covers only
-/// consented providers. The `hooks = true` feature flag (Codex `config.toml`) is written idempotently —
-/// if a `hooks =` key already exists anywhere in the file, never append a second one (a duplicate TOML key makes the whole config
-/// fail to parse and Codex errors out); when the user explicitly sets `hooks = false`, do not silently overwrite, report
-/// `userDisabledCodexHooks` for the UI to present.
+/// consented providers. A configuration file that exists but cannot be read, and a Codex `config.toml` that is not UTF-8 or sets
+/// `features` outside a `[features]` table, is never replaced: the install fails with `configUnreadable` and the file is left as
+/// it is. A Codex `hooks.json` that is not valid JSON is backed up and replaced. The `hooks = true` feature flag (Codex `config.toml`)
+/// is written idempotently, never as a duplicate TOML key (`CodexHooksFeatureFlag`); when the user explicitly sets
+/// `hooks = false`, do not silently overwrite, report `userDisabledCodexHooks` for the UI to present.
 public actor HookInstaller {
 
     /// Install spec of a single provider.
@@ -70,6 +71,34 @@ public actor HookInstaller {
         case userDisabledCodexHooks
         /// A user file with the same name occupies the plugin directory: do not overwrite, do not write partially (inline red text tells the user to handle it).
         case pluginFileConflict([String])
+        /// A configuration file exists but cannot be read (permissions, I/O) or merged into (not UTF-8 text,
+        /// `features` set outside a table). It is left byte for byte as it is: replacing it would lose the user's settings.
+        case configUnreadable(path: String, reason: String)
+        /// A copy of a configuration file (`HookConfigBackup`) could not be written next to `<path>`, or the backup that may
+        /// hold its original could not be read, so the file was left unchanged.
+        case backupFailed(path: String, reason: String)
+        /// A configuration file could not be changed, for example a link into a read-only store.
+        case configUnwritable(path: String, reason: String)
+    }
+
+    /// What a reconcile did for each provider it covered, for the caller to present: the reason of a failed install, and the
+    /// Codex trust state of a provider in place.
+    public struct ReconcileResult: Sendable {
+        public enum ProviderResult: Sendable {
+            /// In place, installed this round or already healthy. `trustPending` is set when the provider manages Codex trust
+            /// and its trust entries could not be written.
+            case connected(trustPending: CodexTrustPendingReason?)
+            /// The CLI is not installed: nothing was written.
+            case notPresent
+            /// The install failed with this error; no manifest entry was written, and the next round tries again.
+            case failed(any Error)
+        }
+
+        public let providers: [String: ProviderResult]
+
+        public init(providers: [String: ProviderResult]) {
+            self.providers = providers
+        }
     }
 
     /// Install result. A trust-step failure after hooks are installed is not treated as an install failure: config is in place, trust is pending
@@ -160,7 +189,7 @@ public actor HookInstaller {
             guard case .healthy = health.status else { return health }
             if let socketPath = spec.statusLineSocketPath,
                !ClaudeStatusLineConfig.isInstalled(
-                existingData: readConfig(at: spec.configPath),
+                existingData: try? readConfig(at: spec.configPath),
                 relayPath: relayDestinationURL.path, socketPath: socketPath
                ) {
                 return HookHealthInspector.Report.ProviderHealth(
@@ -208,9 +237,11 @@ public actor HookInstaller {
     /// the manifest records it as installed = third-party wipe, merge-back at startup. A corrupted file is backed up before being overwritten.
     ///
     /// Reinstall is isolated per provider: one provider's install failure (e.g. a config write error) does not interrupt the others,
-    /// the failed one writes no manifest entry (retried next tick) and does not throw — the consecutive-failure count accumulates only for the failed one.
-    public func reconcileHealthReport(_ report: HookHealthInspector.Report) async throws {
-        guard !report.entries.isEmpty else { return }
+    /// the failed one writes no manifest entry (retried next tick) and does not throw; its error is returned in the result, for
+    /// the caller to show the reason. Throws only when the relay cannot be deployed or the manifest cannot be saved.
+    @discardableResult
+    public func reconcileHealthReport(_ report: HookHealthInspector.Report) async throws -> ReconcileResult {
+        guard !report.entries.isEmpty else { return ReconcileResult(providers: [:]) }
         try RelayBinaryDeployer.deploy(
             .init(bundledURL: relayBundledURL, destinationURL: relayDestinationURL),
             fileManager: fileManager
@@ -218,6 +249,7 @@ public actor HookInstaller {
         let now = Date()
         var entries: [HookManifestJournal.Manifest.Entry] = []
         var outcomes: [String] = []
+        var results: [String: ReconcileResult.ProviderResult] = [:]
         for health in report.entries {
             guard let spec = providers.first(where: { $0.provider == health.provider }) else { continue }
             switch health.status {
@@ -225,6 +257,7 @@ public actor HookInstaller {
                 // CLI not installed produces no entry: stale manifest entries on a machine whose CLI was uninstalled are removed with this
                 // persist, and the bootstrap branch installs automatically once the directory reappears.
                 outcomes.append("\(health.provider)=notPresent")
+                results[health.provider] = .notPresent
             case .healthy:
                 // healthy: keep the original manifest entry (if any). Codex one-click trust still needs reassertion:
                 // a trust hash algorithm fix / Codex-side normalization change can leave a stale
@@ -236,7 +269,10 @@ public actor HookInstaller {
                 // difference; a merge failure is retried by the next reconcile and leaves the entry as it is.
                 if spec.format != .pluginFiles {
                     do {
-                        try mergeManagedHooks(spec)
+                        let change = try managedHooksChange(spec)
+                        // Also with nothing to merge: the trust self-heal below writes `config.toml`.
+                        try keepOriginals(spec)
+                        try change?.write()
                     } catch {
                         SlashVibeLog.log(
                             "hook catalog merge failed provider=\(health.provider): \(error)",
@@ -248,15 +284,17 @@ public actor HookInstaller {
                 let existing = HookManifestJournal.load(url: manifestURL, fileManager: fileManager)?
                     .entries.first(where: { $0.provider == health.provider })
                 var trustPendingReason = existing?.trustPendingReason
+                var trustPending: CodexTrustPendingReason?
                 if spec.managesHookTrust {
                     // Self-heal is best effort: failure does not interrupt reconcile (the other providers' manifest
                     // merge still persists), but a warning trace must be logged — this was once the only silent failure point
                     // of the whole trust chain; the explicit error surface is still the switch install / retry-trust path.
                     do {
-                        try ensureCodexHookTrust(spec: spec, marker: "# slashvibe-\(spec.provider)-managed")
+                        try ensureCodexHookTrust(spec: spec, marker: "# slashvibe-\(spec.provider)-managed", backsUp: true)
                         trustPendingReason = nil
                     } catch {
-                        trustPendingReason = codexTrustPendingReason(from: error).diagnosticText
+                        trustPending = codexTrustPendingReason(from: error)
+                        trustPendingReason = trustPending?.diagnosticText
                         SlashVibeLog.log(
                             "codex hook trust self-heal failed: \(error)",
                             category: .agent,
@@ -268,13 +306,16 @@ public actor HookInstaller {
                     entries.append(existing.withTrustPendingReason(trustPendingReason))
                 }
                 outcomes.append("\(health.provider)=healthy")
+                results[health.provider] = .connected(trustPending: trustPending)
             case .providerNotInstalled, .drift:
                 do {
                     guard let install = try installProvider(spec, installedAt: now) else {
                         outcomes.append("\(health.provider)=notPresent")
+                        results[health.provider] = .notPresent
                         break
                     }
                     entries.append(install.entry)
+                    results[health.provider] = .connected(trustPending: install.trustPendingReason)
                     if let reason = install.trustPendingReason {
                         outcomes.append("\(health.provider)=installed(trustPending:\(reason.diagnosticText))")
                     } else {
@@ -287,6 +328,7 @@ public actor HookInstaller {
                         level: .error
                     )
                     outcomes.append("\(health.provider)=installFailed")
+                    results[health.provider] = .failed(error)
                 }
             }
         }
@@ -299,6 +341,7 @@ public actor HookInstaller {
             category: .agent,
             level: .info
         )
+        return ReconcileResult(providers: results)
     }
 
     // MARK: - per-provider install / uninstall (switch-driven)
@@ -365,14 +408,15 @@ public actor HookInstaller {
         return InstallOutcome(trustPendingReason: install.trustPendingReason)
     }
 
-    /// Uninstall a single provider: remove managed hooks + Codex trust entries + manifest entry.
+    /// Uninstall a single provider: keep the originals, back up each configuration file right before changing it, remove managed
+    /// hooks + Codex trust entries + manifest entry. Plugin files are SlashVibe's own and are removed without a backup.
     /// The relay binary is kept (it may be shared by other providers; startup reconcile refreshes it as needed).
     public func uninstallProvider(named name: String) async throws {
         guard let spec = providers.first(where: { $0.provider == name }) else {
             throw InstallError.providerNotFound
         }
         if spec.format == .pluginFiles {
-            uninstallPluginFiles(spec)
+            try uninstallPluginFiles(spec)
             try dropManifestEntry(named: name)
             return
         }
@@ -383,8 +427,7 @@ public actor HookInstaller {
             trustKeys = codexTrustKeys(spec: spec)
         }
 
-        let existingData = readConfig(at: spec.configPath)
-        backupConfig(at: spec.configPath, existingData: existingData)
+        let existingData = try readConfig(at: spec.configPath)
         let preparedData = spec.statusLineSocketPath == nil
             ? existingData
             : try ClaudeStatusLineConfig.uninstall(existingData: existingData)
@@ -393,20 +436,16 @@ public actor HookInstaller {
             format: spec.format
         )
         if mutation.contents != existingData {
-            if let contents = mutation.contents {
-                try contents.write(to: URL(fileURLWithPath: spec.configPath), options: .atomic)
-            } else {
-                try? fileManager.removeItem(atPath: spec.configPath)
-            }
+            try keepOriginals(spec)
+            try HookConfigBackup.write(existingData, of: spec.configPath)
+            try HookConfigFile.write(mutation.contents, to: spec.configPath)
         }
 
-        if !trustKeys.isEmpty, let flagPath = spec.featureFlagPath {
-            let data = readConfig(at: flagPath)
-            let updated = CodexHookTrustWriter.removingTrustEntries(
-                keys: trustKeys,
-                fromConfigTomlData: data ?? Data()
-            )
-            try? updated.write(to: URL(fileURLWithPath: flagPath), options: .atomic)
+        if !trustKeys.isEmpty, let flagPath = spec.featureFlagPath, let data = try readConfigToml(at: flagPath) {
+            let updated = CodexHookTrustWriter.removingTrustEntries(keys: trustKeys, fromConfigTomlData: data)
+            if updated != data {
+                try HookConfigFile.Change(path: flagPath, before: data, after: updated).write()
+            }
         }
 
         try dropManifestEntry(named: name)
@@ -473,10 +512,10 @@ public actor HookInstaller {
         )
     }
 
-    /// Merge the managed entries and the status line into the provider's config as the current catalog shapes them, keeping
-    /// third-party hooks. The file is backed up and written only when the result differs from what is on disk.
-    private func mergeManagedHooks(_ spec: ProviderSpec) throws {
-        let existingData = readConfig(at: spec.configPath)
+    /// The managed entries and the status line merged into the provider's config as the current catalog shapes them, keeping
+    /// third-party hooks. Nil when the result is what is on disk; a file that cannot be read throws `configUnreadable`.
+    private func managedHooksChange(_ spec: ProviderSpec) throws -> HookConfigFile.Change? {
+        let existingData = try readConfig(at: spec.configPath)
         var preparedData = existingData
         if let socketPath = spec.statusLineSocketPath {
             preparedData = try ClaudeStatusLineConfig.install(
@@ -489,9 +528,8 @@ public actor HookInstaller {
             events: spec.managedEvents,
             format: spec.format
         )
-        guard let contents = mutation.contents, contents != existingData else { return }
-        backupConfig(at: spec.configPath, existingData: existingData)
-        try contents.write(to: URL(fileURLWithPath: spec.configPath), options: .atomic)
+        guard let contents = mutation.contents, contents != existingData else { return nil }
+        return HookConfigFile.Change(path: spec.configPath, before: existingData, after: contents)
     }
 
     private func managedCommandSpec(for spec: ProviderSpec) -> HookCommandSpec {
@@ -504,11 +542,13 @@ public actor HookInstaller {
     }
 
     /// Delete only files carrying the marker; delete the directory only if it becomes empty, and keep other files the user put in as-is.
-    private func uninstallPluginFiles(_ spec: ProviderSpec) {
+    ///
+    /// A file that cannot be removed fails the uninstall: the switch must not read off while the agent still loads SlashVibe's file.
+    private func uninstallPluginFiles(_ spec: ProviderSpec) throws {
         let marker = spec.pluginMarker ?? ""
         let directory = URL(fileURLWithPath: spec.configPath, isDirectory: true)
         for (name, data) in existingPluginFiles(spec) where String(decoding: data, as: UTF8.self).contains(marker) {
-            try? fileManager.removeItem(at: directory.appendingPathComponent(name))
+            try fileManager.removeItem(at: directory.appendingPathComponent(name))
         }
         if let rest = try? fileManager.contentsOfDirectory(atPath: directory.path), rest.isEmpty {
             try? fileManager.removeItem(at: directory)
@@ -544,17 +584,30 @@ public actor HookInstaller {
         }
         let marker = "# slashvibe-\(spec.provider)-managed"
         let commandSpec = managedCommandSpec(for: spec)
-        try mergeManagedHooks(spec)
+        // Every file is read, and every change is worked out, before the first write: a file that cannot be read, or a Codex
+        // configuration that turns hooks off, fails the install with nothing changed. The Codex `config.toml` feature flag
+        // (idempotent, never produce a second one) is written before the hooks: when it cannot be written, no hook is left behind.
+        let flagChange: HookConfigFile.Change?
+        if let featureFlagPath = spec.featureFlagPath {
+            let before = try readConfig(at: featureFlagPath)
+            flagChange = try CodexHooksFeatureFlag.applied(to: before, at: featureFlagPath).map {
+                HookConfigFile.Change(path: featureFlagPath, before: before, after: $0)
+            }
+        } else {
+            flagChange = nil
+        }
+        let hooksChange = try managedHooksChange(spec)
+        try keepOriginals(spec)
+        // `config.toml` is backed up once per install, before the first change to it, so the backup holds it as it was; an
+        // install that changes nothing in it leaves the backup alone.
+        try flagChange?.write()
+        try hooksChange?.write()
 
-        // Codex `config.toml`: ensure the hooks feature flag (idempotent, never produce a second one) + trust entries.
         // A trust failure does not roll back the install: config is in place, trust is pending, and the UI presents it explicitly.
         var trustPendingReason: CodexTrustPendingReason?
-        if let featureFlagPath = spec.featureFlagPath {
-            try ensureHooksFeatureFlag(at: featureFlagPath)
-        }
         if spec.managesHookTrust {
             do {
-                try ensureCodexHookTrust(spec: spec, marker: marker)
+                try ensureCodexHookTrust(spec: spec, marker: marker, backsUp: flagChange == nil)
             } catch {
                 trustPendingReason = codexTrustPendingReason(from: error)
             }
@@ -591,7 +644,9 @@ public actor HookInstaller {
     /// Codex one-click trust: compute the trust entries of our managed handlers from the installed hooks.json and write them to
     /// `config.toml`. Version outside the known range → throw `codexTrustUnavailable` (install is kept, and the UI explicitly
     /// guides manual /hooks trust; never silently pretend to be trusted).
-    private func ensureCodexHookTrust(spec: ProviderSpec, marker: String) throws {
+    /// `backsUp`: back up `config.toml` before writing it; false when the caller already backed it up in the same install.
+    /// A `config.toml` that exists but cannot be read fails the step and is left as it is.
+    private func ensureCodexHookTrust(spec: ProviderSpec, marker: String, backsUp: Bool) throws {
         try CodexHookTrustWriter.assertVersionSupported(
             process: codexVersionProbe ?? CodexHookTrustWriter.runCodexVersionCommand
         )
@@ -606,19 +661,22 @@ public actor HookInstaller {
             marker: marker
         )
         guard let flagPath = spec.featureFlagPath else { return }
-        let configData = readConfig(at: flagPath) ?? Data()
+        let configData = try readConfigToml(at: flagPath) ?? Data()
         let updated = CodexHookTrustWriter.mergingTrustEntries(entries, intoConfigTomlData: configData)
         // No write-back when content is unchanged: startup self-heal passes here every time, avoiding pointless touching of config.toml
         // (Codex may watch that file).
         guard updated != configData else { return }
-        try updated.write(to: URL(fileURLWithPath: flagPath), options: .atomic)
+        if backsUp {
+            try HookConfigBackup.write(configData, of: flagPath)
+        }
+        try HookConfigFile.write(updated, to: flagPath)
     }
 
     /// Locate our Codex trust entry keys before uninstall (match our group/handler by marker).
     private func codexTrustKeys(spec: ProviderSpec) -> Set<String> {
         let marker = "# slashvibe-\(spec.provider)-managed"
         guard
-            let data = readConfig(at: spec.configPath),
+            let data = try? readConfig(at: spec.configPath),
             let entries = try? CodexHookTrustWriter.trustEntries(
                 hooksJSONData: data,
                 hooksJSONPath: spec.configPath,
@@ -630,7 +688,36 @@ public actor HookInstaller {
         return Set(entries.map(\.key))
     }
 
-    // MARK: - backup + read
+    // MARK: - originals
+
+    /// Keeps the original of each of the provider's files that has none, before a change writes anything. The hooks file answers
+    /// for all of them, since `config.toml` carries no marker: with no SlashVibe entry in it, each file is taken as the user's.
+    /// With one, as an earlier version left it, only the hooks file's rolling backup can still be the user's, and the change
+    /// that follows overwrites it.
+    private func keepOriginals(_ spec: ProviderSpec) throws {
+        let hooks = try readConfig(at: spec.configPath)
+        let isConnected = hooks.map(HookConfigInstaller.holdsManagedEntry) ?? false
+        for path in [spec.configPath, spec.featureFlagPath].compactMap({ $0 }) where !HookConfigBackup.hasOriginal(of: path) {
+            if !isConnected {
+                try HookConfigBackup.writeOriginal(readConfig(at: path), of: path)
+            } else if path == spec.configPath, let previous = try rollingBackup(of: path),
+                      !HookConfigInstaller.holdsManagedEntry(previous) {
+                try HookConfigBackup.writeOriginal(previous, of: path)
+            }
+        }
+    }
+
+    /// nil = there is none. One that cannot be read may be the only copy of the user's file: the change fails like one whose
+    /// copy cannot be written.
+    private func rollingBackup(of path: String) throws -> Data? {
+        do {
+            return try readConfig(at: path + HookConfigBackup.suffix)
+        } catch InstallError.configUnreadable(_, let reason) {
+            throw InstallError.backupFailed(path: path, reason: reason)
+        }
+    }
+
+    // MARK: - config file read
 
     /// CLI-not-installed criterion for a provider: the config directory (`~/.claude` / `~/.codex`) is created by the corresponding CLI's
     /// first run, and a missing directory = this machine has no such CLI. Install then has nowhere to land and is treated as "not integrated":
@@ -655,89 +742,41 @@ public actor HookInstaller {
             hooksJSONData: hooksData,
             hooksJSONPath: spec.configPath,
             marker: "# slashvibe-\(spec.provider)-managed",
-            configTomlData: readConfig(at: flagPath) ?? Data()
+            configTomlData: (try? readConfig(at: flagPath)) ?? Data()
         )) ?? []
         return !missing.isEmpty
     }
 
-    private func readConfig(at path: String) -> Data? {
-        guard fileManager.fileExists(atPath: path) else { return nil }
-        return try? Data(contentsOf: URL(fileURLWithPath: path))
+    /// nil = the file does not exist. A file that exists but cannot be read throws `configUnreadable`: the caller must leave it
+    /// as it is, never treat it as absent and write a fresh one over it. Health checks read with `try?`: an unreadable file reports
+    /// as not installed, and the install that follows names the reason.
+    private func readConfig(at path: String) throws -> Data? {
+        do {
+            return try Data(contentsOf: URL(fileURLWithPath: path))
+        } catch {
+            guard !Self.isNoSuchFile(error) else { return nil }
+            throw InstallError.configUnreadable(path: path, reason: InstallError.reason(of: error))
+        }
     }
 
-    /// Single-file rolling backup (overwritten, not accumulated). Called before install/uninstall.
-    private func backupConfig(at path: String, existingData: Data?) {
-        guard let existingData, !existingData.isEmpty else { return }
-        let backupPath = path + ".slashvibe-backup"
-        try? existingData.write(to: URL(fileURLWithPath: backupPath), options: .atomic)
+    /// Codex's `config.toml`, whose trust entries are edited line by line: contents that are not UTF-8 text would be lost that way and
+    /// throw `configUnreadable`, like a file that cannot be read.
+    private func readConfigToml(at path: String) throws -> Data? {
+        guard let data = try readConfig(at: path) else { return nil }
+        guard String(data: data, encoding: .utf8) != nil else {
+            throw InstallError.configUnreadable(path: path, reason: "not UTF-8 text")
+        }
+        return data
     }
 
-    /// Idempotently ensure the TOML config file contains the hooks feature flag, and self-heal historical leftovers.
-    ///
-    /// Red line: **at most one `hooks =` key in the file, and it must be at top level or inside the `[features]` table**.
-    /// A stray key landing in another table (such as the `[hooks.state]` sub-table) forms a duplicate TOML key and makes the whole
-    /// config fail to parse,
-    /// so `hooks =` inside any other table is always removed; ones already at top level / inside `[features]` are kept untouched;
-    /// when none exists, it is written once as a standalone `[features]` table. When the user explicitly sets `hooks = false`
-    /// (top level or inside `[features]`) → throw `userDisabledCodexHooks`, never silently overwrite user config.
-    private func ensureHooksFeatureFlag(at path: String) throws {
-        let lines: [String]
-        if fileManager.fileExists(atPath: path),
-           let content = try? String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8) {
-            lines = content.components(separatedBy: .newlines)
-        } else {
-            lines = []
-        }
-
-        var cleaned: [String] = []
-        var validFlagValue: String?
-        var changed = false
-        var currentSectionIsFeatures = false
-        var hasSeenTableHeader = false
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("[") {
-                hasSeenTableHeader = true
-                currentSectionIsFeatures = trimmed == "[features]"
-                cleaned.append(line)
-                continue
-            }
-            if trimmed.hasPrefix("hooks"), trimmed.contains("=") {
-                let value = trimmed.split(separator: "=").last?
-                    .trimmingCharacters(in: .whitespaces) ?? ""
-                let isLegalLocation = currentSectionIsFeatures || !hasSeenTableHeader
-                if !isLegalLocation || validFlagValue != nil {
-                    // A stray key in the wrong table / a duplicate key in a legitimate place: remove it to self-heal.
-                    changed = true
-                    continue
-                }
-                validFlagValue = value
-                cleaned.append(line)
-                continue
-            }
-            cleaned.append(line)
-        }
-
-        if let validFlagValue {
-            guard validFlagValue != "false" else {
-                throw InstallError.userDisabledCodexHooks
-            }
-        } else {
-            // None exists at all → write once (if a [features] table exists insert after its header, otherwise create the table and append at the end)
-            changed = true
-            if let featuresIndex = cleaned.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "[features]" }) {
-                cleaned.insert("hooks = true", at: featuresIndex + 1)
-            } else {
-                while cleaned.last?.trimmingCharacters(in: .whitespaces).isEmpty == true {
-                    cleaned.removeLast()
-                }
-                cleaned += ["", "[features]", "hooks = true"]
-            }
-        }
-
-        guard changed else { return }
-        let content = cleaned.joined(separator: "\n") + "\n"
-        try content.write(to: URL(fileURLWithPath: path), atomically: true, encoding: .utf8)
+    /// Nothing is at the path: `ENOENT`, or `ENOTDIR` when a component of its parent is a file. Every other read error is a
+    /// file that is there and cannot be read.
+    private static func isNoSuchFile(_ error: Error) -> Bool {
+        let error = error as NSError
+        if error.domain == NSCocoaErrorDomain, error.code == NSFileReadNoSuchFileError { return true }
+        guard let posix = error.userInfo[NSUnderlyingErrorKey] as? NSError, posix.domain == NSPOSIXErrorDomain
+        else { return false }
+        return posix.code == Int(ENOENT) || posix.code == Int(ENOTDIR)
     }
 
     private func allMissingReport(specs: [ProviderSpec]) -> HookHealthInspector.Report {

@@ -18,12 +18,14 @@ final class HookIntegrationStore: ObservableObject {
 
     @Published private(set) var enabledProviders: Set<String>
     @Published private(set) var providersInFlight: Set<String> = []
-    /// Codex trust pending (installation already succeeded); nil = trust has no anomaly.
+    /// Codex trust pending (installation already succeeded); nil = trust has no anomaly. Set by a switch install, a trust
+    /// retry, and every startup check or patrol that reconciles Codex, so trust it could not write shows too.
     @Published private(set) var codexTrustPendingReason: CodexTrustPendingReason?
     /// User-readable reason for the most recent operation failure, attributed per provider (the inline red text appears only on
-    /// its own provider row, with no cross-row crosstalk); when a switch operation starts, the old text of the corresponding provider is cleared.
+    /// its own provider row, with the switch on or off); a switch operation or a trust retry clears its provider's old text when it starts.
     @Published private(set) var lastFailureTexts: [String: String] = [:]
-    /// Error floating window: so people also know when the settings page is not in front of them (clicking connect on the home banner, automatic shutoff by a background health check, a failed trust retry).
+    /// Error floating window: so people also know when the settings page is not in front of them (a switch that fails elsewhere, a failed
+    /// or automatically shut off integration from a background health check, a failed trust retry).
     /// While the settings page is showing, the inline text carries it and the floating window does not pop up again. Wired up by AppServices.
     weak var notices: NoticeCenter?
     /// Providers whose CLI is not installed on this machine: consent remains (the switch stays on), and installation is deferred until the CLI is ready.
@@ -109,6 +111,7 @@ final class HookIntegrationStore: ObservableObject {
         guard enabled != isEnabled(provider) else { return }
         providersInFlight.insert(provider.rawValue)
         lastFailureTexts[provider.rawValue] = nil
+        resolveNotice(provider)
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -137,24 +140,72 @@ final class HookIntegrationStore: ObservableObject {
         }
     }
 
+    /// Presents what a startup check or patrol reconcile did, per consented provider. The reason of a failed install goes to the
+    /// provider's row, and to one notice each time it changes. A provider back in place or not present loses its failure text and
+    /// notice; the Codex trust state goes to the amber row.
+    func present(_ result: HookInstaller.ReconcileResult) {
+        for (name, providerResult) in result.providers {
+            // A switch operation in flight presents its own outcome.
+            guard let provider = Provider(rawValue: name), isEnabled(provider), !isInFlight(provider) else { continue }
+            switch providerResult {
+            case .connected(let trustPending):
+                lastFailureTexts[name] = nil
+                resolveNotice(provider)
+                if provider == .codex {
+                    if trustPending != codexTrustPendingReason {
+                        logTrustPendingIfAny(trustPending, trigger: "reconcile")
+                    }
+                    codexTrustPendingReason = trustPending
+                }
+            case .notPresent:
+                lastFailureTexts[name] = nil
+                resolveNotice(provider)
+                if provider == .codex {
+                    codexTrustPendingReason = nil
+                }
+            case .failed(let error):
+                let text = Self.failureText(for: error)
+                guard lastFailureTexts[name] != text else { continue }
+                lastFailureTexts[name] = text
+                postNotice(provider, level: .warning, title: L10n.Notices.Agent.connectFailed(provider.displayName),
+                           body: text, detail: String(describing: error))
+            }
+        }
+    }
+
     /// Automatic shutoff after the health check repeatedly fails to repair: goes through the same uninstall path to remove consent and managed hooks,
     /// and the inline text explains the reason for the automatic shutoff (distinguished from a manual shutoff). If uninstall fails, consent is not changed — the switch stays
-    /// in place, and the check retries the automatic shutoff on the next tick.
+    /// in place, and the check retries the automatic shutoff on the next tick. A configuration file that cannot be read does not
+    /// count as such a failure: the shutoff completes and leaves the file as it is. A Claude settings file that is not valid JSON
+    /// does: the switch stays on, and the next check after the file is fixed connects again.
     func autoDisable(providerNamed name: String) {
         guard let provider = Provider(rawValue: name) else { return }
         guard !providersInFlight.contains(provider.rawValue), isEnabled(provider) else { return }
         providersInFlight.insert(provider.rawValue)
+        // Why the last repair failed (`present(_:)`): the text shown after the shutoff keeps it, so the user knows what to fix.
+        let reason = lastFailureTexts[provider.rawValue]
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.installer.uninstallProvider(named: provider.rawValue)
+                do {
+                    try await self.installer.uninstallProvider(named: provider.rawValue)
+                } catch let error as HookInstaller.InstallError {
+                    guard case .configUnreadable = error else { throw error }
+                    SlashVibeLog.log(
+                        "hook health auto-disable left an unreadable file as it is provider=\(provider.rawValue): \(error)",
+                        category: .agent,
+                        level: .warning
+                    )
+                }
                 if provider == .codex {
                     self.codexTrustPendingReason = nil
                 }
                 self.removeConsent(provider.rawValue)
-                self.lastFailureTexts[provider.rawValue] = L10n.AppOnboarding.onboardingAgentAutoDisabled
+                // The reason comes first: the Settings row shows one line, and its switch already shows the agent is off.
+                let text = [reason, L10n.AppOnboarding.onboardingAgentAutoDisabled].compactMap { $0 }.joined(separator: "\n")
+                self.lastFailureTexts[provider.rawValue] = text
                 self.postNotice(provider, level: .warning, title: L10n.Notices.Agent.autoDisabled(provider.displayName),
-                                body: L10n.AppOnboarding.onboardingAgentAutoDisabled, detail: nil)
+                                body: text, detail: nil)
             } catch {
                 SlashVibeLog.log(
                     "hook health auto-disable uninstall failed: \(error)",
@@ -171,6 +222,8 @@ final class HookIntegrationStore: ObservableObject {
         let provider = Provider.codex
         guard !providersInFlight.contains(provider.rawValue) else { return }
         providersInFlight.insert(provider.rawValue)
+        lastFailureTexts[provider.rawValue] = nil
+        resolveNotice(provider)
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -181,11 +234,8 @@ final class HookIntegrationStore: ObservableObject {
             } catch {
                 let text = Self.failureText(for: error)
                 self.lastFailureTexts[provider.rawValue] = text
-                // While the switch is still on, no failure text is shown inline: a trust retry failure can only be communicated by the floating window.
-                self.notices?.post(key: "agent.codex.trustRetry.\(UUID().uuidString)", page: "",
-                                   self.noticeContent(provider, level: .error,
-                                                      title: L10n.Notices.Agent.connectFailed(provider.displayName),
-                                                      body: text, detail: String(describing: error)))
+                self.postNotice(provider, level: .error, title: L10n.Notices.Agent.connectFailed(provider.displayName),
+                                body: text, detail: String(describing: error))
                 SlashVibeLog.log(
                     "codex trust retry install failed: \(error)",
                     category: .agent,
@@ -242,9 +292,20 @@ final class HookIntegrationStore: ObservableObject {
             }])
     }
 
+    /// One notice per agent, replaced by a newer one: a failure fixed while the window was hidden must not show up afterwards.
     private func postNotice(_ provider: Provider, level: NoticeCenter.Level, title: String, body: String, detail: String?) {
-        notices?.post(key: "agent.\(provider.rawValue).\(UUID().uuidString)", page: NoticePage.settings,
+        // The queue takes no second notice under a key that is not resolved.
+        resolveNotice(provider)
+        notices?.post(key: Self.noticeKey(provider), page: NoticePage.settings,
                       noticeContent(provider, level: level, title: title, body: body, detail: detail))
+    }
+
+    private func resolveNotice(_ provider: Provider) {
+        notices?.resolve(Self.noticeKey(provider))
+    }
+
+    private static func noticeKey(_ provider: Provider) -> String {
+        "agent.\(provider.rawValue)"
     }
 
     private static func failureText(for error: Error) -> String {
@@ -254,6 +315,12 @@ final class HookIntegrationStore: ObservableObject {
                 return L10n.AppOnboarding.onboardingAgentCodexHooksDisabled
             case .pluginFileConflict:
                 return L10n.AppOnboarding.onboardingAgentOpenCodePluginConflict
+            case .configUnreadable(let path, _):
+                return L10n.Notices.Agent.configUnreadable((path as NSString).abbreviatingWithTildeInPath)
+            case .backupFailed(let path, _):
+                return L10n.Notices.Agent.backupFailed((path as NSString).abbreviatingWithTildeInPath)
+            case .configUnwritable(let path, _):
+                return L10n.Notices.Agent.configUnwritable((path as NSString).abbreviatingWithTildeInPath)
             case .providerNotFound:
                 break
             }

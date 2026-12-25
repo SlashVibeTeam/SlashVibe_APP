@@ -154,19 +154,70 @@
         }
       }
     },
+    "notice.agent.backupFailed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t back up %@, so it wasn’t changed. Check its folder’s permissions and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能备份 %@，所以没有改动它。检查所在文件夹的权限后再试。"
+          }
+        }
+      }
+    },
     "notice.agent.claudeSettingsInvalid" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "~/.claude/settings.json is invalid or was edited by hand. Fix it, then turn this on again."
+            "value" : "~/.claude/settings.json is invalid or was edited by hand. Fix it, then try again."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "~/.claude/settings.json 格式不对或被手动改过。修好后再打开开关。"
+            "value" : "~/.claude/settings.json 格式不对或被手动改过。修好后再试。"
+          }
+        }
+      }
+    },
+    "notice.agent.configUnreadable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can’t read %@, so it was left unchanged. Check its permissions and format, then try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读不了 %@，所以没有改动它。检查它的权限和格式后再试。"
+          }
+        }
+      }
+    },
+    "notice.agent.configUnwritable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can’t change %@. Check its permissions and those of its folder, then try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "改不了 %@。检查它和所在文件夹的权限后再试。"
           }
         }
       }

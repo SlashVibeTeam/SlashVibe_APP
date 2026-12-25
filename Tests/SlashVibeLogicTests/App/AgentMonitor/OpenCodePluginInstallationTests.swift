@@ -106,6 +106,19 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: userFile.path))
     }
 
+    /// A switch must not read off while the agent still loads SlashVibe's plugin: a file that cannot be removed fails the
+    /// uninstall (design/mechanisms.md "Hook installation").
+    @Test
+    func aPluginFileThatCannotBeRemovedFailsTheUninstall() async throws {
+        let sandbox = try Sandbox()
+        try await sandbox.coordinator.installProvider(named: "opencode")
+        let directory = sandbox.pluginDirectory.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory) }
+        await #expect(throws: (any Error).self) { try await sandbox.coordinator.uninstallProvider(named: "opencode") }
+        #expect(sandbox.file("server.js") != nil)
+    }
+
     // MARK: - jump
 
     private static func viewersDirectory() throws -> URL {
