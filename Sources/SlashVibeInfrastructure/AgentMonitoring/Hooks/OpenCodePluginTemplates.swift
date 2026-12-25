@@ -6,7 +6,7 @@ import Foundation
 /// build phase. Placeholders are substituted by `HookInstaller` at render time.
 ///
 /// - `server.js` runs inside the OpenCode background service: forwards events through an allowlist, de-duplicates by event id, fills in fields,
-///   delivers approval frames through a blocking relay, and after receiving `{"decision":…}` calls `ctx.permission.reply` inside the service process.
+///   delivers approval frames through a blocking relay, and after receiving `{"decision":…}` calls `permission.reply` inside the service process.
 /// - `tui.js` runs inside each TUI process: reports "which session is being viewed + terminal location" to the viewer directory, and executes the switch command for jumps.
 public enum OpenCodePluginTemplates {
     /// Marker every template file must carry: install overwrites and uninstall deletes only same-name files carrying the marker.
@@ -66,7 +66,7 @@ public enum OpenCodePluginTemplates {
 
     // Plugin instances of one service process share a JS realm, and a subscription without `types`
     // receives every location's events, so all state lives on globalThis and every event is handled
-    // once per realm by id.
+    // once per realm by id. The instance that handles an approval need not be the one that can answer it.
     const shared = (globalThis.__slashvibeOpenCode ??= {
       bootedAt: Date.now(),
       seen: new Set(),
@@ -75,6 +75,9 @@ public enum OpenCodePluginTemplates {
       tools: new Map(),
       pendingAsks: new Map(),
     })
+    // The context of every loaded instance. The realm object outlives a plugin reload, so one created by an
+    // earlier version of this file may lack the field.
+    shared.contexts ??= new Set()
 
     function session(id) {
       let state = shared.sessions.get(id)
@@ -149,7 +152,24 @@ public enum OpenCodePluginTemplates {
       })
     }
 
-    function forwardAsk(ctx, payload, data) {
+    // A permission is answerable only through the instance of the location it was asked in; every other instance
+    // rejects it as not found. When all of them reject, it was answered elsewhere first or replying is broken;
+    // nothing here can tell the two apart, so SlashVibe is told, to log it. Only the error's kind is sent: its
+    // message can quote ids and paths.
+    async function reply(answer) {
+      let cause = "NoInstance"
+      for (const ctx of shared.contexts) {
+        try {
+          await ctx.permission.reply(answer)
+          return
+        } catch (error) {
+          cause = error?._tag ?? error?.name
+        }
+      }
+      relay({ id: `${answer.requestID}:reply`, type: "slashvibe.reply.failed", created: Date.now(), data: { cause } }, false)
+    }
+
+    function forwardAsk(payload, data) {
       const child = relay(payload, true)
       if (!child) return
       shared.pendingAsks.set(data.id, child)
@@ -162,11 +182,7 @@ public enum OpenCodePluginTemplates {
           decision = JSON.parse(output.trim().split("\n")[0] || "null")?.decision
         } catch {}
         if (decision !== "once" && decision !== "reject") return
-        // Answered elsewhere first: OpenCode returns PermissionNotFoundError, and the forwarded
-        // permission.replied already closed the island card.
-        try {
-          await ctx.permission.reply({ sessionID: data.sessionID, requestID: data.id, decision })
-        } catch {}
+        await reply({ sessionID: data.sessionID, requestID: data.id, decision })
       })
     }
 
@@ -237,7 +253,7 @@ public enum OpenCodePluginTemplates {
         slashvibe: supplement,
       })
 
-      if (event.type === "permission.asked") forwardAsk(ctx, payload, data)
+      if (event.type === "permission.asked") forwardAsk(payload, data)
       else await relayAndWait(payload)
       if (event.type === "session.deleted") shared.sessions.delete(sessionID)
     }
@@ -246,6 +262,7 @@ public enum OpenCodePluginTemplates {
       id: "slashvibe",
       setup(ctx) {
         const controller = new AbortController()
+        shared.contexts.add(ctx)
         void (async () => {
           try {
             for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
@@ -256,7 +273,10 @@ public enum OpenCodePluginTemplates {
             }
           } catch {}
         })()
-        return () => controller.abort()
+        return () => {
+          shared.contexts.delete(ctx)
+          controller.abort()
+        }
       },
     }
     """#
