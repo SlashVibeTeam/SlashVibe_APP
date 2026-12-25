@@ -186,7 +186,7 @@ A host may ask for MCP tool approval, a form or identity verification through `m
 ### Exceptions and current constraints
 
 - Observing `PreToolUse` builds tool activity only; question cards come from rollout parsing. A hook capability in the source is not an answer path in SlashVibe.
-- A synchronous question ends with the tool output of a known `call_id`. A shared terminal approval ends with native resolution or completion of its turn.
+- A synchronous question ends with the tool output of a known `call_id`. A shared terminal approval ends with native resolution or completion of its turn. A successful read showing the thread no longer waits also ends it, which covers an answer given while the connection was down; a failed read or an unloaded thread proves nothing.
 - An unanswered desktop hook can give way to a native request. Only the live route may accept a decision. Ordinary command and network approvals have independent native request ids and are not merged by command text.
 - The sync question conclusion applies to built-in tools only; it is not generalized to every caller that carries `requestUserInput`.
 - **The same thread may open a new rollout file.** When the desktop continues a session it opens a new `<thread>_<run>.jsonl` and the old file stops being written. The ingress switches the tail of the tracked session to the newer file; otherwise rollout content, including async questions, is never read.

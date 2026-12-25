@@ -1,12 +1,21 @@
 import Foundation
 import SlashVibeDomain
 
-/// Only an active TUI owned by this daemon is eligible. A thread on disk can belong to
-/// a different app-server even when both processes use the same Codex home.
+/// A thread as `thread/read` reports it. Only an active TUI owned by this daemon is an eligible terminal (`activePath`):
+/// a thread on disk can belong to a different app-server even when both processes use the same Codex home.
 struct CodexDaemonTerminal: Decodable {
     struct Status: Decodable {
         let type: String
         let activeFlags: [String]?
+
+        /// nil: the status does not tell — the daemon has not loaded the thread, or failed on it.
+        var waitingOnApproval: Bool? {
+            switch type {
+            case "active": activeFlags?.contains("waitingOnApproval") == true
+            case "idle": false
+            default: nil
+            }
+        }
     }
 
     let id: String
@@ -31,9 +40,10 @@ extension CodexDaemonSession {
         let thread: CodexDaemonTerminal
     }
 
-    mutating func terminal(_ id: String) throws(CodexIPCReplyError) -> CodexDaemonTerminal? {
+    /// `thread/read`; nil when the answer is about another thread.
+    mutating func thread(_ id: String) throws(CodexIPCReplyError) -> CodexDaemonTerminal? {
         let response: Response = try call("thread/read", params: ThreadParams(threadId: id))
-        return response.thread.id == id && response.thread.activePath != nil ? response.thread : nil
+        return response.thread.id == id ? response.thread : nil
     }
 }
 
@@ -45,7 +55,7 @@ extension CodexDaemonReplyClient {
                 try session.initialize()
                 var terminals: [String: String] = [:]
                 for id in try session.loadedThreads() {
-                    if let path = try session.terminal(id)?.activePath { terminals[path] = id }
+                    if let path = try session.thread(id)?.activePath { terminals[path] = id }
                 }
                 return terminals
             }
