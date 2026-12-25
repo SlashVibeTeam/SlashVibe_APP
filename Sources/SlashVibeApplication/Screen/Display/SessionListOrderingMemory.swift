@@ -131,7 +131,7 @@ public struct SessionListOrderingMemory: Sendable {
         case .working:
             break
         }
-        let inbox = turn.inputInbox
+        let inbox = presence.inputInbox
         let requests = inbox.pendingApprovals.map(\.requestedAt) + inbox.pendingPlanApprovals.map(\.requestedAt)
             + inbox.pendingUserActions.map(\.requestedAt) + [inbox.nextQuestion?.requestedAt].compactMap { $0 }
         if let requested = requests.max() { latest = max(latest, requested) }

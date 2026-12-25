@@ -68,9 +68,9 @@ The card belongs to the session. The outcome belongs to one turn. Closing a term
 
 ### Zombie-turn check
 
-A crash can leave the last turn looking busy forever. On first binding, revival or rebinding, check the working main turn's [executor](reduction.md#sender-process-ancestor-chain). The desktop host and the executor can be different processes.
+A crash can leave the last turn looking busy forever. On first binding, revival or rebinding, check the [executor](reduction.md#sender-process-ancestor-chain) of the main turn and of every subagent turn still working. The desktop host and the executor can be different processes.
 
-A missing PID or reused PID with a different launch time proves death. Abort once without attributing intent. An unavailable query, missing executor or silent file proves nothing. This check excludes subagents. A new main turn can still replace an unverified one.
+A missing PID or reused PID with a different launch time proves death. Abort once without attributing intent. An unavailable query, missing executor or silent file proves nothing. A new main turn can still replace an unverified main turn. It never replaces a subagent turn, whose requests would otherwise keep the card waiting until the session ends.
 
 ### What the user is told
 

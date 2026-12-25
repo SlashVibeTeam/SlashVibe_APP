@@ -6,8 +6,9 @@ import SlashVibeDomain
 import Testing
 
 /// A request that is over stops the card waiting, and only that one (design/reduction.md "Requests" and "Session").
-/// Waiting comes from the pending requests of the current main turn, so a request that outlives its tool, its dialog or
-/// its session keeps the card waiting for nobody.
+/// Waiting comes from the pending requests of the current main turn and of the subagent turns still running, so a request
+/// that outlives its tool, its dialog, its turn or its session keeps the card waiting for nobody, and one dropped with
+/// another turn leaves the Agent waiting unseen.
 ///
 /// Entry: each agent's own records — Claude transcript lines, hook frames and registry entries, Codex rollout lines,
 /// OpenCode events — through its parser, adapter or ingress. Exit: the status or card the reduced session gives the
@@ -167,38 +168,132 @@ import Testing
         #expect(session.status == .working)
     }
 
+    /// The `subagent` tool returns at once, so the parent's turn usually completes before its subagent asks.
+    @Test(.bug(id: "opencode-subagent-approval-hidden", "A subagent waited for an approval while the card showed the turn done"),
+          arguments: [true, false])
+    func aSubagentsApprovalIsOfferedOnceTheParentTurnHasCompleted(askedBeforeCompletion: Bool) throws {
+        var service = FramedOpenCodeService()
+        let frames = service.frames(Self.subagentSpawned + (askedBeforeCompletion
+            ? Self.subagentAsks + Self.parentCompletes
+            : Self.parentCompletes + Self.subagentAsks))
+        var session = try Session(openCode: frames)
+
+        try session.receive(openCode: frames[...])
+
+        let card = try session.card()
+        #expect(card.boardState == .approve)
+        #expect(card.interaction?.options.map(\.label) == ["Allow", "Deny"])
+    }
+
+    @Test(.bug(id: "opencode-subagent-approval-lost-to-new-prompt", "A new prompt dismissed what a subagent still asked"))
+    func aSubagentsApprovalKeepsWaitingThroughTheNextPromptUntilAnswered() throws {
+        var service = FramedOpenCodeService()
+        let waiting = service.frames(
+            Self.subagentSpawned + Self.subagentAsks + Self.parentCompletes + Self.parentStarts)
+        let answered = service.frames(Self.subagentAnswered)
+        var session = try Session(openCode: waiting)
+
+        try session.receive(openCode: waiting[...])
+        #expect(session.status == .needsApproval)
+        try session.receive(openCode: answered[...])
+
+        #expect(session.status == .working)
+        #expect(session.pendingRequestKeys.isEmpty)
+    }
+
+    enum SubagentRequestEnding: CaseIterable, Sendable {
+        case stoppedWhileTheParentWorks
+        case stoppedAfterTheParentCompleted
+        case answeredAfterTheParentCompleted
+    }
+
     /// OpenCode fails the unsettled tools of an interrupted session, and sends no reply for their permission requests. A
-    /// subagent stopped on its own leaves the parent's turn running.
-    @Test
-    func aStoppedOpenCodeSubagentLeavesNothingToApprove() throws {
-        var plugin = OpenCodePluginSimulator()
-        var created = 1_783_000_000_000.0
-        func event(_ type: String, _ data: [String: Any]) -> OpenCodePluginSimulator.Frame? {
-            created += 1
-            return plugin.handle(["id": "evt_\(Int(created))", "type": type, "created": created, "data": data])
-        }
-        let child: [String: Any] = ["sessionID": "ses_child", "id": "call_1"]
-        let asked = [
-            event("session.created", ["sessionID": "ses_parent", "location": ["directory": "/tmp/proj"]]),
-            event("session.execution.started", ["sessionID": "ses_parent"]),
-            event("session.created", ["sessionID": "ses_child", "parentID": "ses_parent"]),
-            event("session.execution.started", ["sessionID": "ses_child"]),
-            event("session.tool.input.started", child.merging(["name": "shell"]) { _, new in new }),
-            event("session.tool.called", child.merging(["input": ["command": "make"]]) { _, new in new }),
-            event("permission.asked", ["sessionID": "ses_child", "id": "per_1", "action": "shell",
-                                       "resources": ["make"], "source": ["type": "tool", "id": "call_1"]]),
-        ].compactMap { $0 }
-        let stopped = [
-            event("session.tool.failed", child.merging(["error": ["type": "aborted"]]) { _, new in new }),
-            event("session.execution.interrupted", ["sessionID": "ses_child"]),
-        ].compactMap { $0 }
+    /// subagent stopped on its own leaves the parent's turn as it was.
+    @Test(.bug(id: "opencode-subagent-approval-hidden"), arguments: SubagentRequestEnding.allCases)
+    func nothingIsLeftToApproveOnceASubagentsRequestIsOver(_ ending: SubagentRequestEnding) throws {
+        var service = FramedOpenCodeService()
+        let parent = ending == .stoppedWhileTheParentWorks ? [] : Self.parentCompletes
+        let asked = service.frames(Self.subagentSpawned + parent + Self.subagentAsks)
+        let over = service.frames(
+            ending == .answeredAfterTheParentCompleted ? Self.subagentAnswered : Self.subagentStopped)
         var session = try Session(openCode: asked)
 
         try session.receive(openCode: asked[...])
         #expect(session.status == .needsApproval)
-        try session.receive(openCode: stopped[...])
+        try session.receive(openCode: over[...])
 
-        #expect(session.status == .working)
+        let settled: PresenceStatus = ending == .stoppedWhileTheParentWorks ? .working : .completed
+        #expect(session.status == settled)
+    }
+
+    @Test(.bug(id: "dead-opencode-service-subagent-stays-waiting", "A restarted service left the card asking for a lost approval"),
+          arguments: [1, AgentMonitorConstants.recentSessionWindow + 3_600] as [TimeInterval])
+    func aDeadOpenCodeServiceLeavesNoSubagentApprovalWaiting(foundAfter: TimeInterval) throws {
+        var service = FramedOpenCodeService()
+        let frames = service.frames(Self.subagentSpawned + Self.subagentAsks + Self.parentCompletes)
+        var session = try Session(openCode: frames)
+        try session.receive(openCode: frames[...], from: 6101)
+        #expect(session.status == .needsApproval)
+
+        session.heldByDesktopApp(at: foundAfter, launchTimeOf: { _ in .gone })
+
+        #expect(session.status == .completed)
+        #expect(session.drainedRequestKeys == ["per_1"], "the reply route of the approval is released")
+        let shown: PresenceStatus? = foundAfter < AgentMonitorConstants.recentSessionWindow ? .completed : nil
+        #expect(session.shownStatus == shown, "finding an orphan dead does not bring an old session back")
+    }
+
+    /// An OpenCode service whose events the plugin frames, each a millisecond after the one before.
+    private struct FramedOpenCodeService {
+        private var plugin = OpenCodePluginSimulator()
+        private var created = 1_783_000_000_000.0
+
+        mutating func frames(_ events: [(type: String, data: [String: Any])]) -> [OpenCodePluginSimulator.Frame] {
+            events.compactMap { event in
+                created += 1
+                return plugin.handle([
+                    "id": "evt_\(Int(created))", "type": event.type, "created": created, "data": event.data,
+                ])
+            }
+        }
+    }
+
+    /// A parent session starts a turn and a subagent in it.
+    private static var subagentSpawned: [(type: String, data: [String: Any])] {
+        [
+            ("session.created", ["sessionID": "ses_parent", "location": ["directory": "/tmp/proj"]]),
+            ("session.execution.started", ["sessionID": "ses_parent"]),
+            ("session.created", ["sessionID": "ses_child", "parentID": "ses_parent"]),
+            ("session.execution.started", ["sessionID": "ses_child"]),
+        ]
+    }
+
+    private static var subagentAsks: [(type: String, data: [String: Any])] {
+        [
+            ("session.tool.input.started", ["sessionID": "ses_child", "id": "call_1", "name": "shell"]),
+            ("session.tool.called", ["sessionID": "ses_child", "id": "call_1", "input": ["command": "make"]]),
+            ("permission.asked", ["sessionID": "ses_child", "id": "per_1", "action": "shell",
+                                  "resources": ["make"], "source": ["type": "tool", "id": "call_1"]]),
+        ]
+    }
+
+    private static var subagentAnswered: [(type: String, data: [String: Any])] {
+        [("permission.replied", ["sessionID": "ses_child", "requestID": "per_1", "reply": "once"])]
+    }
+
+    private static var subagentStopped: [(type: String, data: [String: Any])] {
+        [
+            ("session.tool.failed", ["sessionID": "ses_child", "id": "call_1", "error": ["type": "aborted"]]),
+            ("session.execution.interrupted", ["sessionID": "ses_child"]),
+        ]
+    }
+
+    private static var parentStarts: [(type: String, data: [String: Any])] {
+        [("session.execution.started", ["sessionID": "ses_parent"])]
+    }
+
+    private static var parentCompletes: [(type: String, data: [String: Any])] {
+        [("session.execution.succeeded", ["sessionID": "ses_parent"])]
     }
 
     // MARK: - Codex
@@ -358,15 +453,19 @@ import Testing
             apply(observations)
         }
 
-        /// The liveness probe of a session the desktop app lists.
-        mutating func heldByDesktopApp(at offset: TimeInterval) {
-            registry = LivenessReducer.reduce(
+        /// The liveness probe of a session the desktop app lists. `launchTimeOf` answers for the processes recorded on turns.
+        mutating func heldByDesktopApp(
+            at offset: TimeInterval, launchTimeOf: (Int32) -> ProcessLaunchTimeQuery = { _ in .unknown }
+        ) {
+            let reduction = LivenessReducer.reduce(
                 SessionLivenessEvent(
                     sessionID: id,
                     liveness: .alive(
                         AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp), reliability: .authoritative),
                     checkedAt: now.addingTimeInterval(offset)),
-                in: registry).registry
+                in: registry, launchTimeOf: launchTimeOf)
+            registry = reduction.registry
+            drain(reduction.effects)
         }
 
         /// What a read layer reports about the session as a whole, such as the end of a vanished record file.
@@ -387,8 +486,14 @@ import Testing
             try receive(hookFrame("PermissionRequest", tool: "ExitPlanMode"), at: offset, blocking: true)
         }
 
-        mutating func receive(openCode frames: ArraySlice<OpenCodePluginSimulator.Frame>) throws {
-            apply(try frames.flatMap { try Self.observations(openCode: $0) })
+        /// `from` is the service process the bridge finds behind the plugin's relay.
+        mutating func receive(openCode frames: ArraySlice<OpenCodePluginSimulator.Frame>, from pid: Int32? = nil) throws {
+            var observations = try frames.flatMap { try Self.observations(openCode: $0) }
+            if let pid {
+                let process = AncestorProcess(pid: pid, launchTime: now, executable: "opencode", command: "opencode serve")
+                observations = observations.map { $0.withExecutor(process) }
+            }
+            apply(observations)
         }
 
         private static func observations(openCode frame: OpenCodePluginSimulator.Frame) throws -> [AgentObservation] {
@@ -404,9 +509,13 @@ import Testing
             for observation in observations {
                 let reduction = AgentObservationReducer.reduce(observation, in: registry)
                 registry = reduction.registry
-                for case .drainResponseRoutes(let requestIDs) in reduction.effects {
-                    drainedRequestKeys += requestIDs.map(\.requestKey)
-                }
+                drain(reduction.effects)
+            }
+        }
+
+        private mutating func drain(_ effects: [AgentMonitorEffect]) {
+            for case .drainResponseRoutes(let requestIDs) in effects {
+                drainedRequestKeys += requestIDs.map(\.requestKey)
             }
         }
     }

@@ -4,7 +4,7 @@ Each turn has one account of the work and its pending decisions, even when the h
 
 ## Model
 
-A session without a main turn is ready. One main turn owns its progress, tasks and activities. Independent subagent turns may outlive it. Pending requests are the unresolved activities, with blocking questions ahead of asynchronous ones.
+A session without a main turn is ready. One main turn owns its progress, tasks and activities. Independent subagent turns may outlive it. Pending requests are the unresolved activities of the main turn and of every subagent turn still working, with blocking questions ahead of asynchronous ones. A finished main turn therefore still waits for the user while a subagent asks.
 
 ### Identity and IDs
 
