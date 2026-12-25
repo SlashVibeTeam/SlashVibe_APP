@@ -198,12 +198,10 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
 
 extension OpenCodeReadLayerWorld: IngressWorld {
 
-    private static let viewer: ViewerFixture = (pid: 101, sessionID: nil, updatedAtMSAgo: 1_000, termProgram: "iTerm.app")
-
-    /// The cross-ingress scenarios flip the agent program through a TUI parked on the home page; the desktop app is in
-    /// `OpenCodeSessionIngressTests`.
+    /// The cross-ingress scenarios test the shared gate, so the agent program is the desktop app, which reaches every session.
+    /// A terminal reaches only the session it shows; that condition is in `OpenCodeSessionIngressTests`.
     func setAgentProgramRunning(_ running: Bool) async {
-        try? setViewer(running ? Self.viewer : nil)
+        setDesktopApp(running: running)
     }
 
     func addSecondSession() async throws {
