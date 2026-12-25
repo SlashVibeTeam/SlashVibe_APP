@@ -12,7 +12,7 @@ Use this matrix to choose evidence for a [new integration](design/process.md). T
 |---|---|---|---|
 | [Claude](design/agents/claude.md) | Live interactive registry entry or unarchived Desktop list member while Desktop runs | Last real transcript turn | Admit |
 | [Codex](design/agents/codex.md) | Recent unarchived thread with terminal ownership or a running GUI | Real turn start from the listing | Skip |
-| [OpenCode](design/agents/opencode.md) | Recent unarchived session while a TUI is live | Later busy or idle time | Skip |
+| [OpenCode](design/agents/opencode.md) | Recent unarchived session with a live TUI or a running GUI | Later busy or idle time | Skip |
 | [Grok Bot](design/agents/grok-bot.md) | Visible bot in the running desktop roster | Last activity, then update time | Skip |
 
 ## Where actions go

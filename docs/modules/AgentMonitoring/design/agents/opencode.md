@@ -1,6 +1,6 @@
 # OpenCode
 
-OpenCode 2.x runs turns in a shared background service. The terminal UI (TUI) tells SlashVibe what the user can open. The service tells it what is running. Losing the last terminal and losing the service have different effects.
+OpenCode 2.x runs turns in a shared background service. The desktop App and the terminal UI (TUI) tell SlashVibe what the user can open. The service tells it what is running. Closing those programs and losing the service have different effects.
 
 ## Where the evidence comes from
 
@@ -12,11 +12,11 @@ Install only managed `server.js` and `tui.js` under `~/.config/opencode/plugins/
 
 ### Perception
 
-The terminal starts the service as `opencode serve`, the desktop App as `opencode-cli serve`. Whichever comes second attaches to the running one. An absent service proves absence for every session. With a running service, viewer evidence is best effort. Validate PID and start time to exclude reused processes. A missing viewer directory holds nothing. An unreadable directory yields no verdict. Skip and log individual unreadable records.
+The terminal starts the service as `opencode serve`, the desktop App as `opencode-cli serve`. Whichever comes second attaches to the running one. An absent service proves absence for every session, even with the desktop App open. With a running service, the open desktop App holds every session authoritatively. Viewer evidence from a TUI is best effort. Validate PID and start time to exclude reused processes. A missing viewer directory holds nothing. An unreadable directory yields no verdict. Skip and log individual unreadable records.
 
 ### Discovery
 
-A live TUI, even on its home page, can open any recent unarchived session across directories. Without one, only live events introduce sessions. After the last TUI closes, viewer evidence expires and only recent activity can keep a card visible.
+The running desktop App or a live TUI, even on its home page, can open any recent unarchived session across directories. With neither, only live events introduce sessions. Once both have closed, their evidence expires and only recent activity can keep a card visible. The desktop App is no jump target.
 
 The `session_v2` index supplies at most 200 rows. Require `id` and `parent_id`. Title and directory may be missing. Use the later of busy and idle time. Older 2.0.x versions may supply only `time_idle`. Skip rows with neither. Forks leave the original listed. Reverts keep the same ID.
 
@@ -58,4 +58,4 @@ Opt in through Settings → Agent connections. The home Connect prompt excludes 
 
 ### Resources
 
-Monitor the service, `<state>/opencode-viewers/<pid>.json`, `~/.local/share/opencode/opencode.db`, managed plugins and `state/opencode.sock`. Leave the password-bearing `service.json` files, SSE feed and database event table untouched.
+Monitor the service and desktop App processes, `<state>/opencode-viewers/<pid>.json`, `~/.local/share/opencode/opencode.db`, managed plugins and `state/opencode.sock`. Leave the password-bearing `service.json` files, SSE feed and database event table untouched.

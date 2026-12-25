@@ -9,10 +9,11 @@ import SlashVibeInfrastructure
 enum OpenCodeComposition {
 
     static func makeRegistration(_ context: AgentRegistrationContext) -> AgentRegistration {
-        // OpenCode persistent ingress and evidence (onboarding profile "Resource table"): discovery recognizes only TUI holders,
-        // evidence is synthesized from the background service process + TUI holder records.
+        // OpenCode persistent ingress and evidence (design/agents/opencode.md "Resources"): discovery needs the desktop app or a
+        // TUI, and evidence is synthesized from the background service process, the desktop app and the TUI holder records.
         let index = OpenCodeSessionIndexOwner()
-        let reachability = OpenCodeReachabilityDetector(viewers: context.openCodeViewerRegistry)
+        let appRunning = AgentAppRunningDetector(bundleIdentifier: AgentAppRunningDetector.openCodeDesktopBundleIdentifier)
+        let reachability = OpenCodeReachabilityDetector(viewers: context.openCodeViewerRegistry, appRunning: appRunning)
         let ingress = OpenCodeSessionIngress(index: index, reachability: reachability)
         var reads = [
             AgentResidentRead(id: "opencode.sessions.ttl", interval: 3) { await index.reconcile() },

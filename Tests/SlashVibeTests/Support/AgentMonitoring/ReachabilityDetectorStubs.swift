@@ -19,6 +19,7 @@ enum ReachabilityDetectorStubs {
     static func openCode(viewers: OpenCodeViewerRegistry, serviceRunning: Bool) -> OpenCodeReachabilityDetector {
         OpenCodeReachabilityDetector(
             viewers: viewers,
+            appRunning: MutableAppRunning(false),
             serviceDetector: OpenCodeServiceDetector(runExecutable: { _, _ in serviceRunning ? "4242\n" : "" })
         )
     }
