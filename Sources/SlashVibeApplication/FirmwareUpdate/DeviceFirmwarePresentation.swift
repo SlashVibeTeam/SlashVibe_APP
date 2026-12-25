@@ -13,7 +13,9 @@ public enum DeviceFirmwarePresentation {
         isChecking: Bool,
         servicesActive: Bool
     ) -> FirmwareUpdatePresentationPhase {
-        if workflow.phase != .idle {
+        // A check reads the record behind a failed or unconfirmed result again, which takes seconds: it shows over that result.
+        let rechecking = isChecking && (workflow.phase == .failed || workflow.phase == .outcomeUnknown)
+        if workflow.phase != .idle, !rechecking {
             return installStage(workflow)
         }
         if remote.status == .staging { return .staging }

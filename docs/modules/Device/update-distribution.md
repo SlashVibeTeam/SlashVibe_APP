@@ -33,6 +33,8 @@ Before downloading each package, fetch the manifest again. The same URL and SHA-
 
 ## Firmware page states and buttons
 
+**Refresh device status** and **Retry** show the checking state at once, over a failed or pending result too, while any pending record is read again. A second press starts no other check.
+
 | Situation | Safe next step |
 |---|---|
 | Network or server error during download | Retry download. Withdrawal, checksum mismatch or rejected layout requires a fresh check. |
