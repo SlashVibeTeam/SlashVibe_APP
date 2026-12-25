@@ -269,6 +269,30 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(await remote.stageStarts == 0)
     }
 
+    @Test(.bug(id: "check-again-silent-while-rereading",
+               "pressing Check again changed nothing on the page for several seconds"),
+          arguments: [DeviceFirmwareWorkflowPhase.idle, .failed, .outcomeUnknown])
+    func checkAgainShowsCheckingAtOnceAndASecondPressStartsNoOtherCheck(phase: DeviceFirmwareWorkflowPhase) async {
+        let workflow = WorkflowModelDouble(phase: phase, requiresReconciliation: phase == .outcomeUnknown)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { false })
+        await model.start()
+        await waitUntil { model.uiState.snapshot.phase == phase }
+        await workflow.holdNextRefresh()
+
+        let check = Task { await model.execute(.refresh) }
+        await waitUntil { await workflow.refreshes == 2 }
+
+        #expect(model.uiState.phase == .checking)
+        #expect(model.uiState.isBusy)
+        await model.execute(.refresh)
+        #expect(await workflow.refreshes == 2)
+        await workflow.finishRefresh()
+        await check.value
+        #expect(await remote.liveCalls == 1)
+    }
+
     @Test
     func refreshCannotDiscardUnknownInstallationOutcome() async {
         let workflow = WorkflowModelDouble(phase: .outcomeUnknown, requiresReconciliation: true)
@@ -434,6 +458,9 @@ actor WorkflowModelDouble: DeviceFirmwareWorkflowCoordination {
     private var continuation: AsyncStream<DeviceFirmwareWorkflowSnapshot>.Continuation?
     var cancels = 0
     var resets = 0
+    private(set) var refreshes = 0
+    private var holdingRefresh = false
+    private var refreshGate: CheckedContinuation<Void, Never>?
     private let resetFails: Bool
     private let resetThrows: Bool
     private var holdingReset = false
@@ -449,6 +476,11 @@ actor WorkflowModelDouble: DeviceFirmwareWorkflowCoordination {
     }
     func snapshot() -> DeviceFirmwareWorkflowSnapshot { value }
     func refresh() async {
+        refreshes += 1
+        if holdingRefresh {
+            holdingRefresh = false
+            await withCheckedContinuation { refreshGate = $0 }
+        }
         guard let finding else { return }
         self.finding = nil
         value.phase = finding.phase
@@ -481,6 +513,8 @@ actor WorkflowModelDouble: DeviceFirmwareWorkflowCoordination {
         value.phase = .idle
         continuation?.yield(value)
     }
+    func holdNextRefresh() { holdingRefresh = true }
+    func finishRefresh() { refreshGate?.resume(); refreshGate = nil }
     func holdNextReset() { holdingReset = true }
     func finishReset() { resetGate?.resume(); resetGate = nil; holdingReset = false }
     func setPhase(_ phase: DeviceFirmwareWorkflowPhase) {
