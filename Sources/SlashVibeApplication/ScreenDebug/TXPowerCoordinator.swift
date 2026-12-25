@@ -94,12 +94,22 @@ public final class TXPowerCoordinator: ObservableObject {
             clear(.unavailable)
             return
         }
+        queryInFlight = true
+        await read(from: endpoint.bindingGeneration)
+        queryInFlight = false
+        // A binding that took over during the read had its own read skipped. The new task is not
+        // cancelled along with the caller of this one.
+        if endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]?.bindingGeneration
+            != endpoint.bindingGeneration {
+            Task { await refresh() }
+        }
+    }
+
+    private func read(from binding: EndpointBindingGeneration) async {
         let revision = observationRevision
         // The sample's age starts when the device produced the reply. Counting from the moment
         // the read was sent charges the round trip to the sample, so it never outlives its window.
         let requestedAt = now()
-        queryInFlight = true
-        defer { queryInFlight = false }
         do {
             let observation = try await reader.readTXBattery()
             let answering = await currentScreenEndpoint()
@@ -107,15 +117,17 @@ public final class TXPowerCoordinator: ObservableObject {
             let current = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
             // Both are needed: the reply carries the reader's number, which a restarted runtime can repeat.
             guard current?.status == .ready,
-                  current?.bindingGeneration == endpoint.bindingGeneration,
+                  current?.bindingGeneration == binding,
                   observation.bindingGeneration == answering?.bindingGeneration else {
                 connectionChanged(current)
                 return
             }
-            observedBinding = endpoint.bindingGeneration
+            observedBinding = binding
             ingest(observation.battery, receivedAt: requestedAt)
         } catch {
-            guard !Task.isCancelled, observationRevision == revision else { return }
+            guard !Task.isCancelled, observationRevision == revision,
+                  endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]?.bindingGeneration
+                    == binding else { return }
             switch error {
             case ScreenDebugCommandError.runtimeSuspended:
                 clear(.paused)

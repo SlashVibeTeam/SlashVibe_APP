@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 @testable import SlashVibeApplication
 import SlashVibeDomain
@@ -16,6 +17,10 @@ struct ScreenEndpointNumberingTests {
 
     enum StaleReply: CaseIterable, Sendable {
         case inFlightAcrossTheRestart, numberedBeforeTheRestart
+    }
+
+    enum OldReadEnding: CaseIterable, Sendable {
+        case lateReply, failure, cancelledByItsCaller
     }
 
     @Test(.bug(id: "tx-battery-dropped-after-screen-comeback",
@@ -92,37 +97,72 @@ struct ScreenEndpointNumberingTests {
         #expect(bench.battery.snapshot.power == nil)
     }
 
+    @Test(.bug(id: "tx-battery-not-read-after-rebind-during-read",
+               "a Screen that reconnected while a battery read was in flight kept showing no battery or the old read's failure"),
+          arguments: OldReadEnding.allCases)
+    func theNewConnectionsBatteryIsReadOnceTheOldReadEnds(ending: OldReadEnding) async {
+        let bench = Bench()
+        await bench.connect(1, percent: 42)
+        await eventuallyHolds("the battery is read on the first connection") {
+            await bench.battery.snapshot.power?.percent == 42
+        }
+        await bench.helper.connected(1, percent: 55)
+        await bench.helper.hold()
+        let oldRead = Task { await bench.battery.load() }
+        await eventuallyHolds("the old read is with the helper") { await bench.helper.batteryReads == 2 }
+        // A restarted helper counts from 1 again: the old reply carries the new connection's number.
+        await bench.helper.connected(1, percent: 77)
+        await bench.restartHelper()
+        await eventuallyHolds("the coordinator has seen the new binding") {
+            await bench.battery.snapshot.state == .unknown
+        }
+        var published: [TXPowerSnapshot] = []
+        let recording = bench.battery.$snapshot.sink { published.append($0) }
+        defer { recording.cancel() }
+
+        switch ending {
+        case .lateReply:
+            await bench.helper.release()
+        case .failure:
+            await bench.helper.release(throwing: ScreenDebugCommandError.failed("timeout"))
+        case .cancelledByItsCaller:
+            oldRead.cancel()
+            await bench.helper.release()
+        }
+        await oldRead.value
+
+        await eventuallyHolds("the new connection's battery is shown") {
+            await bench.battery.snapshot.power?.percent == 77
+        }
+        #expect(bench.battery.snapshot.state == .available)
+        #expect(!published.contains { $0.power?.percent == 55 })
+        #expect(!published.contains { $0.state == .queryFailed })
+    }
+
     @Test(arguments: StaleReply.allCases)
     func aReplyFromBeforeAHelperRestartIsNotShown(reply: StaleReply) async {
         let bench = Bench()
-        // A restarted helper counts from 1 again: a connection 1 reply in flight carries the new connection's number.
-        let before: UInt64 = reply == .inFlightAcrossTheRestart ? 1 : 3
-        await bench.connect(before, percent: 42)
-        await eventuallyHolds { await bench.battery.snapshot.power?.percent == 42 }
-        bench.led.connectionChanged()
 
         switch reply {
         case .inFlightAcrossTheRestart:
+            await bench.connect(1)
+            bench.led.connectionChanged()
             await bench.helper.hold()
-            let batteryRead = Task { await bench.battery.load() }
             let ledRead = Task { await bench.led.request(enabled: nil) }
-            await eventuallyHolds("both reads are with the helper") {
-                let battery = await bench.helper.batteryReads
-                let led = await bench.helper.ledRequests
-                return battery == 2 && led == 1
-            }
+            await eventuallyHolds("the LED read is with the helper") { await bench.helper.ledRequests == 1 }
             await bench.restartHelper()
             await bench.helper.release()
-            await batteryRead.value
             await ledRead.value
         case .numberedBeforeTheRestart:
+            await bench.connect(3, percent: 42)
+            await eventuallyHolds { await bench.battery.snapshot.power?.percent == 42 }
             // The helper double is left on its old number.
             await bench.restartHelper()
             await bench.readBattery()
+            #expect(bench.battery.snapshot.power == nil)
             await bench.led.request(enabled: nil)
         }
 
-        #expect(bench.battery.snapshot.power == nil)
         #expect(bench.led.snapshot.state != .available)
         #expect(bench.led.snapshot.enabled == nil)
     }
@@ -245,7 +285,7 @@ private actor HelperDouble: ScreenLEDPort, TXBatterySource {
     private var percent: UInt8 = 0
     private var isLEDOn = false
     private var isHolding = false
-    private var held: [CheckedContinuation<Void, Never>] = []
+    private var held: [CheckedContinuation<Void, any Error>] = []
 
     func connected(_ generation: UInt64, percent: UInt8) {
         self.generation = .init(rawValue: generation)
@@ -254,21 +294,23 @@ private actor HelperDouble: ScreenLEDPort, TXBatterySource {
 
     func hold() { isHolding = true }
 
-    func release() {
+    func release(throwing error: (any Error)? = nil) {
         isHolding = false
-        held.forEach { $0.resume() }
+        held.forEach { continuation in
+            if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+        }
         held = []
     }
 
-    private func answered() async {
+    private func answered() async throws {
         guard isHolding else { return }
-        await withCheckedContinuation { held.append($0) }
+        try await withCheckedThrowingContinuation { held.append($0) }
     }
 
     func requestLED(enabled: Bool?) async throws -> ScreenLEDObservation {
         ledRequests += 1
         let asked = generation
-        await answered()
+        try await answered()
         if let enabled { isLEDOn = enabled }
         return ScreenLEDObservation(enabled: isLEDOn, bindingGeneration: asked)
     }
@@ -279,7 +321,7 @@ private actor HelperDouble: ScreenLEDPort, TXBatterySource {
         let sample = USBTXBattery(
             freshness: .fresh, isValid: true, percent: percent, isCharging: false, hasExternalPower: false,
             ageMilliseconds: 0)
-        await answered()
+        try await answered()
         return TXBatteryObservation(battery: sample, bindingGeneration: asked)
     }
 }
