@@ -136,7 +136,66 @@ struct AgentMonitoringRuntimeTests {
         }
     }
 
+    /// The user turned hooks off in Codex's own configuration, and only they can undo it. The switch is their consent, so it stays
+    /// on with the reason beside it, and the check after they remove the line connects Codex with nothing to turn on again.
+    @Test
+    func codexStaysSwitchedOnWhileItsHooksAreTurnedOffAndConnectsOnceTheyAreNot() async throws {
+        try await Self.withDirectory { directory in
+            let hooks = try HookLaneScenario.codexHooks(in: directory)
+            let flagPath = try #require(hooks.featureFlagPath)
+            try "[features]\nhooks = false\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+            let scenario = try await HookLaneScenario.start(
+                jumpPort: RecordingJumpExecutor(), consented: [.codex], hooks: [hooks])
+            let integration = scenario.lane.hookIntegration
+            try await withTeardown({ await scenario.stop() }) {
+                for _ in 1...3 { await Self.checkHooks(of: scenario, provider: .codex) }
+
+                #expect(integration.isEnabled(.codex))
+                #expect(integration.lastFailureText(for: .codex) == L10n.AppOnboarding.onboardingAgentCodexHooksDisabled)
+
+                try "[features]\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+                await Self.checkHooks(of: scenario, provider: .codex)
+
+                #expect(integration.isEnabled(.codex))
+                #expect(integration.lastFailureText(for: .codex) == nil)
+                #expect(try String(contentsOfFile: hooks.configPath, encoding: .utf8).contains("# slashvibe-codex-managed"))
+            }
+        }
+    }
+
+    @Test
+    func anAgentWhoseSettingsCannotBeReadIsSwitchedOffAfterTwoChecks() async throws {
+        try await Self.withDirectory { directory in
+            let hooks = try HookLaneScenario.claudeHooks(in: directory)
+            try Data("{}".utf8).write(to: URL(fileURLWithPath: hooks.configPath))
+            #expect(chmod(hooks.configPath, 0) == 0)
+            let scenario = try await HookLaneScenario.start(
+                jumpPort: RecordingJumpExecutor(), consented: [.claudeCode], hooks: [hooks])
+            let integration = scenario.lane.hookIntegration
+            try await withTeardown({ await scenario.stop() }) {
+                await Self.checkHooks(of: scenario, provider: .claudeCode)
+                #expect(integration.isEnabled(.claudeCode))
+                await Self.checkHooks(of: scenario, provider: .claudeCode)
+                #expect(!integration.isEnabled(.claudeCode))
+            }
+        }
+    }
+
     // MARK: - Helpers
+
+    private static func withDirectory(_ body: (URL) async throws -> Void) async throws {
+        let directory = URL(fileURLWithPath: "/tmp", isDirectory: true)
+            .appendingPathComponent("sv-hookcheck-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await body(directory)
+    }
+
+    /// One round of the check that runs every minute, with the shutoff it may start.
+    private static func checkHooks(of scenario: HookLaneScenario, provider: HookIntegrationStore.Provider) async {
+        await scenario.runtime.runHookHealthPass()
+        while scenario.lane.hookIntegration.isInFlight(provider) { await Task.yield() }
+    }
 
     /// The question waiting on the session's card.
     private static func question(

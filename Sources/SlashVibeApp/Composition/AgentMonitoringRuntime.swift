@@ -341,7 +341,8 @@ final class AgentMonitoringRuntime {
     /// binary version sync belongs to the startup path); CLI not installed (providerNotPresent) is likewise a steady state —
     /// no self-heal, no failure count, and the bootstrap branch installs automatically once the config directory appears; drift is self-healed first
     /// then rechecked, and two consecutive unfixable beats automatically turn off the switch per the user's ruling — the switch state is the user-visible signal,
-    /// with no separate reminder. The healthy beat is a pure file read (manifest + provider config + trust comparison);
+    /// with no separate reminder. Hooks the user turned off in Codex's own configuration are no failed repair: they do not count, and the
+    /// switch stays on until the user removes the line. The healthy beat is a pure file read (manifest + provider config + trust comparison);
     /// `codex --version` appears only during drift repair, so it can be mounted at high frequency with low overhead.
     func runHookHealthPass() async {
         guard isStarted, !isTerminated, !isHookHealthPassInFlight else { return }
@@ -360,9 +361,13 @@ final class AgentMonitoringRuntime {
             return
         }
 
+        var turnedOffByUser: Set<String> = []
         do {
             let result = try await hookInstaller.reconcileHealthReport(initial)
             hookIntegration.present(result)
+            for case (let provider, .failed(HookInstaller.InstallError.userDisabledCodexHooks)) in result.providers {
+                turnedOffByUser.insert(provider)
+            }
         } catch {
             // A self-heal failure does not interrupt: the recheck result is the basis for the strike count (reconcile may partially succeed).
             SlashVibeLog.log(
@@ -374,7 +379,7 @@ final class AgentMonitoringRuntime {
 
         let after = await hookInstaller.startupHealthCheck(consentedProviders: consented)
         let stillUnhealthy = after.entries
-            .filter { !isSteadyHookStatus($0.status) }
+            .filter { !isSteadyHookStatus($0.status) && !turnedOffByUser.contains($0.provider) }
             .map(\.provider)
         for provider in hookHealthStrikes.recordUnhealthy(providers: stillUnhealthy) {
             hookIntegration.autoDisable(providerNamed: provider)

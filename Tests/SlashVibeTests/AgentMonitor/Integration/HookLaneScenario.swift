@@ -106,6 +106,17 @@ final class HookLaneScenario {
             statusLineSocketPath: directory.appendingPathComponent("statusline.sock").path)
     }
 
+    /// Codex's hook spec as the product declares it, with its files and socket moved into `directory`, which exists. Trust is left
+    /// out: writing it asks the Codex installed on this Mac for its version.
+    static func codexHooks(in directory: URL) throws -> HookInstaller.ProviderSpec {
+        let real = try #require(AgentProduct.codex.hookSpec)
+        return .init(
+            provider: real.provider, configPath: directory.appendingPathComponent("hooks.json").path,
+            socketPath: directory.appendingPathComponent("hooks.sock").path,
+            managedEvents: real.managedEvents, format: real.format,
+            featureFlagPath: directory.appendingPathComponent("config.toml").path)
+    }
+
     /// The gate starts the runtime again. Returns once the lane takes connections again.
     func resume() async throws {
         await runtime.start()
