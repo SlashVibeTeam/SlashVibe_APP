@@ -84,8 +84,9 @@ final class VolatileDefaults: UserDefaults, @unchecked Sendable {
     override func removePersistentDomain(forName domainName: String) {}
 }
 
-/// Temporary defaults dedicated to tests. The test process's TEST_HOST is the App itself, and `UserDefaults.standard`
-/// is the real App preferences domain; no test may pass `.standard` into the object under test
+/// Temporary defaults dedicated to tests. The test process's TEST_HOST is the App itself, so `UserDefaults.standard`
+/// persists across runs: in the test host's own domain under the test runners, in the installed App's domain when run
+/// from the Xcode IDE. No test may pass `.standard` into the object under test
 /// (check-layer-boundaries.sh guards only Sources/, the test side relies on this utility for unified isolation).
 func makeEphemeralDefaults(
     _ label: String = "EphemeralDefaults"

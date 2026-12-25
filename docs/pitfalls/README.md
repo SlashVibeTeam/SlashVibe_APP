@@ -11,7 +11,7 @@ Before adding a page, check [when to write a pitfall](../governance.md#when-to-w
 | Symptom | Check |
 |---|---|
 | A clean Xcode 27 build fails on a missing Swift header or module, but warm builds pass | [Undeclared target imports](xcode27-undeclared-import-dependency-cold-build.md) |
-| A local build crashes in dyld, hangs on launch or ignores granted permissions | [Signing identity and launch method](local-signing-and-permissions.md) |
+| A local build crashes in dyld, hangs on launch or ignores granted permissions, or a test run switches off the installed app's Accessibility | [Signing identity and launch method](local-signing-and-permissions.md) |
 | No microphone prompt appears, even after a permission reset | [Hardened runtime entitlement](hardened-runtime-mic-entitlement.md) |
 
 ## A feature stops working

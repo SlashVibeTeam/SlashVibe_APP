@@ -1,0 +1,9 @@
+// Settings of a scripted test run, applied over every target through XCODE_XCCONFIG_FILE (Scripts/lib/test-run-common.zsh).
+// The app that hosts tests needs its own identity: under the shipped bundle identifier with another signature, its
+// Accessibility check makes macOS deny the installed app's grant, and both use one preferences domain.
+
+// The lookup by TARGET_NAME matches the host target alone; every other target keeps its project identifier.
+SLASHVIBE_TEST_BUNDLE_IDENTIFIER_SlashVibe = ai.slashvibe.desktop.testhost
+PRODUCT_BUNDLE_IDENTIFIER = $(SLASHVIBE_TEST_BUNDLE_IDENTIFIER_$(TARGET_NAME):default=$(inherited))
+// The name System Settings lists for the test host.
+SLASHVIBE_APP_NAME = SlashVibe Test Host
