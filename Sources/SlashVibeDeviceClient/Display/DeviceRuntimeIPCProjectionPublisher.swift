@@ -82,8 +82,12 @@ struct DeviceRuntimeIPCProjectionMetrics: Sendable {
 }
 
 /// Publisher of dashboard snapshots: only one is in flight at a time, the latest pending content is saved, and the confirmed baseline advances by device result.
-/// There is no acknowledgment timer. Only when new content is to be sent while the previous one is still unconfirmed is it resent once as is under the original snapshot number;
-/// a missing acknowledgment alone does not trigger a full resend or reconnect.
+/// When new content is to be sent while the previous one is still unconfirmed, that one is resent once as is under the original snapshot number.
+/// A snapshot with no result within `resultTimeout` is followed by a full snapshot of the latest content, and while results stay
+/// missing the wait doubles up to `refusalRetryDelay`; a result, a new binding or changed content restores `resultTimeout`.
+/// Refused content is sent again after `refusalRetryDelay`. Changed content does not sit that out: after the first refusal since
+/// a commit or a new binding it goes out at once, and after a later one it waits no longer than `resultTimeout`. For all of
+/// these, running time alone is not a change. Recovery does not reconnect the link, and stops if its snapshot cannot be handed to it.
 /// The Mac side of "Session state sync" in the firmware repo's USB communication refactoring doc (`docs/` folder of the firmware repo).
 public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
     private static let logger = Logger(
@@ -91,6 +95,11 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
         category: "screenProjection"
     )
     private static let primaryScreen = LogicalEndpointID(rawValue: "primary-screen")
+    /// Far above a normal round trip, and short enough that a stale Screen recovers while the user is still looking at it.
+    private static let resultTimeout: Duration = .seconds(5)
+    /// Content the device can never accept is retried at this pace while it stays the same, so it has to cost little on the link
+    /// and in the log. It is also the longest wait for a result from a device that has stopped answering.
+    private static let refusalRetryDelay: Duration = .seconds(30)
 
     /// A snapshot handed to the link that has not yet received a device result.
     private struct InFlight {
@@ -109,6 +118,7 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
     }
 
     private let transport: any DisplayProjectionTransport
+    private let sleepClock: any SleepClock
     private let diagnostic: @Sendable (String, [String: String]) -> Void
     /// Snapshot transaction chain: the baseline the device has confirmed, and the snapshot number incrementing from 1 within the current binding (resends reuse the original number).
     private var chain = USBSnapshotTransactionChain()
@@ -119,17 +129,27 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
 
     private var bindingGeneration: EndpointBindingGeneration?
     private var inFlight: InFlight?
+    /// The newest envelope still to be sent: queued behind the in-flight snapshot, or held for the retry of a refused one.
     private var pending: DisplayProjectionEnvelope?
-    /// After the same content is rejected by the device as illegal data, retry with just one more new attempt.
-    private var invalidPayloadRetriesLeft = 1
-    /// Content given up on (with sequence number and time removed). No further attempts until the content changes.
-    private var givenUpContent: DisplaySnapshot?
+    /// Refusals by the device since the last commit or new binding. A baseline mismatch says nothing against the content and is not one.
+    private var refusalsInARow = 0
+    /// Content given up on: publishing it again sends nothing. After a device refusal the recovery timer sends it again; after a
+    /// local encoding failure there is no timer, and only changed content is attempted.
+    private var givenUp: DisplayProjectionEnvelope?
+    /// Waits either for the in-flight snapshot's result or for the time to send after a refusal.
+    private var recoveryTimer: Task<Void, Never>?
+    /// The recovery timer's wait: the armed one, or the one a write under way arms when it returns.
+    private var recoveryWait = DeviceRuntimeIPCProjectionPublisher.resultTimeout
+    /// Snapshots that got no result since the device last answered in this binding; only the first one is reported.
+    private var unconfirmedCount = 0
     private var taskProjectionMetrics = DeviceRuntimeIPCProjectionMetrics()
     public init(
         transport: any DisplayProjectionTransport,
+        sleepClock: any SleepClock = ContinuousSleepClock(),
         diagnostic: @escaping @Sendable (String, [String: String]) -> Void = { _, _ in }
     ) {
         self.transport = transport
+        self.sleepClock = sleepClock
         self.diagnostic = diagnostic
         (commits, commitContinuation) = AsyncStream.makeStream(of: DisplayProjectionCommit.self)
     }
@@ -145,22 +165,36 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
         if bindingGeneration != envelope.bindingGeneration {
             // When the binding changes, everything the device side remembered before is void, and the next one starts from a full snapshot.
             bindingGeneration = envelope.bindingGeneration
-            inFlight = nil
+            endFlight()
             pending = nil
             chain.restart()
-            invalidPayloadRetriesLeft = 1
-            givenUpContent = nil
+            refusalsInARow = 0
+            givenUp = nil
+            unconfirmedCount = 0
         }
-        if let givenUp = givenUpContent {
-            // What the device gave up on is this content: no further attempts until it changes, and when it changes counting restarts.
-            guard Self.contentComparable(envelope.snapshot) != givenUp else { return .unchanged }
-            givenUpContent = nil
-            invalidPayloadRetriesLeft = 1
+        if let refused = givenUp {
+            guard Self.differs(envelope, from: refused) else {
+                // Kept so that a retry carries the current running time.
+                pending = envelope
+                return .unchanged
+            }
+            if refusalsInARow > 1, recoveryTimer != nil {
+                pending = envelope
+                shortenRecoveryWait()
+                return .submitted
+            }
+            givenUp = nil
         }
-        if inFlight != nil {
+        if let flight = inFlight {
+            if Self.differs(envelope, from: pending ?? flight.envelope) {
+                shortenRecoveryWait()
+            }
             pending = envelope
             return await resendIfNeeded()
         }
+        // With nothing in flight, this envelope supersedes whatever is still queued behind a failed write.
+        pending = nil
+        recoveryWait = Self.resultTimeout
         switch register(envelope) {
         case .flight(let flight): return await send(flight)
         case .receipt(let receipt): return receipt
@@ -172,6 +206,7 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
     /// Encode `envelope` and register it as in flight; the caller completes the write afterward. There is no in-flight snapshot at call time.
     private func register(_ envelope: DisplayProjectionEnvelope) -> Registration {
         precondition(inFlight == nil)
+        cancelRecovery()
         guard let context = transport.currentProjectionContext(
             expectedGeneration: envelope.bindingGeneration
         ) else {
@@ -189,12 +224,12 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
             }
             transaction = made
         } catch {
-            givenUpContent = Self.contentComparable(envelope.snapshot)
+            givenUp = envelope
             Self.logger.error(
                 "Display snapshot cannot be encoded sequence=\(envelope.snapshot.sequence) reason=\(String(describing: error), privacy: .public)")
             return .receipt(.rejected)
         }
-        givenUpContent = nil
+        givenUp = nil
         let frames = USBSnapshotFragmenter.makeFrames(for: transaction)
         let flight = InFlight(
             generation: envelope.bindingGeneration,
@@ -217,9 +252,10 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
         guard isCurrent(flight) else { return .submitted }
         switch receipt {
         case .submitted, .unchanged:
+            armRecovery(after: recoveryWait)
             return .submitted
         case .superseded, .unavailable, .rejected, .screenUnavailable:
-            inFlight = nil
+            endFlight()
             return receipt
         }
     }
@@ -236,13 +272,101 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
     /// Replace the pending content with `envelope` and register it as in flight. There is no in-flight snapshot at call time.
     private func replacePending(with envelope: DisplayProjectionEnvelope) -> InFlight? {
         pending = nil
-        if case .flight(let flight) = register(envelope) { return flight }
-        return nil
+        switch register(envelope) {
+        case .flight(let flight):
+            return flight
+        case .receipt(let receipt):
+            reportUnsent(envelope, receipt: receipt)
+            return nil
+        }
+    }
+
+    /// Writes out a snapshot that no publication is waiting on, so a write the link does not take is reported here.
+    private func sendUnattended(_ flight: InFlight) async {
+        reportUnsent(flight.envelope, receipt: await send(flight))
+    }
+
+    private func reportUnsent(_ envelope: DisplayProjectionEnvelope, receipt: DisplayProjectionReceipt) {
+        switch receipt {
+        case .submitted, .unchanged:
+            return
+        case .superseded, .unavailable, .rejected, .screenUnavailable:
+            let sequence = envelope.snapshot.sequence
+            let receiptText = String(describing: receipt)
+            diagnostic("snapshot.unsent", ["sequence": String(sequence), "receipt": receiptText])
+            Self.logger.error(
+                "Display snapshot not handed to the link sequence=\(sequence) receipt=\(receiptText, privacy: .public)")
+        }
     }
 
     private func isCurrent(_ flight: InFlight) -> Bool {
         inFlight?.transaction.snapshotNumber == flight.transaction.snapshotNumber
             && inFlight?.generation == flight.generation
+    }
+
+    private func endFlight() {
+        inFlight = nil
+        cancelRecovery()
+    }
+
+    // MARK: - Recovery
+
+    private func armRecovery(after delay: Duration) {
+        cancelRecovery()
+        recoveryTimer = Task { [weak self, sleepClock] in
+            do {
+                try await sleepClock.sleep(for: delay)
+            } catch {
+                return // Cancelled: what the timer was watching is over.
+            }
+            await self?.recoverProjection()
+        }
+    }
+
+    private func cancelRecovery() {
+        recoveryTimer?.cancel()
+        recoveryTimer = nil
+    }
+
+    /// Changed content must not sit out a wait longer than `resultTimeout`, whether for a silent device's result or after a
+    /// refusal. A wait already that short is left running, so content that keeps changing cannot postpone the recovery for ever.
+    private func shortenRecoveryWait() {
+        guard recoveryWait > Self.resultTimeout else { return }
+        recoveryWait = Self.resultTimeout
+        // No timer means the write is still under way, and it arms the timer when it returns.
+        if recoveryTimer != nil { armRecovery(after: recoveryWait) }
+    }
+
+    /// Sends the latest content as a full snapshot, because the in-flight one got no result or a send after a refusal is due.
+    /// The snapshot numbering carries on: the firmware drops a number lower than the newest it has seen in a session.
+    private func recoverProjection() async {
+        // A cancelled timer may already be past its sleep.
+        guard !Task.isCancelled else { return }
+        // This runs in the timer's own task: let go of it first, or registering would cancel the task that does the write below.
+        recoveryTimer = nil
+        guard let latest = pending ?? inFlight?.envelope ?? givenUp else {
+            preconditionFailure("The recovery timer is armed only for an in-flight or a refused snapshot")
+        }
+        if let flight = inFlight {
+            recoveryWait = min(recoveryWait * 2, Self.refusalRetryDelay)
+            unconfirmedCount += 1
+            if unconfirmedCount == 1 {
+                let sequence = flight.envelope.snapshot.sequence
+                diagnostic("snapshot.unconfirmed", [
+                    "sequence": String(sequence),
+                    "snapshot": String(flight.transaction.snapshotNumber),
+                ])
+                Self.logger.error(
+                    "Display snapshot got no result from device, resending until it answers sequence=\(sequence) snapshot=\(flight.transaction.snapshotNumber)")
+            }
+        } else {
+            recoveryWait = Self.resultTimeout
+            Self.logger.notice("Sending display snapshot held after a refusal sequence=\(latest.snapshot.sequence)")
+        }
+        endFlight()
+        givenUp = nil
+        chain.dropBaseline()
+        if let next = replacePending(with: latest) { await sendUnattended(next) }
     }
 
     // MARK: - Device results
@@ -261,10 +385,12 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
                     "Snapshot result does not match the in-flight transaction sequence=\(sequence) snapshot=\(flight.transaction.snapshotNumber) version=\(version) expected=\(flight.transaction.targetVersion)")
                 return
             }
-            inFlight = nil
+            endFlight()
+            deviceAnswered()
             await committed(flight)
         case .rejected(let reason):
-            inFlight = nil
+            endFlight()
+            deviceAnswered()
             let reasonText = String(reason)
             recordQuotaReceipt(flight.envelope, state: chain.acknowledged, receipt: "rejected_\(reasonText)")
             diagnostic("snapshot.rejected", [
@@ -277,14 +403,22 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
             // Handle first, then notify: publishes arriving after the notification see the handled state, and are queued after the re-registered one.
             let followUp = recover(flight, reason: reason)
             commitContinuation.yield(.rejected(sequence: sequence, reason: reason))
-            if let next = followUp { _ = await send(next) }
+            if let next = followUp { await sendUnattended(next) }
         }
+    }
+
+    private func deviceAnswered() {
+        if unconfirmedCount > 0 {
+            Self.logger.notice("Device answers display snapshots again after \(self.unconfirmedCount) without a result")
+        }
+        recoveryWait = Self.resultTimeout
+        unconfirmedCount = 0
     }
 
     private func committed(_ flight: InFlight) async {
         let hadTokenMetrics = chain.acknowledged?.tokenMetrics
         chain.acknowledge(flight.transaction)
-        invalidPayloadRetriesLeft = 1
+        refusalsInARow = 0
         recordQuotaReceipt(flight.envelope, state: flight.transaction.resultingState, receipt: "applied")
         if hadTokenMetrics != flight.transaction.resultingState.tokenMetrics {
             let providers = (flight.envelope.snapshot.taskBoard?.tokenMetrics
@@ -298,26 +432,27 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
         let followUp = takePending()
         commitContinuation.yield(
             .applied(snapshotNumber: flight.transaction.snapshotNumber, snapshot: flight.envelope.snapshot))
-        if let next = followUp { _ = await send(next) }
+        if let next = followUp { await sendUnattended(next) }
     }
 
-    /// Handling after rejection; returns the next one that needs to be written out. The device keeps the state of the last commit, so apart from a baseline mismatch, the confirmed baseline remains valid.
+    /// Handling after rejection; returns the next one that needs to be written out. After any refusal the next one is a full
+    /// snapshot: deltas built on a baseline that has diverged from the device would all be refused.
     private func recover(_ flight: InFlight, reason: UInt8) -> InFlight? {
         let latest = pending ?? flight.envelope
-        switch reason {
-        case USBSnapshotRejectReason.baselineMismatch:
-            // The state the device kept is no longer trustworthy: clear the baseline, and send the latest content as a full snapshot to rebuild.
-            chain.dropBaseline()
-            return replacePending(with: latest)
-        case USBSnapshotRejectReason.invalidPayload where invalidPayloadRetriesLeft > 0:
-            // The device's internal lock timeout also returns this reason; it is a transient fault, so start one more new attempt with the latest content.
-            invalidPayloadRetriesLeft -= 1
-            return replacePending(with: latest)
-        default:
-            // Give up only on the rejected one; content queued behind it that has not yet been sent is attempted as usual.
-            givenUpContent = Self.contentComparable(flight.envelope.snapshot)
-            return takePending()
-        }
+        chain.dropBaseline()
+        guard reason != USBSnapshotRejectReason.baselineMismatch else { return replacePending(with: latest) }
+        refusalsInARow += 1
+        // The device's internal lock timeout also returns invalidPayload; it is a transient fault, so the first refusal
+        // in a row gets one more attempt.
+        if reason == USBSnapshotRejectReason.invalidPayload, refusalsInARow == 1 { return replacePending(with: latest) }
+        let changed = Self.differs(latest, from: flight.envelope)
+        if changed, refusalsInARow == 1 { return replacePending(with: latest) }
+        // Given up on only here, where the timer is armed: without one, publishing the same content again would send nothing.
+        givenUp = flight.envelope
+        // No other send is certain to follow, so the timer makes one.
+        recoveryWait = changed ? Self.resultTimeout : Self.refusalRetryDelay
+        armRecovery(after: recoveryWait)
+        return nil
     }
 
     /// Register the latest pending content as in flight. There is no in-flight snapshot at call time.
@@ -363,13 +498,22 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
             "HostLink task projection aggregate samples=\(summary.sampleCount) full=\(summary.fullCount) delta=\(summary.deltaCount) no_change=\(summary.noChangeCount) payload_bytes_total=\(summary.payloadBytesTotal) payload_bytes_max=\(summary.payloadBytesMaximum) frames_total=\(summary.frameCountTotal) frames_max=\(summary.frameCountMaximum)")
     }
 
-    /// Remove the sequence number and time that do not go on the wire, keeping only the fields that determine the on-wire body; the content the device gave up on uses it to judge whether it changed.
+    /// Whether the two differ in what the Screen shows, clocks apart: a working task's ticks every second, so on its
+    /// own it must neither cut a wait short nor count as new content after a refusal.
+    private static func differs(_ envelope: DisplayProjectionEnvelope, from other: DisplayProjectionEnvelope) -> Bool {
+        contentComparable(envelope.snapshot) != contentComparable(other.snapshot)
+    }
+
+    /// Strips what `differs` ignores: the sequence number, timestamps, waveform samples and each card's running time.
     private static func contentComparable(_ snapshot: DisplaySnapshot) -> DisplaySnapshot {
         var comparable = snapshot
         comparable.sequence = 0
         comparable.generatedAt = .distantPast
         if var taskBoard = comparable.taskBoard {
             taskBoard.generatedAt = .distantPast
+            for index in taskBoard.cards.indices {
+                taskBoard.cards[index].elapsedSeconds = 0
+            }
             if var boardMetrics = taskBoard.tokenMetrics {
                 boardMetrics.providers = boardMetrics.providers.map { provider in
                     var provider = provider
