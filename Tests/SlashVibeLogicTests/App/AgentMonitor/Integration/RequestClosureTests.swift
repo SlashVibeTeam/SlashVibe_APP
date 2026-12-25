@@ -152,6 +152,118 @@ import Testing
         return false
     }
 
+    // MARK: - Claude subagents
+
+    private static let subagent = "agent-1"
+    private static let nextPrompt = "p2"
+
+    /// The `Agent` tool returns at once, so the parent's turn usually completes before its subagent asks.
+    @Test(.bug(id: "claude-subagent-approval-hidden", "A subagent waited for an approval while the card showed the turn done"),
+          arguments: [true, false])
+    func aDesktopSubagentsApprovalIsOfferedOnceTheParentTurnHasCompleted(askedBeforeCompletion: Bool) throws {
+        var session = try Session.withSubagent()
+        if askedBeforeCompletion {
+            try session.requestCommand("make", id: "toolu_make", at: 2, agent: Self.subagent)
+        }
+        try session.receive(Self.eventFrame("Stop"), at: 3)
+        if !askedBeforeCompletion {
+            try session.requestCommand("make", id: "toolu_make", at: 4, agent: Self.subagent)
+        }
+
+        let card = try session.card()
+        #expect(card.boardState == .approve)
+        #expect(card.interaction?.options.map(\.label) == ["Allow", "Deny"])
+    }
+
+    /// A subagent's frames carry the session's current prompt, not the one that spawned it.
+    @Test(.bug(id: "claude-subagent-approval-lost-to-new-prompt", "A new prompt dismissed what a subagent still asked"))
+    func aDesktopSubagentsApprovalKeepsWaitingThroughTheNextPromptUntilItsToolEnds() throws {
+        var session = try Session.withSubagent()
+        try session.requestCommand("make", id: "toolu_make", at: 2, agent: Self.subagent)
+        try session.receive(Self.eventFrame("Stop"), at: 3)
+        try session.receive(Self.eventFrame("UserPromptSubmit", prompt: Self.nextPrompt), at: 4)
+        #expect(session.status == .needsApproval)
+
+        try session.receive(Self.hookFrame("PostToolUse", tool: "Bash", id: "toolu_make", input: #"{"command":"make"}"#,
+                                           agent: Self.subagent, prompt: Self.nextPrompt), at: 5)
+
+        #expect(session.status == .working)
+        #expect(session.pendingRequestKeys.isEmpty)
+    }
+
+    /// The app can start while a subagent runs: the transcript gives it the parent's turn, and `SubagentStart` is not resent.
+    @Test
+    func aDesktopSubagentsApprovalIsOfferedThoughItsStartWasNeverReceived() throws {
+        var session = Session(id: Self.claude, surface: .desktopApp)
+        session.read(transcript: Self.prompt(at: 0))
+        session.read(transcript: Self.endTurn(at: 1))
+
+        try session.requestCommand("make", id: "toolu_make", at: 2, agent: Self.subagent)
+
+        let card = try session.card()
+        #expect(card.boardState == .approve)
+        #expect(card.interaction?.options.map(\.label) == ["Allow", "Deny"])
+    }
+
+    /// A shell in the desktop app's terminal panel inherits the app's bundle identifier; a `claude` typed there is a
+    /// terminal one.
+    @Test
+    func aSubagentInTheDesktopTerminalPanelLeavesNoApprovalOnTheCardOnceTheParentTurnHasCompleted() throws {
+        var session = try Session.withSubagent(surface: .desktopTerminalPanel)
+        try session.receive(Self.eventFrame("Stop"), at: 2)
+
+        try session.requestCommand("make", id: "toolu_make", at: 3, agent: Self.subagent)
+
+        #expect(try session.card().boardState == .check)
+        #expect(session.drainedRequestKeys == ["toolu_make"], "the reply route of the approval is released")
+    }
+
+    enum SubagentEnding: CaseIterable, Sendable {
+        case completed
+        case failed
+        case interrupted
+    }
+
+    @Test(.bug(id: "claude-subagent-approval-hidden"), arguments: SubagentEnding.allCases)
+    func nothingIsLeftToApproveOnceADesktopSubagentHasEnded(_ ending: SubagentEnding) throws {
+        var session = try Session.withSubagent()
+        try session.receive(Self.eventFrame("Stop"), at: 2)
+        try session.requestCommand("make", id: "toolu_make", at: 3, agent: Self.subagent)
+        #expect(session.status == .needsApproval)
+
+        switch ending {
+        case .completed: try session.receive(Self.eventFrame("SubagentStop", agent: Self.subagent), at: 4)
+        case .failed: try session.receive(Self.eventFrame("StopFailure", agent: Self.subagent), at: 4)
+        // An interrupted subagent sends no frame: only its closed dialog shows that the request is over.
+        case .interrupted: session.persisted(.approvalDialogsClosed, at: 4)
+        }
+
+        #expect(try session.card().boardState == .check)
+        #expect(session.drainedRequestKeys == ["toolu_make"], "the reply route of the approval is released")
+    }
+
+    @Test(.bug(id: "resumed-claude-subagent-approval-hidden", "A resumed subagent's approval was never offered"))
+    func aResumedDesktopSubagentsApprovalIsOffered() throws {
+        var session = try Session.withSubagent()
+        try session.receive(Self.eventFrame("SubagentStop", agent: Self.subagent), at: 2)
+        try session.receive(Self.eventFrame("Stop"), at: 3)
+        try session.receive(Self.eventFrame("UserPromptSubmit", prompt: Self.nextPrompt), at: 4)
+
+        try session.receive(Self.eventFrame("SubagentStart", agent: Self.subagent, prompt: Self.nextPrompt), at: 5)
+        try session.requestCommand("make", id: "toolu_make", at: 6, agent: Self.subagent, prompt: Self.nextPrompt)
+
+        #expect(try session.card().boardState == .approve)
+    }
+
+    @Test(.bug(id: "claude-subagent-failure-fails-parent", "A subagent's failed call showed the whole turn failed"))
+    func aSubagentsFailedCallLeavesTheParentWorking() throws {
+        var session = try Session.withSubagent()
+
+        try session.receive(Self.eventFrame("StopFailure", agent: Self.subagent), at: 2)
+
+        #expect(session.status == .working)
+    }
+
     // MARK: - OpenCode
 
     @Test
@@ -390,14 +502,37 @@ import Testing
 
     // MARK: - One session, fed as the bridge feeds it
 
+    /// Where the Claude that sends the hooks runs, as its hook context tells.
+    enum ClaudeSurface {
+        case terminal
+        case desktopApp
+        case desktopTerminalPanel
+
+        var bundleIdentifier: String {
+            self == .terminal ? "com.apple.Terminal" : "com.anthropic.claudefordesktop"
+        }
+
+        var termProgram: String? { self == .desktopTerminalPanel ? "claude-desktop" : nil }
+    }
+
     private struct Session {
         let id: SessionID
+        private let surface: ClaudeSurface
         private var registry = AgentPresenceIndex()
         private var binder = HookToolPermissionBinder()
         private(set) var drainedRequestKeys: [String] = []
 
-        init(id: SessionID) {
+        init(id: SessionID, surface: ClaudeSurface = .terminal) {
             self.id = id
+            self.surface = surface
+        }
+
+        /// A Claude session whose turn has started a subagent.
+        static func withSubagent(surface: ClaudeSurface = .desktopApp) throws -> Session {
+            var session = Session(id: claude, surface: surface)
+            try session.receive(eventFrame("UserPromptSubmit"), at: 0)
+            try session.receive(eventFrame("SubagentStart", agent: subagent), at: 1)
+            return session
         }
 
         /// The session the frames of an OpenCode server describe.
@@ -441,8 +576,8 @@ import Testing
         ) throws {
             let capturedAt = now.addingTimeInterval(offset)
             let context = HookInvocationContext(
-                bundleIdentifier: "com.apple.Terminal", capturedAt: capturedAt, cwd: "/tmp/proj",
-                parentPid: 6001, termProgram: nil, termSessionId: nil, tmuxPane: nil, tty: nil)
+                bundleIdentifier: surface.bundleIdentifier, capturedAt: capturedAt, cwd: "/tmp/proj",
+                parentPid: 6001, termProgram: surface.termProgram, termSessionId: nil, tmuxPane: nil, tty: nil)
             var observations = binder.apply(try ClaudeObservationAdapter.observations(
                 frameID: UUID().uuidString, payload: Data(payload.utf8), context: context,
                 deliveryMode: blocking ? .blocking : .fireAndForget, observedAt: capturedAt).get())
@@ -475,10 +610,15 @@ import Testing
                 sessionID: id, occurredAt: at, observedAt: at, evidence: .persistedRecord, payload: .session(report))])
         }
 
-        mutating func requestCommand(_ command: String, id toolUseID: String, at offset: TimeInterval) throws {
+        mutating func requestCommand(
+            _ command: String, id toolUseID: String, at offset: TimeInterval,
+            agent: String? = nil, prompt: String = RequestClosureTests.turnKey
+        ) throws {
             let input = #"{"command":"\#(command)"}"#
-            try receive(hookFrame("PreToolUse", tool: "Bash", id: toolUseID, input: input), at: offset)
-            try receive(hookFrame("PermissionRequest", tool: "Bash", input: input), at: offset, blocking: true)
+            try receive(hookFrame("PreToolUse", tool: "Bash", id: toolUseID, input: input, agent: agent, prompt: prompt),
+                        at: offset)
+            try receive(hookFrame("PermissionRequest", tool: "Bash", input: input, agent: agent, prompt: prompt),
+                        at: offset, blocking: true)
         }
 
         mutating func requestPlan(_ toolUseID: String, at offset: TimeInterval) throws {
@@ -525,10 +665,18 @@ import Testing
     private static let questionInput = #"{"questions":[{"question":"Which one?","header":"Pick","options":[{"label":"First"},{"label":"Second"}],"multiSelect":false}]}"#
 
     private static func hookFrame(
-        _ event: String, tool: String, id: String? = nil, input: String = "{}"
+        _ event: String, tool: String, id: String? = nil, input: String = "{}",
+        agent: String? = nil, prompt: String = Self.turnKey
     ) -> String {
         let toolUseID = id.map { #""tool_use_id":"\#($0)","# } ?? ""
-        return #"{"hook_event_name":"\#(event)","session_id":"\#(claude.productSessionID)","prompt_id":"\#(turnKey)","tool_name":"\#(tool)",\#(toolUseID)"tool_input":\#(input)}"#
+        let subagent = agent.map { #""agent_id":"\#($0)","# } ?? ""
+        return #"{"hook_event_name":"\#(event)","session_id":"\#(claude.productSessionID)","prompt_id":"\#(prompt)",\#(subagent)"tool_name":"\#(tool)",\#(toolUseID)"tool_input":\#(input)}"#
+    }
+
+    /// A frame about a turn: a prompt, a stop, or a subagent's start or end.
+    private static func eventFrame(_ event: String, agent: String? = nil, prompt: String = Self.turnKey) -> String {
+        let subagent = agent.map { #","agent_id":"\#($0)""# } ?? ""
+        return #"{"hook_event_name":"\#(event)","session_id":"\#(claude.productSessionID)","prompt_id":"\#(prompt)"\#(subagent)}"#
     }
 
     private static func prompt(at offset: TimeInterval) -> String {

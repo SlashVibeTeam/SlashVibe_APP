@@ -59,7 +59,9 @@ public enum AgentObservationReducer {
             effects: folded.reduction.effects
         )
         return AgentObservationReduction(
-            registry: next, disposition: folded.reduction.disposition, gatedEffects: effects)
+            registry: next,
+            disposition: folded.reduction.disposition,
+            gatedEffects: releasingUnkeptRequest(observation, in: next, effects: effects))
     }
 
     /// A persisted replay cannot know the turn's executor. Later turn/activity evidence proves the turn is

@@ -20,8 +20,8 @@ import SlashVibeDeviceProtocols
 /// Approval yield follows the provider-declared `HookLanePolicy` (injected lane by
 /// lane from Composition); yielded approvals never enter the binder or Presence and
 /// the blocking frame is answered with empty stdout — no decision. Blocking frames
-/// that register no route release the connection: no unowned relay may remain
-/// waiting, for any provider.
+/// that register no route release the connection, and the reducer drains the route of
+/// a request it does not keep pending: no unowned relay may remain waiting, for any provider.
 public actor AgentMonitorBridgeIngress {
 
     private weak var coordinator: AgentMonitorCoordinator?

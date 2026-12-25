@@ -57,6 +57,26 @@ Take `permission_mode` from handled events except elicitation and its result. Th
 
 Use session, human prompt and tool-use IDs. Permission requests omit tool IDs. Match the same turn's preceding tool by name and operation. Use a question's native ID or its text.
 
+### Subagent work
+
+The `Agent` tool returns at once, so the parent's `Stop` usually comes before a background subagent's first approval. A subagent's tool, permission and failure frames carry its `agent_id`. Their `prompt_id` is the session's current prompt, which can be newer than the one that started the subagent. Subagents are offered neither `AskUserQuestion` nor `ExitPlanMode`, so approvals are all they ask.
+
+| Surface | Turn that owns a subagent's tools and approvals |
+|---|---|
+| Desktop app | The subagent's own, keyed by `agent_id`, which can ask after the parent's turn has ended. A tool start or permission request opens it if `SubagentStart` was missed. |
+| Terminal and other surfaces, including the desktop app's terminal panel | The turn of the frame's `prompt_id`. An ended turn takes no request. |
+
+The hook context tells the desktop app's own `claude` from one typed in its terminal panel: both carry the app's bundle identifier, and only the panel's has `TERM_PROGRAM`.
+
+| How a subagent ends or returns | Frame | Effect |
+|---|---|---|
+| Normal completion, or a plain denial | `SubagentStop` | Its turn completes |
+| A failed API call | `StopFailure` with `agent_id`, no `SubagentStop` | Its turn fails, on every surface. The parent's turn is untouched. |
+| Interrupted, stopped (stop task, `TaskStop`, kill all) or denied with interrupt | None | In Desktop the [closed dialog](#permission-dialogs) ends the request. With a missing or unknown registry status it stays until the session ends. |
+| Resumed by `SendMessage` | `SubagentStart` with the same `agent_id` | [A new run begins](../reduction.md#turn) |
+
+In an interactive terminal, while a background subagent's `PermissionRequest` hook blocks, Claude shows no dialog, ignores keys and leaves the registry status unchanged. The dialog opens when the hook returns no decision, and nothing reports that the subagent was stopped. A request left with the main turn can be answered on the Screen until that turn ends; after that its hook is [released](../reduction.md#hook-lane-yielding). Measured with Claude Code 2.1.346 and 2.1.355 against a mock model.
+
 ### Judgment
 
 Claude does not keep transcripts open. Use the registry for presence and hook ancestry for the executor. Only the user message prefix `[Request interrupted by user` proves transcript interruption. A missing completion alone cannot prove it.
@@ -73,7 +93,7 @@ See [supported actions](../../support-status.md#capability-by-agent). Claude kee
 
 An approval answered in Claude's own dialog reaches neither hooks nor the transcript until the approved tool ends. The registry entry shows it sooner. Its `status` is `waiting`, with `waitingFor`, while any permission dialog of the session is open. It leaves `waiting` within about 20 ms of the answer, also while a `PermissionRequest` hook still blocks. `statusUpdatedAt` of `waiting` is earlier than the hook's timestamp, and that of the next status is later. Measured with Claude Code 2.1.346 and 2.1.355 in SDK mode, as the desktop app runs it. With background subagents and background commands (2.1.355), `waiting` and its time stay unchanged while any of their dialogs is unanswered, even after the main thread's own is answered. Claude documents neither field.
 
-So for the desktop entrypoints, `claude-desktop` and `claude-desktop-3p`, an `idle` or `busy` entry [closes the approvals](../reduction.md#requests) asked before its `statusUpdatedAt`. Other sessions, terminal ones included, wait for the tool's end: the interactive terminal is unmeasured, and there a `PermissionRequest` hook may block without opening a dialog, so a status other than `waiting` would show no answer. The report closes no question, plan or MCP form: a question or plan can be recorded before its dialog opens, and forms are unmeasured. With two dialogs open, only the last answer changes the status. An answer faster than the hook leaves an earlier time, and the tool's end still closes the approval. A missing or unknown status proves nothing. When two processes hold one session, both must report it.
+So for the desktop entrypoints, `claude-desktop` and `claude-desktop-3p`, an `idle` or `busy` entry [closes the approvals](../reduction.md#requests) asked before its `statusUpdatedAt`. Other sessions, terminal ones included, wait for the tool's end: in an interactive terminal a blocking `PermissionRequest` hook can [keep the dialog from opening](#subagent-work), so a status other than `waiting` would show no answer. The report closes no question, plan or MCP form: a question or plan can be recorded before its dialog opens, and forms are unmeasured. With two dialogs open, only the last answer changes the status. An answer faster than the hook leaves an earlier time, and the tool's end still closes the approval. A missing or unknown status proves nothing. When two processes hold one session, both must report it.
 
 #### Plan approval
 
