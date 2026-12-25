@@ -31,6 +31,8 @@ public final class TXPowerCoordinator: ObservableObject {
     private var queryInFlight = false
     private var expirationTask: Task<Void, Never>?
     private var expiresAt: ContinuousClock.Instant?
+    /// The binding last observed ready. It is cleared while the Screen is not ready, so that the next
+    /// ready is read again, also on a binding already seen connecting or degraded.
     private var observedBinding: EndpointBindingGeneration?
 
     /// `currentScreenEndpoint` is the Screen endpoint in the numbering `reader` answers in,
@@ -69,16 +71,17 @@ public final class TXPowerCoordinator: ObservableObject {
             clear(.unavailable)
             return
         }
-        let changed = observedBinding != endpoint?.bindingGeneration
-        observedBinding = endpoint?.bindingGeneration
+        let readyBinding = endpoint?.status == .ready ? endpoint?.bindingGeneration : nil
+        let changed = observedBinding != readyBinding
+        observedBinding = readyBinding
         if endpoint?.status == .disconnected || endpoint?.status == .connecting || endpoint?.status == .failed {
             clear(.disconnected)
         } else if endpoint?.status != .ready {
             clear(.unavailable)
         } else if changed {
             clear(.unknown)
-            // The device announces only changes. A binding that just became ready has seen no
-            // announcement yet, so read the current sample once.
+            // The device announces only changes. A Screen that just became ready may have announced
+            // nothing yet, so read the current sample once.
             Task { await refresh() }
         }
     }

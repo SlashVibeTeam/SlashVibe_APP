@@ -9,6 +9,11 @@ import Testing
 @Suite
 @MainActor
 struct TXPowerCoordinatorTests {
+    /// What keeps a connected Screen from being ready for a while.
+    enum ReadinessGap: CaseIterable, Sendable {
+        case firmwareMaintenance, degraded
+    }
+
     @Test
     func controllerCommunicationRequiresFreshSampleAndCurrentScreenBinding() {
         let clock = PowerClock()
@@ -82,6 +87,38 @@ struct TXPowerCoordinatorTests {
         #expect(coordinator.snapshot.power?.percent == 77)
         coordinator.connectionChanged(endpoint())
         #expect(port.readCount == 1)
+    }
+
+    @Test(.bug(id: "tx-battery-not-read-when-binding-turns-ready",
+               "after a firmware maintenance session the controller showed as not connected until the device announced a change"),
+          arguments: ReadinessGap.allCases)
+    func theBatteryIsReadAgainOnceTheScreenIsReadyAgain(gap: ReadinessGap) async {
+        let endpoints = PowerEndpoints()
+        let port = PowerPort {
+            reading(generation: await endpoints.screenEndpoint()?.bindingGeneration.rawValue ?? 0)
+        }
+        let coordinator = TXPowerCoordinator(
+            reader: port, endpoints: endpoints, currentScreenEndpoint: endpoints.screenEndpoint)
+        await eventuallyHolds("the battery is read on the first ready") {
+            await coordinator.snapshot.state == .available
+        }
+        // CDCTransport keeps the connection through a maintenance session and reports these states around it.
+        let states: [(DeviceEndpointStatus, UInt64, TXPowerSnapshot.State)] = switch gap {
+        case .firmwareMaintenance: [(.degraded, 2, .unavailable), (.connecting, 3, .disconnected)]
+        case .degraded: [(.degraded, 1, .unavailable)]
+        }
+
+        // The coordinator observes late: without waiting, it would only ever see the last state.
+        for (status, generation, shown) in states {
+            endpoints.set(status, generation: generation)
+            await eventuallyHolds { await coordinator.snapshot.state == shown }
+        }
+        endpoints.set(.ready, generation: gap == .firmwareMaintenance ? 3 : 1)
+
+        await eventuallyHolds("the battery is shown once the Screen is ready again") {
+            await coordinator.snapshot.state == .available
+        }
+        #expect(port.readCount == 2)
     }
 
     @Test(.bug(id: "simulated-endpoint-triggers-tx-battery-read",
@@ -202,6 +239,12 @@ private final class PowerEndpoints: DeviceEndpointSource {
     /// The port double numbers its replies as this registry does.
     var screenEndpoint: @Sendable () async -> DeviceEndpointSnapshot? {
         { await self.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID] }
+    }
+
+    func set(_ status: DeviceEndpointStatus, generation: UInt64) {
+        endpointRegistry = .init(endpoints: [
+            DeviceEndpointStore.primaryScreenEndpointID: endpoint(status: status, generation: generation),
+        ])
     }
 }
 
