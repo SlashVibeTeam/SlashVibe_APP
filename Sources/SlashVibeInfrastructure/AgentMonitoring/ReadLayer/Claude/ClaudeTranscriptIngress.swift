@@ -73,6 +73,8 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         /// Most recent activity (the sole refresh source = max-merge of manifest activity values; tail line increments take no part in
         /// renewal — the time criterion is unified to real activity across the whole chain).
         var lastActivityAt: Date?
+        /// The latest `approvalDialogsClosedAt` sent on; the manifest re-delivers it with every entry.
+        var approvalDialogsClosedAt: Date?
         var tailTask: Task<Void, Never>?
     }
 
@@ -202,6 +204,9 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         case .discover:
             await discover(entry, sessionKey: sessionKey, origin: origin, now: now)
         }
+        if let closedAt = entry.approvalDialogsClosedAt {
+            reportApprovalDialogsClosed(sessionKey: sessionKey, at: closedAt, now: now)
+        }
         if origin == .gui {
             await endSessionsLeft(byConversationOf: sessionKey, now: now)
         }
@@ -275,7 +280,7 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
             // sessions are not evicted by archive (retirement goes through liveness miss).
             if entry.isArchived {
                 if trackedGuiOnly[sessionKey] != nil {
-                    batchesContinuation.yield([endedObservation(sessionKey: sessionKey, now: now)])
+                    batchesContinuation.yield([Self.endedObservation(sessionKey, now: now)])
                     trackedGuiOnly[sessionKey] = nil
                 }
                 return
@@ -311,6 +316,17 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         }
     }
 
+    /// Sends a tracked session's newly closed dialogs on, dated by the time the registry gives them.
+    private func reportApprovalDialogsClosed(sessionKey: String, at closedAt: Date, now: Date) {
+        guard var existing = tracked[sessionKey],
+              closedAt > (existing.approvalDialogsClosedAt ?? .distantPast) else { return }
+        existing.approvalDialogsClosedAt = closedAt
+        tracked[sessionKey] = existing
+        batchesContinuation.yield([
+            Self.sessionObservation(sessionKey, .approvalDialogsClosed, occurredAt: closedAt, observedAt: now)
+        ])
+    }
+
     /// Live title value update (`PersistedSessionOwner` contract): a title change redelivered by the manifest
     /// lands as a descriptor observation, merged by the reducer into the already built session via last-writer-wins.
     private func emitTitleUpdate(sessionID: SessionID, title: String, now: Date) {
@@ -320,13 +336,7 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
             category: .agent,
             level: .debug
         )
-        batchesContinuation.yield([
-            AgentObservation(
-                sessionID: sessionID,
-                occurredAt: now, observedAt: now,
-                evidence: .persistedRecord,
-                payload: .session(.descriptor(SessionDescriptorObservation(title: title))))
-        ])
+        batchesContinuation.yield([Self.descriptorUpdate(sessionID, title: title, cwd: nil, now)])
     }
 
     /// Transcript discovery: single meta read + anchor pairing + presence claim + tail subscription.
@@ -461,14 +471,7 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
     private func endTrackedSession(sessionKey: String, now: Date) {
         guard tracked[sessionKey] != nil else { return }
         stopReading(sessionKey: sessionKey)
-        batchesContinuation.yield([endedObservation(sessionKey: sessionKey, now: now)])
-    }
-
-    private func endedObservation(sessionKey: String, now: Date) -> AgentObservation {
-        AgentObservation(
-            sessionID: SessionID(product: .claudeCode, productSessionID: sessionKey),
-            occurredAt: now, observedAt: now,
-            evidence: .persistedRecord, payload: .session(.ended))
+        batchesContinuation.yield([Self.endedObservation(sessionKey, now: now)])
     }
 
     // MARK: - Tail subscription (line-increment consumption)
@@ -512,27 +515,17 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
             if output.leavesTurn { updated.currentTurnKey = nil }
             if let title = output.titleUpdate, title != updated.title {
                 updated.title = title
-                batch.append(descriptorUpdate(sessionID, title: title, cwd: nil, now))
+                batch.append(Self.descriptorUpdate(sessionID, title: title, cwd: nil, now))
             }
             if let cwd = output.cwdUpdate, cwd != updated.cwd {
                 updated.cwd = cwd
-                batch.append(descriptorUpdate(sessionID, title: nil, cwd: cwd, now))
+                batch.append(Self.descriptorUpdate(sessionID, title: nil, cwd: cwd, now))
             }
         }
         tracked[sessionKey] = updated
         if !batch.isEmpty {
             batchesContinuation.yield(batch)
         }
-    }
-
-    private func descriptorUpdate(
-        _ sessionID: SessionID, title: String?, cwd: String?, _ now: Date
-    ) -> AgentObservation {
-        AgentObservation(
-            sessionID: sessionID, occurredAt: now, observedAt: now,
-            evidence: .persistedRecord,
-            payload: .session(.descriptor(SessionDescriptorObservation(
-                title: title, workingDirectory: cwd))))
     }
 }
 

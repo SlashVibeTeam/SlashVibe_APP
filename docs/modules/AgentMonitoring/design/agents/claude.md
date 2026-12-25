@@ -69,6 +69,12 @@ Show the prompt unchanged: injected context was removed at [intake](#record-read
 
 See [supported actions](../../support-status.md#capability-by-agent). Claude keeps blocking approvals on the hook connection. Nonblocking plan requests carry no options.
 
+#### Permission dialogs
+
+An approval answered in Claude's own dialog reaches neither hooks nor the transcript until the approved tool ends. The registry entry shows it sooner. Its `status` is `waiting`, with `waitingFor`, while any permission dialog of the session is open. It leaves `waiting` within about 20 ms of the answer, also while a `PermissionRequest` hook still blocks. `statusUpdatedAt` of `waiting` is earlier than the hook's timestamp, and that of the next status is later. Measured with Claude Code 2.1.346 and 2.1.355 in SDK mode, as the desktop app runs it. With background subagents and background commands (2.1.355), `waiting` and its time stay unchanged while any of their dialogs is unanswered, even after the main thread's own is answered. Claude documents neither field.
+
+So for the desktop entrypoints, `claude-desktop` and `claude-desktop-3p`, an `idle` or `busy` entry [closes the approvals](../reduction.md#requests) asked before its `statusUpdatedAt`. Other sessions, terminal ones included, wait for the tool's end: the interactive terminal is unmeasured, and there a `PermissionRequest` hook may block without opening a dialog, so a status other than `waiting` would show no answer. The report closes no question, plan or MCP form: a question or plan can be recorded before its dialog opens, and forms are unmeasured. With two dialogs open, only the last answer changes the status. An answer faster than the hook leaves an earlier time, and the tool's end still closes the approval. A missing or unknown status proves nothing. When two processes hold one session, both must report it.
+
 #### Plan approval
 
 A blocking `ExitPlanMode` permits [plan decisions](../reduction.md#plan-approval) without a plan body. In captured versions through 2.1.283 the plan appeared in `tool_input.plan`. In 2.1.319 and 2.1.337 the input can be empty and the path in `PostToolUse` arrives after the decision.

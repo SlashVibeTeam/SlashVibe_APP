@@ -33,19 +33,24 @@ public struct SessionManifestEntry: Sendable, Equatable {
     public var recordPath: URL?
     /// Archived on the provider side (threads.archived / GUI repo archive flag).
     public var isArchived: Bool
+    /// When the provider's own status of the session last showed no approval dialog open; nil while one is open, or when
+    /// this source cannot tell.
+    public var approvalDialogsClosedAt: Date?
 
     public init(
         sessionID: SessionID,
         title: String? = nil,
         lastActivityAt: Date? = nil,
         recordPath: URL? = nil,
-        isArchived: Bool = false
+        isArchived: Bool = false,
+        approvalDialogsClosedAt: Date? = nil
     ) {
         self.sessionID = sessionID
         self.title = title
         self.lastActivityAt = lastActivityAt
         self.recordPath = recordPath
         self.isArchived = isArchived
+        self.approvalDialogsClosedAt = approvalDialogsClosedAt
     }
 }
 

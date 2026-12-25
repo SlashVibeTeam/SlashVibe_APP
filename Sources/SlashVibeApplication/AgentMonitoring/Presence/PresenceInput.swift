@@ -93,7 +93,8 @@ public enum PresenceInput {
             return .stale(duplicate: duplicate)
         }
         switch observation.payload {
-        case .session(.ended), .session(.monitoringRevoked), .session(.approvalPolicy), .session(.surface):
+        case .session(.ended), .session(.monitoringRevoked), .session(.approvalPolicy), .session(.surface),
+             .session(.approvalDialogsClosed):
             return .stale(duplicate: duplicate)
         case .session, .turn, .activity:
             return .revive

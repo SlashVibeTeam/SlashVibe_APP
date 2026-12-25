@@ -63,6 +63,27 @@ import SlashVibeDomain
         #expect(entry?.startedAt == nil)
     }
 
+    /// Only a status that is known to show no dialog, with its time, says the dialogs are closed.
+    @Test(arguments: [
+        ("claude-desktop", #""status":"idle","statusUpdatedAt":1783000000000"#, true),
+        ("claude-desktop-3p", #""status":"busy","statusUpdatedAt":1783000000000"#, true),
+        ("claude-desktop", #""status":"waiting","waitingFor":"permission","statusUpdatedAt":1783000000000"#, false),
+        ("claude-desktop", #""status":"compacting","statusUpdatedAt":1783000000000"#, false),
+        ("claude-desktop", #""status":"busy""#, false),
+        ("claude-desktop", #""statusUpdatedAt":1783000000000"#, false),
+        ("cli", #""status":"idle","statusUpdatedAt":1783000000000"#, false),
+        (nil, #""status":"idle","statusUpdatedAt":1783000000000"#, false),
+    ] as [(String?, String, Bool)])
+    func dialogsAreClosedOnlyWhenADesktopEntrySaysSo(entrypoint: String?, fields: String, closed: Bool) throws {
+        let dir = try Self.makeDir()
+        let host = entrypoint.map { #""entrypoint":"\#($0)","# } ?? ""
+        try Self.write(dir: dir, name: "77.json", content: #"{"sessionId":"aaaa-1",\#(host)\#(fields)}"#)
+
+        let entry = try #require(Self.reader(dir).readEntries().value?.first)
+
+        #expect(entry.approvalDialogsClosedAt == (closed ? now : nil))
+    }
+
     // MARK: - How the read ended
 
     @Test
