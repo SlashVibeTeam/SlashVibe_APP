@@ -8,7 +8,8 @@ public enum ApprovalMode: Sendable, Hashable, Codable {
     /// Every action that needs confirmation asks a human (codex `untrusted`; claude `default`).
     case askAlways
 
-    /// Fully automatic / YOLO: approvals are never asked (codex `never`; claude `bypassPermissions`).
+    /// Fully automatic / YOLO: routine approvals are not asked (codex `never`; claude `bypassPermissions`, which
+    /// still asks for a few actions).
     case autoAll
 
     /// The agent decides on its own: routine ones pass automatically, exceptions ask a human

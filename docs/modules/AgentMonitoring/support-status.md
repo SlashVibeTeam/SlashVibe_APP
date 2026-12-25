@@ -21,6 +21,7 @@ Actionable means the card can submit a response while a route exists. Read-only 
 
 ## Cell notes
 
+- Claude tool approvals asked in `bypassPermissions` are [left to Claude](design/agents/claude.md#yield-rule) and not offered on the Screen, although each still needs a decision. Claude denies some of them where it cannot prompt.
 - [Claude](design/agents/claude.md#plan-approval) requires a blocking hook to decide a plan. Nonblocking elicitation only offers a reminder and jump.
 - In a [shared Codex terminal](design/agents/codex-contracts.md#daemon-write-back) on CLI 0.177.4, Screen and the terminal can both answer a native approval. If the model asks an asynchronous question, reply on either surface while the same turn runs. Avoid answering simultaneously on both.
 - [Direct Codex terminals and ChatGPT](design/agents/codex.md#live-events) require a trusted hook, a known manual policy with a human reviewer, and a connected Screen with input support. The hook delays the native approval prompt for at most 60 seconds. Disconnecting releases it immediately. Automatic or uncertain decisions stay with Codex. For questions use Open on Mac. [Plan confirmation](design/agents/codex-contracts.md#plan-confirmation-and-the-option-picker) has no external submit method.
