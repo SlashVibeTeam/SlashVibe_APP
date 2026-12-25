@@ -106,10 +106,16 @@ public struct PresenceFacts: Sendable, Equatable {
         return !freshness.windowStale(lastActivityAt, now: clocks.content)
     }
 
+    /// Whether the window of the last hold contact covers `time`; false without a hold contact. A freeze is not counted: this asks
+    /// whether a holder was seen within its window, not whether the session is still presumed present.
+    public func holdCovers(_ time: Date) -> Bool {
+        guard let hold = holdContact else { return false }
+        return time < hold.arrivedAt.addingTimeInterval(hold.window)
+    }
+
     /// The hold contact is within the window (relative to the probe-beat clock). During a freeze the judgment is pinned at the freeze start (not seen
     /// is not declared dead); a continuous freeze beyond the cap = the whole probe surface of that session has died, and evaluation returns to the live clock.
     private func isHeld(probeNow: Date, policy: PresenceWindowPolicy) -> Bool {
-        guard let hold = holdContact else { return false }
         let effectiveNow: Date
         if let frozenSince {
             effectiveNow = probeNow.timeIntervalSince(frozenSince) >= policy.frozenCap
@@ -118,7 +124,7 @@ public struct PresenceFacts: Sendable, Equatable {
         } else {
             effectiveNow = probeNow
         }
-        return effectiveNow < hold.arrivedAt.addingTimeInterval(hold.window)
+        return holdCovers(effectiveNow)
     }
 
     /// The activity contact is within the window (content clock, arrival-time axis).

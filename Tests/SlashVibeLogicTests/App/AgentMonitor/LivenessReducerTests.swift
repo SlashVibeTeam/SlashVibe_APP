@@ -9,7 +9,7 @@ import SlashVibeApplication
 /// - First report creates the binding: alive refreshes the hold window (= (tolerated absences + 1) × probe tick)
 /// - Afterwards: alive refreshes the hold window again; when the window expires (bestEffort 9s / authoritative 6s) → ended
 ///   phase (`endedAt` = expiry time computed on the spot, not persisted) + the display gate re-emits the card withdrawal
-/// - identity is only used for CLI window PID matching (a window PID change does not overwrite)
+/// - identity is only used for CLI window PID matching (a window PID change does not overwrite a hold that has not lapsed)
 @Suite struct LivenessReducerTests {
 
     private let sessionID = SessionID(product: .codex, productSessionID: "liveness-session")
@@ -563,7 +563,7 @@ import SlashVibeApplication
     func cliBoundSessionEndsAfterWindowExpiryOnNilNotSeen() {
         // CLI window closed → absence carries no process identity and does not trigger the binding guard: wrap-up when the validity period expires (bestEffort
         // three-tick window) (CLI semantics of "leave the reachable domain → disappear from the list"; a window with identity whose
-        // PID changes is still rejected by the binding guard).
+        // PID changes is rejected by the binding guard only while that hold stands).
         var registry = makeRegistry()
         registry = LivenessReducer.reduce(alive(at: baseTime), in: registry).registry
 
