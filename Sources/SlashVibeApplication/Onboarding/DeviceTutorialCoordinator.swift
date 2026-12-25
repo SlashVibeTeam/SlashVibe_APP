@@ -36,7 +36,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         // Optional so checkpoints from before this presentation gate still decode.
         public var hostConversationOpened: Bool?
     }
-    public struct PracticeEvidence: Equatable, Codable {
+    public struct PracticeEvidence: Equatable, Codable, Sendable {
         public var interrupted = false
         public var tapped = false
         public var held = false
@@ -52,17 +52,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         (evidence.tapped || evidence.held) ? .submit : .tap
     }
     public var canCompleteFormally: Bool { formalCompletionGaps.isEmpty }
-    /// The practice evidence still missing for a formal completion, named for the finish log.
-    public var formalCompletionGaps: [String] {
-        var gaps: [String] = []
-        if snapshot.step != .complete { gaps.append("step=\(snapshot.step)") }
-        if snapshot.scrollCount < 1 { gaps.append("scroll") }
-        if !(evidence.tapped || evidence.held) { gaps.append("dictation") }
-        if !evidence.entered { gaps.append("enter") }
-        if evidence.debugBypass { gaps.append("debugBypass") }
-        if !snapshot.confirmedRequest { gaps.append("answer") }
-        return gaps
-    }
+    public var formalCompletionGaps: [String] { snapshot.formalCompletionGaps }
 
     /// Source-of-truth mapping from tutorial step → device polling request. The composition root calls transport according to this description;
     /// the correspondence between step semantics and request composition is maintained only in this type.
@@ -71,12 +61,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         case idle
     }
 
-    public var devicePollPlan: DevicePollPlan {
-        switch snapshot.step {
-        case .openConversation, .scroll, .scenarios: .diagnostics
-        default: .idle
-        }
-    }
+    public var devicePollPlan: DevicePollPlan { snapshot.devicePollPlan }
     public var clarificationPhase: ClarificationPhase { snapshot.clarificationPhase ?? .returnToList }
     public var clarificationOptions: [TaskCardInteractionOptionSnapshot] {
         practiceContent.clarificationOptions.enumerated().map { index, label in
@@ -119,9 +104,9 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     public var practiceTargetIsFocused: () -> Bool = { false }
     public var focusPractice: (() -> Void)?
     public var finishRequested: (() -> Void)?
-    public var voiceIsRecording: () -> Bool = { false }
     public var boardIsAcknowledged: () -> Bool = { false }
-    private var voiceCapture: TutorialVoiceCapture?
+    var invalidateVoiceAdmission: (() -> Void)?
+    private var voiceCapture: UUID?
     private var pendingDraftMode: VoiceExercise?
     private var returnArmedAt: Date?
     private var openRequested = false
@@ -139,15 +124,14 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         guard active, snapshot.ready, snapshot.step == .openConversation,
               openRequested, practiceTargetIsFocused() else { return }
         openRequested = false
+        invalidateVoiceAdmission?()
         move(.voice)
     }
 
     public func practiceFocusLost() {
         returnArmedAt = nil
-        if voiceCapture != nil {
-            clearTransientInput()
-            cancelVoice?()
-        }
+        if voiceCapture != nil { clearTransientInput() }
+        else { invalidateVoiceAdmission?() }
     }
 
     /// Native focused control received Return, after a real button-2 event.
@@ -155,7 +139,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         guard active, snapshot.ready, practiceTargetIsFocused(),
               let armed = returnArmedAt, Date().timeIntervalSince(armed) < 1 else { return }
         returnArmedAt = nil
-        if snapshot.step == .voice, voiceExercise == .submit, snapshot.requestID != nil,
+        if snapshot.step == .voice, voiceExercise == .submit, pendingDraftMode == nil, snapshot.requestID != nil,
            voiceCapture == nil, !snapshot.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var next = snapshot
             next.submitted = next.draft
@@ -184,6 +168,8 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         move(.openConversation)
     }
     private func clearTransientInput() {
+        invalidateVoiceAdmission?()
+        if let voiceCapture { cancelVoice?(voiceCapture) }
         voiceCapture = nil
         pendingDraftMode = nil
         returnArmedAt = nil
@@ -205,11 +191,11 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     @Published public private(set) var isRecoveringPath = false
     public var guidanceHold: Duration = .milliseconds(600)
     private var boardChanged: ((TaskBoardSnapshot?) -> Void)?
-    private var cancelVoice: (() -> Void)?
+    private var cancelVoice: ((UUID) -> Void)?
 
     public func setPracticeHandlers(
         boardChanged: @escaping (TaskBoardSnapshot?) -> Void,
-        cancelVoice: @escaping () -> Void = {}
+        cancelVoice: @escaping (UUID) -> Void = { _ in }
     ) {
         self.boardChanged = boardChanged
         self.cancelVoice = cancelVoice
@@ -236,8 +222,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     private var pendingGuidance: Guidance?
     private var lastGuidanceStep: Step?
     private var active = false
-    private var ignorePhysicalControlUntil: Date?
-    private var ignoredStartKind: PhysicalControlEventKind?
     @Published public private(set) var practiceContent = OnboardingPracticeContent.english
     public func setPracticeContent(_ content: OnboardingPracticeContent) {
         guard content != practiceContent else { return }
@@ -343,7 +327,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             observedNavigation = nil
             navigationNeedsSynchronization = false
             lastListFocus = -1
-            cancelVoice?()
         }
         var next = snapshot
         next.ready = ready
@@ -464,7 +447,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         guard active, snapshot.step != .preparation, snapshot.step != .complete else { return }
         generatingTask?.cancel()
         clearTransientInput()
-        cancelVoice?()
         previousNavigation = nil
         observedNavigation = nil
         navigationNeedsSynchronization = false
@@ -489,7 +471,6 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         guidanceTask?.cancel()
         pendingGuidance = nil
         clearTransientInput()
-        cancelVoice?()
         previousNavigation = nil
         observedNavigation = nil
         navigationNeedsSynchronization = false
@@ -544,13 +525,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
     /// Navigation still goes to the device; vertical practice counts actual input.
     public func consume(_ event: PhysicalControlEvent) -> Bool {
         guard active else { return false }
-        guard snapshot.ready else { return true }
-        if event.kind != .dismissSelected && event.kind != .pushToTalkReleased && !boardIsAcknowledged() { return true }
-        if let ignorePhysicalControlUntil, Date() < ignorePhysicalControlUntil,
-           event.kind == ignoredStartKind || event.kind == .pushToTalkReleased {
-            return true
-        }
-        guard Self.isPhysical(event.source) else { return true }
+        guard snapshot.ready, Self.isPhysical(event.source), boardIsAcknowledged() else { return true }
         if snapshot.step == .collection {
             if event.kind == .pressSecondary && introVisible { move(.split) }
             return true
@@ -585,33 +560,12 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             if snapshot.step == .result { move(.scenarios); return true }
             guard snapshot.step == .voice, practiceTargetIsFocused(),
                   voiceCapture == nil, !isHoldingResponse,
-                  voiceExercise == .submit, snapshot.requestID != nil else { return true }
+                  voiceExercise == .submit, pendingDraftMode == nil, snapshot.requestID != nil else { return true }
             returnArmedAt = Date()
             return false // KEY2 types Return; only the focused practice editor can confirm it arrived.
-        case .dismissSelected:
-            if snapshot.step == .voice, voiceCapture != nil {
-                // Always stop preparing/connecting capture. Only observed active
-                // recording qualifies for the cancellation exercise.
-                voiceCapture?.cancelRequested = voiceIsRecording()
-                cancelVoice?()
-            }
+        case .dismissSelected, .pushToTalkPressed, .pushToTalkReleased:
+            // Only a device press with a live Screen grant can own practice dictation.
             return true
-        case .pushToTalkPressed:
-            guard snapshot.step == .voice, practiceTargetIsFocused(), !isHoldingResponse else { return true }
-            if voiceCapture == nil {
-                voiceCapture = TutorialVoiceCapture(event)
-                pendingDraftMode = nil
-                var next = snapshot
-                next.failure = false
-                next.requestID = nil
-                snapshot = next
-            } else {
-                voiceCapture?.pressAgain(event)
-            }
-            return false
-        case .pushToTalkReleased:
-            guard snapshot.step == .voice else { return true }
-            return voiceCapture?.release(event) != true
         case .pressPrimary:
             // A joystick click opens the selected device card/action. Progress
             // still requires the resulting navigation or semantic report.
@@ -629,9 +583,24 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         default: return false
         }
     }
-    public func receive(_ completion: VoiceSessionCompletion) {
-        guard active, snapshot.step == .voice, let capture = voiceCapture,
-              let outcome = capture.outcome(completion) else { return }
+
+    func admitVoice(_ start: () -> UUID?) -> UUID? {
+        guard active, snapshot.ready, snapshot.step == .voice, !isHoldingResponse,
+              voiceCapture == nil, boardIsAcknowledged(), practiceTargetIsFocused(),
+              let id = start() else { return nil }
+        voiceCapture = id
+        pendingDraftMode = nil
+        returnArmedAt = nil
+        var next = snapshot
+        next.failure = false
+        next.requestID = nil
+        snapshot = next
+        return id
+    }
+
+    func receive(_ completion: VoiceSessionCompletion, id: UUID, gesture: TutorialVoiceCapture) {
+        guard active, snapshot.step == .voice, voiceCapture == id else { return }
+        let outcome = gesture.outcome(completion)
         voiceCapture = nil
         var next = snapshot
         switch outcome {
@@ -644,7 +613,7 @@ public final class DeviceTutorialCoordinator: ObservableObject {
             guard snapshot.ready, practiceTargetIsFocused() else { next.failure = true; break }
             next.original = result.original
             next.draft = result.polished
-            next.requestID = UUID()
+            next.requestID = id
             next.failure = false
             pendingDraftMode = mode
         case .failed: next.failure = true
@@ -1002,16 +971,11 @@ public final class DeviceTutorialCoordinator: ObservableObject {
 
     private func move(_ step: Step, selectedIndex: Int? = nil) {
         pressedKeyTwoOnList = false
-        let resolved = step
-        if resolved != snapshot.step, resolved == .openConversation || resolved == .scenarios {
+        if step != snapshot.step, step == .openConversation || step == .scenarios {
             practiceInput.resetDiagnostics()
         }
-        var next = snapshot
-        next.step = resolved
-        if let selectedIndex { next.selectedIndex = selectedIndex }
-        if resolved.rawValue <= Step.openConversation.rawValue { next.hostConversationOpened = nil }
-        snapshot = next
-        if resolved == .collection { resetPackingIntro() }
+        snapshot.move(to: step, selectedIndex: selectedIndex)
+        if step == .collection { resetPackingIntro() }
         commitGuidance(immediate: true)
     }
     /// Mock cards must not reach the device while the initial packing movie plays.
@@ -1032,5 +996,33 @@ public final class DeviceTutorialCoordinator: ObservableObject {
         )
         return TaskBoardSnapshot(cards: cards, selectedCardID: cards[snapshot.selectedIndex].id,
                                  tokenMetrics: OnboardingPracticeBoard.mockTokenMetrics)
+    }
+}
+
+extension DeviceTutorialCoordinator.Snapshot {
+    /// The practice evidence still missing for a formal completion, named for the finish log.
+    var formalCompletionGaps: [String] {
+        let evidence = practice ?? DeviceTutorialCoordinator.PracticeEvidence()
+        var gaps: [String] = []
+        if step != .complete { gaps.append("step=\(step)") }
+        if scrollCount < 1 { gaps.append("scroll") }
+        if !(evidence.tapped || evidence.held) { gaps.append("dictation") }
+        if !evidence.entered { gaps.append("enter") }
+        if evidence.debugBypass { gaps.append("debugBypass") }
+        if !confirmedRequest { gaps.append("answer") }
+        return gaps
+    }
+
+    var devicePollPlan: DeviceTutorialCoordinator.DevicePollPlan {
+        switch step {
+        case .openConversation, .scroll, .scenarios: .diagnostics
+        default: .idle
+        }
+    }
+
+    mutating func move(to step: DeviceTutorialCoordinator.Step, selectedIndex: Int?) {
+        self.step = step
+        if let selectedIndex { self.selectedIndex = selectedIndex }
+        if step.rawValue <= DeviceTutorialCoordinator.Step.openConversation.rawValue { hostConversationOpened = nil }
     }
 }

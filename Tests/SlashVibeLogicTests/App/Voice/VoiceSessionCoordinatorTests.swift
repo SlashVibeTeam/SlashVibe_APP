@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import os
 import Testing
-import SlashVibeApplication
+@testable import SlashVibeApplication
 import SlashVibeDomain
 import SlashVibeInfrastructure
 
@@ -107,29 +107,34 @@ struct VoiceSessionCoordinatorTests {
             minimumRecordingDuration: .zero
         )
         coordinator.start()
-        let cancelled = OSAllocatedUnfairLock(initialState: [VoiceSessionCompletion.Kind]())
-        let first = try coordinator.beginCapture(source: .screen, delivery: .focusedInput) { completion in
-            cancelled.withLock { $0.append(completion.kind) }
-        }
-        coordinator.cancelCapture(id: first)
-        await coordinator.cancelCaptureAndWait()
-        #expect(cancelled.withLock { $0 } == [.cancelled])
-
+        let device = ScreenVoiceInputCoordinator(capture: coordinator, voiceState: coordinator)
         var publicCompletions: [VoiceSessionCompletion] = []
         let subscription = coordinator.completionPublisher.sink { publicCompletions.append($0) }
         defer { subscription.cancel() }
+        coordinator.routeScreenInput(.pushToTalkPressed, target: .focusedInput, from: device)
+        let first = try #require(device.activeCaptureID)
+        coordinator.cancelCapture(id: first)
+        await coordinator.cancelCaptureAndWait()
+        #expect(publicCompletions.map(\.kind) == [.cancelled])
+        #expect(audio.startCallCount == 0)
+        publicCompletions.removeAll()
+
         let replies = OSAllocatedUnfairLock(initialState: [VoiceSessionCompletion]())
-        let second = try coordinator.beginCapture(source: .screen, delivery: .screenOther) { completion in
+        let start = try device.beginScreenOtherDictation { completion in
             replies.withLock { $0.append(completion) }
+        }
+        guard case .started(let second) = start else {
+            Issue.record("Expected a new Other answer")
+            return
         }
         coordinator.cancelCapture(id: first)
         coordinator.endCapture(id: first)
-        coordinator.releaseCapture(id: second)
+        coordinator.control.send(.release, id: second)
         try #require(await eventuallyHolds { await coordinator.snapshot.state == .recording })
         try #require(await eventuallyHolds { await coordinator.snapshot.pushToTalkMode == .tap })
         #expect(starter.startRequests.count == 1)
         #expect(starter.startRequests.first?.polish == nil)
-        coordinator.repeatCapturePress(id: second)
+        coordinator.control.send(.press, id: second)
         try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
         starter.client.emit(.final(text: "my answer", secondPass: nil))
         starter.client.emit(.closed)

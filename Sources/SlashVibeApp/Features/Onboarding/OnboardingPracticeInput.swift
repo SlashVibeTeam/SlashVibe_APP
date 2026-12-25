@@ -62,6 +62,7 @@ struct OnboardingPracticeInput: NSViewRepresentable {
         if view.string != text { view.string = text }
         let expected = text
         let step = tutorial.snapshot.step
+        let take = tutorial.snapshot.requestID
         DispatchQueue.main.async { [weak view, weak tutorial] in
             guard let view, let tutorial, tutorial.snapshot.step == step else { return }
             if let scroll = view.enclosingScrollView, let container = view.textContainer,
@@ -81,7 +82,9 @@ struct OnboardingPracticeInput: NSViewRepresentable {
             }
             if view.isPracticeFocused {
                 tutorial.practiceFocused()
-                if editable && view.string == expected { tutorial.presentedDraft(expected) }
+                if editable, view.string == expected, tutorial.snapshot.requestID == take {
+                    tutorial.presentedDraft(expected)
+                }
             }
         }
     }

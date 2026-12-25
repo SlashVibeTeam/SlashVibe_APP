@@ -118,7 +118,6 @@ struct DeviceTutorialCoordinatorTests {
         var saved = subject.snapshot; saved.step = step
         subject.restore(saved)
         subject.practiceTargetIsFocused = { true }
-        subject.voiceIsRecording = { true }
         subject.boardIsAcknowledged = { true }
         subject.setReady(true)
         return subject
@@ -127,18 +126,20 @@ struct DeviceTutorialCoordinatorTests {
         .init(page: .detail, detailTaskID: task, viewedSnapshotNumber: 1)
     }
     private func record(_ subject: DeviceTutorialCoordinator, hold: Bool, text: String = "My actual words.") {
-        let start = Date()
-        _ = subject.consume(event(.pushToTalkPressed, at: start))
-        _ = subject.consume(event(.pushToTalkReleased, at: start.addingTimeInterval(hold ? 1 : 0.1)))
-        if !hold { _ = subject.consume(event(.pushToTalkPressed, at: start.addingTimeInterval(1))) }
-        subject.receive(.init(kind: .delivered(result: .init(original: "my actual words", polished: text), outcome: .pasted), startedAt: start, sessionDuration: 1, audio: nil))
+        preview(subject, gesture: hold ? .hold : .tap, text: text)
         subject.presentedDraft(text)
     }
+    private func preview(_ subject: DeviceTutorialCoordinator, gesture: TutorialVoiceCapture, text: String) {
+        let id = UUID()
+        #expect(subject.admitVoice { id } == id)
+        subject.receive(.init(kind: .tutorialPreview(result: .init(original: "my actual words", polished: text)),
+                              startedAt: Date(), sessionDuration: 1, audio: nil), id: id, gesture: gesture)
+    }
     private func cancelRecording(_ subject: DeviceTutorialCoordinator) {
-        let start = Date()
-        _ = subject.consume(event(.pushToTalkPressed, at: start))
-        _ = subject.consume(event(.dismissSelected))
-        subject.receive(.init(kind: .cancelled, startedAt: start, sessionDuration: 1, audio: nil))
+        let id = UUID()
+        #expect(subject.admitVoice { id } == id)
+        subject.receive(.init(kind: .cancelled, startedAt: Date(), sessionDuration: 1, audio: nil),
+                        id: id, gesture: .cancelled)
     }
     @Test func setupRequiresBothPermissionsAndVerifiedDeviceCommunication() {
         let subject = DeviceTutorialCoordinator(); subject.start()
@@ -467,11 +468,7 @@ struct DeviceTutorialCoordinatorTests {
     }
     @Test func asrMustReachFocusedEditorBeforeTapIsAccepted() {
         let subject = subject(.voice)
-        let start = Date()
-        _ = subject.consume(event(.pushToTalkPressed, at: start))
-        _ = subject.consume(event(.pushToTalkReleased, at: start.addingTimeInterval(0.1)))
-        _ = subject.consume(event(.pushToTalkPressed, at: start.addingTimeInterval(1)))
-        subject.receive(.init(kind: .delivered(result: .init(original: "real", polished: "Real."), outcome: .pasted), startedAt: start, sessionDuration: 1, audio: nil))
+        preview(subject, gesture: .tap, text: "Real.")
         #expect(!subject.evidence.tapped)
         subject.presentedDraft("Different text")
         #expect(!subject.evidence.tapped)
@@ -538,13 +535,16 @@ struct DeviceTutorialCoordinatorTests {
     @Test func staleCancellationDoesNotEraseCurrentVoicePractice() {
         let subject = subject(.voice)
         let start = Date(timeIntervalSince1970: 1_700_000_000)
-        let staleStart = start.addingTimeInterval(-2)
-        _ = subject.consume(event(.pushToTalkPressed, at: start))
-        _ = subject.consume(event(.pushToTalkReleased, at: start.addingTimeInterval(1)))
-        subject.receive(.init(kind: .cancelled, startedAt: staleStart, sessionDuration: 1, audio: nil))
+        let previous = UUID()
+        #expect(subject.admitVoice { previous } == previous)
+        subject.practiceFocusLost()
+        let current = UUID()
+        #expect(subject.admitVoice { current } == current)
+        subject.receive(.init(kind: .cancelled, startedAt: start, sessionDuration: 1, audio: nil),
+                        id: previous, gesture: .cancelled)
         subject.receive(.init(
-            kind: .delivered(result: .init(original: "current words", polished: "Current words."), outcome: .pasted),
-            startedAt: start, sessionDuration: 1, audio: nil))
+            kind: .tutorialPreview(result: .init(original: "current words", polished: "Current words.")),
+            startedAt: start, sessionDuration: 1, audio: nil), id: current, gesture: .hold)
         subject.presentedDraft("Current words.")
         #expect(subject.evidence.held)
         #expect(!subject.evidence.cancelled)
@@ -552,11 +552,7 @@ struct DeviceTutorialCoordinatorTests {
     }
     @Test func cancellationMustBeObservedNotJustRequested() {
         let subject = subject(.voice)
-        let start = Date()
-        _ = subject.consume(event(.pushToTalkPressed, at: start))
-        _ = subject.consume(event(.dismissSelected))
-        #expect(!subject.evidence.cancelled)
-        subject.receive(.init(kind: .delivered(result: .init(original: "late", polished: "Late."), outcome: .pasted), startedAt: start, sessionDuration: 1, audio: nil))
+        preview(subject, gesture: .cancelled, text: "Late.")
         #expect(!subject.evidence.cancelled)
         #expect(subject.snapshot.draft.isEmpty)
         #expect(subject.snapshot.failure)

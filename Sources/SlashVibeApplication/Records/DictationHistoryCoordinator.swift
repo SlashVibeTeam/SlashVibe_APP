@@ -240,7 +240,7 @@ public actor DictationHistoryCoordinator {
             )
         case .cancelled:
             return nil
-        case .deliveredToScreen:
+        case .deliveredToScreen, .tutorialPreview:
             // The Screen's Other round only backfills the device and does not enter local dictation records.
             return nil
         }

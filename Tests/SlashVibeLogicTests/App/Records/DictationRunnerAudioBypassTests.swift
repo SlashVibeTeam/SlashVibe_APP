@@ -33,15 +33,14 @@ struct DictationRunnerAudioBypassTests {
     }
 
     @Test(arguments: [PhysicalControlSourceKind.onScreenButton, .globalShortcut, .globalSpaceKey, .globalRightCommandKey,
-                      .keyboardRotaryTest, .screen], [false, true])
-    func unauthenticatedSourcesNeverStartCapture(source: PhysicalControlSourceKind, tutorial: Bool) async throws {
+                      .keyboardRotaryTest, .screen], [VoiceCaptureDelivery.focusedInput, .tutorialPreview])
+    func unauthenticatedSourcesNeverStartCapture(source: PhysicalControlSourceKind, delivery: VoiceCaptureDelivery) async throws {
         let audio = MockAudioInputSource()
         let starter = MockSpeechSessionStarter()
         let delegate = MockVoiceSessionRunnerDelegate()
         let runner = makeTestVoiceRunner(audioInputSource: audio, starter: starter,
             authTokenProvider: MockAuthTokenSource(token: nil, localCredentialsPresent: false), delegate: delegate)
-        runner.isTutorial = tutorial
-        await runner.handleKeyDown(source: source)
+        await runner.handleKeyDown(source: source, delivery: delivery)
         #expect(audio.startCallCount == 0)
         #expect(starter.startRequests.isEmpty)
         try await eventually { delegate.snapshots.last?.state == .failed }

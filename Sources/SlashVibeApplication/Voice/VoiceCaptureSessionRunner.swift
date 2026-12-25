@@ -35,7 +35,6 @@ final class VoiceCaptureSessionRunner {
     /// Class A precheck "not signed in" (whether local credentials are held); nil = no precheck (test default).
     private let authTokenProvider: (any AuthTokenSource)?
     private let logHandler: @Sendable (String, LogLevel) -> Void
-    var isTutorial = false
     /// Text delivery destination of this session; supplied by the caller before each key down starts a session.
     private(set) var delivery: VoiceCaptureDelivery = .focusedInput
     private weak var delegate: (any VoiceCaptureSessionRunnerDelegate)?
@@ -186,6 +185,15 @@ final class VoiceCaptureSessionRunner {
         await transition(from: .keyUp)
     }
 
+    /// The device measured a short press even if the host timer fired during transport.
+    func releaseMeasuredTap() {
+        guard !settling, let state = session?.state, [.preparing, .connecting, .recording].contains(state) else { return }
+        session?.pushToTalkMode = .tap
+        latchTimerTask?.cancel()
+        latchTimerTask = nil
+        commit()
+    }
+
     /// End the current recording (overlay ✓ / board hold key up / tap press again).
     func requestEnd() async {
         await transition(from: .overlayStop)
@@ -295,12 +303,7 @@ final class VoiceCaptureSessionRunner {
             case nil:
                 // Latch undecided: released within 400ms → tap, recording continues, the next key down ends it.
                 // a late keyUp after finalizing is a no-op.
-                if session.state == .preparing || session.state == .connecting || session.state == .recording {
-                    self.session?.pushToTalkMode = .tap
-                    latchTimerTask?.cancel()
-                    latchTimerTask = nil
-                    commit()
-                }
+                releaseMeasuredTap()
             case .hold:
                 await transition(from: .overlayStop)
             case .tap:
@@ -351,7 +354,7 @@ final class VoiceCaptureSessionRunner {
             // Tutorial keeps the device stream open until the session handshake
             // finishes. Stopping capture here was dropping almost every 1–2s
             // onboarding take before audio reached ASR.
-            guard !isTutorial || pendingConnectionFailure != nil else { return }
+            guard delivery != .tutorialPreview || pendingConnectionFailure != nil else { return }
 
             // keyUp goes straight to stop: do not wait for the caps fetch or WS handshake, end the physical capture immediately and enter
             // finalizing (semantics: input ended, processing). Buffered audio is drained by the pump after sessionStarted,
@@ -494,14 +497,14 @@ final class VoiceCaptureSessionRunner {
         // Capture goes first (inside the capture line: route preparation → permission gate → start capture, retry once on failure → recording side-channel).
         let captureOutcome = await captureLine.begin(
             source: source,
-            recordAudio: !isTutorial && delivery == .focusedInput,
+            recordAudio: delivery == .focusedInput,
             sampleRate: settingsProvider().sampleRate,
             willStart: {
                 let settings = self.settingsProvider()
                 self.preparation = SpeechSessionPreparation(
                     settings: settings, capabilities: self.capabilitiesProvider, hotWords: self.hotWordsProvider,
                     target: self.transcriptTargetCapturer, source: self.sceneEnvironmentCapturer, ocr: self.screenLineCapturer,
-                    allowContext: self.delivery == .focusedInput && !self.isTutorial && !self.inputEnded,
+                    allowContext: self.delivery == .focusedInput && !self.inputEnded,
                     deadline: pressed.advanced(by: .milliseconds(800))
                 )
             },
@@ -541,7 +544,7 @@ final class VoiceCaptureSessionRunner {
     /// Software identity is independent of polish; web recognition is read only when the user has enabled AX context.
     /// Returns a pure value, committed by the caller after the generation check, to keep a late capture from leaking into a new session.
     private func captureSceneBaseContext(settings: VoiceInputSettings) async -> (source: DictationSourceContext?, payload: SceneContextPayload?) {
-        guard let capturer = sceneEnvironmentCapturer else { return (nil, nil) }
+        guard delivery == .focusedInput, let capturer = sceneEnvironmentCapturer else { return (nil, nil) }
         let identity = await capturer.captureAppIdentity(includeBrowserURL: settings.useAXApplicationContext)
         let classification = await sceneClassifier.classify(identity: identity)
         let applicationName: String?
@@ -731,7 +734,7 @@ final class VoiceCaptureSessionRunner {
             // Dictation in the Other row fills back the original text and requests no polish; the scene polish context is also no longer sent up.
             settings.polishEnabled = false
         }
-        if settings.useAXApplicationContext, sceneEnvironmentCapturer != nil {
+        if delivery == .focusedInput, settings.useAXApplicationContext, sceneEnvironmentCapturer != nil {
             startAXContextCapture(gen: gen)
         } else {
             // AX off (or no collector): synthesize a "parsed with no lines" terminal state — the sceneContext delivery guard
@@ -747,7 +750,7 @@ final class VoiceCaptureSessionRunner {
         // authorization, checked inside the collector). Two consumers: sceneContext merged lines (still requiring the polish chain on,
         // guarded by sceneBaseContext) + the AX-empty fallback of context.asr (within budget). When off, synthesize a
         // "parsed with no lines" terminal state — the sceneContext delivery guard is released by it, so AX alone can be sent up.
-        if settings.useScreenOCRContext, screenLineCapturer != nil {
+        if delivery == .focusedInput, settings.useScreenOCRContext, screenLineCapturer != nil {
             startScreenLineCapture(gen: gen)
         } else {
             screenLineResult = .unavailable(.featureDisabled)
@@ -977,7 +980,7 @@ final class VoiceCaptureSessionRunner {
             minimumRecordingDuration: minimumRecordingDuration,
             transcriptPublisher: transcriptPublisher,
             delivery: delivery
-        ).complete(recordingDuration: .seconds(decisionDuration), result: result, tutorial: isTutorial)
+        ).complete(recordingDuration: .seconds(decisionDuration), result: result)
 
         guard isCurrent(gen), !Task.isCancelled else { return }
         settling = true
@@ -992,6 +995,10 @@ final class VoiceCaptureSessionRunner {
         case .discardEmpty:
             kind = .discardedEmpty
             message = Self.userMessage(key: "voice.error.noAudioInput")
+        case .deliverToTutorial:
+            guard let result else { preconditionFailure("Practice preview requires a transcript result") }
+            kind = .tutorialPreview(result: result)
+            message = nil
         case .deliverToScreen:
             guard let result else { preconditionFailure("Screen Other delivery requires a transcript result") }
             kind = .deliveredToScreen(result: result)

@@ -120,12 +120,18 @@ struct ScreenVoiceInputCoordinatorTests {
         #expect(f.recorder.lastSession?.discarded == true)
     }
 
-    @Test func cancellationBeforeQueuedStartNeverOpensASR() async throws {
+    @Test func cancellationBeforeQueuedStartNeverOpensTheMicrophoneOrASR() async throws {
         let f = Fixture()
         f.host.start()
+        var outcomes: [VoiceSessionCompletion.Kind] = []
+        let observation = f.host.completionPublisher.sink { outcomes.append($0.kind) }
+        defer { observation.cancel() }
         f.handle(.pushToTalkPressed, target: .focusedInput)
         f.host.cancelCaptureFromOverlay()
-        try await wait { f.device.activeCaptureID == nil }
+        try await wait { !outcomes.isEmpty }
+        #expect(f.device.activeCaptureID == nil)
+        #expect(outcomes == [.cancelled])
+        #expect(f.audio.startCallCount == 0)
         #expect(f.starter.startRequests.isEmpty)
         #expect(await f.foreground.snapshot().isEmpty)
     }
@@ -143,12 +149,26 @@ struct ScreenVoiceInputCoordinatorTests {
         try await wait { f.host.snapshot.state == .idle }
     }
 
+    @Test func replayingStartupCannotStopTheRecordingOrReopenTheMicrophone() async throws {
+        let f = Fixture()
+        f.host.start()
+        f.handle(.pushToTalkPressed, target: .focusedInput)
+        let id = try #require(f.device.activeCaptureID)
+        try await wait { f.device.voiceActivity == .recording }
+        await f.host.control.start(id: id)
+        #expect(f.device.voiceActivity == .recording)
+        #expect(f.audio.startCallCount == 1)
+        #expect(f.audio.stopCallCount == 0)
+        await f.host.cancelCaptureAndWait()
+    }
+
     @Test func deviceLeaseRejectsOtherStartsAndMismatchedStops() async throws {
         let f = Fixture()
         f.host.start()
-        let id = try f.host.beginCapture(source: .screen, delivery: .focusedInput) { _ in }
+        f.handle(.pushToTalkPressed, target: .focusedInput)
+        let id = try #require(f.device.activeCaptureID)
         #expect(throws: VoiceCaptureStartError.busy) {
-            try f.host.beginCapture(source: .screen, delivery: .focusedInput) { _ in }
+            try f.host.control.begin(source: .screen, delivery: .focusedInput) { _ in }
         }
         f.host.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .pushToTalkPressed))
         f.host.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .pushToTalkReleased))
@@ -220,7 +240,8 @@ struct ScreenVoiceInputCoordinatorTests {
         var presented = false
         let subscription = voice.completionPublisher.sink { _ in presented = true }
         defer { subscription.cancel() }
-        let id = try voice.beginCapture(source: .globalShortcut, delivery: .focusedInput) { _ in }
+        voice.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .pushToTalkPressed))
+        let id = try #require(voice.control.active?.id)
         try await wait { voice.snapshot.state == .recording }
         voice.endCapture(id: id)
         try await wait { f.starter.client.finalizeCallCount == 1 }
@@ -340,9 +361,7 @@ struct ScreenVoiceInputCoordinatorTests {
         lazy var device = ScreenVoiceInputCoordinator(capture: host, voiceState: host)
 
         func handle(_ kind: PhysicalControlEventKind, target: VoiceTarget) {
-            if let event = device.handle(kind, target: target) {
-                host.routePhysicalControlEvent(event)
-            }
+            host.routeScreenInput(kind, target: target, from: device)
         }
 
         func complete(_ text: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {

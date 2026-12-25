@@ -75,13 +75,14 @@ struct VoiceSettlementTests {
         let observation = voice.completionPublisher.sink { completions.append($0.result?.polished ?? "") }
         defer { observation.cancel() }
         voice.start()
-        let first = try voice.beginCapture(source: .globalShortcut, delivery: .focusedInput) { _ in }
+        voice.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .pushToTalkPressed))
+        let first = try #require(voice.control.active?.id)
         try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
         try #require(audio.startedWhilePresentationWasBusy())
         voice.endCapture(id: first)
         try #require(await eventuallyHolds { speech.first.finalizeCallCount == 1 })
         #expect(throws: VoiceCaptureStartError.busy) {
-            try voice.beginCapture(source: .globalShortcut, delivery: .focusedInput) { _ in }
+            try voice.control.begin(source: .globalShortcut, delivery: .focusedInput) { _ in }
         }
 
         speech.first.emit(.final(text: "one", secondPass: nil))
@@ -123,13 +124,14 @@ struct VoiceSettlementTests {
         let voice = coordinator(MockPhysicalControlEventSource(), audio, speech, publisher,
                                 recorder: WAVDictationAudioRecorder(directoryURL: root), history: history)
         voice.start()
-        let first = try voice.beginCapture(source: .globalShortcut, delivery: .focusedInput) { _ in }
+        voice.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .pushToTalkPressed))
+        let first = try #require(voice.control.active?.id)
         try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
         let pcm = Data(repeating: 0x31, count: 3_200)
         audio.emit(AudioChunk(data: pcm, format: .deepgramLinear16, sequenceNumber: 0))
         try #require(await eventuallyHolds { speech.first.sentPCM == [pcm] })
 
-        voice.interruptCapture(id: first)
+        voice.control.send(.interrupt, id: first)
         let recovered = DispatchSemaphore(value: 0)
         let lookup = Task.detached {
             if await eventuallyHolds("interrupted take in SQLite", timeout: .seconds(2), {
@@ -155,30 +157,30 @@ struct VoiceSettlementTests {
     func ownerCanCancelAndReopenBeforePresentationHandlesEitherTake() async throws {
         let audio = StopWitness()
         let voice = coordinator(MockPhysicalControlEventSource(), audio, TwoTakes(), MockTranscriptPublisher())
-        let port: any VoiceCapturePort = voice
+        let control = voice.control
         var presented: [VoiceSessionCompletion.Kind] = []
         let observation = voice.completionPublisher.sink { presented.append($0.kind) }
         defer { observation.cancel() }
         voice.start()
         let cancelled = DispatchSemaphore(value: 0)
         func settled() -> Bool { cancelled.wait(timeout: .now() + 2) == .success }
-        let first = try port.beginCapture(source: .globalShortcut, delivery: .focusedInput, isolation: nil) { completion in
+        let first = try control.begin(source: .globalShortcut, delivery: .focusedInput) { completion in
             #expect(completion.kind == .cancelled)
             #expect(!voice.isBusyForDeviceMaintenance)
             cancelled.signal()
         }
         try #require(audio.startedWhilePresentationWasBusy())
-        port.cancelCapture(id: first)
+        control.send(.cancel, id: first)
         try #require(settled())
-        let second = try port.beginCapture(source: .screen, delivery: .screenOther, isolation: nil) { completion in
+        let second = try control.begin(source: .screen, delivery: .screenOther) { completion in
             #expect(completion.kind == .cancelled)
             cancelled.signal()
         }
-        port.endCapture(id: first)
-        port.cancelCapture(id: first)
+        control.send(.end, id: first)
+        control.send(.cancel, id: first)
         try #require(audio.startedWhilePresentationWasBusy())
         #expect(voice.isBusyForDeviceMaintenance)
-        port.cancelCapture(id: second)
+        control.send(.cancel, id: second)
         try #require(settled())
         #expect(presented.isEmpty)
         await voice.cancelCaptureAndWait()
@@ -186,28 +188,41 @@ struct VoiceSettlementTests {
         #expect(audio.startCallCount == 2)
     }
 
-    @Test(arguments: [true, false])
-    func leavingPracticeWaitsForItsOwnCancellationEvenAfterTheMicrophoneStopped(_ settled: Bool) async throws {
+    enum PracticeExit: CaseIterable { case reserved, recording, stopped }
+
+    @Test(arguments: PracticeExit.allCases)
+    func leavingPracticeWaitsForItsOwnCancellationBeforeTheNextDictation(_ exit: PracticeExit) async throws {
         let audio = StopWitness()
         let voice = coordinator(MockPhysicalControlEventSource(), audio, TwoTakes(), MockTranscriptPublisher())
         var outcomes: [VoiceSessionCompletion.Kind] = []
         var ordinary = 0
         let observation = voice.completionPublisher.sink { _ in ordinary += 1 }
         defer { observation.cancel() }
-        voice.tutorialCompletionHandler = { outcomes.append($0.kind) }
         voice.start()
-        voice.routePhysicalControlEvent(.init(source: .screen, kind: .pushToTalkPressed))
-        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
-        voice.tutorialCompletionHandler = nil
-        if settled {
+        let device = ScreenVoiceInputCoordinator(capture: voice, voiceState: voice)
+        let capture = device.reserveInput(delivery: .tutorialPreview) { _, _, completion in
+            outcomes.append(completion.kind)
+        }
+        voice.scheduleStart(id: try #require(capture))
+        if exit != .reserved {
+            try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        }
+        if exit == .stopped {
             voice.cancelCaptureFromOverlay()
             try #require(audio.stoppedWhilePresentationWasBusy())
             #expect(outcomes.isEmpty)
         }
         await voice.cancelCaptureAndWait()
         #expect(!voice.isBusyForDeviceMaintenance)
+        #expect(audio.startCallCount == (exit == .reserved ? 0 : 1))
         #expect(outcomes == [.cancelled])
         #expect(ordinary == 0)
+        voice.routeScreenInput(.pushToTalkPressed, target: .focusedInput, from: device)
+        try #require(device.activeCaptureID != nil)
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        await voice.cancelCaptureAndWait()
+        #expect(ordinary == 1)
+        #expect(outcomes == [.cancelled])
     }
 
     private func coordinator(

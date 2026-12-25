@@ -5,7 +5,7 @@ import SlashVibeDomain
 
 /// Main-thread presentation and platform actions. Capture control owns admission and microphone progress.
 @MainActor
-public final class VoiceSessionCoordinator: ObservableObject {
+public final class VoiceSessionCoordinator: ObservableObject, Sendable {
     /// Single session snapshot (one user-visible mutation → one commit).
     @Published public private(set) var snapshot: VoiceSessionSnapshot = .idle
     /// Audio level is a high-frequency continuous signal, independent of the state snapshot (consumed by overlay animation, not part of the snapshot).
@@ -22,10 +22,6 @@ public final class VoiceSessionCoordinator: ObservableObject {
     private var undoInputInterceptor: (() -> Bool)?
     private let undoTextInputHandler: @Sendable () -> Void
     private let logHandler: @Sendable (String, LogLevel) -> Void
-    public var tutorialCompletionHandler: (@MainActor (VoiceSessionCompletion) -> Void)? {
-        didSet { updateInterception() }
-    }
-
     private var physicalControlEventTask: Task<Void, Never>?
     private var audioLevelTask: Task<Void, Never>?
     private var physicalControlEventInterceptor: ((PhysicalControlEvent) -> Bool)?
@@ -210,9 +206,7 @@ public final class VoiceSessionCoordinator: ObservableObject {
 
         switch event.kind {
         case .toggleDictation, .pushToTalkPressed, .pushToTalkReleased:
-            if let take = control.handleRecordingKey(event) {
-                Task { await control.start(take) }
-            }
+            if let id = control.handleRecordingKey(event) { scheduleStart(id: id) }
         case .pressSecondary:
             if let capture = activeCapture {
                 endCapture(id: capture.id)
@@ -235,7 +229,24 @@ public final class VoiceSessionCoordinator: ObservableObject {
         }
     }
 
-    public func cancelCaptureAndWait(isolation: isolated (any Actor)? = #isolation) async {
+    public func routeScreenInput(
+        _ kind: PhysicalControlEventKind, target: VoiceTarget, from device: ScreenVoiceInputCoordinator
+    ) {
+        precondition(device.control === control, "Screen input and host must share one microphone")
+        guard let event = device.hostEvent(kind, target: target) else { return }
+        if event.kind == .pushToTalkPressed {
+            if let id = device.reserveInput(delivery: .focusedInput) { scheduleStart(id: id) }
+        } else {
+            routePhysicalControlEvent(event)
+        }
+    }
+
+    /// A dismissal in this same host input turn must win before the microphone can open.
+    func scheduleStart(id: UUID) {
+        Task { [control] in await control.start(id: id) }
+    }
+
+    public func cancelCaptureAndWait() async {
         let id = activeCapture?.id
         if let id {
             control.send(.cancel, id: id)
@@ -262,12 +273,7 @@ public final class VoiceSessionCoordinator: ObservableObject {
         _ interceptor: ((PhysicalControlEvent) -> Bool)?
     ) {
         physicalControlEventInterceptor = interceptor
-        updateInterception()
-    }
-
-    private func updateInterception() {
-        control.setInterception(physicalControlEventInterceptor != nil || tutorialCompletionHandler != nil,
-                                tutorial: tutorialCompletionHandler)
+        control.setInterception(interceptor != nil)
     }
 
     public func setUndoInputInterceptor(_ interceptor: @escaping () -> Bool) {
@@ -283,28 +289,14 @@ public final class VoiceSessionCoordinator: ObservableObject {
 extension VoiceSessionCoordinator {
     private func finishCompletion(_ completion: VoiceSessionCompletion, capture: VoiceCaptureReservation) {
         if case .failed(let failure) = completion.kind, failure.isQuotaExhausted { quotaRefusalSubject.send() }
-        capture.tutorial?(completion)
+        capture.tutorial?(capture.id, capture.gesture, completion)
         if capture.isOrdinaryDictation { completionSubject.send(completion) }
     }
-}
 
-extension VoiceSessionCoordinator: VoiceCapturePort {
-    public var completionPublisher: AnyPublisher<VoiceSessionCompletion, Never> {
+    var completionPublisher: AnyPublisher<VoiceSessionCompletion, Never> {
         completionSubject.eraseToAnyPublisher()
     }
 
-    public func beginCapture(
-        source: PhysicalControlSourceKind,
-        delivery: VoiceCaptureDelivery,
-        isolation: isolated (any Actor)? = #isolation,
-        completion: @escaping @Sendable (VoiceSessionCompletion) -> Void
-    ) throws(VoiceCaptureStartError) -> UUID {
-        try control.begin(source: source, delivery: delivery, isolation: isolation, completion: completion)
-    }
-
-    public nonisolated func repeatCapturePress(id: UUID) { control.send(.press, id: id) }
-    public nonisolated func releaseCapture(id: UUID) { control.send(.release, id: id) }
-    public nonisolated func endCapture(id: UUID) { control.send(.end, id: id) }
+    nonisolated func endCapture(id: UUID) { control.send(.end, id: id) }
     public nonisolated func cancelCapture(id: UUID) { control.send(.cancel, id: id) }
-    public nonisolated func interruptCapture(id: UUID) { control.send(.interrupt, id: id) }
 }

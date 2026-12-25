@@ -122,7 +122,10 @@ struct VoiceCaptureSessionTransitionMatrixTests {
     }
 
     @Test func tutorialStopsAfterHandshakeAndDeliversOnlyAPreview() async throws {
-        let h = try await makeConnectingHarness(source: .onScreenButton, tutorial: true)
+        let recorder = MockDictationAudioRecorder()
+        let h = try await makeConnectingHarness(
+            source: .onScreenButton, delivery: .tutorialPreview, audioRecorder: recorder
+        )
         let client = try #require(h.blockingStarter?.client)
         await h.runner.requestEnd()
         #expect(h.audio.stopCallCount == 0)
@@ -134,7 +137,9 @@ struct VoiceCaptureSessionTransitionMatrixTests {
         client.emit(.closed)
         try #require(await eventuallyHolds { await h.delegate.completions.count == 1 })
         #expect(h.delegate.completions.first?.result?.original == "practice")
+        #expect(h.delegate.completions.first?.kind == .tutorialPreview(result: VoiceTranscriptResult(original: "practice", polished: "practice")))
         #expect(await h.publisher.snapshot().isEmpty)
+        #expect(recorder.lastSession == nil)
     }
 
     @Test(.bug(id: "voice-cancelled-preflight", "An offline result from a cancelled recording failed the next dictation"))
@@ -427,9 +432,10 @@ private func makePreparingHarness(
 @VoiceCaptureActor
 private func makeConnectingHarness(
     source: PhysicalControlSourceKind,
-    tutorial: Bool = false,
+    delivery: VoiceCaptureDelivery = .focusedInput,
     blockingStarter: BlockingSpeechSessionStarter = BlockingSpeechSessionStarter(),
     audio: MockAudioInputSource = MockAudioInputSource(),
+    audioRecorder: MockDictationAudioRecorder? = nil,
     clock: ManualSleepClock = ManualSleepClock(),
     delegate: MockVoiceSessionRunnerDelegate? = nil
 ) async throws -> MatrixHarness {
@@ -445,10 +451,10 @@ private func makeConnectingHarness(
         sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),
         sleepClock: clock,
         minimumRecordingDuration: .zero,
+        audioRecorder: audioRecorder,
         delegate: resolvedDelegate
     )
-    runner.isTutorial = tutorial
-    await runner.handleKeyDown(source: source)
+    await runner.handleKeyDown(source: source, delivery: delivery)
     try await eventuallyMatrix { blockingStarter.callCount == 1 && resolvedDelegate.lastSnapshot?.state == .connecting }
     return MatrixHarness(
         runner: runner,

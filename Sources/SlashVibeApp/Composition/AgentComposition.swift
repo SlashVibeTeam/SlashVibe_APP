@@ -78,9 +78,7 @@ enum AgentComposition {
                     voiceCoordinator.routePhysicalControlEvent(PhysicalControlEvent(source: .screen, kind: kind))
                     return
                 }
-                if let event = deviceVoice.handle(kind, target: target) {
-                    voiceCoordinator.routePhysicalControlEvent(event)
-                }
+                voiceCoordinator.routeScreenInput(kind, target: target, from: deviceVoice)
             },
             screenOtherDictation: deviceVoice,
             undoCurrentInputHandler: { voiceCoordinator.undoCurrentInput() },

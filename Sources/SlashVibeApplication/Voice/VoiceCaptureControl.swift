@@ -11,9 +11,10 @@ struct VoiceCaptureReservation: Sendable {
     let delivery: VoiceCaptureDelivery
     var screenOwner: UUID? = nil
     var isReserved: Bool { screenOwner != nil || completion != nil }
-    var isOrdinaryDictation: Bool { tutorial == nil && delivery == .focusedInput }
+    var isOrdinaryDictation: Bool { delivery == .focusedInput }
     let completion: (@Sendable (VoiceSessionCompletion) -> Void)?
-    typealias TutorialCompletion = @MainActor @Sendable (VoiceSessionCompletion) -> Void
+    typealias TutorialCompletion = @MainActor @Sendable (UUID, TutorialVoiceCapture, VoiceSessionCompletion) -> Void
+    var gesture: TutorialVoiceCapture = .pressed
     let tutorial: TutorialCompletion?
 }
 
@@ -21,7 +22,7 @@ struct VoiceCaptureReservation: Sendable {
 /// microphone work, cancellation of a Task or a suspension. Only the capture actor
 /// can change the runner. A termination can interrupt a suspended drain.
 final class VoiceCaptureControl: @unchecked Sendable {
-    enum Command { case press, release, end, cancel, interrupt }
+    enum Command { case press, release, tap, hold, end, cancel, interrupt }
 
     private let lock = NSLock()
     private var reservation: VoiceCaptureReservation?
@@ -39,7 +40,6 @@ final class VoiceCaptureControl: @unchecked Sendable {
     private var lastLevelAt: ContinuousClock.Instant?
     private var routingID: UUID?
     private var intercepted = false
-    private var tutorial: VoiceCaptureReservation.TutorialCompletion?
 
     /// Confirmation belongs to the last settled take. The UI can deliver its
     /// completion later, even after a reset or the start of another recording.
@@ -51,11 +51,10 @@ final class VoiceCaptureControl: @unchecked Sendable {
         }
     }
 
-    func setInterception(_ value: Bool, tutorial: VoiceCaptureReservation.TutorialCompletion?) {
+    func setInterception(_ value: Bool) {
         lock.withLock {
             if intercepted != value, routingID != nil { routingID = UUID() }
             intercepted = value
-            self.tutorial = tutorial
         }
     }
 
@@ -103,8 +102,11 @@ final class VoiceCaptureControl: @unchecked Sendable {
 
     var active: VoiceCaptureReservation? { lock.withLock { reservation } }
     // A complete take can fit between enqueue and delivery of a Screen key.
-    var screenKeyTarget: (active: UUID?, settled: UUID?) {
-        lock.withLock { (reservation?.id, lastSettledID) }
+    var screenKeyTarget: ScreenInputCommand.Voice {
+        lock.withLock {
+            if let reservation { return .recording(reservation.id) }
+            return .idle(after: lastSettledID)
+        }
     }
     var hasSession: Bool { lock.withLock { reservation != nil || phase == .failed } }
     var isRecordingInput: Bool {
@@ -130,56 +132,55 @@ final class VoiceCaptureControl: @unchecked Sendable {
     /// Freeze the tutorial destination with admission, even if its window closes before settlement.
     func reserve(
         source: PhysicalControlSourceKind, delivery: VoiceCaptureDelivery, screenOwner: UUID? = nil,
-        requireEnabled: Bool = true, completion: (@Sendable (VoiceSessionCompletion) -> Void)? = nil
-    ) throws(VoiceCaptureStartError) -> VoiceCaptureReservation {
-        let result: Result<VoiceCaptureReservation, VoiceCaptureStartError> = lock.withLock {
+        requireEnabled: Bool = true, earlyCommand: Command? = nil,
+        tutorial: VoiceCaptureReservation.TutorialCompletion? = nil,
+        completion: (@Sendable (VoiceSessionCompletion) -> Void)? = nil
+    ) throws(VoiceCaptureStartError) -> UUID {
+        let result: Result<UUID, VoiceCaptureStartError> = lock.withLock {
             guard routingID != nil || !requireEnabled else { return .failure(.inactive) }
             guard reservation == nil else { return .failure(.busy) }
             let capture = VoiceCaptureReservation(source: source, delivery: delivery, screenOwner: screenOwner,
-                                                  completion: completion, tutorial: delivery == .focusedInput ? tutorial : nil)
+                                                  completion: completion, tutorial: tutorial)
             reservation = capture
+            // A reader can target this ID as soon as the lock opens. Its next
+            // press must follow the release already measured during admission.
+            if let earlyCommand {
+                precondition(earlyCommand == .tap, "Only a tap may survive delayed admission")
+                enqueueLocked(earlyCommand, fromDevice: true)
+            }
             unconfirmedPaste = false
-            return .success(capture)
+            return .success(capture.id)
         }
         return try result.get()
     }
 
-    /// Reserve synchronously. Defer startup on the caller's input turn so a dismissal
-    /// in that turn can revoke it without opening the microphone.
+    /// Independent owners can start and settle a take while presentation is blocked.
     func begin(
         source: PhysicalControlSourceKind, delivery: VoiceCaptureDelivery, screenOwner: UUID? = nil,
-        isolation: isolated (any Actor)? = #isolation,
-        completion: (@Sendable (VoiceSessionCompletion) -> Void)? = nil
+        completion: @escaping @Sendable (VoiceSessionCompletion) -> Void
     ) throws(VoiceCaptureStartError) -> UUID {
-        let take = try reserve(source: source, delivery: delivery, screenOwner: screenOwner, completion: completion)
-        Task {
-            _ = isolation
-            await start(take)
-        }
-        return take.id
+        let id = try reserve(source: source, delivery: delivery, screenOwner: screenOwner, completion: completion)
+        Task { @VoiceCaptureActor in await start(id: id) }
+        return id
     }
 
     @VoiceCaptureActor
-    func start(_ capture: VoiceCaptureReservation) async {
-        guard lock.withLock({ reservation?.id == capture.id && termination == nil }) else { return }
-        runner.isTutorial = capture.tutorial != nil
+    func start(id: UUID) async {
+        // The runner publishes preparing on this actor before its first suspension.
+        // A repeated start must never reach the runner as a second key down.
+        let capture = lock.withLock { reservation?.id == id && !started && termination == nil ? reservation : nil }
+        guard let capture else { return }
         await runner.handleKeyDown(source: capture.source, delivery: capture.delivery)
     }
 
-    func send(_ command: Command, id: UUID) {
+    func send(_ command: Command, id: UUID, fromDevice: Bool = false) {
         var revoke: Task<Void, Never>?
         let schedule = lock.withLock {
             guard reservation?.id == id, termination == nil else { return false }
             if command == .interrupt && started && phase == .finalizing { return false }
-            if command == .cancel || command == .interrupt {
-                termination = command
-                if command == .cancel { revoke = recognition }
-                return true
-            }
-            // At most one of each intent can be pending. A second press always
-            // finishes a Screen take, and repeated releases cannot re-latch it.
-            if !pending.contains(command) { pending.append(command) }
-            return scheduleDrainLocked()
+            enqueueLocked(command, fromDevice: fromDevice)
+            if command == .cancel { revoke = recognition }
+            return termination != nil || scheduleDrainLocked()
         }
         revoke?.cancel()
         guard schedule else { return }
@@ -189,6 +190,18 @@ final class VoiceCaptureControl: @unchecked Sendable {
             } else {
                 await drain(id: id)
             }
+        }
+    }
+
+    private func enqueueLocked(_ command: Command, fromDevice: Bool) {
+        if reservation?.delivery == .tutorialPreview {
+            reservation?.gesture.apply(command, deviceRecording: fromDevice && phase == .recording)
+        }
+        if command == .cancel || command == .interrupt {
+            termination = command
+        } else if !pending.contains(command) {
+            // A second press finishes a Screen take, and repeated releases cannot re-latch it.
+            pending.append(command)
         }
     }
 
@@ -215,7 +228,8 @@ final class VoiceCaptureControl: @unchecked Sendable {
                     await runner.requestEnd()
                 }
             case .release: await runner.handleKeyUp()
-            case .end: await runner.requestEnd()
+            case .tap: runner.releaseMeasuredTap()
+            case .hold, .end: await runner.requestEnd()
             case .cancel, .interrupt: preconditionFailure("Termination bypasses the drain")
             }
         }
@@ -368,7 +382,7 @@ extension VoiceCaptureControl {
     /// Only a new recording needs to be started on the caller's ordered input path.
     func handleRecordingKey(
         _ event: PhysicalControlEvent, route: UUID? = nil
-    ) -> VoiceCaptureReservation? {
+    ) -> UUID? {
         let command: Command
         switch event.kind {
         case .toggleDictation: command = .end
@@ -377,11 +391,11 @@ extension VoiceCaptureControl {
         default: preconditionFailure("Expected a recording key")
         }
         var existingID: UUID?
-        let newCapture = lock.withLock { () -> VoiceCaptureReservation? in
+        let newID = lock.withLock { () -> UUID? in
             if let route, routingID != route || intercepted { return nil }
             if let reservation {
                 guard !reservation.isReserved, reservation.source == event.source,
-                      route == nil || reservation.tutorial == nil, termination == nil else { return nil }
+                      termination == nil else { return nil }
                 // A toggle consumed during settlement must never start a later take.
                 if command == .end, started && phase == .finalizing { return nil }
                 existingID = reservation.id
@@ -389,13 +403,13 @@ extension VoiceCaptureControl {
             }
             guard command != .release else { return nil }
             let capture = VoiceCaptureReservation(source: event.source, delivery: .focusedInput,
-                                                  completion: nil, tutorial: tutorial)
+                                                  completion: nil, tutorial: nil)
             reservation = capture
             unconfirmedPaste = false
-            return capture
+            return capture.id
         }
         if let existingID { send(command, id: existingID) }
-        return newCapture
+        return newID
     }
 
     /// The resident reader must remain available for release while a window
@@ -410,11 +424,11 @@ extension VoiceCaptureControl {
             return
         }
         if event.kind == .toggleDictation || event.kind == .pushToTalkPressed || event.kind == .pushToTalkReleased {
-            if let take = handleRecordingKey(event, route: route) { Task { await start(take) } }
+            if let id = handleRecordingKey(event, route: route) { Task { await start(id: id) } }
             return
         }
         if let capture {
-            guard !capture.isReserved, capture.tutorial == nil else { return }
+            guard !capture.isReserved else { return }
             switch event.kind {
             case .pressSecondary: send(.end, id: capture.id); return
             case .dismissSelected: send(.cancel, id: capture.id); return

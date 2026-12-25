@@ -9,13 +9,13 @@ The Mac talks to the Screen over USB. The Screen handles navigation locally and 
 | KEY1 | Tap to start and press again to stop, or hold to speak. Use the [400 ms decision window](../../VoiceInput/voice-session-state.md#states-and-events). The Other row changes the destination. |
 | KEY2 | Ignore during Screen recording. While idle, confirm only for focused input or an unconfirmed paste. |
 | KEY3 single click | Cancel Screen recording first. While idle, forward cancel unless the detail target is unresolved and no paste is pending. |
-| KEY3 double click | Undo once. A second press within 350 ms of the first release cancels the single click. Act on the matching release. Starting a new recording discards the previous click, including a pending single click. |
+| KEY3 double click | Undo once. A second press within 350 ms of the first release cancels the single click. Act on the matching release. A new speech press discards earlier undecided gestures, even before practice or dictation starts recording. |
 | KEY4 | Cycle built-in display and enabled [plugin sources](../../Plugins/plugin-link-v1.md). Always reserved for the host. |
 | Joystick | Navigate locally. Vertical movement can also scroll the matching Mac conversation after handoff. |
 
 App mappings intercept only customized keys and configured chords. Use the mapping and application from the beginning of a gesture through its release, including when the user edits the mapping mid-press. Mapped gestures use 300 ms for double press and 400 ms for hold. Screen detail protects global speech, confirm and cancel actions. During recording only these actions execute.
 
-Deliver a queued confirm, cancel or undo only while the foreground process and recording round still match. An unavailable process identity cannot authorize a keystroke. This check does not distinguish input fields in the same process. A cancellation tied to a Screen recording still reaches that recording.
+Bind each action to the input grant and recording round at key down, including mapped holds and pending clicks. Two clicks with different recipients cannot form a double click. A cancel pressed while dictation is starting belongs to that press even if admission finishes before the click window closes. Deliver a queued confirm, cancel or undo only while the foreground process and recording round still match. An unavailable process identity cannot authorize a keystroke. This check does not distinguish input fields in the same process. A cancellation tied to a Screen recording still reaches that recording.
 
 ## Input and navigation via P4
 
@@ -53,6 +53,8 @@ Match V6 UAC2 by USB identity (VID `0x303A`, PID `0x40A2` and SlashVibe product 
 
 ## Tutorial and diagnostics
 
-Practice needs input return, permissions, readiness and an acknowledged practice board. List focus is unavailable, so guide by session name. Judge the route only once a reported detail identifies the task.
+Practice needs input return, permissions, readiness and an acknowledged practice board. The editor must have focus to start. Apply the [same KEY1 timing](../../VoiceInput/voice-session-state.md#states-and-events) while waiting for focus validation. Count only the current take’s displayed draft, a Return received by that editor and a confirmed cancellation requested during recording.
+
+List focus is unavailable, so guide by session name. Judge the route only once a reported detail identifies the task.
 
 Browsing passes with one hold of at least 600 ms or three deflections on one channel. Prefer input events over `SVDBG:UI INPUT` diagnostics. For multiple choice, KEY2 toggles and right submits. Accept any nonempty set from the Screen. Forget mirrored ticks when leaving the detail, changing the question or relaunching.

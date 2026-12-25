@@ -1,3 +1,4 @@
+import Foundation
 import SlashVibeDomain
 import Testing
 @testable import SlashVibeApplication
@@ -5,27 +6,27 @@ import Testing
 
 @Suite
 @VoiceCaptureActor
-struct KeymapInputGateTests {
+struct ScreenKeymapTests {
     @VoiceCaptureActor
     private final class Harness {
         var keymap = Keymap()
         var app: String?
         var onDetailPage = false
         var recording = false
-        var outputs: [KeymapInputGate.Output] = []
+        var outputs: [ScreenInputCommand.Action] = []
         let clock = ManualSleepClock()
-        lazy var gate = KeymapInputGate(keymap: { [unowned self] in keymap },
-                                        frontmostApp: { [unowned self] in app },
-                                        screenOwnsCoreActions: { [unowned self] in onDetailPage },
-                                        voiceActive: { [unowned self] in recording },
-                                        clock: clock) { [unowned self] in outputs.append($0) }
+        private let grant = UUID()
+        private lazy var router = ScreenInputRouter(clock: clock) { [unowned self] in outputs.append($0.action) }
         private var timestamp: UInt32 = 0
 
-        func send(_ kind: ScreenPhysicalInputKind) {
-            timestamp += 10
-            gate.handle(ScreenInputEvent(kind: kind,
-                                                sequence: UInt8(truncatingIfNeeded: timestamp),
-                                                sampleMilliseconds: timestamp))
+        func send(_ kind: ScreenPhysicalInputKind, at time: UInt32? = nil) {
+            timestamp = time ?? (timestamp &+ 10)
+            let input = ScreenInputEvent(kind: kind, sequence: UInt8(truncatingIfNeeded: timestamp),
+                                         sampleMilliseconds: timestamp)
+            router.handle(input, context: .init(keymap: keymap, app: app, screenOwnsCoreActions: onDetailPage),
+                          recording: recording) { _ in
+                .init(grantID: grant, voice: .idle(after: nil), process: nil)
+            }
         }
 
         /// Ends all pending decisions (double-click window, long-press threshold).
@@ -39,8 +40,11 @@ struct KeymapInputGateTests {
         var kinds: [String] {
             outputs.map {
                 switch $0 {
-                case .forward(let input): "forward:\(input.kind.rawValue)"
-                case .dispatch(let kind, _, _): "dispatch:\(kind.rawValue)"
+                case .speak: "dispatch:pushToTalkPressed"
+                case .release: "dispatch:pushToTalkReleased"
+                case .confirm: "dispatch:pressSecondary"
+                case .cancel: "dispatch:dismissSelected"
+                case .chord: "chord"
                 case .undo: "undo"
                 case .perform(let action): "perform:\(action)"
                 }
@@ -53,16 +57,6 @@ struct KeymapInputGateTests {
         case key3Combination
         case key2Combination
         case key3Hold
-    }
-
-    @Test
-    func defaultMappingPassesEveryKeyThroughUnchanged() {
-        let harness = Harness()
-        for kind: ScreenPhysicalInputKind in [.key1Down, .key1Up, .key2Down, .key2Up, .key3Down, .key3Up] {
-            harness.send(kind)
-        }
-        #expect(harness.kinds == ["forward:key1Down", "forward:key1Up", "forward:key2Down", "forward:key2Up",
-                                  "forward:key3Down", "forward:key3Up"])
     }
 
     @Test
@@ -195,8 +189,8 @@ struct KeymapInputGateTests {
     func aHoldReleasedBeforeItsTimerCanRunNeverBecomesATap() async {
         let harness = Harness()
         harness.keymap.set(.builtin(.windowNext), for: .single(.key1, .double), app: nil)
-        harness.gate.handle(.init(kind: .key1Down, sequence: 1, sampleMilliseconds: .max - 199))
-        harness.gate.handle(.init(kind: .key1Up, sequence: 2, sampleMilliseconds: 200))
+        harness.send(.key1Down, at: .max - 199)
+        harness.send(.key1Up, at: 200)
         await harness.elapse()
         #expect(harness.outputs.isEmpty)
     }
@@ -221,7 +215,7 @@ struct KeymapInputGateTests {
         harness.keymap.set(shortcut, for: .single(.key2, .tap), app: "app.cursor")
         harness.app = "app.other"
         harness.send(.key2Down); harness.send(.key2Up)
-        #expect(harness.kinds == ["forward:key2Down", "forward:key2Up"])
+        #expect(harness.kinds == ["dispatch:pressSecondary"])
         harness.app = "app.cursor"
         harness.send(.key2Down); harness.send(.key2Up)
         #expect(harness.kinds.last == "perform:\(shortcut)")

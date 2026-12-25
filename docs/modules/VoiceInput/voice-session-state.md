@@ -31,10 +31,11 @@ Cancel at any active stage, including finalization, discards the take and emits 
 
 ### What every transition must preserve
 
-- Bind the press and subsequent controls to one attempt before asynchronous startup. A late release cannot stop another owner. Closing the input gate cancels an active take even before its first overlay update. Leave an already finalizing take to settle.
+- Bind each press and its early commands to one attempt. A tap released during admission must reach that attempt before a second press can stop it. Starting the same attempt twice cannot count as a second key press. A late release cannot stop another owner. For ordinary Screen input and practice, recheck the device grant and apply any queued cancellation before starting. An accepted Other answer already owns its recording.
+- A rejected press has no completion. Dismissing a reserved take in the same host input turn or losing its grant before startup cancels it once without opening the microphone. Closing the input gate cancels an active take even before its first overlay update. Leave an already finalizing take to settle.
 - Starting, cancelling or failing invalidates earlier work. Recheck the session and permitted state after each suspension. Release capture, recognition, pending timers, context collection and the saved focus target on teardown.
 - Finalization starts its own deadline immediately. Drain audio before sending finalize. No single blocked send may defeat the deadline.
-- Each attempt completes exactly once. Cancelling a failure notice cannot complete it again.
+- Each accepted attempt completes exactly once. Release the reservation before notifying the owner, then deliver the completion to the UI. The next take can start while the UI is busy. Leaving practice waits for its completion callback before returning to ordinary dictation. Cancelling a failure notice cannot complete a take again.
 
 ## Choosing the failure message
 

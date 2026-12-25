@@ -649,7 +649,7 @@ public actor ScreenCoordinator {
             return
         }
         if let press {
-            press.admit(after: previous, while: { inputs.binding.grant?.id == grant.id }) {
+            press.admitOther(after: previous, while: { inputs.binding.grant?.id == grant.id }) {
                 beginScreenOtherDictation(candidate)
             }
         } else {

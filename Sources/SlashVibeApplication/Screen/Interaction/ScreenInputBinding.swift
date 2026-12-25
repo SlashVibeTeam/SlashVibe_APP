@@ -128,7 +128,7 @@ final class ScreenInputBinding: @unchecked Sendable {
     func deferVoiceStart(_ input: ScreenInputEvent?) -> (id: UUID, blocked: Bool)? {
         lock.withLock {
             let blocked = input?.target.map { $0.taskID == latestHandoff.blockedTask } ?? false
-            guard pendingAdmission != nil || blocked || input?.otherCandidate != nil else { return nil }
+            guard tutorial || pendingAdmission != nil || blocked || input?.otherCandidate != nil else { return nil }
             let id = UUID()
             pendingAdmission = id
             return (id, blocked && input?.otherCandidate == nil)

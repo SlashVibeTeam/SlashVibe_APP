@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import os
 import Testing
@@ -38,7 +39,7 @@ struct ScreenCaptureControlTests {
         let screen = ScreenCoordinator(
             voiceCoordinator: device, transport: client.runtime,
             projectionPublisher: publisher, endpointStore: DeviceEndpointStore(),
-            voiceInputHandler: { kind, target in _ = device.handle(kind, target: target) },
+            voiceInputHandler: { voice.routeScreenInput($0, target: $1, from: device) },
             deviceVoice: device,
             keymap: {
                 var map = Keymap()
@@ -116,6 +117,164 @@ struct ScreenCaptureControlTests {
         await clock.advanceAll()
     }
 
+    @Test
+    func aResolvedCancelBeforePracticeAdmissionNeverOpensTheMicrophone() {
+        let voice = makeTestVoiceCoordinator()
+        voice.start()
+        let device = ScreenVoiceInputCoordinator(capture: voice, voiceState: voice)
+        let press = ScreenVoiceInputCoordinator.Press(
+            voice: device, down: .init(kind: .key1Down, sequence: 1, sampleMilliseconds: 1), mappedMode: nil)
+        press.cancel()
+        press.release(at: 200)
+        _ = press.admit(while: { true }) { device.reserveInput(delivery: .tutorialPreview, press: press) }
+        #expect(device.activeCaptureID == nil)
+        voice.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func revokingAReservedPressReleasesTheMicrophoneWithoutOpeningIt(lostGrant: Bool) async throws {
+        let audio = StopWitness()
+        let voice = makeTestVoiceCoordinator(audioInputSource: audio)
+        voice.start()
+        let device = ScreenVoiceInputCoordinator(capture: voice, voiceState: voice)
+        let press = ScreenVoiceInputCoordinator.Press(
+            voice: device, down: .init(kind: .key1Down, sequence: 1, sampleMilliseconds: 1), mappedMode: nil)
+        var outcomes: [VoiceSessionCompletion.Kind] = []
+        let observation = voice.completionPublisher.sink { outcomes.append($0.kind) }
+        defer { observation.cancel() }
+        await Task { @VoiceCaptureActor in
+            press.admitFocusedInput(while: {
+                guard device.activeCaptureID != nil else { return true }
+                if lostGrant { return false }
+                press.cancel()
+                return true
+            })
+        }.value
+        try #require(await eventuallyHolds { !voice.isBusyForDeviceMaintenance })
+        await voice.cancelCaptureAndWait()
+        #expect(outcomes == [.cancelled])
+        #expect(audio.startCallCount == 0)
+        voice.routeScreenInput(.pushToTalkPressed, target: .focusedInput, from: device)
+        try #require(device.activeCaptureID != nil)
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        await voice.cancelCaptureAndWait()
+        #expect(audio.startCallCount == 1)
+        #expect(outcomes == [.cancelled, .cancelled])
+    }
+
+    enum PracticeGesture: CaseIterable, Sendable {
+        case queuedHold, boundaryHold, tap, repeatDuringAdmission, invalidated, lostFocus, refocused, exited, released, cancelled
+    }
+
+    @Test(.bug(id: "tutorial-screen-release-ui-stall", "An entire hold queued behind the practice editor could latch the microphone"),
+          .bug(id: "tutorial-tap-order", "The second press overtook a queued release and the practice draft was lost"),
+          arguments: PracticeGesture.allCases)
+    func practiceUsesDeviceTimeEvenWhenPresentationIsBlocked(_ gesture: PracticeGesture) async throws {
+        let transport = FakeRuntimePort()
+        let audio = StopWitness()
+        let clock = ManualSleepClock()
+        let speech = MockSpeechSessionStarter()
+        let voice = makeTestVoiceCoordinator(audioInputSource: audio, starter: speech, sleepClock: clock,
+                                             minimumRecordingDuration: .zero)
+        voice.start()
+        let device = ScreenVoiceInputCoordinator(capture: voice, voiceState: voice)
+        let publisher = EndpointProjectionPublisherDouble()
+        let ingested = DispatchSemaphore(value: 0)
+        let screen = ScreenCoordinator(
+            voiceCoordinator: device, transport: transport, projectionPublisher: publisher,
+            endpointStore: DeviceEndpointStore(),
+            voiceInputHandler: { kind, _ in voice.routePhysicalControlEvent(.init(source: .screen, kind: kind)) },
+            deviceVoice: device, txBatteryHandler: { _, _ in ingested.signal() }
+        )
+        try await start(screen, on: transport)
+        let tutorial = DeviceTutorialCoordinator()
+        tutorial.practiceTargetIsFocused = { true }
+        tutorial.boardIsAcknowledged = { screen.practice.tutorialBoardAcknowledged }
+        tutorial.setPracticeHandlers { screen.setTutorialBoard($0) }
+        screen.practice.tutorial = tutorial
+        voice.setPhysicalControlEventInterceptor { screen.practice.routePhysicalControlEventForTutorial($0) }
+        tutorial.start()
+        var saved = tutorial.snapshot
+        saved.step = .voice
+        tutorial.restore(saved)
+        tutorial.setReady(true)
+        try #require(await eventuallyHolds {
+            if let board = publisher.lastEnvelope, board.snapshot.taskBoard != nil { publisher.commit(board) }
+            return await screen.practice.tutorialBoardAcknowledged
+        })
+        func key(_ kind: ScreenPhysicalInputKind, _ sequence: UInt8, _ sample: UInt32) {
+            transport.emit(.init(event: .physicalInput(.init(
+                kind: kind, sequence: sequence, sampleMilliseconds: sample)), bindingGeneration: binding))
+        }
+        // Practice publishes its admission synchronously after reserving the microphone.
+        // Let the reader process the second press before that publication returns.
+        var admission: AnyCancellable?
+        if gesture == .repeatDuringAdmission {
+            admission = tutorial.$snapshot.dropFirst().filter { _ in device.activeCaptureID != nil }.prefix(1).sink { _ in
+                key(.key1Down, 3, 1200)
+                #expect(readerCaughtUp(transport, marker: ingested))
+            }
+        }
+        defer { admission?.cancel() }
+        key(.key1Down, 1, 100)
+        if gesture == .released || gesture == .cancelled {
+            try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+            #expect(voice.control.active?.delivery == .tutorialPreview)
+        }
+        if gesture == .invalidated {
+            transport.emit(.init(event: .inputStateInvalidated, bindingGeneration: binding))
+        } else if gesture == .cancelled {
+            key(.key3Down, 2, 200)
+            key(.key3Up, 3, 220)
+        } else {
+            key(.key1Up, 2, gesture == .boundaryHold ? 500 : gesture == .queuedHold || gesture == .released ? 900 : 499)
+        }
+        try #require(readerCaughtUp(transport, marker: ingested))
+        if gesture == .lostFocus { tutorial.practiceTargetIsFocused = { false } }
+        if gesture == .refocused { tutorial.practiceFocusLost() }
+        if gesture == .exited {
+            screen.practice.tutorial = nil
+            screen.practice.tutorial = tutorial
+        }
+        if gesture == .tap {
+            try #require(await eventuallyHolds { await voice.snapshot.pushToTalkMode == .tap })
+            key(.key1Down, 3, 1200)
+        }
+        let tapped = gesture == .tap || gesture == .repeatDuringAdmission
+        if gesture == .repeatDuringAdmission {
+            try #require(await eventuallyHolds { speech.client.finalizeCallCount == 1 })
+        }
+        if gesture == .released || gesture == .cancelled || tapped {
+            #expect(audio.stoppedWhilePresentationWasBusy())
+            if gesture == .cancelled {
+                try #require(await eventuallyHolds { await tutorial.evidence.cancelled })
+            } else {
+                try #require(await eventuallyHolds { speech.client.finalizeCallCount == 1 })
+                speech.client.emit(.final(text: "practice", secondPass: nil))
+                speech.client.emit(.closed)
+                try #require(await eventuallyHolds {
+                    await MainActor.run { tutorial.snapshot.failure || tutorial.snapshot.draft == "practice" }
+                })
+                #expect(tutorial.snapshot.draft == "practice")
+                #expect(audio.startCallCount == 1)
+                #expect(!tutorial.evidence.tapped && !tutorial.evidence.held)
+                tutorial.presentedDraft("practice")
+                #expect(tutorial.evidence.tapped == tapped)
+                #expect(tutorial.evidence.held == (gesture == .released))
+            }
+        } else {
+            await drainPresentation()
+            #expect(device.activeCaptureID == nil)
+            #expect(audio.startCallCount == 0)
+        }
+        await voice.cancelCaptureAndWait()
+        tutorial.stop()
+        screen.practice.tutorial = nil
+        voice.setPhysicalControlEventInterceptor(nil)
+        await screen.stop()
+        await clock.advanceAll()
+    }
+
     enum Destination: CaseIterable, Sendable {
         case unchanged, anotherApp, missingApp, newTranscript
     }
@@ -140,9 +299,7 @@ struct ScreenCaptureControlTests {
         let screen = ScreenCoordinator(
             voiceCoordinator: device, transport: transport,
             projectionPublisher: EndpointProjectionPublisherDouble(), endpointStore: DeviceEndpointStore(),
-            voiceInputHandler: { kind, target in
-                if let event = device.handle(kind, target: target) { voice.routePhysicalControlEvent(event) }
-            },
+            voiceInputHandler: { voice.routeScreenInput($0, target: $1, from: device) },
             undoCurrentInputHandler: { voice.undoCurrentInput() },
             deviceVoice: device, txBatteryHandler: { _, _ in processed.signal() },
             keymap: {
@@ -180,18 +337,87 @@ struct ScreenCaptureControlTests {
         #expect(cancel.snapshot() == expected)
         #expect(undo.snapshot() == expected)
         if destination == .newTranscript {
-            #expect(device.handle(.pressSecondary, target: .unresolvedDetail)?.kind == .pressSecondary)
+            voice.routeScreenInput(.pressSecondary, target: .unresolvedDetail, from: device)
+            #expect(enter.snapshot() == 1)
         }
         await screen.stop()
+    }
+
+    enum DelayedCancel: CaseIterable, Sendable { case defaultClick, mappedClick, mappedHold, switchedApp }
+
+    @Test(.bug(id: "voice-cancel-crossed-takes", "A delayed mapped cancel stopped the next dictation"),
+          arguments: DelayedCancel.allCases)
+    func aDelayedCancelCannotStopANewTakeOrEscapeInAnotherApp(_ scenario: DelayedCancel) async throws {
+        let transport = FakeRuntimePort()
+        let escape = MockReturnKeyPressCounter()
+        let discarded = MockReturnKeyPressCounter()
+        let foreground = OSAllocatedUnfairLock(initialState: pid_t(42))
+        let clock = ManualSleepClock()
+        let voice = makeTestVoiceCoordinator(stopSessionHandler: { escape.press() })
+        voice.start()
+        let device = ScreenVoiceInputCoordinator(
+            capture: voice, voiceState: voice, foregroundPID: { foreground.withLock { $0 } })
+        let screen = ScreenCoordinator(
+            voiceCoordinator: device, transport: transport,
+            projectionPublisher: EndpointProjectionPublisherDouble(), endpointStore: DeviceEndpointStore(),
+            voiceInputHandler: { voice.routeScreenInput($0, target: $1, from: device) },
+            deviceVoice: device,
+            logHandler: { message, _ in
+                if message.contains("Discarded queued Screen key") { discarded.press() }
+            },
+            keymap: {
+                var map = Keymap()
+                if scenario == .mappedHold {
+                    map.set(.builtin(.cancel), for: .single(.key3, .hold), app: nil)
+                } else if scenario != .defaultClick {
+                    map.set(.builtin(.windowNext), for: .single(.key3, .hold), app: nil)
+                }
+                return map
+            },
+            keymapClock: clock
+        )
+        try await start(screen, on: transport)
+        func send(_ kind: ScreenPhysicalInputKind, _ sequence: UInt8) {
+            transport.emit(.init(event: .physicalInput(.init(
+                kind: kind, sequence: sequence, sampleMilliseconds: UInt32(sequence) * 20)), bindingGeneration: binding))
+        }
+        send(.key3Down, 1)
+        if scenario != .mappedHold { send(.key3Up, 2) }
+        let delay: Duration = switch scenario {
+        case .defaultClick: .milliseconds(350)
+        case .mappedClick, .switchedApp: .milliseconds(300)
+        case .mappedHold: .milliseconds(400)
+        }
+        try #require(await eventuallyHolds { await clock.requestedDurations.contains(delay) })
+        if scenario == .switchedApp {
+            foreground.withLock { $0 = 43 }
+        } else {
+            // No intervening physical key tells the recognizer that a new take began.
+            voice.routeScreenInput(.pushToTalkPressed, target: .focusedInput, from: device)
+            try #require(device.activeCaptureID != nil)
+            try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        }
+        let original = device.activeCaptureID
+        await clock.advance(duration: delay)
+        // Wait for the decision itself so a check before the timer runs cannot pass.
+        try #require(await eventuallyHolds { discarded.snapshot() == 1 })
+        #expect(device.activeCaptureID == original)
+        #expect(escape.snapshot() == 0)
+        await voice.cancelCaptureAndWait()
+        await screen.stop()
+        await clock.advanceAll()
     }
 
     enum Gesture: CaseIterable, Sendable {
         case mappedHold, queuedHold, queuedTap, admittedHold, queuedCancel, unrelatedRecording
     }
 
+    enum FollowingPress: CaseIterable, Sendable { case stop, cancel, delayedCancel }
+
     @Test(.bug(id: "screen-other-press-order", "A second press could open foreground dictation or send Escape while Other was starting"),
-          arguments: [false, true])
-    func aKeyBehindOtherAdmissionControlsOnlyThatAnswer(cancel: Bool) async throws {
+          arguments: FollowingPress.allCases)
+    func aKeyBehindOtherAdmissionControlsOnlyThatAnswer(_ key: FollowingPress) async throws {
+        let cancel = key != .stop
         let transport = FakeRuntimePort()
         let publisher = EndpointProjectionPublisherDouble()
         let observation = AgentMonitorSnapshotObservationDouble()
@@ -208,15 +434,14 @@ struct ScreenCaptureControlTests {
         let screen = ScreenCoordinator(
             voiceCoordinator: device, taskObservation: observation, transport: transport,
             projectionPublisher: publisher, endpointStore: DeviceEndpointStore(),
-            voiceInputHandler: { kind, target in
-                if let event = device.handle(kind, target: target) { voice.routePhysicalControlEvent(event) }
-            },
+            voiceInputHandler: { voice.routeScreenInput($0, target: $1, from: device) },
             screenOtherDictation: other, deviceVoice: device, txBatteryHandler: { _, _ in ingested.signal() },
             keymap: {
                 var map = Keymap()
-                map.set(.builtin(.none), for: .single(.key3, .double), app: nil)
+                if key == .cancel { map.set(.builtin(.none), for: .single(.key3, .double), app: nil) }
                 return map
-            }
+            },
+            keymapClock: clock
         )
         try await start(screen, on: transport)
         func send(_ input: ScreenInputEvent) {
@@ -236,6 +461,10 @@ struct ScreenCaptureControlTests {
         #expect(escape.snapshot() == 0)
         other.resume.signal()
         try #require(processedWhileBlocked(other.started))
+        if key == .delayedCancel {
+            try #require(await eventuallyHolds { await clock.requestedDurations.contains(.milliseconds(350)) })
+            await clock.advance(duration: .milliseconds(350))
+        }
         if cancel {
             try #require(await eventuallyHolds { device.activeCaptureID == nil })
         } else {
@@ -263,7 +492,7 @@ struct ScreenCaptureControlTests {
         let screen = ScreenCoordinator(
             voiceCoordinator: device, taskObservation: observation, transport: transport,
             projectionPublisher: publisher, endpointStore: DeviceEndpointStore(),
-            voiceInputHandler: { kind, target in _ = device.handle(kind, target: target) },
+            voiceInputHandler: { voice.routeScreenInput($0, target: $1, from: device) },
             screenOtherDictation: other, deviceVoice: device,
             txBatteryHandler: { _, _ in ingested.signal() },
             keymap: {
@@ -310,7 +539,9 @@ struct ScreenCaptureControlTests {
             #expect(audio.stoppedWhilePresentationWasBusy())
         } else {
             try #require(readerCaughtUp(transport, marker: ingested))
-            if gesture == .unrelatedRecording { device.beginOrdinaryInput() }
+            if gesture == .unrelatedRecording {
+                voice.routeScreenInput(.pushToTalkPressed, target: .focusedInput, from: device)
+            }
             other.resume.signal()
             if gesture == .queuedTap {
                 try #require(await eventuallyHolds { await voice.snapshot.pushToTalkMode == .tap })

@@ -26,8 +26,6 @@ final class ScreenInputPipeline {
     private let log: @Sendable (String, LogLevel) -> Void
     private var current: ScreenInputBinding.Grant?
     private var onDetail = false
-    private var mapping = Keymap()
-    private var application: String?
     private var resetting = false
     private var voiceAdmission: Task<Void, Never>?
     private var voicePress: ScreenVoiceInputCoordinator.Press?
@@ -55,41 +53,23 @@ final class ScreenInputPipeline {
         self.log = log
     }
 
-    private lazy var router: ScreenInputRouter = {
-        var chordHandler: (@VoiceCaptureActor (Bool) -> Void)?
-        if supportsChord {
-            chordHandler = { [weak self] pressed in self?.post(.chord(pressed)) }
-        }
-        return ScreenInputRouter(contextualHandler: { [weak self] kind, event, mode in
-            self?.route(kind, input: event, mode: mode)
-        }, newConversationChordHandler: chordHandler, key3DoubleClickHandler: { [weak self] in
-            self?.post(.undo)
-        })
-    }()
+    private lazy var router = ScreenInputRouter(clock: clock, supportsChord: supportsChord) { [weak self] command in
+        self?.route(command)
+    }
 
-    private lazy var gate = KeymapInputGate(
-        keymap: { [unowned self] in mapping },
-        frontmostApp: { [unowned self] in application },
-        screenOwnsCoreActions: { [unowned self] in onDetail },
-        voiceActive: { [unowned self] in deviceVoice?.isRecordingInput == true },
-        clock: clock
-    ) { [weak self] output in
-        guard let self else { return }
-        switch output {
-        case .forward(let input): router.handle(input)
-        case .dispatch(let kind, let input, let mode): router.dispatch(kind, input: input, mode: mode)
-        case .undo: router.undo()
-        case .perform(.builtin(let builtin)): post(.builtin(builtin))
-        case .perform(.steps(let steps)):
-            // Admit at the input edge, including delayed holds. A replaced
-            // gesture must never cancel a newer chain or run on another binding.
-            guard let current, !resetting, binding.grant?.id == current.id else { return }
-            guard let stepRunner else {
-                log("Cannot run mapped steps without a keymap runner", .warning)
-                return
-            }
-            binding.submit(steps, to: stepRunner, for: current)
+    private func context(for grant: ScreenInputBinding.Grant) -> ScreenInputRouter.Context {
+        guard !grant.tutorial, let keymap else { return .init() }
+        let mapping = keymap()
+        let app = mapping.bindings.contains { $0.app != nil } ? frontmost() : nil
+        return .init(keymap: mapping, app: app, screenOwnsCoreActions: onDetail)
+    }
+
+    private func target(for grant: ScreenInputBinding.Grant, needsProcess: Bool) -> ScreenInputCommand.Target {
+        guard let deviceVoice else {
+            return .init(grantID: grant.id, voice: .idle(after: nil), process: nil)
         }
+        let pending = binding.isAwaitingAdmission ? voicePress : nil
+        return deviceVoice.keyTarget(grantID: grant.id, pending: pending, needsProcess: needsProcess && !grant.tutorial)
     }
 
     func receiveConnection(
@@ -143,15 +123,8 @@ final class ScreenInputPipeline {
         }
         switch observation.event {
         case .physicalInput(let input):
-            if let keymap, !grant.tutorial {
-                if gate.needsContext {
-                    mapping = keymap()
-                    application = mapping.bindings.contains { $0.app != nil } ? frontmost() : nil
-                    guard binding.grant?.id == grant.id, !Task.isCancelled else { return }
-                }
-                gate.handle(input)
-            } else {
-                router.handle(input)
+            router.handle(input, context: context(for: grant), recording: deviceVoice?.isRecordingInput == true) {
+                target(for: grant, needsProcess: $0)
             }
             binding.noteDeviceInput()
             return
@@ -178,89 +151,127 @@ final class ScreenInputPipeline {
         voiceAdmission = nil
         voicePress = nil
         resetting = true
-        gate.reset()
         router.reset()
         resetting = false
         current = nil
         if !preserveNavigation { onDetail = false }
     }
 
-    private func route(_ kind: PhysicalControlEventKind, input: ScreenInputEvent?, mode: PushToTalkMode?) {
-        // Balancing a legacy button callback on reset may never authorize a
-        // physical microphone release. Device loss is an interruption.
-        if resetting, deviceVoice != nil { return }
-        guard resetting || binding.grant?.id == current?.id else { return }
-        if let deviceVoice, let current, !current.tutorial {
-            if kind == .pushToTalkReleased {
-                if let input { voicePress?.release(at: input.sampleMilliseconds) }
-                // KEY3 or a second tap can already be queued behind this press.
+    private func route(_ command: ScreenInputCommand) {
+        let target = command.target
+        guard let current, current.id == target.grantID,
+              resetting || (!Task.isCancelled && binding.grant?.id == target.grantID) else { return }
+        let voice = deviceVoice
+        switch command.action {
+        case .release(let down, let up):
+            if voice == nil {
+                post(.control(.pushToTalkReleased, up), to: target)
+            } else if !resetting, let up, voicePress?.down == down {
+                voicePress?.release(at: up.sampleMilliseconds)
                 if !binding.isAwaitingAdmission { voicePress = nil }
-                return
             }
-            let pending = binding.isAwaitingAdmission ? voicePress : nil
-            if deviceVoice.handleActive(kind) { return }
-            if let pending, kind == .pressSecondary || kind == .dismissSelected {
-                // KEY2 and KEY3 belong to this press even before it reserves the microphone.
-                if kind == .dismissSelected { pending.cancel() }
-                return
-            }
-            if kind == .pushToTalkPressed, let input {
-                let previous = voicePress
-                let press = ScreenVoiceInputCoordinator.Press(
-                    voice: deviceVoice, down: input.sampleMilliseconds, mappedMode: mode)
-                voicePress = press
-                if let admission = binding.deferVoiceStart(input) {
-                    // A following press can stop an Other answer even after
-                    // leaving its page. Keep both destinations in input order.
-                    voiceAdmission = Task { [voiceAdmission, binding, log, weak screen] in
-                        defer { binding.finishAdmission(admission.id) }
-                        await voiceAdmission?.value
-                        guard !Task.isCancelled, binding.grant?.id == current.id else { return }
-                        if input.otherCandidate != nil {
-                            await screen?.admitOther(input, grant: current, press: press, previous: previous)
-                        } else {
-                            press.admit(after: previous, while: { binding.grant?.id == current.id }) {
-                                guard !admission.blocked, !binding.handoff.shouldBlockVoiceStart(
-                                    taskID: input.target?.taskID, activity: deviceVoice.voiceActivity
-                                ) else {
-                                    log("Device voice capture rejected: host session is not ready", .warning)
-                                    return nil
-                                }
-                                return deviceVoice.beginOrdinaryInput()
-                            }
-                        }
+        case .speak(let input, let mode):
+            if let voice {
+                switch target.voice {
+                case .recording(let id):
+                    _ = voice.handleActive(.pushToTalkPressed, id: id)
+                    return
+                case .pending(let press):
+                    guard voicePress === press else { return }
+                    if let id = press.admittedID {
+                        _ = voice.handleActive(.pushToTalkPressed, id: id)
+                        return
                     }
-                } else {
-                    press.admit(while: { binding.grant?.id == current.id }) { deviceVoice.beginOrdinaryInput() }
+                case .idle:
+                    guard !binding.isAwaitingAdmission, voice.currentVoice == target.voice else { return }
+                }
+                admit(input, mode: mode, deviceVoice: voice, current: current)
+            } else if input.otherCandidate != nil, !current.tutorial, let screen {
+                Task { await screen.admitOther(input, grant: current) }
+            } else {
+                post(.control(.pushToTalkPressed, input), to: target)
+            }
+        case .cancel(let input): routeKey(.dismissSelected, input: input, target: target, voice: voice)
+        case .confirm(let input): routeKey(.pressSecondary, input: input, target: target, voice: voice)
+        case .chord(let pressed): post(.chord(pressed), to: target)
+        case .undo: post(.undo, to: target)
+        case .perform(.builtin(let builtin)): post(.builtin(builtin), to: target)
+        case .perform(.steps(let steps)):
+            guard let stepRunner else {
+                log("Cannot run mapped steps without a keymap runner", .warning)
+                return
+            }
+            guard voice?.matches(target) != false, !binding.isAwaitingAdmission else { return }
+            binding.submit(steps, to: stepRunner, for: current)
+        }
+    }
+
+    private func routeKey(_ kind: PhysicalControlEventKind, input: ScreenInputEvent,
+                          target: ScreenInputCommand.Target, voice: ScreenVoiceInputCoordinator?) {
+        switch target.voice {
+        case .pending(let press):
+            // A decision may arrive before or after this exact press was admitted.
+            if kind == .dismissSelected { press.cancel() }
+            return
+        case .recording(let id):
+            if voice?.handleActive(kind, id: id) == true { return }
+        case .idle: break
+        }
+        post(.control(kind, input, requiresIdle: voice != nil), to: target)
+    }
+
+    private func admit(_ input: ScreenInputEvent, mode: PushToTalkMode?,
+                       deviceVoice: ScreenVoiceInputCoordinator, current: ScreenInputBinding.Grant) {
+        let previous = voicePress
+        let press = ScreenVoiceInputCoordinator.Press(
+            voice: deviceVoice, down: input, mappedMode: mode)
+        voicePress = press
+        if let admission = binding.deferVoiceStart(input) {
+            if current.tutorial {
+                enqueue(on: screen) { [binding] screen in
+                    defer { binding.finishAdmission(admission.id) }
+                    screen.practice.admitVoice(press, after: previous, grant: current, device: deviceVoice)
                 }
                 return
             }
-            if kind == .dismissSelected {
-                post(.control(kind, input, requiresIdle: true))
-                return
+            // A following press can stop an Other answer even after
+            // leaving its page. Keep both destinations in input order.
+            voiceAdmission = Task { [voiceAdmission, binding, log, weak screen] in
+                defer { binding.finishAdmission(admission.id) }
+                await voiceAdmission?.value
+                guard !Task.isCancelled, binding.grant?.id == current.id else { return }
+                if input.otherCandidate != nil {
+                    await screen?.admitOther(input, grant: current, press: press, previous: previous)
+                } else {
+                    press.admitFocusedInput(after: previous, while: { binding.grant?.id == current.id }) {
+                        guard !admission.blocked, !binding.handoff.shouldBlockVoiceStart(
+                            taskID: input.target?.taskID, activity: deviceVoice.voiceActivity
+                        ) else {
+                            log("Device voice capture rejected: host session is not ready", .warning)
+                            return false
+                        }
+                        return true
+                    }
+                }
             }
+        } else {
+            press.admitFocusedInput(while: { binding.grant?.id == current.id })
         }
-        if kind == .pushToTalkPressed, let input, input.otherCandidate != nil,
-           let current, !current.tutorial, let screen {
-            Task { await screen.admitOther(input, grant: current) }
-            return
-        }
-        post(.control(kind, input))
     }
 
-    // A reset still balances the old press. It cannot grant a new one.
-    private func post(_ intent: Intent) {
-        guard let current else { return }
+    // Only host effects depend on foreground focus. A recording cancellation
+    // already went directly to the press or capture identified by the down edge.
+    private func post(_ intent: Intent, to target: ScreenInputCommand.Target) {
         let balancing = resetting
-        let validate: (@Sendable () -> Bool)?
+        let validate: ScreenVoiceInputCoordinator?
         switch intent {
-        case .undo, .control(.pressPrimary, _, _), .control(.pressSecondary, _, _), .control(.dismissSelected, _, _):
-            validate = current.tutorial ? nil : deviceVoice?.systemKeyValidator()
+        case .undo, .builtin, .control(.pressPrimary, _, _), .control(.pressSecondary, _, _), .control(.dismissSelected, _, _):
+            validate = current?.tutorial == true ? nil : deviceVoice
         default: validate = nil
         }
         enqueue(on: screen) { [binding, log] screen in
-            guard balancing || binding.grant?.id == current.id else { return }
-            if let validate, !validate() {
+            guard balancing || binding.grant?.id == target.grantID else { return }
+            if let validate, binding.isAwaitingAdmission || !validate.matches(target) {
                 log("Discarded queued Screen key because its app or recording changed", .debug)
                 return
             }

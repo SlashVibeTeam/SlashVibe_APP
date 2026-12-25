@@ -74,7 +74,9 @@ struct VoiceFailureNoticeIntegrationTests {
         var completion: VoiceSessionCompletion?
         let subscription = coordinator.completionPublisher.sink { completion = $0 }
         defer { subscription.cancel() }
-        let id = try coordinator.beginCapture(source: .screen, delivery: .focusedInput) { _ in }
+        let device = ScreenVoiceInputCoordinator(capture: coordinator, voiceState: coordinator)
+        coordinator.routeScreenInput(.pushToTalkPressed, target: .focusedInput, from: device)
+        let id = try #require(device.activeCaptureID)
         if scenario != .permissionDenied {
             if networkFails || serviceStartFails {
                 try await wait { logs.messages().contains { $0.contains("connection failure marked") } }
@@ -87,7 +89,7 @@ struct VoiceFailureNoticeIntegrationTests {
             }
             switch scenario {
             case .deviceSaved, .deviceUnsaved, .headerOnly:
-                coordinator.interruptCapture(id: id)
+                device.interrupt()
             case .noSpeech:
                 starter.client.emit(.error(code: "WS_NO_SPEECH", message: "no speech", fatal: true))
             case .expiredLogin:

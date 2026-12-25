@@ -1,46 +1,34 @@
 import Foundation
 import SlashVibeDomain
 
-/// One practice take starts with a physical press. Only a matching release
-/// can classify a hold, and only a second press after release completes a tap.
-struct TutorialVoiceCapture {
+/// Practice evidence follows the commands accepted by this reservation.
+enum TutorialVoiceCapture: Sendable {
+    case pressed, released, tap, hold, cancelled
+
     enum Outcome {
         case draft(VoiceTranscriptResult, DeviceTutorialCoordinator.VoiceExercise)
         case cancelled, failed, dismissed
     }
 
-    private enum Phase { case pressed, released, tap, hold }
-    private let first: PhysicalControlEvent
-    private var phase = Phase.pressed
-    var cancelRequested = false
-
-    init(_ press: PhysicalControlEvent) { first = press }
-
-    mutating func pressAgain(_ press: PhysicalControlEvent) {
-        if press.source == first.source, phase != .pressed { phase = .tap }
-    }
-
-    mutating func release(_ release: PhysicalControlEvent) -> Bool {
-        guard release.source == first.source else { return false }
-        if phase == .pressed {
-            phase = release.occurredAt.timeIntervalSince(first.occurredAt) >= 0.4 ? .hold : .released
+    mutating func apply(_ command: VoiceCaptureControl.Command, deviceRecording: Bool) {
+        switch command {
+        case .tap where self == .pressed: self = .released
+        case .hold where self == .pressed: self = .hold
+        case .press where self == .released: self = .tap
+        case .cancel where deviceRecording: self = .cancelled
+        default: break
         }
-        return true
     }
 
-    /// A late completion for the previous take cannot retire this capture.
-    func outcome(_ completion: VoiceSessionCompletion) -> Outcome? {
-        guard completion.startedAt >= first.occurredAt.addingTimeInterval(-0.1) else { return nil }
-        if cancelRequested { return completion.kind == .cancelled ? .cancelled : .failed }
+    func outcome(_ completion: VoiceSessionCompletion) -> Outcome {
+        if self == .cancelled { return completion.kind == .cancelled ? .cancelled : .failed }
         if completion.kind == .cancelled { return .dismissed }
-        guard let result = completion.result,
-              (completion.recordingDuration ?? completion.sessionDuration) >= 0.5,
-              !result.original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard case .tutorialPreview(let result) = completion.kind,
               !result.polished.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .failed }
-        switch phase {
+        switch self {
         case .tap: return .draft(result, .tap)
         case .hold: return .draft(result, .hold)
-        case .pressed, .released: return .failed
+        default: return .failed
         }
     }
 }

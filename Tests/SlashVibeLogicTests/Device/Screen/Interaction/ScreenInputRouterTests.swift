@@ -1,3 +1,4 @@
+import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 import Testing
@@ -6,152 +7,203 @@ import Testing
 @Suite
 @VoiceCaptureActor
 struct ScreenInputRouterTests {
+    @VoiceCaptureActor
+    private final class Harness {
+        var map = Keymap()
+        var voice = ScreenInputCommand.Voice.idle(after: nil)
+        var process: pid_t? = 42
+        var grant = UUID()
+        var commands: [ScreenInputCommand] = []
+        var actions: [ScreenInputCommand.Action] { commands.map(\.action) }
+        let clock = ManualSleepClock()
+        let chords: Bool
+        private var timestamp: UInt32 = 0
+        lazy var router = ScreenInputRouter(clock: clock, supportsChord: chords) { [unowned self] in commands.append($0) }
+
+        init(chords: Bool = false) { self.chords = chords }
+
+        @discardableResult
+        func send(_ kind: ScreenPhysicalInputKind, at time: UInt32? = nil) -> ScreenInputEvent {
+            timestamp = time ?? timestamp + 10
+            let input = ScreenInputEvent(kind: kind, sequence: UInt8(truncatingIfNeeded: timestamp),
+                                         sampleMilliseconds: timestamp)
+            router.handle(input, context: .init(keymap: map), recording: false) { _ in
+                .init(grantID: grant, voice: voice, process: process)
+            }
+            return input
+        }
+
+        func waitForTimer(_ duration: Duration, count: Int = 1) async throws {
+            let scheduled = await eventuallyHolds {
+                await self.clock.requestedDurations.filter { $0 == duration }.count >= count
+            }
+            try #require(scheduled)
+        }
+
+        func flush(_ duration: Duration, count: Int, timers: Int = 1) async throws {
+            try await waitForTimer(duration, count: timers)
+            await clock.advanceAll()
+            let delivered = await eventuallyHolds { await self.commands.count == count }
+            try #require(delivered)
+        }
+    }
+
     @Test(arguments: [false, true])
-    func physicalKeysRecordSendAndCancel(_ chordsEnabled: Bool) async throws {
-        var events: [PhysicalControlEventKind] = []
-        var physicalInputs: [ScreenPhysicalInputKind] = []
-        var chords: [Bool] = []
-        var stops = 0
-        let chordHandler: @VoiceCaptureActor (Bool) -> Void = { chords.append($0) }
-        let router = ScreenInputRouter(contextualHandler: { kind, input, _ in
-            events.append(kind)
-            if let input { physicalInputs.append(input.kind) }
-        }, newConversationChordHandler: chordsEnabled ? chordHandler : nil,
-           key3DoubleClickHandler: { stops += 1 })
-
-        router.handle(input(.key1Down, timestamp: 10))
-        #expect(events == (chordsEnabled ? [] : [.pushToTalkPressed]))
-        router.handle(input(.key1Up, timestamp: 1510))
-        #expect(events == [.pushToTalkPressed, .pushToTalkReleased])
-        router.handle(input(.key2Down, timestamp: 1520))
-        #expect(events == (chordsEnabled
-            ? [.pushToTalkPressed, .pushToTalkReleased]
-            : [.pushToTalkPressed, .pushToTalkReleased, .pressSecondary]))
-        router.handle(input(.key2Up, timestamp: 1530))
-        router.handle(input(.key3Down, timestamp: 1540))
-        #expect(events == [.pushToTalkPressed, .pushToTalkReleased, .pressSecondary])
-        router.handle(input(.key3Up, timestamp: 1550))
-
-        let eventCount: @VoiceCaptureActor () -> Int = { events.count }
-        await eventuallyHolds { await eventCount() >= 4 }
-        #expect(events == [.pushToTalkPressed, .pushToTalkReleased, .pressSecondary, .dismissSelected])
-        #expect(physicalInputs == [.key1Down, .key1Up, .key2Down, .key3Down])
-        #expect(chords.isEmpty)
-        #expect(stops == 0)
-        router.reset()
+    func physicalKeysRecordSendAndCancel(_ chords: Bool) async throws {
+        let keys = Harness(chords: chords)
+        let down = keys.send(.key1Down)
+        #expect(keys.actions == (chords ? [] : [.speak(down)]))
+        let up = keys.send(.key1Up, at: 1510)
+        let confirm = keys.send(.key2Down)
+        #expect(keys.actions.count == (chords ? 2 : 3))
+        keys.send(.key2Up)
+        let cancel = keys.send(.key3Down)
+        keys.send(.key3Up)
+        #expect(keys.actions == [.speak(down), .release(down: down, up: up), .confirm(confirm)])
+        try await keys.flush(.milliseconds(350), count: 4)
+        #expect(keys.actions.last == .cancel(cancel))
+        await keys.clock.advanceAll()
     }
 
     @Test(arguments: [false, true], [false, true])
-    func recordingAndSendChordConsumesSingleKeyActions(_ recordingFirst: Bool, _ recordingReleasedFirst: Bool) {
-        var events: [PhysicalControlEventKind] = []
-        var chords: [Bool] = []
-        let router = ScreenInputRouter(contextualHandler: { kind, _, _ in
-            events.append(kind)
-        }, newConversationChordHandler: { chords.append($0) })
-
-        let first: ScreenPhysicalInputKind = recordingFirst ? .key1Down : .key2Down
-        let second: ScreenPhysicalInputKind = recordingFirst ? .key2Down : .key1Down
-        router.handle(input(first, timestamp: 10))
-        router.handle(input(second, timestamp: 20))
-        router.handle(input(second, timestamp: 20))
-        #expect(chords == [true])
-        #expect(events.isEmpty)
-        router.handle(input(recordingReleasedFirst ? .key1Up : .key2Up, timestamp: 30))
-        #expect(chords == [true])
-        router.handle(input(recordingReleasedFirst ? .key2Up : .key1Up, timestamp: 40))
-        #expect(chords == [true, false])
-        #expect(events.isEmpty)
-        router.reset()
+    func recordingAndSendChordConsumesSingleKeyActions(_ recordingFirst: Bool, _ recordingReleasedFirst: Bool) async {
+        let keys = Harness(chords: true)
+        keys.send(recordingFirst ? .key1Down : .key2Down)
+        keys.send(recordingFirst ? .key2Down : .key1Down)
+        keys.send(recordingFirst ? .key2Down : .key1Down)
+        #expect(keys.actions == [.chord(true)])
+        keys.send(recordingReleasedFirst ? .key1Up : .key2Up)
+        #expect(keys.actions == [.chord(true)])
+        keys.send(recordingReleasedFirst ? .key2Up : .key1Up)
+        #expect(keys.actions == [.chord(true), .chord(false)])
+        await keys.clock.advanceAll()
     }
 
-    @Test
-    func cancelKeySuppressesPendingRecordingAndSend() async throws {
-        var events: [PhysicalControlEventKind] = []
-        var chords: [Bool] = []
-        let router = ScreenInputRouter(contextualHandler: { kind, _, _ in
-            events.append(kind)
-        }, newConversationChordHandler: { chords.append($0) })
-
-        router.handle(input(.key1Down, timestamp: 10))
-        router.handle(input(.key3Down, timestamp: 20))
-        router.handle(input(.key3Up, timestamp: 30))
-        router.handle(input(.key1Up, timestamp: 40))
-        let eventCount: @VoiceCaptureActor () -> Int = { events.count }
-        await eventuallyHolds { await eventCount() >= 1 }
-        #expect(events == [.dismissSelected])
-
-        router.handle(input(.key2Down, timestamp: 50))
-        router.handle(input(.key3Down, timestamp: 60))
-        router.handle(input(.key3Up, timestamp: 70))
-        router.handle(input(.key2Up, timestamp: 80))
-        await eventuallyHolds { await eventCount() >= 2 }
-        #expect(events == [.dismissSelected, .dismissSelected])
-        #expect(chords.isEmpty)
-        router.reset()
+    @Test(arguments: [true, false])
+    func cancelKeySuppressesPendingRecordingAndSend(_ record: Bool) async throws {
+        let keys = Harness(chords: true)
+        keys.send(record ? .key1Down : .key2Down)
+        let cancel = keys.send(.key3Down)
+        keys.send(.key3Up)
+        keys.send(record ? .key1Up : .key2Up)
+        try await keys.flush(.milliseconds(350), count: 1)
+        #expect(keys.actions == [.cancel(cancel)])
+        await keys.clock.advanceAll()
     }
 
     @Test
     func deduplicatesButtonsAndBalancesPushToTalkOnReset() {
-        var events: [PhysicalControlEventKind] = []
-        let router = ScreenInputRouter { events.append($0) }
-
-        let key1Down = input(.key1Down, timestamp: 1)
-        router.handle(key1Down)
-        router.handle(key1Down)
-        router.handle(input(.key2Down, timestamp: 2))
-        router.handle(input(.key2Down, timestamp: 2))
-        router.reset()
-
-        #expect(events == [.pushToTalkPressed, .pressSecondary, .pushToTalkReleased])
-    }
-
-    @Test(.bug(id: "voice-cancel-crossed-takes", "A delayed KEY3 click could cancel a later recording or absorb its cancel"))
-    func cancelClicksOnOppositeSidesOfARecordingStartCannotFormAnUndo() async {
-        var events: [PhysicalControlEventKind] = []
-        var undos = 0
-        let router = ScreenInputRouter(key3DoubleClickHandler: { undos += 1 }) { events.append($0) }
-        router.handle(input(.key3Down, timestamp: 10))
-        router.handle(input(.key3Up, timestamp: 20))
-        router.handle(input(.key1Down, timestamp: 30))
-        router.handle(input(.key3Down, timestamp: 40))
-        router.handle(input(.key3Up, timestamp: 50))
-        let eventCount: @VoiceCaptureActor () -> Int = { events.count }
-        await eventuallyHolds { await eventCount() >= 2 }
-        #expect(undos == 0)
-        #expect(events == [.pushToTalkPressed, .dismissSelected])
-        router.reset()
+        let keys = Harness()
+        let down = keys.send(.key1Down, at: 1)
+        keys.send(.key1Down, at: 1)
+        let confirm = keys.send(.key2Down, at: 2)
+        keys.send(.key2Down, at: 2)
+        keys.router.reset()
+        #expect(keys.actions == [.speak(down), .confirm(confirm), .release(down: down, up: nil)])
     }
 
     @Test
-    func connectionResetDropsHeldSendUntilAFreshPress() async throws {
-        var events: [PhysicalControlEventKind] = []
-        let router = ScreenInputRouter(
-            contextualHandler: { kind, _, _ in events.append(kind) },
-            newConversationChordHandler: { _ in }
-        )
-        router.handle(input(.key2Down, timestamp: 10))
-        #expect(events.isEmpty)
-        router.reset()
-        router.handle(input(.key2Up, timestamp: 20))
-        // wait-exempt: a quiet period: no event arrives for 250 ms after reset drops the held send key.
-        for _ in 0..<25 where events.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(events.isEmpty)
-        router.handle(input(.key2Down, timestamp: 30))
-        #expect(events.isEmpty)
-        router.handle(input(.key2Up, timestamp: 40))
-        #expect(events == [.pressSecondary])
+    func aSingleClickWaitsForReleaseAndOnlyFiresOnce() async throws {
+        let keys = Harness()
+        let down = keys.send(.key3Down)
+        keys.send(.key3Down)
+        keys.send(.key3Up, at: 5)
+        keys.send(.key3Up, at: 30)
+        keys.send(.key3Up)
+        try await keys.waitForTimer(.milliseconds(350))
+        #expect(keys.actions.isEmpty)
+        try await keys.flush(.milliseconds(350), count: 1)
+        #expect(keys.actions == [.cancel(down)])
     }
 
-    private func input(
-        _ kind: ScreenPhysicalInputKind,
-        timestamp: UInt32
-    ) -> ScreenInputEvent {
-        ScreenInputEvent(
-            kind: kind,
-            sequence: UInt8(clamping: timestamp),
-            sampleMilliseconds: timestamp
-        )
+    @Test(arguments: [false, true])
+    func doubleClickConsumesCancelAndUndoesOnce(_ mapped: Bool) async throws {
+        let keys = Harness()
+        if mapped { keys.map.set(.builtin(.windowNext), for: .single(.key3, .hold), app: nil) }
+        keys.send(.key3Down)
+        keys.send(.key3Up)
+        try await keys.waitForTimer(.milliseconds(mapped ? 300 : 350))
+        keys.send(.key3Down)
+        #expect(keys.actions == (mapped ? [.undo] : []))
+        keys.send(.key3Up)
+        keys.send(.key3Up)
+        await keys.clock.advanceAll()
+        #expect(keys.actions == [.undo])
+    }
+
+    @Test(.bug(id: "voice-cancel-crossed-takes", "A pending click could undo or cancel a new practice recording"),
+          arguments: [false, true], [false, true])
+    func speakingEndsOlderGesturesEvenBeforeAdmission(_ mapped: Bool, _ held: Bool) async throws {
+        let keys = Harness()
+        if mapped { keys.map.set(.builtin(.windowNext), for: .single(.key3, .hold), app: nil) }
+        keys.send(.key3Down)
+        let window = Duration.milliseconds(mapped ? 300 : 350)
+        if !held {
+            keys.send(.key3Up)
+            try await keys.waitForTimer(window)
+        }
+        let down = keys.send(.key1Down)
+        if held { keys.send(.key3Up) }
+        let fresh = keys.send(.key3Down)
+        keys.send(.key3Up)
+        try await keys.flush(window, count: 2, timers: held ? 1 : 2)
+        #expect(keys.actions == [.speak(down), .cancel(fresh)])
+    }
+
+    @Test
+    func aNewRecipientUsesItsOwnMappingDuringThePreviousClickWindow() async throws {
+        let keys = Harness()
+        keys.map.set(.builtin(.windowNext), for: .single(.key2, .double), app: nil)
+        keys.send(.key2Down)
+        keys.send(.key2Up)
+        try await keys.waitForTimer(.milliseconds(300))
+        keys.process = 43
+        keys.map = Keymap()
+        let confirm = keys.send(.key2Down)
+        #expect(keys.actions == [.confirm(confirm)])
+        await keys.clock.advanceAll()
+    }
+
+    enum Change: CaseIterable, Sendable { case start, nextRecording, settled, process, grant }
+
+    @Test(.bug(id: "voice-cancel-crossed-takes", "An old click could absorb the new recipient's cancel"),
+          arguments: Change.allCases, [false, true])
+    func clicksForDifferentRecipientsCannotFormAnUndo(_ change: Change, _ mapped: Bool) async throws {
+        let keys = Harness()
+        if mapped { keys.map.set(.builtin(.windowNext), for: .single(.key3, .hold), app: nil) }
+        if change == .nextRecording { keys.voice = .recording(UUID()) }
+        keys.send(.key3Down)
+        keys.send(.key3Up)
+        let window = Duration.milliseconds(mapped ? 300 : 350)
+        try await keys.waitForTimer(window)
+        switch change {
+        case .start, .nextRecording: keys.voice = .recording(UUID())
+        case .settled: keys.voice = .idle(after: UUID())
+        case .process: keys.process = 43
+        case .grant: keys.grant = UUID()
+        }
+        let second = keys.send(.key3Down)
+        keys.send(.key3Up)
+        try await keys.flush(window, count: 1, timers: 2)
+        #expect(keys.actions == [.cancel(second)])
+        #expect(keys.commands.first?.target.voice == keys.voice)
+        await keys.clock.advanceAll()
+    }
+
+    @Test
+    func resetDropsPendingClickAndHeldSendUntilAFreshPress() async throws {
+        let keys = Harness(chords: true)
+        keys.send(.key3Down)
+        keys.send(.key3Up)
+        try await keys.waitForTimer(.milliseconds(350))
+        keys.send(.key2Down)
+        keys.router.reset()
+        keys.send(.key3Up)
+        keys.send(.key2Up)
+        await keys.clock.advanceAll()
+        let down = keys.send(.key2Down)
+        #expect(keys.actions.isEmpty)
+        keys.send(.key2Up)
+        #expect(keys.actions == [.confirm(down)])
     }
 }

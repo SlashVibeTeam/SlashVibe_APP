@@ -16,6 +16,7 @@ public struct VoiceSessionCompletion: Sendable, Equatable {
         case delivered(result: VoiceTranscriptResult, outcome: TranscriptDeliveryOutcome)
         /// Fill back the Screen's Other row: no paste, no polish, and no history or usage written.
         case deliveredToScreen(result: VoiceTranscriptResult)
+        case tutorialPreview(result: VoiceTranscriptResult)
         /// Transcription failed (whether audio is kept is distinguished by whether audio is nil; nil = the failure happened before audio was saved to disk, no record is written).
         case failed(failure: SpeechFailure)
         /// Recognition interrupted: the user stopped after the server closed was marked while recording -- no text is pasted; the first-half text and
@@ -78,7 +79,7 @@ public struct VoiceSessionCompletion: Sendable, Equatable {
     public var result: VoiceTranscriptResult? {
         switch kind {
         case .delivered(let result, _): return result
-        case .deliveredToScreen(let result): return result
+        case .deliveredToScreen(let result), .tutorialPreview(let result): return result
         default: return nil
         }
     }

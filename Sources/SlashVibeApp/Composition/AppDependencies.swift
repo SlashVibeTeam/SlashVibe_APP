@@ -388,13 +388,12 @@ struct AppDependencies {
                 end: { [activationGate] in activationGate.endVoicePreview() },
                 prepareTutorial: { [activationGate, speech, agent] tutorial in
                     tutorial.boardIsAcknowledged = { [weak display = agent.screenCoordinator] in display?.practice.tutorialBoardAcknowledged == true }
-                    tutorial.voiceIsRecording = { [weak coordinator = speech.coordinator] in coordinator?.snapshot.state == .recording }
                     tutorial.setPracticeHandlers(
                         boardChanged: { [weak display = agent.screenCoordinator] board in
                             display?.setTutorialBoard(board)
                         },
-                        cancelVoice: { [weak coordinator = speech.coordinator] in
-                            coordinator?.cancelCaptureFromOverlay()
+                        cancelVoice: { [weak coordinator = speech.coordinator] id in
+                            coordinator?.cancelCapture(id: id)
                         }
                     )
                     agent.screenCoordinator.practice.tutorial = tutorial
@@ -406,19 +405,16 @@ struct AppDependencies {
                         inputDiagnostics: agent.deviceEndpoint.inputDiagnostics,
                         display: agent.screenCoordinator
                     )
-                    speech.coordinator.tutorialCompletionHandler = { [weak tutorial] completion in
-                        tutorial?.receive(completion)
-                    }
                     tutorial.start()
                     await activationGate.beginTutorialPreview()
                 },
                 finishTutorial: { [activationGate, speech, agent] completing in
                     tutorialInputDiagnosticsBinding.stop()
+                    agent.screenCoordinator.practice.tutorial?.setReady(false)
                     await speech.coordinator.cancelCaptureAndWait()
                     agent.screenCoordinator.practice.tutorial?.stop()
                     agent.screenCoordinator.practice.tutorial = nil
                     speech.coordinator.setPhysicalControlEventInterceptor(nil)
-                    speech.coordinator.tutorialCompletionHandler = nil
                     await activationGate.endTutorialPreview(completing: completing)
                 },
                 pollTutorialDevice: { [weak endpoint = agent.deviceEndpoint, weak display = agent.screenCoordinator] in

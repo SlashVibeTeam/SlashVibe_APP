@@ -15,7 +15,13 @@ public final class ScreenTutorial {
     private var lastLoggedInputCount: UInt32?
 
     public var tutorial: DeviceTutorialCoordinator? {
-        didSet { binding.setTutorial(tutorial != nil) }
+        didSet {
+            oldValue?.invalidateVoiceAdmission = nil
+            binding.setTutorial(tutorial != nil)
+            tutorial?.invalidateVoiceAdmission = { [binding] in
+                if let grant = binding.grant, grant.tutorial { binding.invalidateGestures(grant) }
+            }
+        }
     }
 
     nonisolated init(
@@ -87,6 +93,23 @@ public final class ScreenTutorial {
         logHandler("tutorial input source=\(event.source) kind=\(event.kind) ready=\(tutorial.snapshot.ready) "
             + "step=\(tutorial.snapshot.step) consumed=\(consumed)", .info)
         return wasStartPage || consumed
+    }
+
+    func admitVoice(
+        _ press: ScreenVoiceInputCoordinator.Press, after previous: ScreenVoiceInputCoordinator.Press?,
+        grant: ScreenInputBinding.Grant, device: ScreenVoiceInputCoordinator
+    ) {
+        guard let tutorial else { return }
+        let id = press.admit(after: previous, while: { binding.grant?.id == grant.id }) {
+            tutorial.admitVoice {
+                // Focus validation can itself block while the reader receives an up or loses its grant.
+                guard binding.grant?.id == grant.id else { return nil }
+                return device.reserveInput(delivery: .tutorialPreview, press: press) { [weak tutorial] id, gesture, completion in
+                    tutorial?.receive(completion, id: id, gesture: gesture)
+                }
+            }
+        }
+        if let id { Task { await device.control.start(id: id) } }
     }
 
     func receive(_ observation: ScreenInboundObservation) {
