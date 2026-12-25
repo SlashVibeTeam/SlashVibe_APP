@@ -10,7 +10,7 @@ public final class DeviceRuntimeIPCHostStateRelay {
         let generation: EndpointBindingGeneration
     }
 
-    private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "displayPower")
+    private static let logger = Logger(subsystem: LogSubsystem.identifier, category: "displayPower")
     private let connectionStates: AsyncStream<ScreenConnectionState>
     private let send: @MainActor (HostDisplayPowerState, EndpointBindingGeneration) async throws -> Void
     private let sleepClock: any SleepClock

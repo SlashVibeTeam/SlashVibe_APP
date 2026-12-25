@@ -14,3 +14,6 @@ DEAD_CODE_STRIPPING = NO
 // Whether to wire up the software update check (Info.plist SlashVibeSoftwareUpdate).
 // Official builds use YES; open-source builds are overridden to NO by build_app.sh --oss, so they do not fetch the update manifest or show an update entry.
 SLASHVIBE_SOFTWARE_UPDATE = YES
+
+// Whether to offer problem reports (Info.plist SlashVibeProblemReport). Stays NO until the backend takes them.
+SLASHVIBE_PROBLEM_REPORT = NO

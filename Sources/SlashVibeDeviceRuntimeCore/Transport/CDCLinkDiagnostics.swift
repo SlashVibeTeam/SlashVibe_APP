@@ -1,6 +1,7 @@
 import Foundation
 import OSLog
 import SlashVibeDeviceProtocols
+import SlashVibeDomain
 
 public enum CDCConnectionCloseCause: String, Sendable, Equatable {
     case explicitClose = "explicit_close"
@@ -77,7 +78,7 @@ enum CDCLinkFailureCause: String, Sendable {
 public final class CDCLinkDiagnostics: @unchecked Sendable {
     public static let shared = CDCLinkDiagnostics()
 
-    private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "screenTransport")
+    private static let logger = Logger(subsystem: LogSubsystem.identifier, category: "screenTransport")
 
     private let lock = NSLock()
     private let watchdogQueue = DispatchQueue(

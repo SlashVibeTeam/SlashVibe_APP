@@ -4,10 +4,10 @@ import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
 public final class CDCTransport: @unchecked Sendable {
-    private static let transportLogger = Logger(subsystem: "ai.slashvibe.desktop", category: "screenTransport")
+    private static let transportLogger = Logger(subsystem: LogSubsystem.identifier, category: "screenTransport")
     /// Same category as the App-side plugin display surface (SlashVibeLog.devicePlugin):
     /// one dev_log.sh filter sees the whole pixel frame channel across both processes.
-    private static let pluginDisplayLogger = Logger(subsystem: "ai.slashvibe.desktop", category: "devicePlugin")
+    private static let pluginDisplayLogger = Logger(subsystem: LogSubsystem.identifier, category: "devicePlugin")
 
     /// The device runtime's own log outlet (IPC session, runtime assembly). It shares the plugin display surface's logger
     /// and category: every piece of "who tore the link down" evidence in the helper lands in the same filter.

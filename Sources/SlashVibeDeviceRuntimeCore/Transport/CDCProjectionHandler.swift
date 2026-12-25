@@ -8,7 +8,7 @@ import SlashVibeDeviceProtocols
 final class CDCProjectionHandler: @unchecked Sendable {
     typealias Pause = @Sendable () async -> Void
 
-    private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "screenTransport")
+    private static let logger = Logger(subsystem: LogSubsystem.identifier, category: "screenTransport")
     private static let framesPerPause = 4
     private static let pauseDuration = Duration.milliseconds(1)
 
