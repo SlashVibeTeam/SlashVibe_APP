@@ -41,7 +41,7 @@ public struct USBSnapshotTransactionChain: Sendable {
         acknowledged = transaction.resultingState
     }
 
-    /// The state kept by the device is untrustworthy (rejected for baseline inconsistency): clear the baseline, send a full snapshot next, and keep the snapshot number going.
+    /// What the device holds can no longer be assumed (a rejected or unanswered snapshot): clear the baseline, send a full snapshot next, and keep the snapshot number going.
     public mutating func dropBaseline() {
         acknowledged = nil
     }
