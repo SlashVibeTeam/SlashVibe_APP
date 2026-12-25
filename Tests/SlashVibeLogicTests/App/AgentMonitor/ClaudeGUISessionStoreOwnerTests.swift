@@ -461,6 +461,29 @@ import Testing
         }
     }
 
+    @Test(.bug(id: "claude-older-conversation-beyond-manifest-bound", "A change to an older conversation reached no consumer"))
+    func aFullReadDeliversAChangedOlderEntryOnceAndAnUnchangedOneNotAtAll() async throws {
+        let base = Date(timeIntervalSince1970: 1_783_000_000)
+        let older = base.addingTimeInterval(-86_400)
+        try writeNewerEntries(AgentMonitorConstants.manifestLimit, before: base)
+        try writeGuiEntry(cliSessionID: "older-changed", lastActivityAt: older)
+        try writeGuiEntry(cliSessionID: "older-same", lastActivityAt: older)
+        let source = ClaudeGUISessionStoreOwner(directoryURL: storeDir, projectsRootURL: projectsRoot)
+        let delivered = await source.makeEntriesStream()
+        await source.activate()
+        await eventuallyHolds("the store's snapshot port is read") { await source.guiSnapshot().isRead }
+
+        try writeGuiEntry(cliSessionID: "older-changed", lastActivityAt: older, isArchived: true)
+        await source.reconcile()
+        await source.reconcile()
+        // Shut down before the file event of that write is due, so that only the full reads deliver.
+        await source.shutdown()
+
+        let keys = await Self.sessionKeys(of: delivered)
+        #expect(keys.filter { $0 == "older-changed" }.count == 1)
+        #expect(!keys.contains("older-same"))
+    }
+
     /// The session ids a finished stream delivered, in delivery order.
     private static func sessionKeys(of stream: AsyncStream<SessionManifestEntry>) async -> [String] {
         var keys: [String] = []

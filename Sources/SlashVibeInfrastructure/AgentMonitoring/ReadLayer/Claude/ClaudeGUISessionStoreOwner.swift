@@ -22,7 +22,8 @@ import SlashVibeDomain
 /// and a hard-deleted GUI store file produces no delivery (card retirement goes through liveness absence). **Manifest bound**:
 /// a full read and a new subscription deliver the top-N by activity time descending (`AgentMonitorConstants.manifestLimit`),
 /// keyed the same as the admission window; a log is written when the bound cuts entries off (a scale assumption hitting
-/// its limit becomes visible). The snapshot is not bounded: a live card can be older than the newest N, and lookups by
+/// its limit becomes visible). A full read also delivers every older entry that is new or differs from the snapshot it replaces,
+/// so a change reaches the consumers whether or not a file event carried that file alone. The snapshot is not bounded: a live card can be older than the newest N, and lookups by
 /// `cliSessionID` (jump, liveness, anchor) must still find it. `recordPath` = the derived existing transcript path (`cwd` munge
 /// + existence check, see `ClaudeTranscriptLocator`), and nil for no transcript (GUI-only session).
 /// **One file per session**: of the files carrying one `cliSessionID`, in any account folder or store root, the newest stands for
@@ -312,17 +313,20 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
         applyFullSnapshot(snapshot)
     }
 
-    /// Full re-read + snapshot replacement + delivery (isolated section, no await in the call chain).
+    /// Full re-read + snapshot replacement + delivery (isolated section, no await in the call chain). Delivered: the newest N, and
+    /// each older entry whose value differs from the replaced snapshot's. An empty snapshot is no baseline: the first read delivers
+    /// the newest N only.
     private func applyFullSnapshot(_ read: AgentRead<[ClaudeCodeGUISessionEntry]>) {
         lastRead = read.map { _ in Listed() }
         read.logUnreadable(into: &loggedUnreadableReason, source: "claudeGuiStore")
         guard let readEntries = read.value else { return }
 
-        snapshotByCliSessionID = Dictionary(
-            uniqueKeysWithValues: Self.onePerSession(readEntries).map { ($0.cliSessionID, $0) })
-        logManifestTruncationIfNeeded(
-            truncated: snapshotByCliSessionID.count > AgentMonitorConstants.manifestLimit)
-        for entry in deliveredEntries() {
+        let previous = snapshotByCliSessionID
+        let entries = Self.onePerSession(readEntries)
+        snapshotByCliSessionID = Dictionary(uniqueKeysWithValues: entries.map { ($0.cliSessionID, $0) })
+        logManifestTruncationIfNeeded(truncated: entries.count > AgentMonitorConstants.manifestLimit)
+        for (rank, entry) in entries.enumerated()
+        where rank < AgentMonitorConstants.manifestLimit || (!previous.isEmpty && previous[entry.cliSessionID] != entry) {
             deliver(manifestEntry(for: entry))
         }
     }

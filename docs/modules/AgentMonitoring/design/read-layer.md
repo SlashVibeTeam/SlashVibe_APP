@@ -27,7 +27,7 @@ Use the agent's own desktop list or terminal index. Never reconstruct history by
 
 Use real turn activity for discovery, continued reading and [freshness](perception.md#display-formula). Deliver the most recent entries first and log truncation at the source bound. There is no second cap on followed records.
 
-For Claude's desktop list, a full read delivers the newest entries up to the bound, and lookups by session ID cover every entry.
+For Claude's desktop list, a full read delivers the newest entries up to the bound plus every older entry changed since the previous read, and lookups by session ID cover every entry.
 
 | Situation | Action |
 |---|---|

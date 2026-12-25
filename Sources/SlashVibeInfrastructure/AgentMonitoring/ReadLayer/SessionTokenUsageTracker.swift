@@ -19,7 +19,7 @@ import SlashVibeDomain
 ///   row, followed by one `updates` pulse for `HomeStatsCoordinator` to re-read the monthly snapshot.
 ///
 /// Session-level state is only subscription management and the cumulative baseline: no admission window (joining at the end has zero IO cost, and the tracked
-/// set is bounded by the manifest cap), no cumulative ledger, no replay-idempotency burden. Known gaps (accepted and
+/// set is bounded by what the manifest streams deliver), no cumulative ledger, no replay-idempotency burden. Known gaps (accepted and
 /// recorded): a few lines in the following gap and in the compaction-rename resubscription gap are not counted; when a transcript
 /// is truncated in place the pool replays the whole file and additive counting double-counts (should not happen under append-only semantics).
 public actor SessionTokenUsageTracker {
