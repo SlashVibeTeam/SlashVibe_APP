@@ -216,6 +216,7 @@ struct SettingsContinuousView: View {
                 capabilitiesProvider: appServices.capabilitiesProvider,
                 speechSettings: appServices.speechSettings,
                 permissions: permissions,
+                onboarding: appServices.onboarding,
                 devicePlugins: appServices.devicePlugins,
                 pluginStore: appServices.devicePluginStore
             )

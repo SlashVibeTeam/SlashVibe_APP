@@ -81,6 +81,31 @@ struct VoiceContextPermissionTests {
         #expect(!page.isOn(.cloudOCR))
     }
 
+    @Test(arguments: [VoiceContextSwitch.pluginOCR, .cloudOCR])
+    func aScreenTextSwitchStaysOffWhileScreenRecordingWaitsForARestart(contextSwitch: VoiceContextSwitch) {
+        let page = VoicePage(accessibility: true, screenRecording: true, screenRecordingAtLaunch: false)
+        defer { page.leave() }
+
+        page.turn(contextSwitch, on: true)
+
+        #expect(!page.isOn(contextSwitch))
+        #expect(page.model.screenRecordingNeedsRestart)
+        #expect(page.openedPanes.isEmpty)
+    }
+
+    @Test(arguments: [VoiceContextSwitch.pluginOCR, .cloudOCR], [false, true])
+    func aSavedScreenTextSwitchShowsOffOnlyWhileScreenRecordingWaitsForARestart(
+        contextSwitch: VoiceContextSwitch, grantedAtLaunch: Bool
+    ) {
+        let page = VoicePage(accessibility: true, screenRecording: true, screenRecordingAtLaunch: grantedAtLaunch)
+        defer { page.leave() }
+
+        page.save(contextSwitch, on: true)
+
+        #expect(page.model.showsScreenTextOn(saved: page.isOn(contextSwitch)) == grantedAtLaunch)
+        #expect(page.isOn(contextSwitch))
+    }
+
     @Test(arguments: VoiceContextSwitch.allCases)
     func aSwitchTurnsOffWithoutItsPermissions(contextSwitch: VoiceContextSwitch) {
         let page = VoicePage(accessibility: true, screenRecording: true)
@@ -115,7 +140,8 @@ private struct VoicePage {
 
     var openedPanes: [String] { mac.openedPanes }
 
-    init(accessibility: Bool = false, screenRecording: Bool = false) {
+    /// - Parameter screenRecordingAtLaunch: nil when the grant has not changed since the app started.
+    init(accessibility: Bool = false, screenRecording: Bool = false, screenRecordingAtLaunch: Bool? = nil) {
         let mac = FakeMac()
         mac.accessibility = accessibility
         mac.screenRecording = screenRecording
@@ -135,7 +161,10 @@ private struct VoicePage {
             usageStatsStore: TestUsageStatsStore(),
             capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
             speechSettings: settings,
-            permissions: permissions)
+            permissions: permissions,
+            onboarding: OnboardingStateStore(
+                defaults: makeEphemeralDefaults().defaults,
+                screenRecordingGrantedAtLaunch: screenRecordingAtLaunch ?? screenRecording))
         permissions.startPolling(owner: owner)
     }
 
@@ -149,6 +178,16 @@ private struct VoicePage {
         case .cloudAX: model.setCloudAX(enabled)
         case .pluginOCR: model.setUseOCRContext(enabled)
         case .cloudOCR: model.setCloudOCR(enabled)
+        }
+    }
+
+    /// A preference saved earlier, which no permission check on this page has seen.
+    func save(_ contextSwitch: VoiceContextSwitch, on enabled: Bool) {
+        switch contextSwitch {
+        case .pluginAX: settings.setUseAXApplicationContext(enabled)
+        case .cloudAX: settings.setCloudAXEnabled(enabled)
+        case .pluginOCR: settings.setUseScreenOCRContext(enabled)
+        case .cloudOCR: settings.setCloudOCREnabled(enabled)
         }
     }
 
