@@ -27,7 +27,7 @@ extension AgentObservationReducer {
                 var next = registry
                 next.upsert(presence: created.presence, state: created.observationState)
                 return applied(observation, registry: next, effects: [])
-            case .approvalPolicy, .surface, .ended:
+            case .approvalPolicy, .surface, .ended, .monitoringRevoked:
                 return ignore(observation, reason: .stale, in: registry)
             }
 
@@ -160,7 +160,7 @@ extension AgentObservationReducer {
                 in: registry
             )
 
-        case .ended:
+        case .ended, .monitoringRevoked:
             // End bookkeeping is intercepted before record(_:verdict:in:) dispatches the payload (the presence fold needs to pick the
             // sourceEnd input), so the payload dispatch cannot reach here.
             preconditionFailure("session.ended must be dispatched by record(_:verdict:in:)")
@@ -336,11 +336,16 @@ extension AgentObservationReducer {
 
     /// End bookkeeping (design/perception.md "End and presence contact"): an end earlier than the accepted time
     /// is stale; a candidate never contacted that receives a source-side end is removed without trace — the candidate was never displayed, and keeping a record would only
-    /// block legitimate rediscovery later; otherwise content is sealed untouched, and `endedAt` is written by the subsequent presence fold recording
+    /// block legitimate rediscovery later; otherwise content is sealed, and `endedAt` is written by the subsequent presence fold recording
     /// sourceEnd (`ContentFold.sourceEndAt`). Completion withdrawal is re-issued by `SessionVisibilityEffectGate` according to changes in the display
     /// set.
+    ///
+    /// An end the source reports directly is final, so it closes what is still pending: a probe can bring the sealed content
+    /// back on screen. An end read from persisted records may be temporary (a record file that vanished and returns) and keeps
+    /// the requests, as does turning the provider off, which the source knows nothing about.
     static func endSession(
         _ observation: AgentObservation,
+        presence: AgentPresence,
         observationState: SessionObservationState,
         in registry: AgentPresenceIndex
     ) -> ContentFold {
@@ -351,15 +356,39 @@ extension AgentObservationReducer {
         }
 
         var next = registry
+        var effects: [AgentMonitorEffect] = []
         let sourceEndAt: Date?
         if registry.hasEverBeenInContact(observation.sessionID) {
             sourceEndAt = observation.occurredAt
+            if observation.evidence == .directEvent, observation.payload == .session(.ended) {
+                let (closed, drainIDs) = resolvingPendingInputs(of: presence, endedBy: observation)
+                if !drainIDs.isEmpty {
+                    next.upsert(presence: closed, state: observationState)
+                    effects.append(.drainResponseRoutes(requestIDs: drainIDs))
+                }
+            }
         } else {
             next.remove(observation.sessionID)
             sourceEndAt = nil
         }
         return ContentFold(
-            reduction: applied(observation, registry: next, effects: []),
+            reduction: applied(observation, registry: next, effects: effects),
             sourceEndAt: sourceEndAt)
+    }
+
+    private static func resolvingPendingInputs(
+        of presence: AgentPresence,
+        endedBy end: AgentObservation
+    ) -> (presence: AgentPresence, closed: Set<UserInputID>) {
+        var next = presence
+        var closed: Set<UserInputID> = []
+        for var turn in presence.turns.values {
+            // Two processes can hold one session: one leaving does not answer what another still asks.
+            if let asker = turn.executor, let leaver = end.executor,
+               (asker.pid, asker.launchTime) != (leaver.pid, leaver.launchTime) { continue }
+            closed.formUnion(turn.activityLog.resolvePendingUserInputs(at: end.occurredAt))
+            next = next.replacingTurn(turn)
+        }
+        return (next, closed)
     }
 }

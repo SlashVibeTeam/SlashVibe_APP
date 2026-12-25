@@ -33,4 +33,8 @@ public enum SessionObservation: Sendable, Equatable, Codable {
 
     /// The source explicitly reports that the session has ended; Application Session Registry handles the removal.
     case ended
+
+    /// The user turned the provider off. The record is sealed as by an end, but the source reported none, so what is
+    /// still pending stays.
+    case monitoringRevoked
 }
