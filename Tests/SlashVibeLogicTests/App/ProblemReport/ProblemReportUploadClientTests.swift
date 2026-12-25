@@ -98,10 +98,13 @@ struct ProblemReportUploadClientTests {
     /// Bytes that are not text, including line breaks and dashes.
     private static let gzip = Data([0x1f, 0x8b, 0x0d, 0x0a, 0x2d, 0x2d, 0x00, 0xff, 0x0d, 0x0a])
 
-    private func report(description: String = "it stopped", firmware: String? = "1.4.0") -> ProblemReport {
+    private func report(
+        description: String = "it stopped", firmware: String? = "1.4.0",
+        scope: ProblemReportLog.Scope = .currentRun
+    ) -> ProblemReport {
         ProblemReport(
             id: UUID(), userDescription: description,
-            log: ProblemReportLog(text: "log", gzip: Self.gzip, scope: .currentRun),
+            log: ProblemReportLog(text: "log", gzip: Self.gzip, scope: scope),
             environment: ProblemReportEnvironment(
                 appVersion: "1.2.3", appBuild: "45", osVersion: "14.5.0", firmwareVersion: firmware))
     }
@@ -162,6 +165,20 @@ struct ProblemReportUploadClientTests {
         let fields = try parts(of: sent.request, body: sent.body)
         #expect(fields["description"] == nil)
         #expect(fields["firmware_version"] == nil)
+    }
+
+    // Contract pinned: docs/modules/App/problem-report.md "Upload contract".
+    @Test(arguments: [
+        (ProblemReportLog.Scope.last24Hours, "last_24h"),
+        (.currentRun, "current_run"),
+        (.unavailable, "current_run"),
+    ])
+    func theBackendIsToldOnlyAScopeItAccepts(scope: ProblemReportLog.Scope, sentAs: String) async throws {
+        _ = try await client { _ in (201, [:], Self.accepted) }.upload(report(scope: scope))
+
+        let sent = try #require(ReportMockURLProtocol.requests.first)
+        let field = try #require(try parts(of: sent.request, body: sent.body)["log_scope"])
+        #expect(String(decoding: field.content, as: UTF8.self) == sentAs)
     }
 
     @Test

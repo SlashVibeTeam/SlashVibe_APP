@@ -32,13 +32,13 @@ It reaches back 24 hours, and never before the first launch of a build that foll
 
 One gap is known. The recorded time does not move when an earlier build is installed again, so after going back to one and returning within 24 hours, the lines it wrote in between are in the report. The user can see them in the preview.
 
-Reading the saved log needs an administrator account. What the report covers depends on what could be read, and the header and the `log_scope` field both say so:
+Reading the saved log needs an administrator account. What the report covers depends on what could be read. The header says which scope it is, and so does the `log_scope` field except for `unavailable`, which the backend does not accept:
 
 | Scope | Covers | When |
 |---|---|---|
 | `last_24h` | Both processes, across restarts | The saved log can be read |
 | `current_run` | The running app process alone | The saved log cannot be read, or reads as empty while this run has lines |
-| `unavailable` | The header alone; the report can still be sent | Neither can be read |
+| `unavailable` | The header alone; the report can still be sent, with `current_run` in `log_scope` | Neither can be read |
 
 A fallback states its reason in the header: the error's domain and code, or that the saved log was empty. When neither has a line, the report says `last_24h` with no entries. `info` lines live in memory only and are gone after a few minutes, so anything needed to reconstruct a session is logged at `notice` or above.
 
@@ -64,7 +64,7 @@ Masking is a second line of defense. It does not remove other content, so a log 
 | `log` | yes | gzip file, at most 512 KB, at most 4 MB unpacked; no `Content-Encoding` |
 | `app_version`, `os_version` | yes | at most 64 characters each |
 | `firmware_version` | no | at most 64 characters; absent when unknown |
-| `log_scope` | yes | `last_24h`, `current_run` or `unavailable` |
+| `log_scope` | yes | `last_24h` or `current_run`; a report with no readable log sends `current_run`, and its header says `unavailable` and why |
 | `description` | no | at most 1000 Unicode code points |
 
 Success is any 2xx answer with a non-empty `report_id`. What the user is told otherwise:
