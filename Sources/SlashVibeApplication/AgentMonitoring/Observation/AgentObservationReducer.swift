@@ -59,7 +59,9 @@ public enum AgentObservationReducer {
             effects: folded.reduction.effects
         )
         return AgentObservationReduction(
-            registry: next, disposition: folded.reduction.disposition, gatedEffects: effects)
+            registry: next,
+            disposition: folded.reduction.disposition,
+            gatedEffects: releasingUnkeptRequest(observation, in: next, effects: effects))
     }
 
     /// A persisted replay cannot know the turn's executor. Later turn/activity evidence proves the turn is
@@ -131,7 +133,8 @@ public enum AgentObservationReducer {
                     sourceEndAt: nil)
             }
             if case .session(.ended) = observation.payload {
-                return endSession(observation, observationState: existing.state, in: registry)
+                return endSession(
+                    observation, presence: existing.presence, observationState: existing.state, in: registry)
             }
             return ContentFold(
                 reduction: reduceForKnownSession(

@@ -35,7 +35,8 @@ public struct AgentObservationReduction: Sendable, Equatable {
     }
 
     /// Result after the display gate (`SessionVisibilityEffectGate`): effects belong to changes of the display set (a logical clock
-    /// advance can push other sessions out of the window and re-issue withdrawals), and have nothing to do with this observation's content disposition, so they are not bound by the
+    /// advance can push other sessions out of the window and re-issue withdrawals), or release the reply route of a request that is
+    /// not kept pending. Neither is content this observation merged, so they are not bound by the
     /// "ignored / rejected produce no effects" constraint.
     public init(
         registry: AgentPresenceIndex,

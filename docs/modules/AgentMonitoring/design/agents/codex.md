@@ -49,6 +49,8 @@ Ignore frames without `transcript_path`, including ambient suggestions. A comman
 
 [Yield](../reduction.md#hook-lane-yielding) immediately for shared terminals, unidentified sessions, automatic decisions or uncertain policies. Direct terminals and Desktop use the same rule. Only a known manual policy with the user as reviewer and a ready Screen with input support may hold a blocking permission request. The native prompt waits for the hook.
 
+Never show or hold a subagent's permission request, one carrying `agent_id`. Release it without a decision. An interrupted subagent reports no end, so its card could wait forever.
+
 Release the connection without a decision if the Screen disconnects, the policy becomes ineligible or the 60-second window expires. A submission already in progress takes precedence. Reconnecting cannot reclaim a released hook. A malformed or unwritable blocking request returns no decision.
 
 ## How events become turns

@@ -140,6 +140,26 @@ extension AgentObservationReducer {
         }
     }
 
+    /// A requested input that is not pending afterwards (refused, or already answered) has no card that could answer it,
+    /// so the reply route registered for it is released, whatever the disposition.
+    static func releasingUnkeptRequest(
+        _ observation: AgentObservation,
+        in registry: AgentPresenceIndex,
+        effects: [AgentMonitorEffect]
+    ) -> [AgentMonitorEffect] {
+        guard case .activity(let turnKey, .userInput(let input)) = observation.payload,
+              case .requested = input.update else { return effects }
+        let turnID = TurnID(sessionID: observation.sessionID, turnKey: turnKey)
+        let id = UserInputID(turnID: turnID, kind: input.kind, requestKey: input.requestKey)
+        let turn = registry[observation.sessionID]?.presence.turns[turnID]
+        let isPending = turn?.activityLog.findUserInput(activityID: id.activityID)?.isPending ?? false
+        let isDrained = effects.contains { effect in
+            guard case .drainResponseRoutes(let ids) = effect else { return false }
+            return ids.contains(id)
+        }
+        return isPending || isDrained ? effects : effects + [.drainResponseRoutes(requestIDs: [id])]
+    }
+
     static func commitUserInput(
         _ observation: AgentObservation,
         activity: UserInputActivity,

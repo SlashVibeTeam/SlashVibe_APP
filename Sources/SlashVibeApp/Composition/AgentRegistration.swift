@@ -114,9 +114,10 @@ extension AgentProduct {
     var hookLane: HookLaneConfiguration? {
         switch self {
         case .claudeCode:
-            // Claude declares no yield rule (design/reduction.md "Hook lane yielding").
+            // For Claude yield semantics see design/reduction.md "Hook lane yielding".
             return HookLaneConfiguration(
                 adapter: ClaudeObservationAdapter.self,
+                policy: .claudeCode(),
                 pairingMechanisms: [.toolPermission, .elicitationBatch]
             )
         case .codex:

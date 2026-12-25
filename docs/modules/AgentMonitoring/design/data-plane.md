@@ -12,7 +12,7 @@ Provide the sessions in scope and the agent's channel facts for each. Immediate 
 
 ### Hook lane declarations
 
-An integration supplies event translation, [yield policy](reduction.md#hook-lane-yielding) per surface and the pairings it needs. Tool matching is shared. Form batches stay scoped to the agent, session and turn.
+An integration supplies event translation, [yield policy](reduction.md#hook-lane-yielding) per surface and the pairings it needs. Without a yield policy every approval stays on its hook. Tool matching is shared. Form batches stay scoped to the agent, session and turn.
 
 A rejected or unanswerable blocking frame must release the relay without a decision. If two connections claim the same request, the original live route keeps it. Release the duplicate. Stop the old reader before its descriptor can be reused by a new connection.
 

@@ -22,6 +22,7 @@ A list entry or a file alone cannot put a session on screen. Presence needs live
 |---|---|
 | A source is unreadable | Uncertainty can temporarily freeze the presence judgment. An empty authoritative result has a different meaning. |
 | A session ends or its evidence expires | It leaves the visible set. Replaying history alone cannot revive it. |
+| A request is still unanswered | The session [stays](design/perception.md#unanswered-requests) while the process that asked is verified running, even with no app or terminal showing it. |
 | A working turn's executor is confirmed dead | The turn can be aborted even if the session survives. A failed process query cannot prove death. |
 
 [Presence and revival](design/perception.md) defines the clocks, expiry, and conflicting evidence. [Mechanisms](design/mechanisms.md) gives timing limits.

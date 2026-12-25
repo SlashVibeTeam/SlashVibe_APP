@@ -15,7 +15,8 @@ import Foundation
 /// - Multiple entries for the same `sessionID` are merged last-writer-wins in arrival order (the consumer builds the table);
 ///   a `title` change of an already-built session must land as a descriptor observation handed to the reducer, and taking only
 ///   the first value at card-build time is a violation (for the consumer's duty see the `PersistedSessionOwner` contract).
-/// - Archiving is the only removal signal; a provider-side hard delete produces no tombstone.
+/// - Archiving is the only removal signal. A provider-side hard delete produces no tombstone of its own; an owner that can prove
+///   one delivers the entry as archived.
 public struct SessionManifestEntry: Sendable, Equatable {
     public let sessionID: SessionID
     /// The current session name (a live value, following user renames with re-delivery); nil = this source cannot supply it right now, not a terminal state.
@@ -31,21 +32,26 @@ public struct SessionManifestEntry: Sendable, Equatable {
     /// after a compaction rename the persistent index source delivers the new value. A path whose file is not on disk, such as a
     /// rollout the provider has compressed, is delivered as nil until the file is back.
     public var recordPath: URL?
-    /// Archived on the provider side (threads.archived / GUI repo archive flag).
+    /// Archived on the provider side (threads.archived / GUI repo archive flag), or proven deleted there.
     public var isArchived: Bool
+    /// When the provider's own status of the session last showed no approval dialog open; nil while one is open, or when
+    /// this source cannot tell.
+    public var approvalDialogsClosedAt: Date?
 
     public init(
         sessionID: SessionID,
         title: String? = nil,
         lastActivityAt: Date? = nil,
         recordPath: URL? = nil,
-        isArchived: Bool = false
+        isArchived: Bool = false,
+        approvalDialogsClosedAt: Date? = nil
     ) {
         self.sessionID = sessionID
         self.title = title
         self.lastActivityAt = lastActivityAt
         self.recordPath = recordPath
         self.isArchived = isArchived
+        self.approvalDialogsClosedAt = approvalDialogsClosedAt
     }
 }
 

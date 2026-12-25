@@ -5,7 +5,7 @@ import Foundation
 /// channel that produces the evidence; the core reduction does not know providers — a new provider that forgets to declare it fails at compile time.
 ///
 /// Orthogonal to the process identity kind (`AgentProcessKind`, whether a changed pid means rebind or ignore): the two are
-/// declared by the channel separately and not derived from each other.
+/// declared separately and not derived from each other.
 public enum ProbeSignalReliability: Sendable, Equatable, Hashable {
     /// System-authoritative signals (`NSRunningApplication` verdict, GUI list membership, kernel process table):
     /// absence is a fact, with no jitter to absorb.

@@ -53,17 +53,24 @@ final class CodexDaemonApprovalWatch: Sendable {
         defer { stop() }
         while !Task.isCancelled {
             do {
-                try await client.withSession { (session: inout CodexDaemonSession) throws(CodexIPCReplyError) in
+                // True only for a successful read that says the thread is not waiting; unknown is not that.
+                let settled = try await client.withSession {
+                    (session: inout CodexDaemonSession) throws(CodexIPCReplyError) -> Bool in
                     try session.initialize()
-                    guard try session.terminal(self.id)?.status.activeFlags?.contains("waitingOnApproval") == true,
-                          !self.state.withLock({ $0.stopped }) else { return }
+                    guard let thread = try session.thread(self.id), let waiting = thread.status.waitingOnApproval,
+                          !self.state.withLock({ $0.stopped }) else { return false }
+                    guard waiting else { return true }
+                    guard thread.activePath != nil else { return false }
                     do {
                         try self.listen(session.socket)
                     } catch {
                         SlashVibeLog.log("codex daemon approval stream: \(error)", category: .agent, level: .warning)
                         throw .connectionLost
                     }
+                    return false
                 }
+                // The terminal may have answered while nothing was listening.
+                if settled { events.yield(.synchronized(conversationID: id, requests: [])) }
             } catch {
                 if !Task.isCancelled {
                     SlashVibeLog.log("codex daemon approval unavailable: \(error)", category: .agent, level: .warning)

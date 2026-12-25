@@ -273,6 +273,11 @@ public enum CodexObservationAdapter: HookObservationAdapter {
         evidence: AgentObservationEvidence,
         frameID: String
     ) -> Result<[AgentObservation], HookAdapterRejection> {
+        // A subagent's request is left to the native prompt: nothing reports the end of an interrupted subagent (SubagentStop
+        // runs only on normal completion, Interrupt carries no agent_id), so a card holding it could wait forever.
+        if HookText.sanitized(payload.agentID) != nil {
+            return .success([])
+        }
         guard let turnKey = resolveTurnKey(payload) else {
             return .failure(HookAdapterRejection(frameID: frameID, reason: "PermissionRequest missing turn_id"))
         }

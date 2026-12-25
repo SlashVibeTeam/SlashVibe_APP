@@ -85,6 +85,7 @@ extension AgentObservationReducer {
 
     /// Handle turn started:
     /// - The same turn already exists → fill in taskPrompt / role (duplicate started)
+    /// - A subagent turn starts again after it ended → a new run replaces it (`beginsNewRun`)
     /// - New main turn → replace the old main turn (removeCompletion effect), subagent turns are kept
     /// - New subagent turn → create a spawn record in the parent turn's activityLog (side effect), then create the subagent turn
     static func startTurn(
@@ -101,8 +102,9 @@ extension AgentObservationReducer {
             evidence: observation.evidence
         )
 
-        // The same turn already exists → fill in taskPrompt / role
-        if let existing = presence.turns[turnID] {
+        // The same turn already exists → fill in taskPrompt / role, unless this start begins a new run of it.
+        if let existing = presence.turns[turnID],
+           !beginsNewRun(of: existing, parentTurnKey: parentTurnKey, at: observation.occurredAt) {
             var turn = existing
             var nextPresence = presence
             var changed = false
@@ -211,6 +213,13 @@ extension AgentObservationReducer {
         var next = registry
         next.upsert(presence: nextPresence, state: state)
         return applied(observation, registry: next, effects: effects)
+    }
+
+    /// A resumed subagent keeps its identity, so a start that names its parent and is dated after the turn ended is a new
+    /// run. Codex also reports a subagent's own prompt as a start, without a parent: that one repeats the turn.
+    private static func beginsNewRun(of turn: Turn, parentTurnKey: String?, at startedAt: Date) -> Bool {
+        guard turn.isSubagent, parentTurnKey != nil, let endedAt = terminalEndedAt(of: turn.state) else { return false }
+        return startedAt > endedAt
     }
 
     /// Startup replay reads a turn start written before the app started; live tailing reads a line the
@@ -392,15 +401,7 @@ extension AgentObservationReducer {
             rejudgeLog.forceCloseRunningTools(at: observation.occurredAt)
             // `.completed` deliberately keeps plan approvals pending (the user may not have handled them);
             // once the turn is re-judged to aborted, they can no longer be handled and must be resolved here.
-            var drained: Set<UserInputID> = []
-            for request in rejudgeLog.inputInbox.requests {
-                if rejudgeLog.resolveUserInput(
-                    id: request.id,
-                    resolution: .resolvedAtSource(at: observation.occurredAt)
-                ) {
-                    drained.insert(request.id)
-                }
-            }
+            let drained = rejudgeLog.resolvePendingUserInputs(at: observation.occurredAt)
             nextTurn.activityLog = rejudgeLog
 
             var state = observationState

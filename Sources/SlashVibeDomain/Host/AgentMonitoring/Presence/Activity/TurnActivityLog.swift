@@ -57,6 +57,21 @@ public struct TurnActivityLog: Sendable, Equatable {
         }
     }
 
+    /// Resolve as `.resolvedAtSource` every pending request that `isOver` selects. Returns the IDs closed, whose reply
+    /// routes the caller drains.
+    public mutating func resolvePendingUserInputs(
+        at date: Date,
+        where isOver: (UserInputRequest) -> Bool = { _ in true }
+    ) -> Set<UserInputID> {
+        var closed: Set<UserInputID> = []
+        for request in inputInbox.requests where isOver(request) {
+            if resolveUserInput(id: request.id, resolution: .resolvedAtSource(at: date)) {
+                closed.insert(request.id)
+            }
+        }
+        return closed
+    }
+
     /// Call only after a writeback succeeds or the source explicitly resolves it.
     @discardableResult
     public mutating func resolveUserInput(

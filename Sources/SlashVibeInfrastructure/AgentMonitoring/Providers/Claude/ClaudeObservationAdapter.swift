@@ -40,13 +40,13 @@ public enum ClaudeObservationAdapter: HookObservationAdapter {
         case "UserPromptSubmit":
             return withApprovalPolicy(turnStarted(id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, frameID: frameID), id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence)
         case "PreToolUse":
-            return withApprovalPolicy(toolStarted(id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, frameID: frameID), id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence)
+            return withApprovalPolicy(inSubagentTurn(toolStarted(id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, frameID: frameID), payload: decoded, context: context), id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence)
         case "PostToolUse":
-            return withApprovalPolicy(toolEnded(id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, failure: nil, frameID: frameID), id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence)
+            return withApprovalPolicy(inSubagentTurn(toolEnded(id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, failure: nil, frameID: frameID), payload: decoded, context: context), id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence)
         case "PostToolUseFailure":
-            return withApprovalPolicy(toolEnded(id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, failure: decoded.error, frameID: frameID), id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence)
+            return withApprovalPolicy(inSubagentTurn(toolEnded(id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, failure: decoded.error, frameID: frameID), payload: decoded, context: context), id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence)
         case "PermissionRequest":
-            return withApprovalPolicy(userInputRequested(id: id, payload: decoded, deliveryMode: deliveryMode, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, frameID: frameID), id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence)
+            return withApprovalPolicy(inSubagentTurn(userInputRequested(id: id, payload: decoded, deliveryMode: deliveryMode, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, frameID: frameID), payload: decoded, context: context), id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence)
         case "Elicitation", "ElicitationResult":
             return elicitation(id: id, payload: decoded, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, frameID: frameID)
         case "SubagentStart":
@@ -174,13 +174,13 @@ public enum ClaudeObservationAdapter: HookObservationAdapter {
         evidence: AgentObservationEvidence,
         frameID: String
     ) -> Result<[AgentObservation], HookAdapterRejection> {
-        guard let turnKey = sanitized(payload.promptID) else {
+        guard let promptID = sanitized(payload.promptID) else {
             return .failure(HookAdapterRejection(frameID: frameID, reason: "StopFailure missing prompt_id"))
         }
         let completion = TurnCompletionObservation(text: sanitized(payload.lastAssistantMessage))
-        return .success([
-            makeObservation(id: id, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, payload: .turn(turnKey: turnKey, parentTurnKey: nil, observation: .failed(completion)))
-        ])
+        // A subagent's failed call ends its own turn, not the prompt's.
+        let agentID = sanitized(payload.agentID)
+        return .success([makeObservation(id: id, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, payload: .turn(turnKey: agentID ?? promptID, parentTurnKey: agentID == nil ? nil : promptID, observation: .failed(completion)))])
     }
 
     // MARK: - Tool activity
