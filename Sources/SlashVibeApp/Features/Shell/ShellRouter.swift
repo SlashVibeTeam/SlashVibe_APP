@@ -1,3 +1,4 @@
+import SlashVibeApplication
 import SlashVibeDomain
 import SwiftUI
 
@@ -18,6 +19,7 @@ final class ShellRouter: ObservableObject {
         /// Edit the billing address.
         case billingAddress
         case contact
+        case problemReport
         case signOut
         case rerunGuide
     }
@@ -27,6 +29,13 @@ final class ShellRouter: ObservableObject {
     func present(_ overlay: Overlay) { self.overlay = overlay }
     func toggle(_ overlay: Overlay) { self.overlay = self.overlay == overlay ? nil : overlay }
     func dismiss() { overlay = nil }
+
+    /// What a "Report a bug" entry does. Nil in a build without problem reports, and an entry without an action is not
+    /// drawn.
+    func reportBugAction(_ makeModel: (@MainActor () -> ProblemReportModel)?) -> (() -> Void)? {
+        guard makeModel != nil else { return nil }
+        return { [weak self] in self?.present(.problemReport) }
+    }
 }
 
 private struct ShellRouterKey: EnvironmentKey {
