@@ -18,23 +18,6 @@
         }
       }
     },
-    "onboarding.agent.claudeCode.cliAbsent" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Claude Code isn't installed yet. It will connect automatically once installed."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未检测到 Claude Code，安装后自动接入。"
-          }
-        }
-      }
-    },
     "onboarding.agent.claudeCode.hint" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -52,19 +35,19 @@
         }
       }
     },
-    "onboarding.agent.codex.cliAbsent" : {
+    "onboarding.agent.cliAbsent" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex isn't installed yet. It will connect automatically once installed."
+            "value" : "%@ isn't installed yet. It will connect automatically once installed."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未检测到 Codex，安装后自动接入。"
+            "value" : "未检测到 %@，安装后自动接入。"
           }
         }
       }
@@ -171,6 +154,40 @@
         }
       }
     },
+    "onboarding.agent.hooksNotice" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selecting an agent adds hooks to its settings. The original is backed up first."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选中后，SlashVibe 会在该 Agent 的配置里加入 hook，改动前先备份原文件。"
+          }
+        }
+      }
+    },
+    "onboarding.agent.messageLine" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@：%2$@"
+          }
+        }
+      }
+    },
     "onboarding.agent.openCode.pluginConflict" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -188,19 +205,36 @@
         }
       }
     },
+    "onboarding.agent.readOnly" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reads local records only. Its settings are not changed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只读取本地记录，不修改它的配置。"
+          }
+        }
+      }
+    },
     "onboarding.agent.subtitle" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choose whether to show Claude Code and Codex sessions on Screen. You can change this later in Settings."
+            "value" : "Choose the agents whose sessions show on Screen. You can leave them all off and change this later in Settings."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择是否在 Screen 上显示 Claude Code 和 Codex 会话。之后可在设置中修改。"
+            "value" : "选择要在 Screen 上显示哪些 Agent 的会话。可以都不选，之后在设置中修改。"
           }
         }
       }

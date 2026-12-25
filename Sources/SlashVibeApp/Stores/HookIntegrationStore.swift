@@ -4,7 +4,7 @@ import SlashVibeDeviceProtocols
 import SlashVibeInfrastructure
 
 /// Source of truth for Agent integration consent and switches: one switch per provider; on = the user consents to install (including Codex
-/// one-click trust), off = uninstall. The one-time prompt on the home page and the Settings "Agent Connections" page share this store.
+/// one-click trust), off = uninstall. The onboarding agents page and the Settings "Agent Connections" page share this store.
 ///
 /// What is persisted is the **consent set** (the desired state); the actual installation on disk is carried out by `HookInstaller`,
 /// and the launch reconcile only covers providers inside the consent set.
@@ -21,8 +21,8 @@ final class HookIntegrationStore: ObservableObject {
     /// Codex trust pending (installation already succeeded); nil = trust has no anomaly. Set by a switch install, a trust
     /// retry, and every startup check or patrol that reconciles Codex, so trust it could not write shows too.
     @Published private(set) var codexTrustPendingReason: CodexTrustPendingReason?
-    /// User-readable reason for the most recent operation failure, attributed per provider (the inline red text appears only on
-    /// its own provider row, with the switch on or off); a switch operation or a trust retry clears its provider's old text when it starts.
+    /// User-readable reason for the most recent operation failure, attributed per provider (Settings shows it on that provider's
+    /// row, onboarding in a line naming it, whether it is on or off); a switch operation or a trust retry clears its provider's old text when it starts.
     @Published private(set) var lastFailureTexts: [String: String] = [:]
     /// Error floating window: so people also know when the settings page is not in front of them (a switch that fails elsewhere, a failed
     /// or automatically shut off integration from a background health check, a failed trust retry).
@@ -31,8 +31,8 @@ final class HookIntegrationStore: ObservableObject {
     /// Providers whose CLI is not installed on this machine: consent remains (the switch stays on), and installation is deferred until the CLI is ready.
     /// Changes only with the config directory on disk and is refreshed when the list appears; shown as inline gray text, distinct from the failure red text.
     @Published private(set) var cliAbsentProviders: Set<String> = []
-    /// Grok Bot is a read-only source: it only reads its local conversation cache and writes no third-party config, so it does not enter the consent set;
-    /// on by default, and can be turned off in settings.
+    /// Grok Bot is a read-only source: it only reads its local conversation cache and writes no third-party config, so it does not enter the consent set.
+    /// Off on a new install; on for an older one that never stored the switch.
     @Published private(set) var grokBotEnabled: Bool
 
     private let defaults: UserDefaults
@@ -46,8 +46,8 @@ final class HookIntegrationStore: ObservableObject {
     init(defaults: UserDefaults, installer: HookInstaller) {
         self.defaults = defaults
         self.installer = installer
-        self.grokBotEnabled = defaults.object(forKey: Self.grokBotEnabledKey) as? Bool ?? true
         if let stored = defaults.stringArray(forKey: Self.enabledProvidersKey) {
+            // The stored choice is the user's, an empty one included.
             self.enabledProviders = Set(stored)
         } else if defaults.bool(forKey: OnboardingStateStore.completionStorageKey) {
             // Onboarding is complete but no choice was ever written: these installs already wrote hooks for Claude Code and Codex
@@ -56,26 +56,17 @@ final class HookIntegrationStore: ObservableObject {
             self.enabledProviders = Set(legacy)
             defaults.set(legacy.sorted(), forKey: Self.enabledProvidersKey)
         } else {
-            // Fresh install: write no third-party config before the user chooses; the home page asks (`needsDecision`).
-            self.enabledProviders = []
-        }
-        self.needsDecision = defaults.stringArray(forKey: Self.enabledProvidersKey) == nil
-    }
-
-    /// The user has not yet made a choice about Agent integration (fresh install); the home page asks once on this basis.
-    @Published private(set) var needsDecision: Bool
-
-    /// Answer to the home page prompt: Connect = turn on the agents the prompt names, those with `connectedByPrompt` (each installs
-    /// on its own); Later = persist an empty choice, and afterwards it is changed only in settings.
-    func decide(connect: Bool) {
-        needsDecision = false
-        if connect {
-            for provider in Provider.allCases where provider.connectedByPrompt {
-                setEnabled(true, for: provider)
+            // New install: nothing is on. Invariant: the choice is stored from the first launch, so skipping onboarding, quitting
+            // midway or relaunching for Screen Recording never leaves an install that reads as an older one.
+            // The Grok Bot key is written first: a launch interrupted between the two takes this branch again.
+            if defaults.object(forKey: Self.grokBotEnabledKey) == nil {
+                defaults.set(false, forKey: Self.grokBotEnabledKey)
             }
-        } else {
-            persistConsent()
+            self.enabledProviders = []
+            defaults.set([String](), forKey: Self.enabledProvidersKey)
         }
+        // Read after the branches, which store it for a new install; a missing key is an older install, where Grok Bot was on.
+        self.grokBotEnabled = defaults.object(forKey: Self.grokBotEnabledKey) as? Bool ?? true
     }
 
     func isEnabled(_ provider: Provider) -> Bool {
@@ -276,7 +267,6 @@ final class HookIntegrationStore: ObservableObject {
     }
 
     private func persistConsent() {
-        needsDecision = false
         defaults.set(Array(enabledProviders).sorted(), forKey: Self.enabledProvidersKey)
         onConsentChanged?(enabledProviders)
     }
@@ -347,18 +337,6 @@ extension HookIntegrationStore.Provider {
         case .claudeCode: "Claude Code"
         case .codex: "Codex"
         case .openCode: "OpenCode"
-        }
-    }
-
-    /// Whether the home page prompt's Connect turns this agent on. The prompt names Claude Code and Codex; OpenCode is not in the
-    /// prompt text and is turned on only from the settings page.
-    ///
-    /// The switch is exhaustive: an agent added to the consent set says whether the prompt connects it, so the prompt copy and this
-    /// stay in step.
-    var connectedByPrompt: Bool {
-        switch self {
-        case .claudeCode, .codex: true
-        case .openCode: false
         }
     }
 }

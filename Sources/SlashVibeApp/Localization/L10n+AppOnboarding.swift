@@ -8,16 +8,12 @@ extension L10n {
             String(localized: LocalizedStringResource("onboarding.agent.autoDisabled", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
-        static var onboardingAgentClaudeCodeCliAbsent: String {
-            String(localized: LocalizedStringResource("onboarding.agent.claudeCode.cliAbsent", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
-        }
-
         static var onboardingAgentClaudeCodeHint: String {
             String(localized: LocalizedStringResource("onboarding.agent.claudeCode.hint", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
-        static var onboardingAgentCodexCliAbsent: String {
-            String(localized: LocalizedStringResource("onboarding.agent.codex.cliAbsent", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
+        static func onboardingAgentCliAbsent(_ name: String) -> String {
+            L10n.string("onboarding.agent.cliAbsent", table: "AppOnboarding", arguments: [name])
         }
 
         static var onboardingAgentCodexHint: String {
@@ -44,8 +40,20 @@ extension L10n {
             String(localized: LocalizedStringResource("onboarding.agent.error.generic", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
+        static var onboardingAgentHooksNotice: String {
+            String(localized: LocalizedStringResource("onboarding.agent.hooksNotice", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
+        static func onboardingAgentMessage(_ name: String, _ text: String) -> String {
+            L10n.string("onboarding.agent.messageLine", table: "AppOnboarding", arguments: [name, text])
+        }
+
         static var onboardingAgentOpenCodePluginConflict: String {
             String(localized: LocalizedStringResource("onboarding.agent.openCode.pluginConflict", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
+        static var onboardingAgentReadOnly: String {
+            String(localized: LocalizedStringResource("onboarding.agent.readOnly", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
         static var onboardingAgentSubtitle: String {

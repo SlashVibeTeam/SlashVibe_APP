@@ -8,9 +8,10 @@ import Testing
 /// Agent Monitoring and what the resume after it brings back, as the agent and the outside world see it. This is the suspend and
 /// resume the launch gate runs while the onboarding guide is run again (docs/pitfalls/suspend-resume-silent-death.md).
 ///
-/// Entry: the runtime's lifecycle verbs and the hook stdin Claude Code hands to its hook command (`HookLaneScenario`).
-/// Exit: the socket the agent's hooks connect to, the JSON the relay prints for the agent, the published snapshot, and the
-/// completion notifications the outside world receives.
+/// Entry: the runtime's lifecycle verbs, the agent's monitoring switch, and the hook stdin Claude Code hands to its hook
+/// command (`HookLaneScenario`, `ClaudeDataPlaneScenario`). Exit: the socket the agent's hooks connect to, the JSON the relay
+/// prints for the agent, the published snapshot, the completion notifications the outside world receives, and the reason the
+/// agent's row shows.
 @Suite
 @MainActor
 struct AgentMonitoringRuntimeTests {
@@ -86,6 +87,52 @@ struct AgentMonitoringRuntimeTests {
             // Exit drains what the sources still hold before it ends the stream, and that takes longer under a full run's load.
             let ended = await eventuallyHolds("the lane's snapshot stream ends on exit", timeout: .seconds(10)) { snapshots.isEnded }
             try #require(ended)
+        }
+    }
+
+    @Test(.bug(id: "agent-turned-off-during-setup-keeps-its-sessions",
+               "An agent turned off while the onboarding guide is run again keeps its sessions on the list and on the device afterwards"))
+    func anAgentTurnedOffWhileTheRuntimeIsSuspendedHasNoSessionOnTheCardAfterTheResume() async throws {
+        let scenario = try await ClaudeDataPlaneScenario.start()
+        let lane = scenario.lane.lane
+        try await withTeardown({ await scenario.stop() }) {
+            let shown = await eventuallyHolds("the session is on the card") { await scenario.mainTurn() != nil }
+            try #require(shown)
+
+            await scenario.runtime.suspend()
+            lane.hookIntegration.setEnabled(false, for: .claudeCode)
+            while lane.hookIntegration.isInFlight(.claudeCode) { await Task.yield() }
+            try #require(!lane.hookIntegration.isEnabled(.claudeCode))
+            // The pass the switch starts is over before the resume, as it is long before the guide ends.
+            await scenario.runtime.applyConsent()
+            try #require(await scenario.mainTurn() != nil, "a suspended runtime leaves the card as it is")
+
+            try await scenario.resume()
+
+            let gone = await eventuallyHolds("the session of the agent that is off leaves the card") {
+                await lane.coordinator.latestSnapshot()?.presences[ClaudeDataPlaneScenario.sessionID] == nil
+            }
+            #expect(gone)
+        }
+    }
+
+    @Test
+    func afterAStartTheAgentThatCouldNotBeConnectedSaysWhy() async throws {
+        let directory = URL(fileURLWithPath: "/tmp", isDirectory: true)
+            .appendingPathComponent("sv-badsettings-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hooks = try HookLaneScenario.claudeHooks(in: directory)
+        let settings = Data("{ \"theme\": ".utf8)
+        try settings.write(to: URL(fileURLWithPath: hooks.configPath))
+
+        let scenario = try await HookLaneScenario.start(
+            jumpPort: RecordingJumpExecutor(), consented: [.claudeCode], hooks: [hooks])
+        try await withTeardown({ await scenario.stop() }) {
+            #expect(scenario.lane.hookIntegration.lastFailureText(for: .claudeCode) == L10n.Notices.Agent.claudeSettingsInvalid)
+            #expect(scenario.lane.hookIntegration.isEnabled(.claudeCode))
+            let onDisk = try Data(contentsOf: URL(fileURLWithPath: hooks.configPath))
+            #expect(onDisk == settings)
         }
     }
 

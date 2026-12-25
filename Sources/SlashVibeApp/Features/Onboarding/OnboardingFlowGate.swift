@@ -2,27 +2,52 @@ import SlashVibeApplication
 import SlashVibeDeviceProtocols
 
 /// Page and notice selection for the onboarding shell. Only `.preparation`
-/// shows the permission page; a lost device or permission later pauses the
+/// has the setup pages; a lost device or permission later pauses the
 /// current lesson in place and resumes it once restored.
 enum OnboardingFlowGate {
     enum Notice: Equatable { case none, reconnect, missingPermissions }
 
-    static func showsPermissions(step: DeviceTutorialCoordinator.Step) -> Bool {
-        step == .preparation
+    /// The pages of the `.preparation` step, in the order the user meets them. They are not tutorial
+    /// steps: checkpoints store the raw values of `DeviceTutorialCoordinator.Step`.
+    enum PreparationPage: Int, CaseIterable { case account, permissions, agents }
+
+    /// Nil outside `.preparation`. The account page leaves on its own once signed in;
+    /// `accountSkipped` records that Next left it signed out, `permissionsPassed` that the
+    /// permission page was left.
+    static func preparationPage(step: DeviceTutorialCoordinator.Step, isPreview: Bool, signedIn: Bool,
+                                accountSkipped: Bool, permissionsPassed: Bool) -> PreparationPage? {
+        guard step == .preparation else { return nil }
+        if isPreview { return .permissions }
+        if !signedIn && !accountSkipped { return .account }
+        return permissionsPassed ? .agents : .permissions
     }
 
-    /// The account page comes first on the preparation step and leaves on its own once
-    /// signed in. `passed` records that Next left it signed out.
-    static func showsAccount(step: DeviceTutorialCoordinator.Step, isPreview: Bool,
-                             signedIn: Bool, passed: Bool) -> Bool {
-        step == .preparation && !isPreview && !signedIn && !passed
+    /// The permission page leaves without Next once everything it asks for is there.
+    /// No other page does.
+    static func continuesAutomatically(page: PreparationPage?, allPermissions: Bool,
+                                       connectionConfirmed: Bool, sceneActive: Bool) -> Bool {
+        page == .permissions && allPermissions && connectionConfirmed && sceneActive
     }
 
-    /// Share of the flow reached. The account page and every step take one slot
-    /// each, so the bar moves on every page, whether or not the account page was shown.
-    static func progress(step: DeviceTutorialCoordinator.Step, onAccountPage: Bool) -> Double {
-        let slots = Double(DeviceTutorialCoordinator.Step.allCases.count + 1)
-        return onAccountPage ? 1 / slots : Double(step.rawValue + 2) / slots
+    /// Where Back leads from the agents page: the permission page, unless it would continue by
+    /// itself again at once; then an account page that Next left signed out; else nowhere.
+    static func agentsBackTarget(allPermissions: Bool, connectionConfirmed: Bool,
+                                 returnsToAccount: Bool) -> PreparationPage? {
+        let bouncesBack = continuesAutomatically(page: .permissions, allPermissions: allPermissions,
+                                                 connectionConfirmed: connectionConfirmed, sceneActive: true)
+        if !bouncesBack { return .permissions }
+        return returnsToAccount ? .account : nil
+    }
+
+    /// Share of the flow reached. Every preparation page and every later step takes one slot,
+    /// so the bar moves on every page, whether or not the account page was shown.
+    /// `page` is nil exactly when `step` is past `.preparation`.
+    static func progress(step: DeviceTutorialCoordinator.Step, page: PreparationPage?) -> Double {
+        let pages = PreparationPage.allCases.count
+        // The preparation pages stand in for the one `.preparation` step.
+        let slots = DeviceTutorialCoordinator.Step.allCases.count - 1 + pages
+        let reached = page.map { $0.rawValue + 1 } ?? step.rawValue + pages
+        return Double(reached) / Double(slots)
     }
 
     /// Next never waits for permissions or the device; lessons that need them

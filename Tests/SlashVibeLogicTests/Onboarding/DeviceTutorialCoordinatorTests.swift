@@ -16,7 +16,7 @@ struct DeviceTutorialCoordinatorTests {
         subject.boardChanged = { deliveries.append($0) }
         subject.start()
         defer { subject.stop() }
-        subject.continueAfterPermissions(granted: true, deviceReady: true)
+        subject.continueFromPreparation()
         let content = OnboardingPracticeContent(title: "Updated title", prompt: "Request",
             context: "Context", suggestedPrompt: "Suggestion", received: "Received", confirmed: "Confirmed")
         subject.setPracticeContent(content)
@@ -140,16 +140,10 @@ struct DeviceTutorialCoordinatorTests {
         _ = subject.consume(event(.dismissSelected))
         subject.receive(.init(kind: .cancelled, startedAt: start, sessionDuration: 1, audio: nil))
     }
-    @Test func setupRequiresBothPermissionsAndVerifiedDeviceCommunication() {
+    @Test func leavingSetupStartsPackingAndAnEarlyKeyPressDoesNotSkipIt() {
         let subject = DeviceTutorialCoordinator(); subject.start()
         defer { subject.stop() }
-        subject.continueAfterPermissions(granted: false, deviceReady: true)
-        #expect(subject.snapshot.step == .preparation)
-        subject.continueAfterPermissions(granted: true, deviceReady: false)
-        #expect(subject.snapshot.step == .preparation)
-        subject.advanceManually()
-        #expect(subject.snapshot.step == .preparation)
-        subject.continueAfterPermissions(granted: true, deviceReady: true)
+        subject.continueFromPreparation()
         #expect(subject.snapshot.step == .collection)
         #expect(!subject.snapshot.ready)
         subject.markIntroVisible()

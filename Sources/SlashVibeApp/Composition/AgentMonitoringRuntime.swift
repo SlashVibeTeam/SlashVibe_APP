@@ -147,8 +147,12 @@ final class AgentMonitoringRuntime {
         for plane in planes {
             guard await continueOrSuspend(generation) else { return }
             await plane.attachConsumers()
-            if plane.isEnabled(consented: consented) {
+            // The switches are read as they are now: one can change while this start is still under way. A switch turned off
+            // while suspended never reached `applyConsent`'s collection, so that agent's session cards are collected here.
+            if plane.isEnabled(consented: hookIntegration.enabledProviders) {
                 await activatePlane(plane)
+            } else {
+                await endTrackedSessions(product: plane.product)
             }
         }
 

@@ -79,7 +79,6 @@ struct DashboardPageView: View {
                         VStack(alignment: .leading, spacing: n(20)) {
                             header
                             if showsPermissionBanner { permissionBanner }
-                            AgentConsentBanner(store: appServices.hookIntegration)
                             usageReview
                             recordsPreview(wide: wideLayout, width: availableWidth)
                             // The permission cards take up space, and the home page stays one screen: while the permission banner shows, the personal dictionary is not shown.

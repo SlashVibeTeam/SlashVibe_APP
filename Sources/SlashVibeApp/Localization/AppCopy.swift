@@ -28,10 +28,6 @@ enum AppCopy {
     static var addWord: String { L10n.string("addWord", table: "AppUI") }
     static func addedByYouCount(_ a0: Int) -> String { L10n.string("addedByYouCount", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale))]) }
     static func agentConnected(_ a0: Int) -> String { L10n.string("agentConnected", table: "AppUI", arguments: [a0]) }
-    static var agentConsentConnect: String { L10n.string("agentConsentConnect", table: "AppUI") }
-    static var agentConsentHint: String { L10n.string("agentConsentHint", table: "AppUI") }
-    static var agentConsentLater: String { L10n.string("agentConsentLater", table: "AppUI") }
-    static var agentConsentTitle: String { L10n.string("agentConsentTitle", table: "AppUI") }
     static var agentNotDetected: String { L10n.string("agentNotDetected", table: "AppUI") }
     static var agentsChapter: String { L10n.string("agentsChapter", table: "AppUI") }
     static var agentsChapterHint: String { L10n.string("agentsChapterHint", table: "AppUI") }

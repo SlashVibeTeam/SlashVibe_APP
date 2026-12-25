@@ -20,4 +20,15 @@ struct OnboardingLanguageSwitchTests {
         }
         #expect(rasters.chinese != rasters.english)
     }
+
+    @Test func agentListFollowsLanguageSwitch() async throws {
+        let store = makeUntouchedAgentStore()
+        let size = OnboardingAgentListTests.canvas
+        let rasters = try await rasterAcrossLanguageSwitch(size: size) {
+            AnyView(OnboardingAgentList(store: store)
+                .frame(width: size.width, height: size.height)
+                .background(.black))
+        }
+        #expect(rasters.chinese != rasters.english)
+    }
 }

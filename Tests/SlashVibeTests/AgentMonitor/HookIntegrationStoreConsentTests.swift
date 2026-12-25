@@ -6,13 +6,14 @@ import SlashVibeInfrastructure
 @testable import SlashVibeApp
 import Testing
 
-/// HookIntegrationStore consent default: on first install (key never written) all are on by default;
-/// the user's explicit choice (including all off) once persisted always overrides the default.
+/// HookIntegrationStore: what a new install and an older one start with, and what a switch and a reconcile do
+/// (docs/modules/App/persistent-state.md; design/mechanisms.md "Hook installation").
 @Suite @MainActor struct HookIntegrationStoreConsentTests {
 
     private let consentKey = "agentIntegration.enabledProviders"
+    private let grokBotKey = "agentIntegration.grokBotEnabled"
 
-    /// The installer is touched only on toggle operations; default-value assertions do not touch disk, so an empty shell with a temp path suffices.
+    /// For assertions on what the preferences hold: an installer that knows no provider touches no file.
     private func makeStore(
         defaults: UserDefaults
     ) -> HookIntegrationStore {
@@ -28,53 +29,117 @@ import Testing
         return HookIntegrationStore(defaults: defaults, installer: installer)
     }
 
-    @Test
-    func freshInstallWritesNothingUntilUserDecides() {
-        let ephemeral = makeEphemeralDefaults()
-        let store = makeStore(defaults: ephemeral.defaults)
-        #expect(!store.isEnabled(.claudeCode))
-        #expect(!store.isEnabled(.codex))
-        #expect(store.needsDecision)
-        #expect(ephemeral.defaults.stringArray(forKey: consentKey) == nil)
+    private func finishOnboarding(_ defaults: UserDefaults, skipped: Bool) {
+        OnboardingStateStore(defaults: defaults, screenRecordingGrantedAtLaunch: false).finishTutorial(skipped: skipped)
     }
 
     @Test
-    func grokBotIsOnByDefaultAndItsSwitchPersistsOutsideTheConsentSet() {
+    func aNewInstallHasEverythingOffAndNothingWritten() async throws {
+        let sandbox = try Sandbox()
+        let claude = sandbox.mirroring(try #require(AgentProduct.claudeCode.hookSpec))
+        let codex = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let installer = sandbox.installer([claude, codex])
+        let store = HookIntegrationStore(defaults: makeEphemeralDefaults().defaults, installer: installer)
+
+        #expect(store.enabledProviders.isEmpty)
+        #expect(!store.grokBotEnabled)
+        // What the launch does with the consent set.
+        try await installer.reconcileHealthReport(
+            await installer.startupHealthCheck(consentedProviders: store.enabledProviders)
+        )
+        for path in [claude.configPath, codex.configPath, sandbox.relay.path] {
+            #expect(!FileManager.default.fileExists(atPath: path))
+        }
+    }
+
+    @Test(.bug(id: "new-install-read-as-older",
+               "A new install that turned no agent on had Claude Code and Codex connected on the launch after onboarding"),
+          arguments: [true, false])
+    func finishingOnboardingWithNothingTurnedOnLeavesEverythingOffOnTheNextLaunch(skipped: Bool) {
+        let ephemeral = makeEphemeralDefaults()
+        _ = makeStore(defaults: ephemeral.defaults)
+        finishOnboarding(ephemeral.defaults, skipped: skipped)
+
+        let next = makeStore(defaults: ephemeral.defaults)
+
+        #expect(next.enabledProviders.isEmpty)
+        #expect(!next.grokBotEnabled)
+    }
+
+    @Test
+    func theOneAgentTurnedOnBeforeARelaunchMidwayStaysTheOnlyOne() async throws {
+        let sandbox = try Sandbox()
+        let claude = sandbox.mirroring(try #require(AgentProduct.claudeCode.hookSpec))
+        let codex = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let defaults = makeEphemeralDefaults().defaults
+        let store = HookIntegrationStore(defaults: defaults, installer: sandbox.installer([claude, codex]))
+
+        store.setEnabled(true, for: .codex)
+        while store.isInFlight(.codex) { await Task.yield() }
+        let installer = sandbox.installer([claude, codex])
+        let relaunched = HookIntegrationStore(defaults: defaults, installer: installer)
+        try await installer.reconcileHealthReport(
+            await installer.startupHealthCheck(consentedProviders: relaunched.enabledProviders)
+        )
+        finishOnboarding(defaults, skipped: false)
+
+        let next = makeStore(defaults: defaults)
+        #expect(next.enabledProviders == ["codex"])
+        #expect(!next.grokBotEnabled)
+        #expect(sandbox.managedText(codex).contains("slashvibe"))
+        #expect(!FileManager.default.fileExists(atPath: claude.configPath))
+    }
+
+    /// Installs from the "all on by default" period stored no choice and already have Claude Code and Codex connected: those
+    /// stay, also after onboarding is run again, and no other agent is turned on for them.
+    @Test
+    func anOlderInstallWithNoStoredChoiceKeepsClaudeCodeCodexAndGrokBot() {
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set(true, forKey: OnboardingStateStore.completionStorageKey)
+        let store = makeStore(defaults: ephemeral.defaults)
+        #expect(store.enabledProviders == ["claude", "codex"])
+        #expect(store.grokBotEnabled)
+
+        OnboardingStateStore(defaults: ephemeral.defaults, screenRecordingGrantedAtLaunch: false).resetForRerun()
+
+        let rerun = makeStore(defaults: ephemeral.defaults)
+        #expect(rerun.enabledProviders == ["claude", "codex"])
+        #expect(rerun.grokBotEnabled)
+    }
+
+    /// A stored choice holds, an empty one included, and an install that never stored the Grok Bot switch keeps it on.
+    @Test(arguments: [["codex"], []])
+    func anOlderInstallKeepsItsStoredChoice(stored: [String]) {
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set(true, forKey: OnboardingStateStore.completionStorageKey)
+        ephemeral.defaults.set(stored, forKey: consentKey)
+
+        let store = makeStore(defaults: ephemeral.defaults)
+
+        #expect(store.enabledProviders == Set(stored))
+        #expect(store.grokBotEnabled)
+    }
+
+    @Test
+    func grokBotsSwitchPersistsOutsideTheConsentSet() {
         let ephemeral = makeEphemeralDefaults()
         let store = makeStore(defaults: ephemeral.defaults)
         var callbacks = 0
         store.onConsentChanged = { _ in callbacks += 1 }
+
+        store.setGrokBotEnabled(true)
         #expect(store.grokBotEnabled)
-
-        store.setGrokBotEnabled(false)
-        #expect(!store.grokBotEnabled)
         #expect(callbacks == 1)
-        #expect(ephemeral.defaults.stringArray(forKey: consentKey) == nil)
-        #expect(!makeStore(defaults: ephemeral.defaults).grokBotEnabled)
-
-        store.setGrokBotEnabled(false)
-        #expect(callbacks == 1)
-    }
-
-    @Test
-    func declineIsPersistedAndNotAskedAgain() {
-        let ephemeral = makeEphemeralDefaults()
-        let store = makeStore(defaults: ephemeral.defaults)
-        store.decide(connect: false)
-        #expect(!store.needsDecision)
         #expect(ephemeral.defaults.stringArray(forKey: consentKey) == [])
-        #expect(!makeStore(defaults: ephemeral.defaults).needsDecision)
-    }
+        #expect(makeStore(defaults: ephemeral.defaults).grokBotEnabled)
 
-    @Test
-    func existingInstallFromDefaultOnEraKeepsBothProviders() {
-        let ephemeral = makeEphemeralDefaults()
-        ephemeral.defaults.set(true, forKey: OnboardingStateStore.completionStorageKey)
-        let store = makeStore(defaults: ephemeral.defaults)
-        #expect(store.isEnabled(.claudeCode))
-        #expect(store.isEnabled(.codex))
-        #expect(!store.needsDecision)
-        #expect(ephemeral.defaults.stringArray(forKey: consentKey) == ["claude", "codex"])
+        store.setGrokBotEnabled(true)
+        #expect(callbacks == 1)
+
+        // A switch value already there on a new install is the user's and is not overwritten.
+        let seeded = makeEphemeralDefaults()
+        seeded.defaults.set(true, forKey: grokBotKey)
+        #expect(makeStore(defaults: seeded.defaults).grokBotEnabled)
     }
 
     /// The startup check and the patrol connect agents with no switch operation. When one cannot be connected, its row says why
@@ -268,6 +333,7 @@ import Testing
     private struct Sandbox {
         let root: URL
         let bundledRelay: URL
+        var relay: URL { root.appendingPathComponent("hook-relay") }
 
         init() throws {
             root = FileManager.default.temporaryDirectory
@@ -282,7 +348,7 @@ import Testing
         ) -> HookInstaller {
             HookInstaller(
                 relayBundledURL: bundledRelay,
-                relayDestinationURL: root.appendingPathComponent("hook-relay"),
+                relayDestinationURL: relay,
                 manifestURL: root.appendingPathComponent("hook-manifest.json"),
                 providers: providers,
                 slashvibeVersion: "test",
@@ -309,15 +375,6 @@ import Testing
         func managedText(_ spec: HookInstaller.ProviderSpec) -> String {
             (try? String(contentsOfFile: spec.configPath, encoding: .utf8)) ?? ""
         }
-    }
-
-    @Test
-    func persistedChoiceOverridesDefaultOn() {
-        let ephemeral = makeEphemeralDefaults()
-        ephemeral.defaults.set(["codex"], forKey: consentKey)
-        let store = makeStore(defaults: ephemeral.defaults)
-        #expect(!store.isEnabled(.claudeCode))
-        #expect(store.isEnabled(.codex))
     }
 
     /// After a toggle operation persists consent, `onConsentChanged` fires (the monitoring runtime starts/stops the data plane accordingly);

@@ -9,7 +9,8 @@ import Testing
 /// live: the lane is `AgentMonitorComposition.make`'s, started in a sandbox of its own, and the lines of a real capture of
 /// Claude Code's hooks (`Tests/Fixtures/AgentMonitor/replay/claude/hook/`) run through the packaged relay.
 ///
-/// A scenario hands in the agent it exercises and the consent that starts its plane (`ClaudeDataPlaneScenario` hands in Claude's).
+/// A scenario hands in the agent it exercises, the consent that starts its plane and the hooks its installer may write
+/// (`ClaudeDataPlaneScenario` hands in Claude's).
 /// Only explicitly configured hooks and provider planes run.
 ///
 /// Entry: the runtime's lifecycle verbs, and the hook stdin Claude Code hands to its hook command. Exit: the published snapshot,
@@ -51,10 +52,12 @@ final class HookLaneScenario {
     ///   - consented: the providers whose monitoring switch is on, as a user's preferences hold them.
     ///   - claude: registers Claude's plane with these inputs, for a scenario that keeps Claude Code's state in a sandbox of its
     ///     own; nil registers no plane.
+    ///   - hooks: the agents whose configuration the installer knows (`claudeHooks(in:)`); none installs nothing and checks nothing.
     static func start(
         jumpPort: any JumpAnchorExecutionPort,
         consented: Set<HookIntegrationStore.Provider> = [],
-        claude: ClaudeComposition.Inputs? = nil
+        claude: ClaudeComposition.Inputs? = nil,
+        hooks: [HookInstaller.ProviderSpec] = []
     ) async throws -> HookLaneScenario {
         let root = URL(fileURLWithPath: "/tmp", isDirectory: true)
             .appendingPathComponent("sv-hooklane-\(UUID().uuidString.prefix(8))", isDirectory: true)
@@ -66,7 +69,7 @@ final class HookLaneScenario {
         inputs.hookSockets = [.claudeCode: claudeSocket]
         inputs.jumpPort = jumpPort
         inputs.processLaunchTime = { _ in .unknown }
-        inputs.hookProviders = []
+        inputs.hookProviders = hooks
         inputs.hookRelayDestinationURL = root.appendingPathComponent("relay")
         inputs.hookManifestURL = root.appendingPathComponent("manifest.json")
         let defaults = makeEphemeralDefaults().defaults
@@ -91,6 +94,16 @@ final class HookLaneScenario {
             throw error
         }
         return scenario
+    }
+
+    /// Claude's hook spec as the product declares it, with its settings file and sockets moved into `directory`, which exists.
+    static func claudeHooks(in directory: URL) throws -> HookInstaller.ProviderSpec {
+        let real = try #require(AgentProduct.claudeCode.hookSpec)
+        return .init(
+            provider: real.provider, configPath: directory.appendingPathComponent("settings.json").path,
+            socketPath: directory.appendingPathComponent("hooks.sock").path,
+            managedEvents: real.managedEvents, format: real.format,
+            statusLineSocketPath: directory.appendingPathComponent("statusline.sock").path)
     }
 
     /// The gate starts the runtime again. Returns once the lane takes connections again.

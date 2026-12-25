@@ -16,7 +16,7 @@ One runtime serves the machine. A second launch activates the first. Consumers m
 
 | Transition | Required behavior |
 |---|---|
-| Start or resume | Subscribe before producing. Resume the same session registry. Repeated activation is harmless. |
+| Start or resume | Subscribe before producing. Resume the same session registry, and end the sessions of an integration that is off, including one revoked during the pause. Repeated activation is harmless. |
 | Pause | Hide presentation, stop producers before readers, then stop scheduling and hooks. Release routes and leave pending actions read-only. Finish persisted batches already delivered. Drop new probes and hook frames. |
 | Revoke one integration | Stop its usage accounting and collection, end its shown sessions and clear reply routes. Other agents continue. |
 | Quit | Pause, reject new subscriptions, finish upstream streams, drain buffered work, then close consumers and outputs. A stale pause cannot stop a newer activation. |

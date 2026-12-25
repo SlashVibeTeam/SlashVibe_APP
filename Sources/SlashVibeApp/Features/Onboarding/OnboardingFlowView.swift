@@ -19,6 +19,8 @@ struct OnboardingFlowView: View {
     @State private var started = false
     @State private var connectionAdmitted = false
     @State private var tutorialAdmitted = false
+    /// The permission page was left and the step is still `.preparation`: the agents page is up.
+    @State private var permissionsPassed = false
     @State private var confirmsPermissionSkip = false
     @State private var relaunchGraceEnded = false
     @State private var didRequestScreenRecording = false
@@ -50,19 +52,22 @@ struct OnboardingFlowView: View {
     private var allPermissions: Bool {
         practicePermissions && permissions.screenRecording == .granted && store.screenRecordingGrantedAtLaunch
     }
-    private var showsAccount: Bool {
-        OnboardingFlowGate.showsAccount(step: step, isPreview: isPreview,
-            signedIn: appServices.credentials.isLoggedIn, passed: store.accountSkipped)
+    private var preparationPage: OnboardingFlowGate.PreparationPage? {
+        OnboardingFlowGate.preparationPage(step: step, isPreview: isPreview,
+            signedIn: appServices.credentials.isLoggedIn, accountSkipped: store.accountSkipped,
+            permissionsPassed: permissionsPassed)
     }
+    private var showsPreparation: Bool { preparationPage != nil }
+    private var showsAccount: Bool { preparationPage == .account }
+    private var showsAgents: Bool { preparationPage == .agents }
     private var showsConnection: Bool {
-        store.isFirstRun && !isPreview && allPermissions && !connectionAdmitted && !showsAccount
+        preparationPage == .permissions && store.isFirstRun && !isPreview && allPermissions && !connectionAdmitted
     }
-    private var showsPermissions: Bool { OnboardingFlowGate.showsPermissions(step: step) }
     /// After the screen-recording relaunch the checkpoint is still `.preparation`
     /// and auto-continue fires within the first polls; keep the permission page
     /// off screen meanwhile. It appears if anything is still missing after the grace.
     private var hidesRelaunchPermissionPage: Bool {
-        !isPreview && step == .preparation && store.pendingStep == .permissions && !relaunchGraceEnded
+        !isPreview && step == .preparation && !showsAgents && store.pendingStep == .permissions && !relaunchGraceEnded
     }
     private var practicePermissions: Bool {
         permissions.microphone == .granted && permissions.accessibilityGranted
@@ -100,7 +105,7 @@ struct OnboardingFlowView: View {
                             #endif
                         }
                         .overlayPreferenceValue(OnboardingControllerAnchor.self) { anchors in
-                            if anchors.controller != nil, let viewport = anchors.viewport, !showsPermissions, step != .collection, step != .split, step != .complete, !leavingPostures {
+                            if anchors.controller != nil, let viewport = anchors.viewport, !showsPreparation, step != .collection, step != .split, step != .complete, !leavingPostures {
                                 OnboardingControllerTransition(
                                     viewport: geometry.size,
                                     entersFromSplit: step == .statuses,
@@ -157,9 +162,12 @@ struct OnboardingFlowView: View {
                         }
                     }
                     if connectionAdmitted && allPermissions && !tutorialAdmitted { admitTutorial(saved) }
-                    if step == .preparation && scenePhase == .active {
-                        tutorial.continueAfterPermissions(granted: allPermissions && !showsAccount, deviceReady: connectionAdmitted)
-                    } else if step != .preparation {
+                    if step == .preparation {
+                        if OnboardingFlowGate.continuesAutomatically(page: preparationPage, allPermissions: allPermissions,
+                            connectionConfirmed: connectionAdmitted, sceneActive: scenePhase == .active) {
+                            leavePermissionPage()
+                        }
+                    } else {
                         await appServices.onboardingVoicePreview.pollTutorialDevice()
                         tutorial.setReady(OnboardingFlowGate.practiceReady(step: step, deviceReady: deviceReady,
                             microphone: permissions.microphone == .granted))
@@ -195,7 +203,7 @@ struct OnboardingFlowView: View {
                 // Esc answers the cancel role, so it only closes the dialog; signing in stays on the account card.
                 Button(showsAccount ? OnboardingCopy.back : OnboardingCopy.skipPermissionsBack, role: .cancel) {}
                 Button(OnboardingCopy.skipPermissionsContinue) {
-                    if showsAccount { store.setAccountSkipped(true) } else { continueFromPreparation() }
+                    if showsAccount { store.setAccountSkipped(true) } else { leavePermissionPage() }
                 }
             } message: {
                 Text((showsAccount ? [OnboardingCopy.accountOff] : missingPermissionEffects).joined(separator: "\n"))
@@ -211,7 +219,7 @@ struct OnboardingFlowView: View {
     private func canvas(size: CGSize) -> some View {
         if hidesRelaunchPermissionPage {
             Color.black
-        } else if !showsPermissions && step == .collection {
+        } else if !showsPreparation && step == .collection {
             ZStack {
                 OnboardingCollectionStage(
                     size: size,
@@ -231,10 +239,10 @@ struct OnboardingFlowView: View {
             teachingCanvas(width: size.width)
                 // Keep the first-column anchor, but remove every other visual
                 // immediately when its movie starts. No fading or layout shift.
-                .opacity(leavingPostures && !showsPermissions ? 0 : 1)
+                .opacity(leavingPostures && !showsPreparation ? 0 : 1)
                 .transaction { if leavingPostures { $0.animation = nil } }
-                .allowsHitTesting(!leavingPostures || showsPermissions)
-                .accessibilityHidden(leavingPostures && !showsPermissions)
+                .allowsHitTesting(!leavingPostures || showsPreparation)
+                .accessibilityHidden(leavingPostures && !showsPreparation)
                 .overlayPreferenceValue(OnboardingPostureAnchor.self) { anchor in
                     if let anchor, (posturesEntering && step == .split) || leavingPostures {
                         GeometryReader { geometry in
@@ -268,11 +276,11 @@ struct OnboardingFlowView: View {
             }.frame(height: n(28)).padding(.top, n(60))
             GeometryReader { contentGeometry in
                 Group {
-                    if (step == .split || leavingPostures) && !showsPermissions {
+                    if (step == .split || leavingPostures) && !showsPreparation {
                         rightContent
                             .frame(maxWidth: .infinity)
                             .frame(height: contentGeometry.size.height, alignment: .center)
-                    } else if step == .complete && !showsPermissions {
+                    } else if step == .complete && !showsPreparation {
                         HStack(alignment: .center, spacing: n(64)) {
                             rightContent
                                 .frame(maxWidth: n(440), alignment: .leading)
@@ -281,7 +289,11 @@ struct OnboardingFlowView: View {
                                 .frame(width: n(540))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                         }.frame(height: contentGeometry.size.height)
-                    } else if showsPermissions {
+                    } else if showsAgents {
+                        OnboardingAgentList(store: appServices.hookIntegration)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: contentGeometry.size.height, alignment: .top)
+                    } else if showsPreparation {
                         HStack(alignment: .center, spacing: n(40)) {
                             leftContent
                                 .frame(width: (width - n(128)) * 0.51, alignment: .leading)
@@ -338,7 +350,7 @@ struct OnboardingFlowView: View {
                     }
                 }
                 .buttonStyle(.svText)
-                .disabled(showsPermissions ? !returnsToAccount : !tutorial.canGoBack)
+                .disabled(showsPreparation ? !canGoBackInPreparation : !tutorial.canGoBack)
                 Spacer()
                 if step != .complete {
                     if !isPreview {
@@ -359,7 +371,7 @@ struct OnboardingFlowView: View {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color(hex: 0x2E2E2E))
-                    Rectangle().fill(green).frame(width: geometry.size.width * OnboardingFlowGate.progress(step: step, onAccountPage: showsAccount))
+                    Rectangle().fill(green).frame(width: geometry.size.width * OnboardingFlowGate.progress(step: step, page: preparationPage))
                 }
             }.frame(height: n(2)).padding(.top, n(26)).padding(.bottom, n(30))
         }.padding(.horizontal, n(64)).foregroundStyle(Color(hex: 0xE8EEF1))
@@ -371,15 +383,18 @@ struct OnboardingFlowView: View {
         if isPreview { tutorial.advanceVisualPreview(); return }
         #endif
         if step == .preparation {
-            if !showsAccount && missingPermissionEffects.isEmpty { continueFromPreparation() }
+            if showsAgents { tutorial.continueFromPreparation() }
+            else if !showsAccount && missingPermissionEffects.isEmpty { leavePermissionPage() }
             else { confirmsPermissionSkip = true }
         } else {
             tutorial.advanceManually()
         }
     }
-    private func continueFromPreparation() {
+    /// Next, the confirmed skip and the automatic continue all leave the permission page here.
+    /// A checkpoint past `.preparation` resumes its lesson; otherwise the agents page follows.
+    private func leavePermissionPage() {
         admitTutorial(store.savedTutorial)
-        tutorial.continueFromPreparation()
+        if step == .preparation { permissionsPassed = true }
     }
     /// Consequences are explained only when the user chooses to continue without them.
     private var missingPermissionEffects: [String] {
@@ -406,17 +421,31 @@ struct OnboardingFlowView: View {
             return
         }
         #endif
-        if returnsToAccount { store.setAccountSkipped(false) } else { tutorial.back() }
+        if showsAgents {
+            guard let target = agentsBackTarget else { return }
+            permissionsPassed = false
+            if target == .account { store.setAccountSkipped(false) }
+        } else if returnsToAccount {
+            store.setAccountSkipped(false)
+        } else {
+            tutorial.back()
+        }
     }
-    /// Back on the permission page reopens an account page that Next left signed out.
+    /// Back on a preparation page can reopen an account page that Next left signed out.
     private var returnsToAccount: Bool {
         step == .preparation && store.accountSkipped && !appServices.credentials.isLoggedIn
     }
+    private var agentsBackTarget: OnboardingFlowGate.PreparationPage? {
+        OnboardingFlowGate.agentsBackTarget(allPermissions: allPermissions,
+            connectionConfirmed: connectionAdmitted, returnsToAccount: returnsToAccount)
+    }
+    private var canGoBackInPreparation: Bool { showsAgents ? agentsBackTarget != nil : returnsToAccount }
 
     @ViewBuilder private var leftContent: some View {
-        if showsPermissions {
+        if showsPreparation {
             VStack(alignment: .leading, spacing: n(36)) {
-                if showsAccount { heading(OnboardingCopy.accountTitle, OnboardingCopy.accountSubtitle) } else {
+                if showsAccount { heading(OnboardingCopy.accountTitle, OnboardingCopy.accountSubtitle) }
+                else {
                 heading(showsConnection ? OnboardingCopy.connectionTitle : (store.offersScreenRecordingRestart(for: permissions.screenRecording) ? CreatorCopy.restartTitle : OnboardingCopy.prepareTitle),
                     showsConnection ? OnboardingCopy.connectDevice : OnboardingCopy.prepareSubtitle)
                 }
@@ -448,7 +477,7 @@ struct OnboardingFlowView: View {
         if showsAccount { OnboardingAccountCard(credentials: appServices.credentials) }
         else if showsConnection { deviceArtwork }
         // Next, Back, Skip and the automatic continue all remove the cards, and the guide leaves with them.
-        else if showsPermissions { permissionCards.onDisappear { permissions.dismissSettingsGuide() } }
+        else if showsPreparation { permissionCards.onDisappear { permissions.dismissSettingsGuide() } }
         else if step == .split || leavingPostures { posturesContent }
         else if step == .complete {
             VStack(alignment: .leading, spacing: n(24)) {

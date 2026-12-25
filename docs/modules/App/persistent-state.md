@@ -23,8 +23,8 @@ Install the first `ai.slashvibe.desktop` build manually after quitting the old a
 | `onboarding.accountSkipped` | The account page was passed signed out; kept across the Screen Recording relaunch, cleared on completion and rerun |
 | `permissions.accessibility.promptRequested` | One-time accessibility-permission prompt flag; if not cleared, the prompt is not shown again |
 | `slashvibe.auth.username` / `slashvibe.auth.displayName` | Cached profile, cleared when the active backend changes (`slashvibe.auth.origin`) |
-| `agentIntegration.enabledProviders` | Set of agents that agreed to install hooks (string array) |
-| `agentIntegration.grokBotEnabled` | Grok Bot read-only source switch; a corrupted or wrong-type value is treated as true |
+| `agentIntegration.enabledProviders` | Set of agents whose hooks are switched on (string array). A new install stores it empty on first launch. Missing on a completed install means the older default, Claude Code and Codex. |
+| `agentIntegration.grokBotEnabled` | Grok Bot read-only source switch. A new install stores false on first launch. A missing, corrupted or wrong-type value is treated as true. |
 | `device.firmware.versionRecord.v1` | [Completed installs](../Device/update-distribution.md) for background update planning. Live probes never write this record. Discard corrupt JSON. |
 | Other UI / settings keys (language, audio device, voice config, etc.) | See [AppPreferenceKeys.swift](../../../Sources/SlashVibeApp/Stores/AppPreferenceKeys.swift) (each key carries a doc comment) |
 
