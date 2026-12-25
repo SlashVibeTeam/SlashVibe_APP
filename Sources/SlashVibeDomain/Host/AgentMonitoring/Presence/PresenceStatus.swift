@@ -1,6 +1,7 @@
 /// The current primary status of an agent presence.
 ///
-/// PresenceStatus is not an independently mutable source of truth; it is derived each time from the most recent Turn.
+/// PresenceStatus is not an independently mutable source of truth; it is derived each time from the pending requests of the
+/// presence and the state of its main turn.
 public enum PresenceStatus: Sendable, Equatable {
     case ready
     case working
@@ -10,9 +11,8 @@ public enum PresenceStatus: Sendable, Equatable {
     case failed
     case aborted
 
-    public init(turn: Turn?) {
-        let inputInbox = turn?.inputInbox ?? UserInputInbox()
-
+    /// `turn` is the main turn; `inputInbox` can also hold requests of subagent turns, which outrank its state.
+    public init(turn: Turn?, inputInbox: UserInputInbox) {
         // Priority: plan approval → tool approval → userAction → question.
         // plan approval / userAction both project to .needsApproval, with no new independent state
         // (needsApproval's semantics are the generalized "agent is waiting on the user"; card faces and copy are

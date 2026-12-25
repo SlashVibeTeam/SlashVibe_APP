@@ -3,7 +3,7 @@ import Foundation
 /// The Presence aggregate root of one agent session.
 ///
 /// The main turn and all active subagent turns live together in the turns map, distinguished by Turn.parentTurnID.
-/// status and inputInbox are always derived from the current main turn and not stored separately.
+/// status and inputInbox are always derived from the turns and not stored separately.
 public struct AgentPresence: Sendable, Equatable, Identifiable {
     public static let maximumPromptHistoryEntries = 5
 
@@ -46,12 +46,29 @@ public struct AgentPresence: Sendable, Equatable, Identifiable {
         turns.filter { $0.value.isSubagent && $0.value.state.isTerminal == false }
     }
 
+    /// The turns whose unresolved requests the session waits on, in inbox order: the main turn, then the subagent turns
+    /// still running. A subagent can ask after the main turn has ended or been replaced.
+    public var inputTurns: [Turn] {
+        let subagentTurns = activeSubagentTurns.values.sorted {
+            ($0.startedAt, $0.id.turnKey) < ($1.startedAt, $1.id.turnKey)
+        }
+        return [currentMainTurn].compactMap { $0 } + subagentTurns
+    }
+
+    /// The unresolved requests of `inputTurns`, in that order.
     public var inputInbox: UserInputInbox {
-        currentMainTurn?.inputInbox ?? UserInputInbox()
+        let inboxes = inputTurns.map(\.inputInbox)
+        return UserInputInbox(
+            requests: inboxes.flatMap(\.requests),
+            // Request IDs carry their turn, so the turns never share a key.
+            questionAnswers: inboxes.reduce(into: [:]) { answers, inbox in
+                answers.merge(inbox.questionAnswers) { first, _ in first }
+            }
+        )
     }
 
     public var status: PresenceStatus {
-        PresenceStatus(turn: currentMainTurn)
+        PresenceStatus(turn: currentMainTurn, inputInbox: inputInbox)
     }
 
     /// Latest activity time — the max activity/completion time across all turns.

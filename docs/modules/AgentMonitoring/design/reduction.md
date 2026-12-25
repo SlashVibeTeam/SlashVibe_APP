@@ -4,7 +4,7 @@ Each turn has one account of the work and its pending decisions, even when the h
 
 ## Model
 
-A session without a main turn is ready. One main turn owns its progress, tasks and activities. Independent subagent turns may outlive it. Pending requests are the unresolved activities, with blocking questions ahead of asynchronous ones.
+A session without a main turn is ready. One main turn owns its progress, tasks and activities. Independent subagent turns may outlive it. Pending requests are the unresolved activities of the main turn and of every subagent turn still working, with blocking questions ahead of asynchronous ones. A finished main turn therefore still waits for the user while a subagent asks.
 
 ### Identity and IDs
 
@@ -25,7 +25,7 @@ A native event can arrive through both a live connection and a record on disk. I
 
 ### Sender process ancestor chain
 
-Use kernel evidence from the connection, never a self-reported PID. The relay's direct parent supplies the executor and its launch time for the [death check](perception.md#zombie-turn-check). If ancestry is unavailable the check cannot infer death.
+Use kernel evidence from the connection, never a self-reported PID. The relay's direct parent supplies the executor and its launch time for the [death check](perception.md#zombie-turn-check) and for holding [unanswered requests](perception.md#unanswered-requests). If ancestry is unavailable, neither applies.
 
 ### Observation
 
@@ -37,7 +37,7 @@ Reject a malformed frame, unknown envelope, missing identity or invalid required
 
 A first work event can precede the start notice. Ignore policy, surface and end for an unknown session. Repeated starts fill missing context without resetting current work. Merge only supplied descriptor fields, independently by fact time. Surface follows the last report. [Return targets](perception.md#returning-to-the-session-jumpanchor) have their own priority.
 
-A session end seals the record. Ending a turn separately releases its reply routes. See [when the session can return](perception.md#revoking-an-end).
+A session end seals the record. A direct end is final: a session hook, a live archive or delete event, or the user turning the provider off. It closes the pending requests and releases their reply routes, except in a turn run by a known [process](#sender-process-ancestor-chain) other than the known one ending: two processes can hold one session. An end read from persisted records may be temporary and keeps them. An end for a session already ended or expired is ignored as stale, and turning the provider off ends only the sessions on screen. Ending a turn separately releases its reply routes. See [when the session can return](perception.md#revoking-an-end).
 
 ## Turn
 
@@ -51,7 +51,7 @@ When a turn ends, close its pending inputs and release their reply routes. A pla
 
 | Outcome | Plan approval | Work still in progress |
 |---|---|---|
-| Completed | May remain until replacement or session end | Preserve tool state for late results. |
+| Completed | May remain until replacement or a direct [session end](#session) | Preserve tool state for late results. |
 | Failed | Close it | Preserve tool state for late results. |
 | Interrupted | Close it | Force-close running tools and preserve confirmed successes and failures. |
 
@@ -75,7 +75,7 @@ A single activity can generate multiple decisions. Establish identity before off
 
 ### Requests
 
-A tool start alone neither requests nor resolves approval. Pair a hook approval lacking a tool ID with an unpaired tool in the same session and turn by name and operation. Use FIFO only for identical operations. Keep unmatched requests unbound. A bound tool ending closes a pending hook approval. Native requests wait for their own source.
+A tool start alone neither requests nor resolves approval. Pair a hook approval lacking a tool ID with an unpaired tool in the same session and turn by name and operation. Use FIFO only for identical operations. Keep unmatched requests unbound. A tool's end, even one reported after its turn ended, closes every pending request the tool gates: a bound hook or OpenCode approval, and a question or plan anchored to the call. Native approvals wait for their own source. Questions and plans anchored to a message, and user actions, have no gating tool. A source can also report that [no approval dialog is open](agents/claude.md#permission-dialogs): that closes the hook approvals asked before then, in every turn. The report is not activity and does not move the session clock.
 
 - Merge a repeated request's prompt or stronger capability. Reject conflicting operations, question structures or tool references sharing a key. Only explicit route loss can downgrade an action.
 - Keep early resolutions until their request arrives or the turn ends or changes. A late request with a known answer appears resolved. Prefer explicit answers over ambiguous closure. Reject a contradictory decision and keep the first.
@@ -84,7 +84,7 @@ A tool start alone neither requests nor resolves approval. Pair a hook approval 
 
 ### Plan approval
 
-A plan can require approval even when its body is private. Tell the user when the body is unavailable. Keep it separate from tool permissions. Its lifetime follows the [turn outcome](#how-a-turn-ends).
+A plan can require approval even when its body is private. Tell the user when the body is unavailable. Keep it separate from tool permissions. The end of a gating tool closes it. Otherwise its lifetime follows the [turn outcome](#how-a-turn-ends).
 
 A read-only plan has no options. For actionable plans the adapter supplies unique option keys and determines exactly which choices require feedback.
 

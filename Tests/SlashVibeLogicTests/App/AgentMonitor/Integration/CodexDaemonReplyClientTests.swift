@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SlashVibeApplication
 import SlashVibeDomain
 @testable import SlashVibeInfrastructure
 import Testing
@@ -53,6 +54,56 @@ import Testing
         }
         await client.unfollowApprovals(conversationID: "thread-a")
         #expect(daemon.calls.filter { $0.method == "response" }.map(\.params) == [#"{"decision":"decline"}"#])
+    }
+
+    /// design/agents/codex-contracts.md "Questions and approvals": the terminal answers while SlashVibe's connection is
+    /// down. A failed read, or a thread the daemon has not loaded, says nothing about the request.
+    @Test(.bug(id: "codex-daemon-answer-lost-in-outage",
+               "a terminal answer during a dropped connection left the card waiting until the turn ended"),
+          arguments: [FakeCodexDaemon.ThreadState.unreadable, .notLoaded])
+    func anAnswerLostInAnOutageStopsWaitingOnceTheThreadReadsAsSettled(unknown: FakeCodexDaemon.ThreadState) async throws {
+        let daemon = FakeCodexDaemon(behavior: .answers)
+        try daemon.start()
+        defer { daemon.stop() }
+        let terminal = try await SharedTerminal(daemon: daemon)
+        let reads = daemon.reads
+
+        daemon.drop(thenReporting: unknown)
+        try #require(await eventuallyHolds("the watch reads the thread again, twice") { daemon.reads >= reads + 2 })
+        #expect(await terminal.status == .needsApproval)
+
+        daemon.report(.answered)
+        _ = await eventuallyHolds("the card goes back to working") { await terminal.status == .working }
+        await terminal.ingress.shutdown()
+    }
+
+    @Test func aRequestStillOpenAfterAnOutageKeepsWaiting() async throws {
+        let daemon = FakeCodexDaemon(behavior: .answers)
+        try daemon.start()
+        defer { daemon.stop() }
+        let terminal = try await SharedTerminal(daemon: daemon)
+
+        daemon.drop(thenReporting: .waiting)
+        // The new connection hears the open request again, with one asked while nothing listened.
+        _ = await eventuallyHolds("both requests are pending") { await terminal.pendingApprovals == 2 }
+
+        await terminal.ingress.shutdown()
+    }
+
+    /// The rollout can report the command's end while the daemon still asks; only the daemon says the request is over.
+    @Test func aTerminalApprovalKeepsWaitingWhenItsCommandEndsInTheRollout() async throws {
+        let daemon = FakeCodexDaemon(behavior: .answers)
+        try daemon.start()
+        defer { daemon.stop() }
+        let terminal = try await SharedTerminal(daemon: daemon)
+
+        try await terminal.read(rolloutItem: [
+            "type": "function_call", "name": "exec_command", "call_id": "cmd-1", "arguments": #"{"cmd":"ls"}"#])
+        try await terminal.read(rolloutItem: ["type": "function_call_output", "call_id": "cmd-1", "output": "ok"])
+
+        #expect(await terminal.status == .needsApproval)
+        #expect(await terminal.pendingApprovals == 1)
+        await terminal.ingress.shutdown()
     }
 
     @Test func aReplySteersOnlyTheOriginalTurn() async throws {
@@ -139,6 +190,18 @@ final class FakeCodexDaemon: @unchecked Sendable {
         case notAWebSocket
     }
 
+    /// What `thread/read` says about `thread-a`.
+    enum ThreadState: Sendable {
+        /// Waiting on an approval.
+        case waiting
+        /// Running on after the terminal answered.
+        case answered
+        /// Not loaded by the daemon.
+        case notLoaded
+        /// The read is rejected.
+        case unreadable
+    }
+
     struct Call: Equatable {
         let method: String
         /// The call's parameters as JSON with sorted keys.
@@ -154,6 +217,8 @@ final class FakeCodexDaemon: @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [Call] = []
     private var listener: Int32 = -1
+    private var state = ThreadState.waiting
+    private var connection: Int32 = -1
 
     init(behavior: Behavior) {
         self.behavior = behavior
@@ -165,6 +230,22 @@ final class FakeCodexDaemon: @unchecked Sendable {
 
     var calls: [Call] {
         lock.withLock { recorded }
+    }
+
+    var reads: Int {
+        calls.filter { $0.method == "thread/read" }.count
+    }
+
+    func report(_ newState: ThreadState) {
+        lock.withLock { state = newState }
+    }
+
+    /// Ends the open connection, with `thread-a` reading as `newState` from then on.
+    func drop(thenReporting newState: ThreadState) {
+        lock.withLock {
+            state = newState
+            if connection >= 0 { shutdown(connection, SHUT_RDWR) }
+        }
     }
 
     func start() throws {
@@ -205,7 +286,11 @@ final class FakeCodexDaemon: @unchecked Sendable {
     }
 
     private func serve(_ fd: Int32) {
-        defer { close(fd) }
+        lock.withLock { connection = fd }
+        defer {
+            lock.withLock { connection = -1 }
+            close(fd)
+        }
         let endOfHead = Data([0x0D, 0x0A, 0x0D, 0x0A])
         var head = Data()
         while !head.suffix(4).elementsEqual(endOfHead), read(fd, into: &head) {}
@@ -245,19 +330,29 @@ final class FakeCodexDaemon: @unchecked Sendable {
                 reply(fd, id: id, result: ["data": ["thread-a", "thread-b"], "nextCursor": NSNull()])
             case (.answers, "thread/read"):
                 let threadID = (message["params"] as? [String: Any])?["threadId"] as? String ?? ""
-                let active = threadID == "thread-a"
-                let status: [String: Any] = [
-                    "type": active ? "active" : "idle", "activeFlags": active ? ["waitingOnApproval"] : []
-                ]
+                var status: [String: Any] = ["type": "idle", "activeFlags": [String]()]
+                if threadID == "thread-a" {
+                    switch lock.withLock({ state }) {
+                    case .waiting: status = ["type": "active", "activeFlags": ["waitingOnApproval"]]
+                    case .answered: status = ["type": "active", "activeFlags": [String]()]
+                    case .notLoaded: status = ["type": "notLoaded"]
+                    case .unreadable:
+                        reply(fd, id: id, error: "thread not found")
+                        continue
+                    }
+                }
                 reply(fd, id: id, result: ["thread": [
                     "id": threadID, "originator": "codex-tui", "path": "/tmp/rollout-a.jsonl", "status": status
                 ]])
             case (.answers, "thread/resume"):
-                send(fd, opcode: 0x1, text: Self.sortedJSON([
-                    "method": "item/commandExecution/requestApproval", "id": 0,
-                    "params": ["threadId": "thread-a", "turnId": "turn-1", "itemId": "cmd-1",
-                               "command": "printf SVAX", "availableDecisions": ["accept", "cancel"]]
-                ]))
+                // Every resume replays the open request; a later one also carries a second.
+                for request in 0..<(calls.filter { $0.method == method }.count > 1 ? 2 : 1) {
+                    send(fd, opcode: 0x1, text: Self.sortedJSON([
+                        "method": "item/commandExecution/requestApproval", "id": request,
+                        "params": ["threadId": "thread-a", "turnId": "turn-1", "itemId": "cmd-\(request + 1)",
+                                   "command": "printf SVAX", "availableDecisions": ["accept", "cancel"]]
+                    ]))
+                }
                 reply(fd, id: id, result: ["thread": ["id": "thread-a"]])
             case (.answers, "thread/turns/list"):
                 let thread = (message["params"] as? [String: Any])?["threadId"] as? String
@@ -367,6 +462,54 @@ final class FakeCodexDaemon: @unchecked Sendable {
               let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
         else { return "<not JSON>" }
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// `thread-a` as a shared terminal in a running turn, followed through the production watch and ingress; created once
+/// the daemon's pending approval has reached the session.
+private struct SharedTerminal {
+    let coordinator: AgentMonitorCoordinator
+    let ingress: CodexDaemonIngress
+    private static let sessionID = SessionID(product: .codex, productSessionID: "thread-a")
+
+    init(daemon: FakeCodexDaemon) async throws {
+        let approvals = CodexDaemonApprovals(daemon: CodexDaemonReplyClient(socketPath: daemon.path))
+        let runtime = AgentWritebackCoordinator(transport: HookTransportSpy(), codexApprovals: approvals)
+        coordinator = AgentMonitorCoordinator(
+            drainPort: runtime, completionPort: CompletionJumpPortSpy(),
+            writebackPort: runtime, jumpPort: CompletionJumpPortSpy())
+        let now = Date().addingTimeInterval(-1)
+        await coordinator.ingest([
+            AgentObservationPayload.session(.started),
+            .session(.surface(.daemonCLI)),
+            .turn(turnKey: "turn-1", parentTurnKey: nil, observation: .started(TurnStartObservation())),
+        ].map {
+            AgentObservation(sessionID: Self.sessionID, occurredAt: now, observedAt: now, evidence: .directEvent, payload: $0)
+        })
+        ingress = CodexDaemonIngress(port: approvals, routeRuntime: runtime)
+        await ingress.attach(coordinator)
+        await ingress.activate()
+        let terminal = self
+        try #require(await eventuallyHolds("the terminal's approval reaches the session") {
+            await terminal.status == .needsApproval
+        })
+    }
+
+    /// A `response_item` of the thread's rollout, as the production parser reads it.
+    func read(rolloutItem payload: [String: String]) async throws {
+        let line = try JSONSerialization.data(withJSONObject: ["type": "response_item", "payload": payload])
+        await coordinator.ingest(CodexRolloutParser.parse(
+            line: String(decoding: line, as: UTF8.self),
+            session: CodexRolloutSessionMeta(threadID: "thread-a", cwd: "/tmp", transcriptPath: "/tmp/rollout-a.jsonl"),
+            observedAt: Date(), currentTurnKey: "turn-1").observations)
+    }
+
+    var status: PresenceStatus? {
+        get async { await coordinator.latestSnapshot()?.presences[Self.sessionID]?.status }
+    }
+
+    var pendingApprovals: Int? {
+        get async { await coordinator.latestSnapshot()?.presences[Self.sessionID]?.inputInbox.pendingApprovals.count }
     }
 }
 

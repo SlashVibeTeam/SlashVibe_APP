@@ -3,9 +3,9 @@ import SlashVibeDeviceProtocols
 import SlashVibeDomain
 @testable import SlashVibeInfrastructure
 
-/// Shared assembly of the OpenCode read-layer test world (design/read-layer.md "Unified read layer"): a `session_v2` temp database
-/// and TUI holder records, through the real index owner, viewer registry and ingress. Driving: `refresh()` is the engine's 3s
-/// `opencode.viewers` tick; `drainBatches()` takes every batch that arrived.
+/// Shared assembly of the OpenCode read-layer test world (design/read-layer.md "Unified read layer"): a `session_v2` temp database,
+/// TUI holder records, a desktop app switch and a running service, through the real index owner, viewer registry and ingress.
+/// Driving: `refresh()` is the engine's 3s `opencode.viewers` tick; `drainBatches()` takes every batch that arrived.
 final class OpenCodeReadLayerWorld: @unchecked Sendable {
 
     typealias SessionFixture = (id: String, idleMSAgo: Double?, archived: Bool)
@@ -16,10 +16,13 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
     let dirs: OpenCodeReadLayerHarness.FixtureDirs
     let index: OpenCodeSessionIndexOwner
     let viewers: OpenCodeViewerRegistry
-    /// OpenCode's reachability probe: the viewer records and the service of one round (design/mechanisms.md "Process probes").
+    /// The desktop app; `setDesktopApp` flips it.
+    private let app: MutableAppRunning
+    /// OpenCode's reachability probe: the viewer records, the desktop app and the service of one round
+    /// (design/mechanisms.md "Process probes").
     let reachability: OpenCodeReachabilityDetector
     let ingress: OpenCodeSessionIngress
-    /// The reachability probe's clock. `setViewer` moves it past the memo, so the next round reads the new record.
+    /// The reachability probe's clock. `setViewer` and `setDesktopApp` move it past the memo, so the next round reads the new fact.
     let probeClock: ClockBox
     private let recorder: ClaudeIngressBatchRecorder
     private let pump: Task<Void, Never>
@@ -27,7 +30,9 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
     static func make(
         now: Date = IngressWorlds.now,
         sessions: [SessionFixture] = [],
-        viewers: [ViewerFixture] = []
+        viewers: [ViewerFixture] = [],
+        desktopAppRunning: Bool = false,
+        monitoringStartedMSAgo: Double = 0
     ) async throws -> OpenCodeReadLayerWorld {
         let dirs = try OpenCodeReadLayerHarness.makeDirs()
         try OpenCodeReadLayerHarness.makeDatabase(dirs: dirs)
@@ -43,8 +48,11 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
             launchTime: OpenCodeReadLayerHarness.launchTimeFake()
         )
         let probeClock = ClockBox()
+        let app = MutableAppRunning(desktopAppRunning)
         let reachability = OpenCodeReachabilityDetector(
             viewers: viewerRegistry,
+            appRunning: app,
+            serviceDetector: OpenCodeServiceDetector(runExecutable: { _, _ in "4242\n" }),
             clock: { [probeClock] in probeClock.now }
         )
         let ingress = OpenCodeSessionIngress(index: index, reachability: reachability)
@@ -56,13 +64,14 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
                 await recorder.record(batch)
             }
         }
-        await ingress.activate()
+        await ingress.activate(now: now.addingTimeInterval(-monitoringStartedMSAgo / 1_000))
         await index.activate()
         return OpenCodeReadLayerWorld(
             now: now,
             dirs: dirs,
             index: index,
             viewers: viewerRegistry,
+            app: app,
             reachability: reachability,
             ingress: ingress,
             probeClock: probeClock,
@@ -76,6 +85,7 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
         dirs: OpenCodeReadLayerHarness.FixtureDirs,
         index: OpenCodeSessionIndexOwner,
         viewers: OpenCodeViewerRegistry,
+        app: MutableAppRunning,
         reachability: OpenCodeReachabilityDetector,
         ingress: OpenCodeSessionIngress,
         probeClock: ClockBox,
@@ -86,6 +96,7 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
         self.dirs = dirs
         self.index = index
         self.viewers = viewers
+        self.app = app
         self.reachability = reachability
         self.ingress = ingress
         self.probeClock = probeClock
@@ -124,9 +135,35 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
         try Self.insert(session, dirs: dirs, now: now)
     }
 
+    /// Writes a session's last turn, its times before the world clock. An end before the start belongs to the turn before it.
+    func setTurn(_ id: String, startedMSAgo: Double?, endedMSAgo: Double?, outcome: String?) throws {
+        let nowMS = now.timeIntervalSince1970 * 1_000
+        try OpenCodeReadLayerHarness.setTurn(
+            dirs: dirs, id: id, busyMS: startedMSAgo.map { nowMS - $0 }, idleMS: endedMSAgo.map { nowMS - $0 }, outcome: outcome
+        )
+    }
+
+    func dropColumn(_ name: String) throws {
+        try OpenCodeReadLayerHarness.dropColumn(dirs: dirs, name: name)
+    }
+
+    func deleteSession(_ id: String) throws {
+        try OpenCodeReadLayerHarness.deleteSession(dirs: dirs, id: id)
+    }
+
     /// Writes the TUI holder record; nil removes every record, so no TUI is live. The next round reads the new record.
     func setViewer(_ viewer: ViewerFixture?) throws {
         try Self.write(viewer, dirs: dirs, now: now)
+        expireProbeMemo()
+    }
+
+    /// Opens or closes the desktop app. The next round reads the new state.
+    func setDesktopApp(running: Bool) {
+        app.running = running
+        expireProbeMemo()
+    }
+
+    private func expireProbeMemo() {
         probeClock.now = probeClock.now.addingTimeInterval(5)
     }
 
@@ -161,11 +198,10 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
 
 extension OpenCodeReadLayerWorld: IngressWorld {
 
-    private static let viewer: ViewerFixture = (pid: 101, sessionID: nil, updatedAtMSAgo: 1_000, termProgram: "iTerm.app")
-
-    /// A live TUI, including one parked on the home page, is the agent program (design/agents/opencode.md "Discovery").
+    /// The cross-ingress scenarios test the shared gate, so the agent program is the desktop app, which reaches every session.
+    /// A terminal reaches only the session it shows; that condition is in `OpenCodeSessionIngressTests`.
     func setAgentProgramRunning(_ running: Bool) async {
-        try? setViewer(running ? Self.viewer : nil)
+        setDesktopApp(running: running)
     }
 
     func addSecondSession() async throws {

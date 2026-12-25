@@ -9,8 +9,8 @@ import SlashVibeDeviceProtocols
 /// an unknown event name rejects the whole frame, recording only the frameID and not the raw data.
 ///
 /// A subagent is a child session with `parentID` (same file, "7. Subagents"): frames of a child session attach to the parent session —
-/// a child-session turn is a sub-turn of the parent session's current turn, tools and approvals inside a child session belong to the parent session's current turn,
-/// and the child session itself creates no card.
+/// a child-session turn is a sub-turn of the parent session's turn that is current when it starts, tools, approvals and questions
+/// inside a child session belong to that sub-turn, and the child session itself creates no card. A sub-turn can outlive its parent turn.
 ///
 /// source policy: `permission.asked` is delivered by the plugin as blocking → `.writeBack`, the rest are fire-and-forget.
 public enum OpenCodeObservationAdapter: HookObservationAdapter {
@@ -61,6 +61,8 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
             return formCreated(frame)
         case "form.replied", "form.cancelled":
             return formEnded(frame)
+        case "slashvibe.reply.failed":
+            return .failure(replyFailed(frame))
         default:
             return .failure(frame.reject("unknown event type: \(decoded.type)"))
         }
@@ -332,6 +334,18 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
         ))])
     }
 
+    // MARK: - Plugin reports
+
+    /// No plugin instance accepted a decision made on the Screen (design/agents/opencode.md "Write-back"). The report has
+    /// nothing to reduce: rejecting it is how it reaches the log. The error kind is outside text, so only an identifier
+    /// passes.
+    private static func replyFailed(_ frame: Frame) -> HookAdapterRejection {
+        let cause = frame.dataString("cause").flatMap { name in
+            name.count <= 64 && name.allSatisfy { $0.isASCII && $0.isLetter } ? name : nil
+        }
+        return frame.reject("permission reply accepted by no plugin instance cause=\(cause ?? "other")")
+    }
+
     // MARK: - Helpers
 
     static let globalFormSessionID = "global"
@@ -387,15 +401,17 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
             )
         }
 
-        /// Ownership of activities (tools, approvals, questions): main session → this session's current turn; child session → parent session's current turn.
+        /// Ownership of activities (tools, approvals, questions): main session → this session's current turn; child session → the
+        /// child's own sub-turn under the parent session, under the key its turn frames use. The parent turn can end or be
+        /// replaced while the child still asks.
         func activityOwner(sessionID explicit: String? = nil) -> (SessionID, String)? {
-            guard let sessionID = explicit ?? dataString("sessionID") else { return nil }
+            guard let sessionID = explicit ?? dataString("sessionID"),
+                  let turnKey = OpenCodeObservationAdapter.sanitized(supplement?.turnKey) else { return nil }
             switch ownership(sessionID: sessionID) {
             case .main(let id):
-                guard let turnKey = OpenCodeObservationAdapter.sanitized(supplement?.turnKey) else { return nil }
                 return (id, turnKey)
-            case .subagent(let parent, let parentTurnKey):
-                return (parent, parentTurnKey)
+            case .subagent(let parent, _):
+                return (parent, OpenCodeObservationAdapter.subagentTurnKey(sessionID: sessionID, turnKey: turnKey))
             case .unattributed:
                 return nil
             }

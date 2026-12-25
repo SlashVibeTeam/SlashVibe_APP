@@ -6,16 +6,19 @@ import SlashVibeDomain
 /// manifest × holding records → pair on discovery.
 ///
 /// - The jump anchor comes only from holding records and does not read the manifest: when the session database cannot be read (schema drift, no database file) jumping stays available.
-/// - Discovery gate = a live TUI exists (including one parked on the home page): a TUI's session list can scroll to sessions
-///   of any working directory, the same nature as the Codex GUI list — discover all unarchived sessions
-///   in the manifest's display window; with no TUI the manifest creates no cards (same gate as design/agents/opencode.md "Discovery"), and sessions are brought onto Screen by
-///   live frames. Discovery delivers started + descriptor + jump anchor (`AgentPresenceClaim`).
-///   The same gate holds for over-age eviction: nothing stops being tracked while no TUI is open.
-///   Turns are not replayed: a turn in progress when SlashVibe restarts waits for the next live frame to fill it in (see design/agents/opencode.md,
-///   "Record reading").
+/// - Discovery: the open desktop app lists sessions of any working directory, so every unarchived session in the manifest's
+///   display window is discovered; a TUI alone brings in only the session it shows (design/agents/opencode.md "Discovery").
+///   Other sessions are brought onto Screen by live frames. Discovery delivers started + descriptor (`AgentPresenceClaim`), and a
+///   jump anchor only from a TUI: without one the session is `heldWithoutAnchor`.
+///   Over-age eviction takes only the gate, the desktop app or any live TUI: nothing stops being tracked while neither runs.
+///   Discovery also replays the session's last turn if it started before this activation, the card's status and time after a
+///   restart (design/agents/opencode.md "Record reading"). A later turn comes from live events: its end replayed ahead of the live
+///   frame would discard the reply that frame carries. The rows are read at that moment, not taken from the delivered entries: a
+///   turn older than the live one would replace it.
 ///
 /// Driving: the manifest stream (`OpenCodeSessionIndexOwner`) updates entries; the engine tick calls `refresh()` to read holding records.
-/// The process facts of a round — a live TUI, the service — come from `OpenCodeReachabilityDetector`, the one owner of OpenCode's probes.
+/// The process facts of a round — the desktop app, a live TUI, the service — come from `OpenCodeReachabilityDetector`, the one
+/// owner of OpenCode's probes.
 public actor OpenCodeSessionIngress: PersistedSessionOwner {
     public nonisolated let batches: AsyncStream<[AgentObservation]>
     private let continuation: AsyncStream<[AgentObservation]>.Continuation
@@ -26,6 +29,9 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
     private var entries: [String: SessionManifestEntry] = [:]
     /// Sessions discovered through manifest pairing; liveness evidence covers only these sessions.
     private var tracked: Set<String> = []
+    /// When this activation started monitoring.
+    private var monitoringStartedAt = Date.distantPast
+    private var hasReportedUnknownTurnEnd = false
     private var consumer: Task<Void, Never>?
     private var isStarted = false
     private var isStopped = false
@@ -39,9 +45,14 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
     }
 
     public func activate() async {
+        await activate(now: Date())
+    }
+
+    func activate(now: Date) async {
         if isStopped { preconditionFailure("activate() after shutdown(): ingress has terminated and cannot be revived") }
         guard !isStarted else { return }
         isStarted = true
+        monitoringStartedAt = now
         let stream = await index.makeEntriesStream()
         consumer = Task { [weak self] in
             for await entry in stream {
@@ -72,7 +83,8 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
 
     // MARK: - Eviction (`PersistedSessionOwner`)
 
-    /// The gate of discovery and eviction (design/agents/opencode.md "Discovery"): no live TUI exists, including one parked on the home page.
+    /// The gate of discovery and eviction (design/agents/opencode.md "Discovery"): the desktop app or any live TUI, whichever page
+    /// it shows.
     public func isAgentProgramRunning() async -> Bool {
         await reachability.snapshot().agentProgramRunning
     }
@@ -105,34 +117,47 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
     /// and the anchor is lost with it, then restored on the next tick; identical anchors are ignored by the reducer as duplicates.
     public func refresh(now: Date = Date()) async {
         guard isStarted, !isStopped else { return }
-        let records = (await reachability.snapshot()).viewers.value ?? []
-        let agentProgramRunning = !records.isEmpty
-        var batch: [AgentObservation] = []
+        let facts = await reachability.snapshot()
+        let records = facts.viewers.value ?? []
+        let shown = Set(records.compactMap(\.sessionID))
+        let desktopAppOpen = facts.guiHost != nil
+        let agentProgramRunning = facts.agentProgramRunning
+        var discoverable: [String] = []
         for (id, entry) in entries {
-            // A live TUI, including one parked on the home page, is the agent program (design/agents/opencode.md "Discovery").
             let decision = await SessionAdmission.decide(isTracked: tracked.contains(id)) { agentProgramRunning }
             guard decision == .discover, !entry.isArchived else { continue }
+            // The desktop app can open any listed session; a terminal holds only the one it shows.
+            guard desktopAppOpen || shown.contains(id) else { continue }
             guard admission.windowEligible(entry.lastActivityAt, missing: .skip, now: now) else { continue }
-            tracked.insert(id)
-            let directory = await index.directory(forSessionID: id)
-            let claim = AgentPresenceClaim(
-                sessionID: entry.sessionID,
-                operability: Self.anchorHost(records, viewing: id)
-                    .map { AgentPresenceClaim.Operability.anchorable(
-                        .terminal(.openCodeSession(host: $0, sessionID: id))
-                    ) } ?? .heldWithoutAnchor,
-                descriptor: entry.title == nil && directory == nil
-                    ? nil
-                    : SessionDescriptorObservation(title: entry.title, workingDirectory: directory),
-                occurredAt: entry.lastActivityAt ?? now
-            )
-            batch.append(contentsOf: claim.persistedObservations(observedAt: now))
+            discoverable.append(id)
         }
-        var anchorTargets = tracked
-        for record in records {
-            if let id = record.sessionID { anchorTargets.insert(id) }
+        var batch: [AgentObservation] = []
+        if !discoverable.isEmpty, let rows = await index.currentRows() {
+            for id in discoverable {
+                // A row no longer listed is deleted or past the row limit; keeping its entry would ask for a read every round.
+                guard let row = rows[id] else {
+                    entries[id] = nil
+                    continue
+                }
+                // The entry may have been archived while the rows were read.
+                guard !row.entry.isArchived, entries[id]?.isArchived == false else { continue }
+                tracked.insert(id)
+                let claim = AgentPresenceClaim(
+                    sessionID: row.entry.sessionID,
+                    operability: Self.anchorHost(records, viewing: id)
+                        .map { AgentPresenceClaim.Operability.anchorable(
+                            .terminal(.openCodeSession(host: $0, sessionID: id))
+                        ) } ?? .heldWithoutAnchor,
+                    descriptor: row.entry.title == nil && row.directory == nil
+                        ? nil
+                        : SessionDescriptorObservation(title: row.entry.title, workingDirectory: row.directory),
+                    occurredAt: row.entry.lastActivityAt ?? now
+                )
+                batch.append(contentsOf: claim.persistedObservations(observedAt: now))
+                batch.append(contentsOf: lastTurnObservations(row, observedAt: now))
+            }
         }
-        for id in anchorTargets {
+        for id in tracked.union(shown) {
             guard let host = Self.anchorHost(records, viewing: id) else { continue }
             batch.append(AgentPresenceClaim.persistedJumpAnchorObservation(
                 sessionID: SessionID(product: .openCode, productSessionID: id),
@@ -144,10 +169,45 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
         continuation.yield(batch)
     }
 
+    /// The last turn of a discovered row, if it started before monitoring did: its start and, once finished, its end. A finished turn
+    /// with an unknown or missing outcome is not replayed at all, so it shows neither as running nor as a guessed success.
+    private func lastTurnObservations(_ row: OpenCodeSessionIndexOwner.Row, observedAt: Date) -> [AgentObservation] {
+        guard let turn = row.lastTurn,
+              Date(timeIntervalSince1970: TimeInterval(turn.startedMS) / 1_000) < monitoringStartedAt else { return [] }
+        var steps: [(atMS: Int64, observation: TurnObservation)] = [(turn.startedMS, .started(TurnStartObservation()))]
+        if let endedMS = turn.endedMS {
+            switch turn.outcome {
+            case "succeeded": steps.append((endedMS, .completed(TurnCompletionObservation())))
+            case "failed": steps.append((endedMS, .failed(TurnCompletionObservation())))
+            case "interrupted": steps.append((endedMS, .aborted(TurnCompletionObservation())))
+            default:
+                if !hasReportedUnknownTurnEnd {
+                    hasReportedUnknownTurnEnd = true
+                    SlashVibeLog.log(
+                        "openCodeSessionIngress finished turn not replayed, outcome \(turn.outcome ?? "missing") "
+                            + "session=\(row.entry.sessionID.productSessionID)",
+                        category: .agent,
+                        level: .warning
+                    )
+                }
+                return []
+            }
+        }
+        let turnKey = OpenCodeObservationAdapter.turnKey(created: Double(turn.startedMS))
+        return steps.map { step in
+            AgentObservation(
+                sessionID: row.entry.sessionID,
+                occurredAt: Date(timeIntervalSince1970: TimeInterval(step.atMS) / 1_000),
+                observedAt: observedAt,
+                evidence: .persistedRecord,
+                payload: .turn(turnKey: turnKey, parentTurnKey: nil, observation: step.observation)
+            )
+        }
+    }
+
     /// Anchor host: the TUI showing that session first, otherwise the TUI that most recently switched sessions — the same rule as
     /// `OpenCodeViewerRegistry.jumpTarget(sessionID:)` (a TUI can switch to any session, and the executor reselects the TUI by sessionID; the host here is only for the session label). A TUI whose terminal
     /// is unrecognizable does not take part (no unreliable anchor is constructed).
-    /// A TUI whose terminal is unrecognizable does not take part (no unreliable anchor is constructed).
     private nonisolated static func anchorHost(
         _ records: [OpenCodeViewerRecord], viewing sessionID: String
     ) -> TerminalHost? {
@@ -159,7 +219,8 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
         return (candidates.first { $0.0.sessionID == sessionID } ?? candidates.first)?.1
     }
 
-    /// Archived = source-side end: already discovered sessions deliver ended and stop being tracked.
+    /// Archived, which the index also reports for a deleted row, = source-side end: already discovered sessions deliver ended and
+    /// stop being tracked.
     private func apply(_ entry: SessionManifestEntry) {
         let id = entry.sessionID.productSessionID
         entries[id] = entry
