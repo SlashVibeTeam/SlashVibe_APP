@@ -29,6 +29,7 @@ struct AppDependencies {
     let deviceFirmwareWorkflowCoordinator: DeviceFirmwareWorkflowCoordinator
     let deviceFirmwareUpdateCoordinator: DeviceFirmwareUpdateCoordinator
     let screenFirmwareUpdateCoordinator: ScreenFirmwareUpdateCoordinator
+    let screenFirmwareReconnectCoordinator: ScreenFirmwareReconnectCoordinator
     let screenFirmwareImageInspector: any ScreenFirmwareImageInspector
     let screenRuntimeLifecycle: ScreenRuntimeLifecycle
     let hostDisplayPowerMonitor: HostDisplayPowerMonitor
@@ -283,6 +284,7 @@ struct AppDependencies {
         self.deviceFirmwareWorkflowCoordinator = agent.deviceFirmwareWorkflowCoordinator
         self.deviceFirmwareUpdateCoordinator = agent.deviceFirmwareUpdateCoordinator
         self.screenFirmwareUpdateCoordinator = agent.screenFirmwareUpdateCoordinator
+        self.screenFirmwareReconnectCoordinator = agent.screenFirmwareReconnectCoordinator
         self.screenFirmwareImageInspector = agent.screenFirmwareImageInspector
         let screenRuntimeLifecycle = ScreenRuntimeLifecycle(
             waitForInput: { [keymap = agent.keymapCoordinator] in await keymap.waitUntilLoaded() },
@@ -339,7 +341,6 @@ struct AppDependencies {
             rotaryTestSource: physicalControls.rotaryTestSource,
             screenRuntimeLifecycle: screenRuntimeLifecycle,
             screenSettingsCoordinator: agent.screenSettingsCoordinator,
-            screenFirmwareUpdateCoordinator: agent.screenFirmwareUpdateCoordinator,
             agentMonitoring: agent.monitorRuntime,
             capabilitiesClient: speech.capabilitiesClient,
             transcriptPublisher: speech.focusedTextTranscriptPublisher,

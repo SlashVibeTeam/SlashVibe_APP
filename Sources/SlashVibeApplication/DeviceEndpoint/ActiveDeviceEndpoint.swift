@@ -165,6 +165,16 @@ public final class ActiveDeviceEndpoint:
         }
     }
 
+    var simulatedDeviceHolds: Bool {
+        get async { await route.activeEndpoint() == .simulator }
+    }
+
+    /// The number this endpoint gives the binding the runtime numbered `generation`, for a reply that skips the forwarded streams.
+    /// nil while the simulated device holds the endpoint.
+    func forwardedGeneration(_ generation: EndpointBindingGeneration) async -> EndpointBindingGeneration? {
+        await route.forwarded(generation)
+    }
+
     public func sendUserActionResult(
         _ result: USBUserActionResult,
         expectedGeneration: EndpointBindingGeneration
@@ -351,6 +361,11 @@ private actor EndpointRoute {
     func realPluginInput(_ event: DevicePluginDisplayInputEvent) {
         guard active != .simulator else { return }
         pluginInput.yield(event)
+    }
+
+    func forwarded(_ generation: EndpointBindingGeneration) -> EndpointBindingGeneration? {
+        guard active != .simulator, rebased(generation) > simulatedGeneration else { return nil }
+        return rebased(generation)
     }
 
     /// Converts the real device's connection generation to the one the coordinator sees; shared by connection state, upstream events and input diagnostics.

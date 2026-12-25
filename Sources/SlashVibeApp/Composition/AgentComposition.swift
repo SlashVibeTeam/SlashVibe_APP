@@ -18,6 +18,7 @@ enum AgentComposition {
         let deviceFirmwareWorkflowCoordinator: DeviceFirmwareWorkflowCoordinator
         let deviceFirmwareUpdateCoordinator: DeviceFirmwareUpdateCoordinator
         let screenFirmwareUpdateCoordinator: ScreenFirmwareUpdateCoordinator
+        let screenFirmwareReconnectCoordinator: ScreenFirmwareReconnectCoordinator
         let screenFirmwareImageInspector: any ScreenFirmwareImageInspector
         let screenOTAControlHandler: ScreenFirmwareUpdateControlHandler
         let screenDebugControlHandler: ScreenDebugCoordinator
@@ -127,16 +128,17 @@ enum AgentComposition {
             speakerRouteChanged: speakerRouteChanged,
             log: { SlashVibeLog.log($0, category: .display, level: $1) }
         )
+        let isVoiceBusy: @Sendable () async -> Bool = { voiceCoordinator.isBusyForDeviceMaintenance }
         let screenFirmwareUpdate = ScreenFirmwareUpdateComposition.make(
             provider: maintenancePort,
-            deviceInspector: maintenancePort,
+            deviceInspector: screen.deviceEndpoint.renumbering(maintenancePort),
             deviceRestarter: maintenancePort,
             currentScreenEndpoint: { [deviceEndpointStore] in
                 deviceEndpointStore.endpointRegistry[
                     DeviceEndpointStore.primaryScreenEndpointID
                 ]
             },
-            isVoiceBusy: { voiceCoordinator.isBusyForDeviceMaintenance }
+            isVoiceBusy: isVoiceBusy
         )
         let screenDebugControlHandler = ScreenDebugComposition.make(
             transport: debugPort,
@@ -154,6 +156,9 @@ enum AgentComposition {
             deviceFirmwareWorkflowCoordinator: screenFirmwareUpdate.workflowCoordinator,
             deviceFirmwareUpdateCoordinator: screenFirmwareUpdate.deviceCoordinator,
             screenFirmwareUpdateCoordinator: screenFirmwareUpdate.coordinator,
+            screenFirmwareReconnectCoordinator: ScreenFirmwareReconnectCoordinator(
+                endpoints: deviceEndpointStore,
+                workflow: screenFirmwareUpdate.workflowCoordinator, isVoiceBusy: isVoiceBusy),
             screenFirmwareImageInspector: screenFirmwareUpdate.imageInspector,
             screenOTAControlHandler: screenFirmwareUpdate.controlHandler,
             screenDebugControlHandler: screenDebugControlHandler,

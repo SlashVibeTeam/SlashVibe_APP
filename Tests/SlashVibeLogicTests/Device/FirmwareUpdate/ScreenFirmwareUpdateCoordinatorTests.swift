@@ -568,10 +568,9 @@ struct ScreenFirmwareUpdateCoordinatorTests {
         #expect(await coordinator.snapshot() == .idle)
     }
 
-    /// The quota for re-sending a restart is consumed only by restart commands actually written out: a send failure (unreadable during the device restart window)
-    /// is not counted, and the next observation round continues re-sending.
-    @Test
-    func committedRestartSendFailuresDoNotConsumeTheRestartBudget() async throws {
+    /// A refusal that proves nothing was written does not count against the restart budget, and the next observation round sends it again.
+    @Test(arguments: [ScreenFirmwareDeviceRestartError.deviceNotReady, .maintenanceActive, .operationAlreadyInProgress])
+    func restartsThatWroteNothingDoNotConsumeTheRestartBudget(_ refusal: ScreenFirmwareDeviceRestartError) async throws {
         let transfer = FirmwareTransferDouble()
         let journal = UpdateJournalDouble()
         let inspector = AutomaticActivationInspectorDouble(observations: [
@@ -584,8 +583,8 @@ struct ScreenFirmwareUpdateCoordinatorTests {
         ])
         let restarter = ScriptedRestarterDouble(results: [
             .success(()),
-            .failure(ScreenFirmwareDeviceRestartError.deviceNotReady),
-            .failure(ScreenFirmwareDeviceRestartError.deviceNotReady),
+            .failure(refusal),
+            .failure(refusal),
             .success(()),
             .success(()),
         ])
@@ -608,6 +607,63 @@ struct ScreenFirmwareUpdateCoordinatorTests {
         #expect(await coordinator.snapshot().phase == .outcomeUnknown)
         #expect(await journal.current() != nil)
     }
+    @Test(.bug(id: "committed-restart-loop-across-reconnects",
+               "a device that never boots the new image was restarted two more times by every later check"))
+    func theRestartLimitBelongsToThePendingUpdateNotToOneCheck() async throws {
+        let journal = UpdateJournalDouble()
+        let inspector = AutomaticActivationInspectorDouble(
+            observations: [updateDeviceObservation(version: "2.4.0")]
+                + Array(repeating: awaitingRestartObservation(), count: 12))
+        let restarter = FirmwareDeviceRestarterDouble()
+        let coordinator = ScreenFirmwareUpdateCoordinator(
+            transfer: FirmwareTransferDouble(),
+            deviceInspector: inspector,
+            activationJournal: journal,
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            restartDevice: { try await restarter.restartCurrentDevice() },
+            activationReconciliationAttempts: 3,
+            activationReconciliationDelayNanoseconds: 0,
+            sleep: { _ in }
+        )
+
+        await #expect(throws: (any Error).self) {
+            try await coordinator.installAndActivate(image: updateArtifact(byteCount: 32))
+        }
+        for _ in 0..<3 {
+            await coordinator.refreshActivationStatus()
+        }
+
+        // The restart that follows the commit, and two more for a device that stayed on the old image.
+        #expect(await restarter.restartCount() == 3)
+        #expect(await journal.current() != nil)
+        #expect(await coordinator.snapshot().phase == .outcomeUnknown)
+    }
+
+    @Test(.bug(id: "committed-restart-loop-across-reconnects",
+               "a device that rebooted before answering the restart was restarted again by every later check"))
+    func aRestartTheDeviceNeverAnswersSpendsTheBudget() async throws {
+        let journal = UpdateJournalDouble(record: updateActivationRecord())
+        let restarter = FirmwareDeviceRestarterDouble(failure: ScreenFirmwareDeviceRestartError.responseTimeout)
+        let coordinator = ScreenFirmwareUpdateCoordinator(
+            transfer: FirmwareTransferDouble(),
+            deviceInspector: AutomaticActivationInspectorDouble(
+                observations: Array(repeating: awaitingRestartObservation(), count: 12)),
+            activationJournal: journal,
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            restartDevice: { try await restarter.restartCurrentDevice() },
+            activationReconciliationDelayNanoseconds: 0,
+            sleep: { _ in }
+        )
+
+        for _ in 0..<4 {
+            await coordinator.refreshActivationStatus()
+        }
+
+        #expect(await restarter.restartCount() == 2)
+        #expect(await journal.current() != nil)
+        #expect(await coordinator.snapshot().phase == .outcomeUnknown)
+    }
+
     @Test
     func automaticActivationInheritsReservationForRestartAndReconciliation() async throws {
         let transfer = FirmwareTransferDouble()

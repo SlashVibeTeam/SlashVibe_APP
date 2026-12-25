@@ -49,7 +49,7 @@ P4 uses one application image and two `0x7F0000` app slots. See the SDK's [parti
 
 1. **Clear stale session.** After both layout checks pass, send one idempotent ABORT before BEGIN.
 2. **Write image.** Send `screenBegin` with the 32-byte image digest and transfer chunks up to `min(deviceLimit, 512)`. An ACK timeout is reconciled with `screenStatus`. Advance if the chunk was written, resend if no bytes advanced, and fail on any other offset. Limit DATA recoveries to six. Before END, require an active, incomplete session with the complete expected byte count and target `ota_0` or `ota_1`.
-3. **Activate.** Persist the activation journal, send `screenEnd` once, and verify the ACK and `0x83` DONE. Restart and poll inspection until the new slot converges, retrying restart at most twice while the device remains committed without rebooting.
+3. **Activate.** Persist the activation journal, send `screenEnd` once, and verify the ACK and `0x83` DONE. Restart and poll inspection until the new slot converges; a device that stays committed without rebooting is restarted again within the [restart budget](#when-a-pending-record-is-checked).
 
 ### OTA page control
 
@@ -76,13 +76,23 @@ P4 conclusions come from the pure function `ScreenFirmwareActivationVerifier.ver
 | Observed device facts | Verdict | Action and journal |
 | --- | --- | --- |
 | `running == configured == target`, matching app/version, `health=valid`, `pending_verify=0`, and matching ELF when required by the journal | `installed` | Resolve journal; done |
-| `configured == target`, `running != target` | `awaitingRestart` | Keep journal; restart and re-verify (up to 2 restarts) |
+| `configured == target`, `running != target` | `awaitingRestart` | Keep journal; restart and re-verify within the [restart budget](#when-a-pending-record-is-checked) |
 | `recovered=1` and `!pending_verify`, back on old slot with `last_invalid == target` | `rolledBack` | Resolve journal; allow reinstall |
 | Still on old slot uncommitted, or on target slot with mismatched version/evidence | `notApplied` | Resolve journal; allow reinstall |
 | Legacy bundle journal, `running == configured`, `health=valid`, `pending_verify=0`, not legacy Recovery, and no `SVDBG:UI_ASSETS` or `SVDBG:UI_OTA` evidence | `unverifiable` | Keep journal; report the earlier result as unknown until the user ends the task |
-| `pending_verify=1`, device unreachable, legacy Recovery, or insufficient image evidence | `inconclusive` | Keep journal; re-read on reconnect or after self-verification |
+| `pending_verify=1`, device unreachable, legacy Recovery, or insufficient image evidence | `inconclusive` | Keep journal; re-read at the next [check](#when-a-pending-record-is-checked) |
 
 A legacy bundle journal (`formatVersion` 2) comes from an app that installed an application image and a separate UI resource package. Only resource evidence can confirm it. While the device still reports that evidence, a record it cannot conclude, such as one awaiting restart, must be reconciled with compatible software before ROM migration. Single-image firmware reports none, so no later observation can answer. Once a read has given that verdict, the page shows the result as unknown and installs stay blocked until the user chooses Retry or runs `ota reset-failed`. Either archives the record without writing to the device or recording success. Without that verdict both are refused and the record stays: before the device has been read, while it is unreachable or still settling, and while it can still answer.
+
+### When a pending record is checked
+
+A Screen (P4) record is read against the device each time the physical Screen gets a new ready binding ([`ScreenFirmwareReconnectCoordinator`](../../../Sources/SlashVibeApplication/FirmwareUpdate/ScreenFirmwareReconnectCoordinator.swift)), when the firmware page opens or is refreshed, and on an engineering status query. No pending record means no device read. A batch or another firmware operation that holds the Screen at that moment takes precedence.
+
+New firmware verifies itself for up to 20 s after its first boot before it confirms or rolls back. A check on a new binding that leaves the outcome unknown is therefore repeated every 3 s, up to 8 more times, while that binding lasts. A newer binding starts over without waiting for the older one's repeats. While voice is busy, this check neither reads nor restarts the Screen; it waits, without using up its repeats. Voice that starts during a check holds [the restart](#when-a-pending-record-is-checked) that check would send; the repeats send it once voice is idle. A check that still cannot conclude waits for the next binding or for the page.
+
+Restart budget: besides the restart that follows END, one pending record gets at most two more, counted over every check until the app quits, so automatic checks cannot keep restarting a device that never boots the new image. An attempt counts even when it then fails, as a rebooting Screen often makes it, unless the error shows nothing was written: the Screen not ready, maintenance active, or another restart in progress. Each counted attempt and the exhausted budget leave an `update` line in the log.
+
+None of these restarts is sent while voice is busy, whatever asked for the check: voice is asked again right before the restart. A held restart is not counted and leaves an `update` line. The record stays pending; the reconnect check's repeats, the next binding or the next opening or refresh of the page sends it.
 
 Boundaries:
 - **Corrupted journals.** On P4 refresh, an unreadable `screen-activation.json` is archived verbatim into `Archived/` and shown as an unknown earlier result, so the user can retry. An unreadable `mic-activation.json` returns an error, shown the same way, until Retry or `reset-failed` archives it.

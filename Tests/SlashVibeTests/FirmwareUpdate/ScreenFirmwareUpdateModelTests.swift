@@ -326,6 +326,74 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(await remote.stageStarts == 0)
     }
 
+    @Test(.bug(id: "stale-plan-after-background-confirmation",
+               "an update confirmed after reconnecting left the page offering it again with the old version"))
+    func aPendingResultThatConcludesByItselfIsCheckedAgain() async {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let service = ServiceSwitch()
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { service.isActive })
+        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote, service: service)
+
+        await workflow.setPhase(.idle)
+
+        await waitUntil { model.uiState.phase == .upToDate }
+        #expect(model.uiState.phase == .upToDate)
+        #expect(!model.uiState.canInstall)
+        #expect(await remote.liveCalls == 1)
+    }
+
+    @Test
+    func reopeningOnAnInstallThatHasSinceConcludedChecksAgain() async {
+        let workflow = WorkflowModelDouble()
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let service = ServiceSwitch()
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { service.isActive })
+        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote, service: service)
+
+        await model.start()
+
+        await waitUntil { model.uiState.phase == .upToDate }
+        #expect(model.uiState.phase == .upToDate)
+        #expect(await remote.liveCalls == 1)
+    }
+
+    /// The user's own check re-reads the workflow first, and that re-read is what concludes the pending result here.
+    @Test
+    func aCheckTheUserStartedIsNotRepeatedByWhatItConcludes() async {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let service = ServiceSwitch()
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { service.isActive })
+        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote, service: service)
+        await workflow.findOnNextRefresh(.idle) { [model] in
+            // Holds the user's check at its re-read until the page has reacted to the conclusion.
+            await eventuallyHolds { await model.concludedInstallCheck != nil }
+            await model.concludedInstallCheck?.value
+        }
+
+        await model.execute(.refresh)
+
+        #expect(await remote.liveCalls == 1)
+    }
+
+    /// A page showing an install that staged its package and ended unconfirmed, with nothing checked yet.
+    private func openBehindAnUnconfirmedInstall(
+        _ model: ScreenFirmwareUpdateModel, workflow: WorkflowModelDouble, remote: RemoteFlowModelDouble,
+        service: ServiceSwitch
+    ) async {
+        await model.start()
+        await remote.settleStaged()
+        let phase = await workflow.snapshot().phase
+        await waitUntil { model.uiState.remote.status == .staged && model.uiState.snapshot.phase == phase }
+        #expect(model.uiState.remote.status == .staged)
+        #expect(model.uiState.snapshot.phase == phase)
+        service.isActive = true
+    }
+
     private func onlineProbes() -> DeviceFirmwareProbes {
         .init(p4: .connected(P4FirmwareVersion(string: "1.2.0")),
               tx: .connected(TXFirmwareVersion(string: "1.1.0.100")),
@@ -343,6 +411,12 @@ struct ScreenFirmwareUpdateModelTests {
             try? await Task.sleep(for: .milliseconds(10))
         }
     }
+}
+
+/// Off while a test arranges the page, so opening it checks nothing yet.
+@MainActor
+private final class ServiceSwitch {
+    var isActive = false
 }
 
 /// The three ways a failed-task reset settles: success, thrown error, non-throwing reported failure.
@@ -472,6 +546,10 @@ actor RemoteFlowModelDouble: DeviceFirmwareRemoteFlowCoordination {
     }
     func settleUpdate() {
         value.status = .update(setID: "s1", targets: [.p4])
+        continuation?.yield(value)
+    }
+    func settleStaged() {
+        value.status = .staged
         continuation?.yield(value)
     }
     func setStageFailure(_ error: (any Error)?) {

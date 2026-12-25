@@ -26,7 +26,7 @@ public struct ScreenFirmwareDeviceHealth: Codable, Sendable, Equatable {
 }
 
 public struct ScreenFirmwareDeviceObservation: Codable, Sendable, Equatable {
-    public let bindingGeneration: EndpointBindingGeneration
+    public var bindingGeneration: EndpointBindingGeneration
     public let applicationName: String?
     /// `nil` = the check did not get a version; both reconciliation and the pre-install comparison treat it as "unknown".
     public let version: String?
