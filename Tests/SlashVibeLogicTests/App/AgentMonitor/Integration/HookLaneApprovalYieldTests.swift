@@ -204,6 +204,36 @@ import Testing
         #expect(snapshot?.presences[sessionID]?.status == .working)
     }
 
+    /// A terminal shows no dialog while a background subagent's hook blocks, so a request no card takes must not hold it.
+    @Test(.bug(id: "unshown-approval-hook-stays-blocked", "A request refused by an ended turn left Claude waiting unseen"))
+    func aTerminalSubagentsApprovalAfterItsParentCompletedIsReleasedWithoutADecision() async throws {
+        let harness = await makeHarness()
+        await seedClaudeSession(in: harness.coordinator)
+        await harness.coordinator.ingest([
+            AgentObservation(
+                sessionID: claudeSessionID,
+                occurredAt: baseTime.addingTimeInterval(4), observedAt: baseTime.addingTimeInterval(4),
+                evidence: .directEvent,
+                payload: .turn(turnKey: "agent-1", parentTurnKey: "turn-1", observation: .started(TurnStartObservation()))
+            ),
+            AgentObservation(
+                sessionID: claudeSessionID,
+                occurredAt: baseTime.addingTimeInterval(5), observedAt: baseTime.addingTimeInterval(5),
+                evidence: .directEvent,
+                payload: .turn(turnKey: "turn-1", parentTurnKey: nil,
+                    observation: .completed(TurnCompletionObservation(text: "done")))
+            ),
+        ])
+
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(claudePermissionFrame(agentID: "agent-1"), on: connection)
+
+        try #require(await eventuallyHolds { await harness.probe.closed == [connection] })
+        #expect(await harness.probe.responses.isEmpty, "released without a decision")
+        let snapshot = await harness.coordinator.latestSnapshot()
+        #expect(snapshot?.presences[claudeSessionID]?.status == .completed)
+    }
+
     @Test func yieldedApprovalNeverCreatesCardAtTurnCompletion() async throws {
         // A yielded card must not become a ghost card: after codex's own flow decides, the rollout turn terminal state closes the loop as usual.
         let harness = await makeHarness()
@@ -558,10 +588,12 @@ import Testing
         )
     }
 
-    private func claudePermissionFrame() -> HookIngestFrame {
+    private func claudePermissionFrame(agentID: String? = nil) -> HookIngestFrame {
+        let subagent = agentID.map { #""agent_id": "\#($0)","# } ?? ""
         let payload = """
         {
           "hook_event_name": "PermissionRequest",
+          \(subagent)
           "session_id": "claude-1",
           "transcript_path": "/tmp/claude-1.jsonl",
           "prompt_id": "turn-1",

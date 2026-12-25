@@ -42,6 +42,7 @@ A session end seals the record. A direct end is final: a session hook, a live ar
 ## Turn
 
 - A different main turn start replaces the previous one regardless of timestamp and retires its completion. A repeated start fills a missing prompt. Keep the latest five nonempty main prompts in start order, once per turn, in memory.
+- A resumed subagent keeps its identity. A start that names its parent and is dated after the turn ended begins a new run in place of the old one. Any other start of an ended subagent turn is a repeat.
 - Ignore work for an unknown turn. Progress follows observation priority and cannot refresh activity or change a terminal turn.
 - A newer to-do list replaces the entire list. Empty clears it. Even after termination, accept a newer snapshot dated no later than the end. A new turn starts empty.
 
@@ -94,7 +95,7 @@ Interpret the agent's approval policy independently of its reviewer. An unrecogn
 
 ### Hook lane yielding
 
-Yield means releasing the blocking connection without a decision. Immediate yield creates no hook card. A timed handoff revokes the pending response route. Use the discovered surface because replayed hook environments can be stale.
+Yield means releasing the blocking connection without a decision. A request the reduction does not keep pending, such as one for an unknown or ended turn, has no card that could answer it: the reduction drains its reply route, which releases the connection the same way under any policy. Immediate yield creates no hook card. A timed handoff revokes the pending response route. Use the discovered surface because replayed hook environments can be stale.
 
 | Surface policy | Manual or unknown | Auto-decided |
 |---|---|---|
