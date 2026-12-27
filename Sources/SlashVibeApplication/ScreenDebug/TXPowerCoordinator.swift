@@ -9,7 +9,7 @@ public final class TXPowerCoordinator: @unchecked Sendable {
     private let reader: any TXBatterySource
     private let endpoints: any DeviceEndpointSource
     private let now: @Sendable () -> ContinuousClock.Instant
-    private let snapshots = EndpointStreamFanout<TXPowerSnapshot>(retainsLatest: true)
+    private let snapshots = AsyncStreamFanout<TXPowerSnapshot>(retainsLatest: true)
     private var observed: ScreenEndpointState?
     private var query: UUID?
     private var expirationTask: Task<Void, Never>?

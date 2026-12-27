@@ -60,11 +60,11 @@ public final class SimulatedDevice: SimulatedEndpointLifecycle {
     public nonisolated let supportsFragmentation = false
     public nonisolated let supportsBidirectionalEvents = true
 
-    private nonisolated let inboundHub = EndpointStreamFanout<ScreenInboundObservation>()
-    private nonisolated let connectionHub = EndpointStreamFanout<ScreenConnectionState>(retainsLatest: true)
-    private nonisolated let commitHub = EndpointStreamFanout<DisplayProjectionCommit>()
-    private nonisolated let diagnosticsHub = EndpointStreamFanout<ScreenDebugInputDiagnosticsObservation>()
-    private nonisolated let pluginInputHub = EndpointStreamFanout<DevicePluginDisplayInputEvent>()
+    private nonisolated let inboundHub = AsyncStreamFanout<ScreenInboundObservation>()
+    private nonisolated let connectionHub = AsyncStreamFanout<ScreenConnectionState>(retainsLatest: true)
+    private nonisolated let commitHub = AsyncStreamFanout<DisplayProjectionCommit>()
+    private nonisolated let diagnosticsHub = AsyncStreamFanout<ScreenDebugInputDiagnosticsObservation>()
+    private nonisolated let pluginInputHub = AsyncStreamFanout<DevicePluginDisplayInputEvent>()
 
     private let renderer: (any DeviceMirrorRenderer)?
     // The Application layer does not depend on Infrastructure's logging implementation (SlashVibeLog lives there); logging is injected as a closure.

@@ -35,7 +35,7 @@ public actor DictationHistoryCoordinator {
         public static let empty = Snapshot(records: [], isLoading: false)
     }
 
-    private let snapshots = EndpointStreamFanout<Snapshot>(retainsLatest: true)
+    private let snapshots = AsyncStreamFanout<Snapshot>(retainsLatest: true)
     private var revision: UInt64 = 0
     private var loadID: UUID?
     private var state = Snapshot.empty {

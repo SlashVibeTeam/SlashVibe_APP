@@ -24,7 +24,7 @@ public actor DeviceFirmwareWorkflowCoordinator {
     private var stagedFiles: [DeviceFirmwareTarget: StagedDeviceFirmwareFiles] = [:]
     private var task: Task<DeviceFirmwareWorkflowSnapshot, Never>?
     private var current = DeviceFirmwareWorkflowSnapshot()
-    private var subscribers: [UUID: AsyncStream<DeviceFirmwareWorkflowSnapshot>.Continuation] = [:]
+    private let snapshots = AsyncStreamFanout<DeviceFirmwareWorkflowSnapshot>(retainsLatest: true)
 
     /// controllerSettleTimeout: P4's USB Host starts lazily, and controller enumeration begins only at the first STATUS;
     /// this is the hardware time for enumeration to stabilize, not waiting for the user to plug in a device — on timeout the target is skipped as "not connected".
@@ -38,17 +38,13 @@ public actor DeviceFirmwareWorkflowCoordinator {
         self.controllerSettleTimeout = controllerSettleTimeout
         self.controllerPollInterval = controllerPollInterval
         self.log = log
+        snapshots.yield(current)
     }
 
     public func snapshot() -> DeviceFirmwareWorkflowSnapshot { current }
 
     public func makeSnapshotStream() -> AsyncStream<DeviceFirmwareWorkflowSnapshot> {
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            subscribers[id] = continuation
-            continuation.yield(current)
-            continuation.onTermination = { [weak self] _ in Task { await self?.removeSubscriber(id) } }
-        }
+        snapshots.subscribe(.bufferingNewest(1))
     }
 
     public func refresh() async {
@@ -348,7 +344,6 @@ public actor DeviceFirmwareWorkflowCoordinator {
     private func commit(_ value: DeviceFirmwareWorkflowSnapshot) {
         guard current != value else { return }
         current = value
-        for subscriber in subscribers.values { subscriber.yield(value) }
+        snapshots.yield(value)
     }
-    private func removeSubscriber(_ id: UUID) { subscribers[id] = nil }
 }

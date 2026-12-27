@@ -6,6 +6,18 @@ import Testing
 
 @Suite
 struct DeviceFirmwareWorkflowCoordinatorTests {
+    @Test(.timeLimit(.minutes(1)))
+    func refreshingAnUnchangedWorkflowDoesNotRepeatTheIdleSnapshot() async {
+        var observer: AsyncStream<DeviceFirmwareWorkflowSnapshot>.Iterator
+        do {
+            let workflow = make(engine: WorkflowEngineDouble())
+            observer = await workflow.makeSnapshotStream().makeAsyncIterator()
+            #expect(await observer.next() == DeviceFirmwareWorkflowSnapshot())
+            await workflow.refresh()
+        }
+        #expect(await observer.next() == nil)
+    }
+
     @Test
     func endingFailedWorkCannotInterruptAnActiveWorkflow() async throws {
         let engine = WorkflowEngineDouble(connected: false)

@@ -315,7 +315,7 @@ private final class SimulatedEndpointStub: SimulatedEndpointLifecycle, @unchecke
     let commitSource = AsyncStream<DisplayProjectionCommit>.makeStream()
     let diagnostics = AsyncStream<ScreenDebugInputDiagnosticsObservation>.makeStream()
     let pluginInput = AsyncStream<DevicePluginDisplayInputEvent>.makeStream()
-    let connectionHub = EndpointStreamFanout<ScreenConnectionState>()
+    let connectionHub = AsyncStreamFanout<ScreenConnectionState>()
     var inboundEvents: AsyncStream<ScreenInboundObservation> { inbound.stream }
     var connectionStates: AsyncStream<ScreenConnectionState> { connectionHub.subscribe(.bufferingNewest(1)) }
     var commits: AsyncStream<DisplayProjectionCommit> { commitSource.stream }

@@ -38,7 +38,7 @@ public final class DeviceEndpointStore: DeviceEndpointSource {
     // Serialize reduction through publication. A reader sees the entire accepted batch,
     // including the transport kind that belongs to this binding, or the previous value.
     private let writer = NSLock()
-    private let states = EndpointStreamFanout<ScreenEndpointState>(retainsLatest: true)
+    private let states = AsyncStreamFanout<ScreenEndpointState>(retainsLatest: true)
     public var endpointState: ScreenEndpointState {
         guard let state = states.retainedValue else { preconditionFailure("Missing initial Screen endpoint") }
         return state

@@ -53,11 +53,11 @@ public final class ActiveDeviceEndpoint:
     private let realPublisher: any DisplayProjectionPort
     private let realDiagnostics: any ScreenInputDiagnosticsPort
     private let route: EndpointRoute
-    private let inboundHub = EndpointStreamFanout<ScreenInboundObservation>()
-    private let connectionHub = EndpointStreamFanout<ScreenConnectionState>(retainsLatest: true)
-    private let commitHub = EndpointStreamFanout<DisplayProjectionCommit>()
-    private let diagnosticsHub = EndpointStreamFanout<ScreenDebugInputDiagnosticsObservation>()
-    private let pluginInputHub = EndpointStreamFanout<DevicePluginDisplayInputEvent>()
+    private let inboundHub = AsyncStreamFanout<ScreenInboundObservation>()
+    private let connectionHub = AsyncStreamFanout<ScreenConnectionState>(retainsLatest: true)
+    private let commitHub = AsyncStreamFanout<DisplayProjectionCommit>()
+    private let diagnosticsHub = AsyncStreamFanout<ScreenDebugInputDiagnosticsObservation>()
+    private let pluginInputHub = AsyncStreamFanout<DevicePluginDisplayInputEvent>()
 
     /// - Parameters:
     ///   - diagnostics: Source of the real device's input diagnostics.
@@ -232,10 +232,10 @@ private actor EndpointRoute {
     }
 
     private let simulated: (any SimulatedEndpointLifecycle)?
-    private let connections: EndpointStreamFanout<ScreenConnectionState>
-    private let inbound: EndpointStreamFanout<ScreenInboundObservation>
-    private let diagnostics: EndpointStreamFanout<ScreenDebugInputDiagnosticsObservation>
-    private let pluginInput: EndpointStreamFanout<DevicePluginDisplayInputEvent>
+    private let connections: AsyncStreamFanout<ScreenConnectionState>
+    private let inbound: AsyncStreamFanout<ScreenInboundObservation>
+    private let diagnostics: AsyncStreamFanout<ScreenDebugInputDiagnosticsObservation>
+    private let pluginInput: AsyncStreamFanout<DevicePluginDisplayInputEvent>
 
     private var active: Endpoint?
     private var latestRealState: ScreenConnectionState?
@@ -248,10 +248,10 @@ private actor EndpointRoute {
 
     init(
         simulated: (any SimulatedEndpointLifecycle)?,
-        connections: EndpointStreamFanout<ScreenConnectionState>,
-        inbound: EndpointStreamFanout<ScreenInboundObservation>,
-        diagnostics: EndpointStreamFanout<ScreenDebugInputDiagnosticsObservation>,
-        pluginInput: EndpointStreamFanout<DevicePluginDisplayInputEvent>
+        connections: AsyncStreamFanout<ScreenConnectionState>,
+        inbound: AsyncStreamFanout<ScreenInboundObservation>,
+        diagnostics: AsyncStreamFanout<ScreenDebugInputDiagnosticsObservation>,
+        pluginInput: AsyncStreamFanout<DevicePluginDisplayInputEvent>
     ) {
         self.simulated = simulated
         self.connections = connections

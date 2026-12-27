@@ -7,7 +7,7 @@ import SlashVibeDomain
 /// so a voice refresh cannot resurrect a previous board or consume a forced refresh.
 final class ScreenDisplayRequests: Sendable {
     private let lock = NSLock()
-    private let requests = EndpointStreamFanout<ScreenDisplay.Request>(retainsLatest: true)
+    private let requests = AsyncStreamFanout<ScreenDisplay.Request>(retainsLatest: true)
     private let previousSequence: UInt64
 
     init(after sequence: UInt64) { previousSequence = sequence }

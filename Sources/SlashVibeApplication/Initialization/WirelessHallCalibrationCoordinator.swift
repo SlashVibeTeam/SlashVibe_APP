@@ -15,7 +15,7 @@ public actor WirelessHallCalibrationCoordinator {
     private var captureTask: Task<Void, Never>?
     private var captureStopRequested = false
     private var current = WirelessHallCalibrationSnapshot()
-    private var subscribers: [UUID: AsyncStream<WirelessHallCalibrationSnapshot>.Continuation] = [:]
+    private let snapshots = AsyncStreamFanout<WirelessHallCalibrationSnapshot>(retainsLatest: true)
 
     public init(screen: ScreenFirmwareUpdateCoordinator, provider: any WirelessHallCalibrationSessionStarter,
                 validateActivation: @escaping @Sendable () async throws -> Void,
@@ -23,17 +23,13 @@ public actor WirelessHallCalibrationCoordinator {
                 timeout: Duration = .seconds(35), pollInterval: Duration = .milliseconds(250)) {
         self.screen = screen; self.provider = provider; self.validateActivation = validateActivation
         self.isVoiceBusy = isVoiceBusy; self.timeout = timeout; self.pollInterval = pollInterval
+        snapshots.yield(current)
     }
 
     public func snapshot() -> WirelessHallCalibrationSnapshot { current }
     public func makeSnapshotStream() -> AsyncStream<WirelessHallCalibrationSnapshot> {
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            subscribers[id] = continuation; continuation.yield(current)
-            continuation.onTermination = { [weak self] _ in Task { await self?.removeSubscriber(id) } }
-        }
+        snapshots.subscribe(.bufferingNewest(1))
     }
-    private func removeSubscriber(_ id: UUID) { subscribers[id] = nil }
 
     public func calibrate() async throws { try await execute(.start) }
     public func query() async throws { try await execute(.query) }
@@ -258,6 +254,6 @@ public actor WirelessHallCalibrationCoordinator {
     private func commit(_ value: WirelessHallCalibrationSnapshot) {
         guard current != value else { return }
         current = value
-        for subscriber in subscribers.values { subscriber.yield(value) }
+        snapshots.yield(value)
     }
 }

@@ -35,8 +35,8 @@ final class VoiceCaptureControl: @unchecked Sendable {
     private var recognition: Task<Void, Never>?
     @VoiceCaptureActor private var waiters: [CheckedContinuation<Void, Never>] = []
     private var phase: VoiceSessionState = .idle
-    let displayUpdates = EndpointStreamFanout<DisplayVoiceUpdate>(retainsLatest: true)
-    let displayLevels = EndpointStreamFanout<[AudioLevelSample]>(retainsLatest: true)
+    let displayUpdates = AsyncStreamFanout<DisplayVoiceUpdate>(retainsLatest: true)
+    let displayLevels = AsyncStreamFanout<[AudioLevelSample]>(retainsLatest: true)
     private var lastLevelAt: ContinuousClock.Instant?
     private var routingID: UUID?
     private var intercepted = false

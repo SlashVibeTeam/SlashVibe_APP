@@ -5,7 +5,7 @@ import SlashVibeDomain
 /// The dictionary actor is the only writer. A file preview needs the last committed entries
 /// synchronously, even while a correction is being learned or the next store read is pending.
 public actor UserDictionaryCoordinator {
-    private let snapshots = EndpointStreamFanout<UserDictionarySnapshot>(retainsLatest: true)
+    private let snapshots = AsyncStreamFanout<UserDictionarySnapshot>(retainsLatest: true)
     public nonisolated var snapshot: UserDictionarySnapshot { snapshots.retainedValue ?? .empty }
     private(set) var revision: UInt64 = 0
 

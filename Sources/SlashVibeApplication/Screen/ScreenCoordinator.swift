@@ -6,7 +6,7 @@ import SlashVibeDeviceProtocols
 /// projections without delaying monitor intake, replies or device delivery.
 public actor ScreenCoordinator {
     public nonisolated let practice: ScreenTutorial
-    private let snapshots = EndpointStreamFanout<ScreenSnapshot>(retainsLatest: true)
+    private let snapshots = AsyncStreamFanout<ScreenSnapshot>(retainsLatest: true)
 
     public nonisolated var snapshot: ScreenSnapshot {
         guard let value = snapshots.retainedValue else { preconditionFailure("Missing initial Screen state") }

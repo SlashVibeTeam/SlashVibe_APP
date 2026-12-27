@@ -51,7 +51,7 @@ public actor AccountCoordinator {
 
     // The actor is the only writer. A command's caller may need the committed value
     // before the next redraw, even when its stream consumer has not run yet.
-    private nonisolated let snapshots = EndpointStreamFanout<Snapshot>(retainsLatest: true)
+    private nonisolated let snapshots = AsyncStreamFanout<Snapshot>(retainsLatest: true)
 
     public nonisolated var snapshot: Snapshot {
         guard let latest = snapshots.retainedValue else { preconditionFailure("Missing initial account snapshot") }

@@ -2285,14 +2285,14 @@ private final class ExternalApplicationFocusDouble: HostApplicationFocusPort {
 }
 
 final class AgentMonitorSnapshotObservationDouble: AgentMonitorSnapshotSource {
-    private let session = OSAllocatedUnfairLock(initialState: EndpointStreamFanout<AgentMonitorSnapshot>(retainsLatest: true))
+    private let session = OSAllocatedUnfairLock(initialState: AsyncStreamFanout<AgentMonitorSnapshot>(retainsLatest: true))
 
     func makeSnapshotStream() async -> AsyncStream<AgentMonitorSnapshot> {
         session.withLock { $0 }.subscribe(.bufferingNewest(1))
     }
 
     func beginNewSession() {
-        session.withLock { $0 = EndpointStreamFanout(retainsLatest: true) }
+        session.withLock { $0 = AsyncStreamFanout(retainsLatest: true) }
     }
 
     func emit(_ snapshot: AgentMonitorSnapshot) { session.withLock { $0 }.yield(snapshot) }
@@ -2370,7 +2370,7 @@ private final class SimulatedEndpointStub: SimulatedEndpointLifecycle, @unchecke
     private let commitSource = AsyncStream<DisplayProjectionCommit>.makeStream()
     private let diagnostics = AsyncStream<ScreenDebugInputDiagnosticsObservation>.makeStream()
     private let pluginInput = AsyncStream<DevicePluginDisplayInputEvent>.makeStream()
-    private let connectionHub = EndpointStreamFanout<ScreenConnectionState>()
+    private let connectionHub = AsyncStreamFanout<ScreenConnectionState>()
 
     var bindingGeneration: EndpointBindingGeneration? { lock.withLock { storedGeneration } }
     var inboundEvents: AsyncStream<ScreenInboundObservation> { inbound.stream }

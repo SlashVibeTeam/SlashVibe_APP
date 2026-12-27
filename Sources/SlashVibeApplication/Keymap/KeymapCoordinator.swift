@@ -35,7 +35,7 @@ public struct KeymapSnapshot: Equatable, Sendable {
 /// and persistence. Only the last committed snapshot crosses to input or Settings.
 public final class KeymapCoordinator: @unchecked Sendable {
     private let writer = DispatchQueue(label: "com.slashvibe.keymap.writer", qos: .userInitiated)
-    private let snapshots = EndpointStreamFanout<KeymapSnapshot>(retainsLatest: true)
+    private let snapshots = AsyncStreamFanout<KeymapSnapshot>(retainsLatest: true)
     public var isLoaded: Bool { snapshots.retainedValue != nil }
 
     public var snapshot: KeymapSnapshot {

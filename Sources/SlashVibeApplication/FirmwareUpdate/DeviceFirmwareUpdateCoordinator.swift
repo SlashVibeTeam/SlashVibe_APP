@@ -15,7 +15,7 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
     private let confirmationPollInterval: Duration
     private var busy = false
     private var current = DeviceFirmwareUpdateSnapshot(target: .p4)
-    private var subscribers: [UUID: AsyncStream<DeviceFirmwareUpdateSnapshot>.Continuation] = [:]
+    private let snapshots = AsyncStreamFanout<DeviceFirmwareUpdateSnapshot>(retainsLatest: true)
 
     public init(screen: ScreenFirmwareUpdateCoordinator,
                 controller: any ControllerUSBSource,
@@ -35,6 +35,7 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
         self.stableDuration = stableDuration
         self.confirmationTimeout = confirmationTimeout
         self.confirmationPollInterval = confirmationPollInterval
+        snapshots.yield(current)
     }
 
     public func snapshot() -> DeviceFirmwareUpdateSnapshot { current }
@@ -59,12 +60,7 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
     }
 
     public func makeSnapshotStream() -> AsyncStream<DeviceFirmwareUpdateSnapshot> {
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            subscribers[id] = continuation
-            continuation.yield(current)
-            continuation.onTermination = { [weak self] _ in Task { await self?.removeSubscriber(id) } }
-        }
+        snapshots.subscribe(.bufferingNewest(1))
     }
 
     public func status(target: DeviceFirmwareTarget) async throws -> DeviceFirmwareUpdateSnapshot {
@@ -361,10 +357,8 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
     private func commit(_ value: DeviceFirmwareUpdateSnapshot) {
         guard current != value else { return }
         current = value
-        for subscriber in subscribers.values { subscriber.yield(value) }
+        snapshots.yield(value)
     }
-
-    private func removeSubscriber(_ id: UUID) { subscribers[id] = nil }
 
     private func forwardScreen(_ snapshot: ScreenFirmwareUpdateSnapshot, operationID: UUID?) {
         guard busy, current.operationID == operationID, current.target == .p4,
