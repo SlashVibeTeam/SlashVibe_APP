@@ -4,8 +4,8 @@ import SlashVibeDomain
 import SlashVibeApplication
 @testable import SlashVibeApp
 
-/// Source: docs/modules/Account/account-api.md, section "Upgrade", and rows "Invoice plan" and "Tier credits and row
-/// keys" of "Purchase inside the App".
+/// Source: docs/modules/Account/account-api.md, section "Upgrade", rows "Invoice plan" and "Tier credits and row
+/// keys" of "Purchase inside the App", and row "checkout" of the mode table in "Stripe form".
 @MainActor
 @Suite
 struct AccountPurchaseDisplayTests {
@@ -41,6 +41,33 @@ struct AccountPurchaseDisplayTests {
                                             AppFormat.money(1_050, currency: "usd"),
                                             AppFormat.money(22_050, currency: "usd")])
         #expect(priced.rows.contains { $0.title == AppCopy.checkoutTaxNamed("VAT " + AccountDisplay.percent(5)) })
+    }
+
+    @Test("Checkout with no tax to collect reads plain tax and zero, never a rate beside zero; other amounts are unchanged",
+          .bug(id: "checkout-zero-tax-shows-rate", "Checkout showed a tax rate beside a tax amount of zero"),
+          arguments: [("VAT", 20.0), ("Sales tax", 8.875)])
+    func checkoutShowsATaxRateOnlyWhereTaxIsNotZero(name: String, percentage: Double) {
+        let request = AccountPaymentPageRequest.checkout(sku: "pro_yearly", sessionId: "session", form: form)
+        var snapshot = AccountCoordinator.Snapshot()
+        snapshot.catalog = .loaded(PreviewAccountClient.catalog)
+        var totals = AccountStripeFormView.Totals(currency: "usd", subtotal: 21_000, tax: 0, total: 21_000,
+                                                  taxName: name, taxPercentage: percentage, taxReady: true)
+        let untaxed = AccountCheckoutDisplay(request, snapshot: snapshot, totals: totals).rows
+        #expect(untaxed.map(\.value) == [AppFormat.money(21_000, currency: "usd"),
+                                         AppFormat.money(0, currency: "usd"),
+                                         AppFormat.money(21_000, currency: "usd")])
+        #expect(untaxed[1].title == AppCopy.checkoutTax)
+
+        let namedTitle = AppCopy.checkoutTaxNamed("\(name) \(AccountDisplay.percent(percentage))")
+        totals.tax = 1_050
+        let taxed = AccountCheckoutDisplay(request, snapshot: snapshot, totals: totals).rows
+        #expect(taxed[1].title == namedTitle)
+        #expect(taxed[1].value == AppFormat.money(1_050, currency: "usd"))
+
+        totals.tax = nil
+        let unreadable = AccountCheckoutDisplay(request, snapshot: snapshot, totals: totals).rows
+        #expect(unreadable[1].title == namedTitle)
+        #expect(unreadable[1].value == AppCopy.accountUnavailable)
     }
 
     @Test

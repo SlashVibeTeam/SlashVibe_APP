@@ -86,7 +86,8 @@ struct AccountCheckoutDisplay {
             Row(title: "SlashVibe \(plan.name)",
                 detail: price.isYearly ? AppCopy.checkoutBilledYearly : AppCopy.checkoutBilledMonthly,
                 value: AppFormat.money(totals?.subtotal ?? price.unitAmount, currency: currency)),
-            Row(title: taxReady ? taxTitle : AppCopy.checkoutTax,
+            // Stripe names a local tax and its rate even where it collects nothing, and the session does not say why.
+            Row(title: taxReady && totals?.tax != 0 ? taxTitle : AppCopy.checkoutTax,
                 value: taxReady ? (totals?.tax.map { AppFormat.money($0, currency: currency) } ?? AppCopy.accountUnavailable)
                     : AppCopy.checkoutTaxPending,
                 muted: true),
