@@ -46,6 +46,9 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
     private var snapshotByCliSessionID: [String: ClaudeCodeGUISessionEntry] = [:]
     /// How the most recent store read ended (`AgentRead`), for the snapshot port; its entries are in the snapshot.
     private var lastRead: AgentRead<Listed> = .notRead
+    /// Whether any read has succeeded. `snapshotByCliSessionID` then is what a full read compares against, even when empty;
+    /// a later unreadable or missing read keeps both.
+    private var hasReadList = false
     /// The value of a read that ended in `read`.
     private struct Listed: Sendable, Equatable {}
     /// The unreadable reason already in the log (see `AgentRead.logUnreadable`).
@@ -314,19 +317,21 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
     }
 
     /// Full re-read + snapshot replacement + delivery (isolated section, no await in the call chain). Delivered: the newest N, and
-    /// each older entry whose value differs from the replaced snapshot's. An empty snapshot is no baseline: the first read delivers
-    /// the newest N only.
+    /// each older entry whose value differs from the replaced snapshot's. The first successful read has nothing to compare with
+    /// and delivers the newest N only.
     private func applyFullSnapshot(_ read: AgentRead<[ClaudeCodeGUISessionEntry]>) {
         lastRead = read.map { _ in Listed() }
         read.logUnreadable(into: &loggedUnreadableReason, source: "claudeGuiStore")
         guard let readEntries = read.value else { return }
 
         let previous = snapshotByCliSessionID
+        let hasBaseline = hasReadList
+        hasReadList = true
         let entries = Self.onePerSession(readEntries)
         snapshotByCliSessionID = Dictionary(uniqueKeysWithValues: entries.map { ($0.cliSessionID, $0) })
         logManifestTruncationIfNeeded(truncated: entries.count > AgentMonitorConstants.manifestLimit)
         for (rank, entry) in entries.enumerated()
-        where rank < AgentMonitorConstants.manifestLimit || (!previous.isEmpty && previous[entry.cliSessionID] != entry) {
+        where rank < AgentMonitorConstants.manifestLimit || (hasBaseline && previous[entry.cliSessionID] != entry) {
             deliver(manifestEntry(for: entry))
         }
     }
@@ -352,11 +357,18 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
     }
 
     /// Entry fan-out (isolated section): cancelled subscribers are removed in place (idempotent if onTermination is late).
+    /// Each stream is bounded; an entry pushed out of a full one is logged.
     private func deliver(_ entry: SessionManifestEntry) {
         var terminated: [UUID] = []
         for (id, continuation) in entrySubscribers {
-            if case .terminated = continuation.yield(entry) {
+            switch continuation.yield(entry) {
+            case .terminated:
                 terminated.append(id)
+            case .dropped:
+                SlashVibeLog.log(
+                    "claudeGuiStore manifest entry dropped reason=queue full", category: .agent, level: .warning)
+            default:
+                break
             }
         }
         for id in terminated {
