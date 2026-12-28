@@ -196,11 +196,12 @@ struct ProblemReportDialog: View {
         }
     }
 
-    private static func message(for error: ProblemReportUploadError) -> String {
+    static func message(for error: ProblemReportUploadError) -> String {
         switch error {
         case .retryable: AppCopy.problemReportFailed
-        case .rateLimited(let seconds?): AppCopy.problemReportRateLimitedMinutes(waitMinutes(seconds: seconds))
-        case .rateLimited(nil): AppCopy.problemReportRateLimited
+        case .rateLimited:
+            error.waitSeconds.map { AppCopy.problemReportRateLimitedMinutes(waitMinutes(seconds: $0)) }
+                ?? AppCopy.problemReportRateLimited
         case .rejected: AppCopy.problemReportRejected
         }
     }

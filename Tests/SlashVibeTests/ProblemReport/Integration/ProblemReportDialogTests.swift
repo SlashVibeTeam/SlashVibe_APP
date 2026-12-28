@@ -111,6 +111,12 @@ struct ProblemReportDialogTests {
         #expect(ProblemReportDialog.waitMinutes(seconds: 3600) == 60)
     }
 
+    @Test
+    func aZeroWaitIsNotToldAsMinutes() {
+        #expect(ProblemReportDialog.message(for: .rateLimited(retryAfterSeconds: 0))
+            == ProblemReportDialog.message(for: .rateLimited(retryAfterSeconds: nil)))
+    }
+
     private func model(_ source: ScriptedLogSource) -> ProblemReportModel {
         ProblemReportModel(environment: environment, logSource: source, uploader: SilentUploader())
     }

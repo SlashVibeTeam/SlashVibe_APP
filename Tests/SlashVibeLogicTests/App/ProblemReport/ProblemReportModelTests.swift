@@ -24,6 +24,24 @@ private final class GatedLogSource: ProblemReportLogSource {
     }
 }
 
+/// A wait that ends when the test says so, and notes the lengths asked for and a wait that was cancelled instead.
+private final class GatedSleep: Sendable {
+    private let gate = AsyncStream<Void>.makeStream()
+    private let state = OSAllocatedUnfairLock(initialState: (asked: [Duration](), cancelled: false))
+
+    var asked: [Duration] { state.withLock { $0.asked } }
+    var wasCancelled: Bool { state.withLock { $0.cancelled } }
+
+    func end() { gate.continuation.yield() }
+
+    func sleep(_ duration: Duration) async throws {
+        state.withLock { $0.asked.append(duration) }
+        for await _ in gate.stream { return }
+        state.withLock { $0.cancelled = true }
+        throw CancellationError()
+    }
+}
+
 /// Records what it was given and answers from a script; without an answer the send stays in flight.
 private actor ScriptedUploader: ProblemReportUploadPort {
     private(set) var reports: [ProblemReport] = []
@@ -48,9 +66,16 @@ private actor ScriptedUploader: ProblemReportUploadPort {
 @MainActor
 @Suite("Problem report model")
 struct ProblemReportModelTests {
-    private func openedModel(_ uploader: ScriptedUploader) async throws -> ProblemReportModel {
+    private func openedModel(
+        _ uploader: ScriptedUploader, waits: GatedSleep? = nil
+    ) async throws -> ProblemReportModel {
         let source = GatedLogSource()
-        let model = ProblemReportModel(environment: environment, logSource: source, uploader: uploader)
+        let model = if let waits {
+            ProblemReportModel(environment: environment, logSource: source, uploader: uploader,
+                               sleep: { try await waits.sleep($0) })
+        } else {
+            ProblemReportModel(environment: environment, logSource: source, uploader: uploader)
+        }
         model.open()
         source.finish()
         try #require(await eventuallyHolds { await model.logState == .ready(readLog) })
@@ -140,6 +165,66 @@ struct ProblemReportModelTests {
         model.close()
 
         #expect(await eventuallyHolds { await uploader.cancelledSends == 1 })
+    }
+
+    @Test
+    func aRateLimitedReportCannotBeSentUntilTheNamedWaitIsOver() async throws {
+        let limited = ProblemReportUploadError.rateLimited(retryAfterSeconds: 90)
+        let uploader = ScriptedUploader([.failure(limited), .success("SV-1")])
+        let waits = GatedSleep()
+        let model = try await openedModel(uploader, waits: waits)
+        model.send()
+        try await settle(model, at: .failed(limited))
+
+        #expect(!model.canSend)
+        model.userDescription = "new words"
+        #expect(!model.canSend)
+        model.send()
+        #expect(model.sendState == .failed(limited))
+        try #require(await eventuallyHolds { waits.asked == [.seconds(90)] })
+
+        waits.end()
+        try await settle(model, at: .editing)
+
+        #expect(model.canSend)
+        model.send()
+        try await settle(model, at: .sent(reportID: "SV-1"))
+    }
+
+    @Test(arguments: [nil, 0])
+    func aRateLimitWithoutAWaitLeavesSendAvailable(seconds: Int?) async throws {
+        let limited = ProblemReportUploadError.rateLimited(retryAfterSeconds: seconds)
+        let model = try await openedModel(ScriptedUploader([.failure(limited)]))
+
+        model.send()
+        try await settle(model, at: .failed(limited))
+
+        #expect(model.canSend)
+    }
+
+    @Test
+    func closingTheDialogEndsTheWaitOfARateLimit() async throws {
+        let limited = ProblemReportUploadError.rateLimited(retryAfterSeconds: 90)
+        let waits = GatedSleep()
+        let model = try await openedModel(ScriptedUploader([.failure(limited)]), waits: waits)
+        model.send()
+        try #require(await eventuallyHolds { waits.asked.count == 1 })
+
+        model.close()
+
+        #expect(await eventuallyHolds { waits.wasCancelled })
+    }
+
+    @Test
+    func theLongestWaitABackendCanNameKeepsSendUnavailable() async throws {
+        let limited = ProblemReportUploadError.rateLimited(retryAfterSeconds: .max)
+        let model = try await openedModel(ScriptedUploader([.failure(limited)]))
+        defer { model.close() }
+
+        model.send()
+        try await settle(model, at: .failed(limited))
+
+        #expect(!model.canSend)
     }
 
     @Test

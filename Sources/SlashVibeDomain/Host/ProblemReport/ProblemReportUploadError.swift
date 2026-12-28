@@ -6,4 +6,9 @@ public enum ProblemReportUploadError: Error, Sendable, Equatable {
     case rateLimited(retryAfterSeconds: Int?)
     /// The backend does not take this report: it is closed for reports, or refused this one.
     case rejected
+
+    /// The seconds to sit out before sending again; nil when there is no wait or the backend did not name one.
+    public var waitSeconds: Int? {
+        if case .rateLimited(let seconds?) = self, seconds > 0 { seconds } else { nil }
+    }
 }

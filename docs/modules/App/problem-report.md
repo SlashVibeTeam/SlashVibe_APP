@@ -22,6 +22,7 @@ A bug button in the sidebar's bottom status row, left of the update button (the 
 - The dialog says how far back the log reaches, or that it could not be read, without naming a cause.
 - The account is mentioned only to a signed-in user.
 - A failure stays in the dialog with the description kept. A refused report offers the support address instead.
+- A rate limit that names a wait keeps Send unavailable until the wait is over, then the message goes; editing the description does not shorten it. With no wait named, or a wait of zero, Send stays available. The wait belongs to one opening of the dialog: opened again, it can send, and the backend answers for itself.
 - Opening the dialog starts reading a new log. Closing it drops the description.
 
 ## What the log holds
@@ -72,7 +73,7 @@ Success is any 2xx answer with a non-empty `report_id`. What the user is told ot
 | Answer | Outcome |
 |---|---|
 | Network failure, 408, a 5xx other than 503, or a 2xx without a readable `report_id` | Can be sent again |
-| 429, with `Retry-After` in seconds when present | Too many; wait |
+| 429, with `Retry-After` in seconds when present | Too many; wait ([The dialog](#the-dialog)) |
 | 503, 400, 413 or any other refusal | Not accepted |
 
 A network failure is not resent without a token: the first request may have arrived. The system log records the status, size, scope and report number, never the description, the log or the backend's message.

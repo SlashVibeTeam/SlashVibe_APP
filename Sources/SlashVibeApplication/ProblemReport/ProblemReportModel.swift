@@ -22,21 +22,28 @@ public final class ProblemReportModel: ObservableObject {
     @Published public private(set) var logState = LogState.reading
     @Published public private(set) var sendState = SendState.editing
 
+    /// Bounds the backend's number so that the clock's arithmetic cannot overflow.
+    private static let longestWait = Int(Int32.max)
+
     private let environment: ProblemReportEnvironment
     private let logSource: any ProblemReportLogSource
     private let uploader: any ProblemReportUploadPort
+    private let sleep: @Sendable (Duration) async throws -> Void
     private var readTask: Task<Void, Never>?
     private var sendTask: Task<Void, Never>?
+    private var waitTask: Task<Void, Never>?
     private var lastSent: ProblemReport?
 
     public init(
         environment: ProblemReportEnvironment,
         logSource: any ProblemReportLogSource,
-        uploader: any ProblemReportUploadPort
+        uploader: any ProblemReportUploadPort,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.environment = environment
         self.logSource = logSource
         self.uploader = uploader
+        self.sleep = sleep
     }
 
     public var isDescriptionTooLong: Bool {
@@ -46,7 +53,8 @@ public final class ProblemReportModel: ObservableObject {
     public var canSend: Bool {
         guard case .ready = logState, !isDescriptionTooLong else { return false }
         switch sendState {
-        case .editing, .failed: return true
+        case .editing: return true
+        case .failed(let error): return error.waitSeconds == nil
         case .sending, .sent: return false
         }
     }
@@ -88,15 +96,28 @@ public final class ProblemReportModel: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             self?.sendState = outcome
+            self?.startWait(after: outcome)
         }
     }
 
-    /// The dialog was closed: stops reading and abandons a send in progress.
+    /// A failure with a wait holds Send back; when the wait is over the failure, and with it its message, goes.
+    private func startWait(after outcome: SendState) {
+        guard case .failed(let error) = outcome, let seconds = error.waitSeconds else { return }
+        waitTask = Task { [weak self, sleep] in
+            do { try await sleep(.seconds(min(seconds, Self.longestWait))) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.sendState = .editing
+        }
+    }
+
+    /// The dialog was closed: stops reading, abandons a send in progress and ends a wait.
     public func close() {
         readTask?.cancel()
         readTask = nil
         sendTask?.cancel()
         sendTask = nil
+        waitTask?.cancel()
+        waitTask = nil
         if sendState == .sending { sendState = .editing }
     }
 }
