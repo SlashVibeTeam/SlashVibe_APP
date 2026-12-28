@@ -77,6 +77,18 @@ import Testing
         #expect(sandbox.file("tui.js") == "// user plugin")
     }
 
+    @Test(.bug(id: "opencode-unreadable-file", "A second file that could not be read left the first installed"))
+    func anUnreadableTargetStopsTheWholeInstall() async throws {
+        let sandbox = try Sandbox()
+        let occupied = sandbox.pluginDirectory.appendingPathComponent("tui.js")
+        try FileManager.default.createDirectory(at: occupied, withIntermediateDirectories: true)
+        await #expect(throws: HookInstaller.InstallError.unsupportedConfiguration) {
+            try await sandbox.coordinator.installProvider(named: "opencode")
+        }
+        #expect(sandbox.file("server.js") == nil)
+        #expect(FileManager.default.fileExists(atPath: occupied.path))
+    }
+
     @Test
     func editedPluginFileReportsDriftAndReinstallHeals() async throws {
         let sandbox = try Sandbox()

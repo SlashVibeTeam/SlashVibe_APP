@@ -5,6 +5,7 @@ Collection begins only for enabled integrations. A failed check on one agent mus
 ## Hook installation
 
 - Only events needing a response may block the agent. Replace the bundled relay atomically at launch. Update configuration atomically and keep one overwritten `<config>.slashvibe-backup` per file.
+- Before editing a provider, check every affected configuration and back up each changed file. Leave unreadable or ambiguous settings untouched. Respect an explicit Codex opt-out even on repair. If a later write fails, restore previous contents unless another writer changed them. Keep backups for manual recovery. Store backups of generated OpenCode scripts beside the relay, outside the directory watched by OpenCode.
 - Match the `# slashvibe-` namespace across generations. Remove only our managed entries. Refuse a same-name plugin file without our marker. Another tool's denial can override an approval during testing.
 - For consented agents, repair missing entries at startup and check for drift every minute. After two consecutive unhealthy checks, turn off only the affected integration. An absent CLI is normal. Wait for its configuration directory before installing.
 - Changing any integration invalidates pending repairs for the shared manifest. An uninstall follows any repair already writing. Failed removal preserves consent. A new consent starts with no previous repair failures.

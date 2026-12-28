@@ -287,8 +287,92 @@ import SlashVibeDomain
         #expect(after == original)
     }
 
-    /// Self-healing: a stray `hooks = true` left by an earlier version (inside another table, forming a duplicate TOML key that makes
-    /// Codex config parsing fail) is removed on install, and the single valid flag is added inside `[features]`.
+    @Test(.bug(id: "codex-disabled-preflight", "Disabled hooks must leave both provider files untouched"),
+          arguments: ["[features] # flags\nhooks = false # disabled\n", "hooks = false\n",
+                      "[features]\nhooks = true\nhooks = false\n", "features.hooks = false\n",
+                      "instructions = \"\"\"\n[features]\n\"\"\"\n", "not toml"])
+    func ambiguousOrDisabledConfigPreventsAllHookWrites(_ text: String) async throws {
+        let flag = dir.appendingPathComponent("config.toml")
+        let spec = codexSpec(featureFlagPath: flag.path)
+        let original = Data(text.utf8)
+        try original.write(to: flag)
+        let installer = makeCoordinator(providers: [spec])
+        await #expect(throws: (any Error).self) { try await installer.installProvider(named: "codex") }
+        #expect(try Data(contentsOf: flag) == original)
+        #expect(!FileManager.default.fileExists(atPath: spec.configPath))
+    }
+
+    @Test(.bug(id: "codex-hook-table", "Comments and other tables lost user settings during repair"))
+    func repairPreservesOtherTablesAndBacksUpBothFiles() async throws {
+        let flag = dir.appendingPathComponent("config.toml")
+        let spec = codexSpec(featureFlagPath: flag.path)
+        let json = URL(fileURLWithPath: spec.configPath)
+        let original = "[features] # flags\n[tools]\nhooks_path = \"abc#def\"\nhooks = false\n"
+        try Data(original.utf8).write(to: flag)
+        try Data("{}".utf8).write(to: json)
+        let installer = makeCoordinator(providers: [spec])
+        try await installer.installProvider(named: "codex")
+        try await installer.installProvider(named: "codex")
+        #expect(try String(contentsOf: flag, encoding: .utf8) ==
+                original.replacingOccurrences(of: "# flags", with: "# flags\nhooks = true"))
+        #expect(try Data(contentsOf: flag.appendingPathExtension("slashvibe-backup")) == Data(original.utf8))
+        #expect(try Data(contentsOf: json.appendingPathExtension("slashvibe-backup")) == Data("{}".utf8))
+    }
+
+    @Test(.bug(id: "hooks-unreadable", "A broken third-party file was treated as empty"))
+    func invalidJSONOrFailedBackupCannotReplaceExistingFiles() async throws {
+        let flag = dir.appendingPathComponent("config.toml")
+        let spec = codexSpec(featureFlagPath: flag.path)
+        let json = URL(fileURLWithPath: spec.configPath)
+        let installer = makeCoordinator(providers: [spec])
+        try Data("{".utf8).write(to: json)
+        await #expect(throws: (any Error).self) { try await installer.installProvider(named: "codex") }
+        #expect(try Data(contentsOf: json) == Data("{".utf8))
+        try Data("{}".utf8).write(to: json)
+        try Data("# flags".utf8).write(to: flag)
+        try FileManager.default.createDirectory(at: flag.appendingPathExtension("slashvibe-backup"),
+                                                withIntermediateDirectories: false)
+        await #expect(throws: (any Error).self) { try await installer.installProvider(named: "codex") }
+        #expect(try Data(contentsOf: json) == Data("{}".utf8))
+        #expect(try Data(contentsOf: flag) == Data("# flags".utf8))
+    }
+
+    @Test(.bug(id: "codex-hooks-preserve-crlf", "Uninstall could erase the configuration after a trust table"))
+    func uninstallKeepsIndentedUserTablesAndComments() async throws {
+        let flag = dir.appendingPathComponent("config.toml")
+        let spec = codexSpec(featureFlagPath: flag.path, managesHookTrust: true)
+        let installer = makeCoordinator(providers: [spec], codexVersionProbe: { "codex-cli 0.149.1" })
+        try Data("[features] # mine\r\nhooks = true\r\n".utf8).write(to: flag)
+        try await installer.installProvider(named: "codex")
+        let config = try String(contentsOf: flag, encoding: .utf8)
+        let other = "# User notes\r\n  [tools]\r\nhooks_path = \"custom\"\r\n"
+        try Data((config + other).utf8).write(to: flag)
+        try await installer.uninstallProvider(named: "codex")
+        let remaining = try String(contentsOf: flag, encoding: .utf8)
+        #expect(remaining.hasSuffix(other))
+        #expect(!remaining.contains("trusted_hash"))
+    }
+
+    @Test(.bug(id: "hook-manifest-rollback", "A failed journal write left provider files partially installed"),
+          arguments: [true, false])
+    func journalFailureRollsBackBothCodexFiles(repair: Bool) async throws {
+        let flag = dir.appendingPathComponent("config.toml")
+        let spec = codexSpec(featureFlagPath: flag.path)
+        try Data("# mine".utf8).write(to: flag)
+        let blocked = dir.appendingPathComponent("not-a-directory")
+        try Data().write(to: blocked)
+        let installer = HookInstaller(relayBundledURL: bundledRelayURL, relayDestinationURL: relayURL,
+            manifestURL: blocked.appendingPathComponent("journal"), providers: [spec], slashvibeVersion: "test")
+        if repair {
+            let report = await installer.startupHealthCheck(consentedProviders: ["codex"])
+            await #expect(throws: (any Error).self) { try await installer.reconcileHealthReport(report) }
+        } else {
+            await #expect(throws: (any Error).self) { try await installer.installProvider(named: "codex") }
+        }
+        #expect(try Data(contentsOf: flag) == Data("# mine".utf8))
+        #expect(!FileManager.default.fileExists(atPath: spec.configPath))
+    }
+
     /// Trust entries: after install they are written to the hooks.state subtable; repeated installs update in place without duplicating subtables.
     @Test
     func installWritesCodexTrustEntriesIdempotently() async throws {

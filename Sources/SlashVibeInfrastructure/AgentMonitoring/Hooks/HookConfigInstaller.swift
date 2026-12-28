@@ -141,7 +141,11 @@ public enum HookConfigInstaller {
     ) -> [String: Any] {
         var result: [String: Any] = [:]
         for (event, entries) in hooks {
-            let sanitized = sanitizeEvent(hooks: entries as? [Any] ?? [], format: format)
+            guard let list = entries as? [Any], !list.isEmpty else {
+                result[event] = entries
+                continue
+            }
+            let sanitized = sanitizeEvent(hooks: list, format: format)
             if !sanitized.isEmpty { result[event] = sanitized }
         }
         return result
@@ -159,7 +163,7 @@ public enum HookConfigInstaller {
                     return entry // non-standard structure, keep as-is (third-party)
                 }
                 let kept = groupHooks.filter { !commandContainsMarker($0) }
-                if kept.isEmpty { return nil } // group emptied → remove
+                if kept.isEmpty && !groupHooks.isEmpty { return nil }
                 group["hooks"] = kept
                 return group
             }

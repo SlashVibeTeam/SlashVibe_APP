@@ -40,6 +40,14 @@ extension L10n {
             String(localized: LocalizedStringResource("onboarding.agent.codex.trustRetry", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
+        static var onboardingAgentConfigConflict: String {
+            String(localized: LocalizedStringResource("onboarding.agent.configConflict", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
+        static var onboardingAgentRecovery: String {
+            String(localized: LocalizedStringResource("onboarding.agent.recovery", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
         static var onboardingAgentErrorGeneric: String {
             String(localized: LocalizedStringResource("onboarding.agent.error.generic", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }

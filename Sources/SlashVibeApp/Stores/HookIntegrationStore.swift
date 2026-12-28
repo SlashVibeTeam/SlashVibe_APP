@@ -259,6 +259,10 @@ final class HookIntegrationStore: ObservableObject {
     private static func failureText(for error: Error) -> String {
         if let installError = error as? HookInstaller.InstallError {
             switch installError {
+            case .unsupportedConfiguration, .concurrentEdit:
+                return L10n.AppOnboarding.onboardingAgentConfigConflict
+            case .restoreFailed:
+                return L10n.AppOnboarding.onboardingAgentRecovery
             case .userDisabledCodexHooks:
                 return L10n.AppOnboarding.onboardingAgentCodexHooksDisabled
             case .pluginFileConflict:

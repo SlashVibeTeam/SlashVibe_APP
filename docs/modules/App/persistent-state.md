@@ -78,7 +78,7 @@ Hook installation writes a SlashVibe section into other tools' config files. **T
 |------|----------|-------------|
 | `~/.claude/settings.json` | slashvibe-managed hook group + a managed `statusLine` command (the original command is encoded in that command's comment) | Hook marker `slashvibe-claude-managed`; statusLine marker `# slashvibe-claude-statusline-v1:`, restored on uninstall from that comment |
 | `~/.codex/hooks.json` | codex hooks group | Backup `hooks.json.slashvibe-backup` |
-| `~/.codex/config.toml` | `hooks = true` feature flag + hook trust sub-table `[hooks.state."<key>"]` (`trusted_hash = "sha256:<hex>"`; there is no official installer API, so it is written in Codex's own format) | Idempotent write, can be deleted by hand |
+| `~/.codex/config.toml` | `hooks = true` feature flag + hook trust sub-table `[hooks.state."<key>"]` (`trusted_hash = "sha256:<hex>"`; there is no official installer API, so it is written in Codex's own format) | Backup `config.toml.slashvibe-backup`, preserve unrelated settings |
 | `~/.config/opencode/plugins/slashvibe/` | `server.js` and `tui.js` OpenCode plugin files | Marker-checked files; uninstalled via the in-app OpenCode switch or deleted by hand |
 
 The self-record is `hook-manifest.json`.
