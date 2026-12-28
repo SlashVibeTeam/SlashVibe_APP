@@ -291,7 +291,7 @@ import Testing
     /// An OpenCode service whose events the plugin frames, each a millisecond after the one before.
     private struct FramedOpenCodeService {
         private var plugin = OpenCodePluginSimulator()
-        private var created = 1_783_000_000_000.0
+        var created = 1_783_000_000_000.0
 
         mutating func frames(_ events: [(type: String, data: [String: Any])]) -> [OpenCodePluginSimulator.Frame] {
             events.compactMap { event in
@@ -420,6 +420,38 @@ import Testing
 
         let returned = try #require(await coordinator.latestSnapshot()?.presences[Self.claude])
         #expect(returned.inputInbox.pendingPlanApprovals.map(\.responseCapability) == [.sourceOnly])
+    }
+
+    @Test
+    func aSubagentsApprovalLeftOpenWhenTheAgentIsTurnedOffIsNotWaitingWhenTheCardReturns() async throws {
+        let started = Date().addingTimeInterval(-10)
+        var service = FramedOpenCodeService()
+        service.created = (started.timeIntervalSince1970 * 1_000).rounded(.down)
+        let frames = service.frames(Self.subagentSpawned + Self.subagentAsks)
+        var session = try Session(openCode: frames)
+        let runtime = AgentWritebackCoordinator(transport: HookTransportSpy())
+        let coordinator = AgentMonitorCoordinator(
+            drainPort: runtime, completionPort: CompletionJumpPortSpy(),
+            writebackPort: runtime, jumpPort: CompletionJumpPortSpy())
+        await coordinator.beginMonitoring(.openCode, activation: AgentMonitoringActivation())
+        // The coordinator ends the sessions at the current time, so this session is as recent.
+        try session.receive(openCode: frames[...], at: started.timeIntervalSince(Self.now))
+        await coordinator.ingest(session.observations)
+        #expect(await coordinator.latestSnapshot()?.presences[session.id]?.status == .needsApproval)
+
+        await coordinator.revokeMonitoring(for: .openCode)
+        let resumed = AgentMonitoringActivation()
+        await coordinator.beginMonitoring(.openCode, activation: resumed)
+        await coordinator.ingest(SessionLivenessBatch(
+            facts: [SessionLivenessEvidence(
+                sessionID: session.id,
+                liveness: .alive(
+                    AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp), reliability: .authoritative))],
+            checkedAt: Date(), activation: resumed))
+
+        let returned = try #require(await coordinator.latestSnapshot()?.presences[session.id])
+        #expect(returned.inputInbox.requests.isEmpty)
+        #expect(returned.status == .working)
     }
 
     /// A session resumed twice is held by two processes.
@@ -564,8 +596,11 @@ import Testing
         }
 
         /// `from` is the service process the bridge finds behind the plugin's relay.
-        mutating func receive(openCode frames: ArraySlice<OpenCodePluginSimulator.Frame>, from pid: Int32? = nil) throws {
-            var observations = try frames.flatMap { try Self.observations(openCode: $0) }
+        mutating func receive(
+            openCode frames: ArraySlice<OpenCodePluginSimulator.Frame>, at offset: TimeInterval = 0,
+            from pid: Int32? = nil
+        ) throws {
+            var observations = try frames.flatMap { try Self.observations(openCode: $0, at: offset) }
             if let pid {
                 let process = AncestorProcess(pid: pid, launchTime: now, executable: "opencode", command: "opencode serve")
                 observations = observations.map { $0.withExecutor(process) }
@@ -573,13 +608,16 @@ import Testing
             apply(observations)
         }
 
-        private static func observations(openCode frame: OpenCodePluginSimulator.Frame) throws -> [AgentObservation] {
+        private static func observations(
+            openCode frame: OpenCodePluginSimulator.Frame, at offset: TimeInterval = 0
+        ) throws -> [AgentObservation] {
+            let capturedAt = now.addingTimeInterval(offset)
             let context = HookInvocationContext(
-                bundleIdentifier: nil, capturedAt: now, cwd: "/tmp/proj",
+                bundleIdentifier: nil, capturedAt: capturedAt, cwd: "/tmp/proj",
                 parentPid: 6001, termProgram: nil, termSessionId: nil, tmuxPane: nil, tty: nil)
             return try OpenCodeObservationAdapter.observations(
                 frameID: UUID().uuidString, payload: frame.payload, context: context,
-                deliveryMode: frame.blocking ? .blocking : .fireAndForget, observedAt: now).get()
+                deliveryMode: frame.blocking ? .blocking : .fireAndForget, observedAt: capturedAt).get()
         }
 
         mutating func apply(_ observations: [AgentObservation]) {

@@ -351,10 +351,10 @@ extension AgentObservationReducer {
         observationState: SessionObservationState,
         in registry: AgentPresenceIndex
     ) -> AgentObservationReduction {
-        let (closed, drainIDs) = resolvingPendingInputs(of: presence, reportedBy: observation) {
+        let (closed, drainIDs) = resolvingPendingInputs(of: presence, reportedBy: observation, where: {
             guard case .approval(let approval) = $0 else { return false }
             return approval.resolutionAuthority == .toolOrSource && approval.requestedAt < observation.occurredAt
-        }
+        })
         return commit(
             observation,
             presence: closed,
@@ -365,15 +365,16 @@ extension AgentObservationReducer {
         )
     }
 
-    /// Resolve the selected pending requests in every turn of a session, and report the IDs closed for their reply routes.
+    /// Resolve the selected pending requests of a session's selected turns, and report the IDs closed for their reply routes.
     static func resolvingPendingInputs(
         of presence: AgentPresence,
         reportedBy report: AgentObservation,
+        inTurns isSelected: (Turn) -> Bool = { _ in true },
         where isOver: (UserInputRequest) -> Bool = { _ in true }
     ) -> (presence: AgentPresence, closed: Set<UserInputID>) {
         var next = presence
         var closed: Set<UserInputID> = []
-        for var turn in presence.turns.values {
+        for var turn in presence.turns.values where isSelected(turn) {
             // Two processes can hold one session: what one reports does not answer what another still asks.
             if let asker = turn.executor, let reporter = report.executor,
                (asker.pid, asker.launchTime) != (reporter.pid, reporter.launchTime) { continue }
@@ -391,7 +392,8 @@ extension AgentObservationReducer {
     ///
     /// An end the source reports directly is final, so it closes what is still pending: a probe can bring the sealed content
     /// back on screen. An end read from persisted records may be temporary (a record file that vanished and returns) and keeps
-    /// the requests, as does turning the provider off, which the source knows nothing about.
+    /// the requests. Turning the provider off, which the source knows nothing about, keeps the main turn's: the next prompt
+    /// replaces them. It closes a subagent turn's, which no prompt replaces and whose end is missed while the provider is off.
     static func endSession(
         _ observation: AgentObservation,
         presence: AgentPresence,
@@ -409,8 +411,10 @@ extension AgentObservationReducer {
         let sourceEndAt: Date?
         if registry.hasEverBeenInContact(observation.sessionID) {
             sourceEndAt = observation.occurredAt
-            if observation.evidence == .directEvent, observation.payload == .session(.ended) {
-                let (closed, drainIDs) = resolvingPendingInputs(of: presence, reportedBy: observation)
+            if observation.evidence == .directEvent {
+                let sourceEnded = observation.payload == .session(.ended)
+                let (closed, drainIDs) = resolvingPendingInputs(
+                    of: presence, reportedBy: observation, inTurns: { sourceEnded || $0.isSubagent })
                 if !drainIDs.isEmpty {
                     next.upsert(presence: closed, state: observationState)
                     effects.append(.drainResponseRoutes(requestIDs: drainIDs))
