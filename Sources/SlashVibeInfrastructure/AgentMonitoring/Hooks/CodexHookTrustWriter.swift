@@ -371,57 +371,128 @@ public enum CodexHookTrustWriter {
         return Data(text.utf8)
     }
 
-    /// Remove the `[hooks.state."…"]` sub-table of the given key (for uninstall). Only exactly matching sub-tables are deleted.
+    /// Keys Codex itself writes into a hook state table (`HookStateToml` in codex-rs/config/src/hook_config.rs).
+    private static let hookStateKeys: Set<String> = ["enabled", "trusted_hash", "trusted_content_hash"]
+
+    /// Remove the trust held by the `[hooks.state."<key>"]` sub-tables of the given keys (for uninstall).
+    /// Throws, rather than edit, when the text is not UTF-8 or ends inside a multi-line value.
     public static func removingTrustEntries(
         keys: Set<String>,
         fromConfigTomlData configTomlData: Data
-    ) -> Data {
+    ) throws -> Data {
         guard !keys.isEmpty else { return configTomlData }
-        guard var text = String(data: configTomlData, encoding: .utf8) else { return configTomlData }
-        for (key, range) in trustSectionRanges(in: text).reversed() {
-            if keys.contains(key) {
-                let comments = text[range].split(whereSeparator: \.isNewline)
-                    .filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
-                let newline = text[range].contains("\r\n") ? "\r\n" : "\n"
-                text.replaceSubrange(range, with: comments.map { String($0) + newline }.joined())
-            }
+        guard var text = String(data: configTomlData, encoding: .utf8), scanLines(text).isComplete else {
+            throw HookInstaller.InstallError.unsupportedConfiguration
+        }
+        for (key, range) in trustSectionRanges(in: text).reversed() where keys.contains(key) {
+            text.replaceSubrange(range, with: removingHookState(from: String(text[range])))
         }
         return Data(text.utf8)
     }
 
+    /// A table holding only hook state goes away, comment lines aside. A table holding anything else keeps its header
+    /// and loses only `trusted_hash`: without the header those settings would fall into the preceding table.
+    private static func removingHookState(from section: String) -> String {
+        var statements: [Substring] = []
+        for line in scanLines(section).lines {
+            if line.isTopLevel {
+                statements.append(section[line.range])
+            } else if let last = statements.indices.last {
+                statements[last] = section[statements[last].startIndex..<line.range.upperBound]
+            }
+        }
+        let header = statements.removeFirst()
+        let settings = statements.map { statement -> (key: String?, text: Substring) in
+            let trimmed = statement.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isSetting = !trimmed.isEmpty && !trimmed.hasPrefix("#")
+            return (isSetting ? trimmed.prefix { $0 != "=" }.trimmingCharacters(in: .whitespaces) : nil, statement)
+        }
+        if settings.allSatisfy({ $0.key.map(hookStateKeys.contains) ?? true }) {
+            return settings.filter { $0.key == nil && $0.text.contains("#") }.map { String($0.text) }.joined()
+        }
+        return String(header) + settings.filter { $0.key != "trusted_hash" }.map { String($0.text) }.joined()
+    }
+
     /// Parse the full section of each `[hooks.state."<key>"]` sub-table in config.toml (from the header line to before the next table header).
     private static func trustSectionRanges(in text: String) -> [(String, Range<String.Index>)] {
-        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-
-        // First collect trust sub-table sections by line number [startLine, endLine)
-        var blocks: [(key: String, startLine: Int, endLine: Int)] = []
-        var currentKey: String?
-        var currentStart = 0
-        for (index, raw) in lines.enumerated() {
-            let line = String(raw).trimmingCharacters(in: .whitespaces)
+        var sections: [(String, Range<String.Index>)] = []
+        var current: (key: String, start: String.Index)?
+        for (range, isTopLevel) in scanLines(text).lines where isTopLevel {
+            let line = text[range].trimmingCharacters(in: .whitespacesAndNewlines)
             guard line.hasPrefix("[") else { continue }
-            if let key = currentKey {
-                blocks.append((key, currentStart, index))
-            }
-            currentKey = trustSectionKey(of: line)
-            currentStart = index
+            if let current { sections.append((current.key, current.start..<range.lowerBound)) }
+            current = trustSectionKey(of: line).map { ($0, range.lowerBound) }
         }
-        if let key = currentKey {
-            blocks.append((key, currentStart, lines.count))
+        if let current { sections.append((current.key, current.start..<text.endIndex)) }
+        return sections
+    }
+
+    /// The lines of a TOML text with their endings ("\n" or "\r\n"), each marked by whether it starts outside every
+    /// multi-line string and bracket, and whether the text ends outside them all. Reads UTF-8 bytes: a combining mark
+    /// after a quote merges with it into one Character.
+    private static func scanLines(
+        _ text: String
+    ) -> (lines: [(range: Range<String.Index>, isTopLevel: Bool)], isComplete: Bool) {
+        let bytes = text.utf8
+        var lines: [(range: Range<String.Index>, isTopLevel: Bool)] = []
+        var lineStart = bytes.startIndex
+        var startsTopLevel = true
+        var quote: UInt8?
+        var isMultiline = false
+        var inComment = false
+        var depth = 0
+        var hasStrayCloser = false
+        var index = bytes.startIndex
+
+        /// Length of the run of `byte` starting at `index`, counted up to `limit`.
+        func run(of byte: UInt8, upTo limit: Int) -> Int {
+            bytes[index...].prefix(limit).prefix { $0 == byte }.count
         }
 
-        // Line number → String.Index section
-        var lineStarts: [String.Index] = []
-        var cursor = text.startIndex
-        for raw in lines {
-            lineStarts.append(cursor)
-            cursor = text.index(cursor, offsetBy: raw.count + 1, limitedBy: text.endIndex) ?? text.endIndex
+        while index < bytes.endIndex {
+            let byte = bytes[index]
+            var width = 1
+            if byte == UInt8(ascii: "\n") {
+                let next = bytes.index(after: index)
+                lines.append((lineStart..<next, startsTopLevel))
+                lineStart = next
+                inComment = false
+                if !isMultiline { quote = nil }
+                startsTopLevel = quote == nil && depth == 0
+            } else if inComment {
+                // Nothing in a comment opens or closes a value.
+            } else if let open = quote {
+                if byte == UInt8(ascii: "\\"), open == UInt8(ascii: "\"") {
+                    // An escaped byte is content; a line end is still counted as one.
+                    if bytes[index...].dropFirst().first != UInt8(ascii: "\n") { width = 2 }
+                } else if byte == open {
+                    // Up to two quotes before the closing three are content.
+                    width = isMultiline ? run(of: open, upTo: 5) : 1
+                    if !isMultiline || width >= 3 {
+                        quote = nil
+                        isMultiline = false
+                    }
+                }
+            } else {
+                switch byte {
+                case UInt8(ascii: "#"):
+                    inComment = true
+                case UInt8(ascii: "\""), UInt8(ascii: "'"):
+                    quote = byte
+                    isMultiline = run(of: byte, upTo: 3) == 3
+                    if isMultiline { width = 3 }
+                case UInt8(ascii: "["), UInt8(ascii: "{"):
+                    depth += 1
+                case UInt8(ascii: "]"), UInt8(ascii: "}"):
+                    if depth == 0 { hasStrayCloser = true } else { depth -= 1 }
+                default:
+                    break
+                }
+            }
+            index = bytes.index(index, offsetBy: width, limitedBy: bytes.endIndex) ?? bytes.endIndex
         }
-        return blocks.map { block in
-            let start = lineStarts[block.startLine]
-            let end = block.endLine < lines.count ? lineStarts[block.endLine] : text.endIndex
-            return (block.key, start..<end)
-        }
+        if lineStart < bytes.endIndex { lines.append((lineStart..<bytes.endIndex, startsTopLevel)) }
+        return (lines, !isMultiline && depth == 0 && !hasStrayCloser)
     }
 
     private static func trustSectionKey(of line: String) -> String? {

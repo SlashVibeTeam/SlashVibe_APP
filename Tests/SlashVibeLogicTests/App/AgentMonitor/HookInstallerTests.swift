@@ -67,6 +67,15 @@ import SlashVibeDomain
         )
     }
 
+    /// Codex connected with its trust entries written, as the settings switch leaves it.
+    private func connectCodex() async throws -> (installer: HookInstaller, hooks: URL, config: URL) {
+        let flag = dir.appendingPathComponent("config.toml")
+        let spec = codexSpec(featureFlagPath: flag.path, managesHookTrust: true)
+        let installer = makeCoordinator(providers: [spec], codexVersionProbe: { "codex-cli 0.149.1" })
+        try await installer.installProvider(named: "codex")
+        return (installer, URL(fileURLWithPath: spec.configPath), flag)
+    }
+
     /// Shape for a CLI that is not installed: configPath falls under a directory that "is only created on the CLI's first run".
     private func absentCLISpec() -> HookInstaller.ProviderSpec {
         .init(
@@ -351,6 +360,114 @@ import SlashVibeDomain
         let remaining = try String(contentsOf: flag, encoding: .utf8)
         #expect(remaining.hasSuffix(other))
         #expect(!remaining.contains("trusted_hash"))
+    }
+
+    /// Each snippet is valid TOML both at the root, ahead of what the app wrote, and again under a table after it.
+    @Test(.bug(id: "codex-disconnect-multiline-config", "Multi-line or dotted user settings kept Codex from being turned off"),
+          arguments: [
+              "matrix = [\n[1, 2], # first ] row\n  [3, 4],\n]\n",
+              "instructions = \"\"\"\n# kept [\n[not.a.table]\nsay \\\"now\nquote: \"done\"\"\"\"\n",
+              "prompt = '''\n[features]\nhooks = false # kept\n'''\n",
+              "tui.theme = \"dark\"\n",
+              "[[history]]\nname = \"local\"\n",
+              "args = [\r\n  \"-l\",\r\n]\r\n",
+          ])
+    func disconnectSucceedsAndKeepsUserTOML(_ snippet: String) async throws {
+        let (installer, hooks, flag) = try await connectCodex()
+        let newline = snippet.contains("\r\n") ? "\r\n" : "\n"
+        let written = try String(contentsOf: flag, encoding: .utf8).replacingOccurrences(of: "\n", with: newline)
+        let before = Data(snippet.utf8)
+        let after = Data(("[mine]" + newline + snippet).utf8)
+        try (before + Data(written.utf8) + after).write(to: flag)
+
+        try await installer.uninstallProvider(named: "codex")
+
+        let remaining = try Data(contentsOf: flag)
+        #expect(remaining.starts(with: before))
+        #expect(remaining.suffix(after.count) == after)
+        #expect(!String(decoding: remaining, as: UTF8.self).contains("trusted_hash"))
+        let hooksLeft = FileManager.default.contents(atPath: hooks.path) ?? Data()
+        #expect(!String(decoding: hooksLeft, as: UTF8.self).contains("# slashvibe-"))
+        #expect(try #require(HookManifestJournal.load(url: manifestURL)).entries.isEmpty)
+    }
+
+    @Test(.bug(id: "codex-disconnect-multiline-config", "A hook disabled inside Codex kept Codex from being turned off"))
+    func disconnectRemovesTrustTablesThatCodexMarkedDisabled() async throws {
+        let (installer, _, flag) = try await connectCodex()
+        let written = try String(contentsOf: flag, encoding: .utf8)
+        try Data(written.replacingOccurrences(of: "\"]\n", with: "\"]\nenabled = false\n").utf8).write(to: flag)
+
+        try await installer.uninstallProvider(named: "codex")
+
+        let remaining = try String(contentsOf: flag, encoding: .utf8)
+        #expect(!remaining.contains("hooks.state"))
+        #expect(!remaining.contains("enabled"))
+        #expect(!remaining.contains("trusted_hash"))
+    }
+
+    @Test(.bug(id: "codex-disconnect-multiline-config", "A setting appended under a trust table must keep its table"))
+    func disconnectKeepsASettingAppendedUnderTheLastTrustTable() async throws {
+        let (installer, _, flag) = try await connectCodex()
+        let written = try String(contentsOf: flag, encoding: .utf8)
+        let header = try String(#require(written.split(separator: "\n").last { $0.hasPrefix("[hooks.state.") }))
+        try Data((written + "model = \"mine\"\n").utf8).write(to: flag)
+
+        try await installer.uninstallProvider(named: "codex")
+
+        let remaining = try String(contentsOf: flag, encoding: .utf8)
+        #expect(remaining.hasSuffix(header + "\nmodel = \"mine\"\n"))
+        #expect(remaining.ranges(of: "[hooks.state.").count == 1)
+        #expect(!remaining.contains("trusted_hash"))
+    }
+
+    @Test(.bug(id: "codex-disconnect-multiline-config", "An unreadable config.toml must not be half edited"))
+    func disconnectFailsAndChangesNothingWhenConfigTOMLIsCutOff() async throws {
+        let (installer, hooks, flag) = try await connectCodex()
+        try (Data(contentsOf: flag) + Data("note = \"\"\"\nunfinished\n".utf8)).write(to: flag)
+        let files = [hooks, flag, manifestURL]
+        let previous = try files.map { try Data(contentsOf: $0) }
+
+        await #expect(throws: (any Error).self) { try await installer.uninstallProvider(named: "codex") }
+
+        #expect(try files.map { try Data(contentsOf: $0) } == previous)
+    }
+
+    @Test(.bug(id: "codex-disconnect-broken-hooks", "A broken hooks.json without managed entries kept Codex from being turned off"),
+          arguments: ["", "{", "{\"hooks\": {}} mine"])
+    func disconnectSucceedsOverBrokenHooksJSONWithoutManagedEntries(_ contents: String) async throws {
+        let (installer, hooks, _) = try await connectCodex()
+        try Data(contents.utf8).write(to: hooks)
+
+        try await installer.uninstallProvider(named: "codex")
+
+        #expect(try Data(contentsOf: hooks) == Data(contents.utf8))
+        #expect(try #require(HookManifestJournal.load(url: manifestURL)).entries.isEmpty)
+    }
+
+    enum HooksDamage: Sendable, CaseIterable {
+        case truncated
+        case trailingText
+    }
+
+    @Test(.bug(id: "codex-disconnect-broken-hooks", "An off switch must not sit in front of hooks that can come back"),
+          arguments: HooksDamage.allCases)
+    func disconnectFailsAndChangesNothingWhileBrokenHooksJSONHoldsManagedEntries(damage: HooksDamage) async throws {
+        let (installer, hooks, flag) = try await connectCodex()
+        var broken = try Data(contentsOf: hooks)
+        switch damage {
+        case .truncated:
+            let marker = try #require(broken.range(of: Data("# slashvibe-".utf8)))
+            broken = broken.prefix(upTo: marker.upperBound)
+        case .trailingText:
+            broken += Data("}".utf8)
+        }
+        try broken.write(to: hooks)
+        let files = [hooks, flag, manifestURL]
+        let previous = try files.map { try Data(contentsOf: $0) }
+
+        await #expect(throws: (any Error).self) { try await installer.uninstallProvider(named: "codex") }
+
+        #expect(try files.map { try Data(contentsOf: $0) } == previous)
     }
 
     @Test(.bug(id: "hook-manifest-rollback", "A failed journal write left provider files partially installed"),

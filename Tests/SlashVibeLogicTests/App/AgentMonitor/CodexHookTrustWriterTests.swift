@@ -140,7 +140,7 @@ struct CodexHookTrustWriterTests {
 
     /// Removal deletes only the subtable of the exact key; third-party trust entries are unaffected.
     @Test
-    func removingTrustEntriesOnlyTouchesExactKeys() {
+    func removingTrustEntriesOnlyTouchesExactKeys() throws {
         let text = """
         [hooks.state."/Users/user/.codex/hooks.json:stop:0:0"]
         trusted_hash = "sha256:aa"
@@ -148,7 +148,7 @@ struct CodexHookTrustWriterTests {
         [hooks.state."/Users/user/.codex/hooks.json:stop:1:0"]
         trusted_hash = "sha256:cc"
         """
-        let updated = CodexHookTrustWriter.removingTrustEntries(
+        let updated = try CodexHookTrustWriter.removingTrustEntries(
             keys: ["/Users/user/.codex/hooks.json:stop:0:0"],
             fromConfigTomlData: text.data(using: .utf8)!
         )
@@ -156,6 +156,18 @@ struct CodexHookTrustWriterTests {
         #expect(!result.contains("sha256:aa"))
         #expect(result.contains("stop:1:0"))
         #expect(result.contains("sha256:cc"))
+    }
+
+    @Test(.bug(id: "codex-disconnect-multiline-config", "Text inside a user's string was removed as a trust table"))
+    func removingTrustEntriesKeepsLookalikeTableInsideUserString() throws {
+        let key = "/Users/user/.codex/hooks.json:stop:0:0"
+        let header = "[hooks.state.\"\(key)\"]\n"
+        let user = "instructions = \"\"\"\n" + header + "trusted_hash = \"sha256:mine\"\n\"\"\"\n"
+        let real = header + "trusted_hash = \"sha256:aa\"\n"
+        let updated = try CodexHookTrustWriter.removingTrustEntries(
+            keys: [key], fromConfigTomlData: Data((user + real).utf8)
+        )
+        #expect(String(decoding: updated, as: UTF8.self) == user)
     }
 
     /// Read-only trust check: all present → empty; a missing key or hash mismatch → reports the corresponding expected entry.

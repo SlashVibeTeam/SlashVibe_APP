@@ -10,6 +10,8 @@ The thread list tells SlashVibe what exists. A rollout supplies the history. The
 
 Manage `~/.codex/hooks.json` and the corresponding `trusted_hash` entries in `config.toml`. Codex 0.129+ skips untrusted handlers. If the format changes, compare a manual `/hooks` result. A version gate that defers trust verification must not count as failed repair. Resume verification when trust can be asserted.
 
+Connecting edits only a single-line, unambiguous `config.toml`. Disconnecting accepts any complete TOML and removes only our trust entries. It is refused, with nothing changed, when `config.toml` is cut off inside a multi-line value or a broken `hooks.json` still names our entries.
+
 Only `PermissionRequest` blocks. Omit `SessionEnd` because Desktop also fires it on session switches.
 
 ### Perception

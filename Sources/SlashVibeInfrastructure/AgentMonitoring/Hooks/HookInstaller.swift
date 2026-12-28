@@ -333,6 +333,8 @@ public actor HookInstaller {
 
     /// Uninstall a single provider: remove managed hooks + Codex trust entries + manifest entry.
     /// The relay binary is kept (it may be shared by other providers; startup reconcile refreshes it as needed).
+    /// A hooks file that is not valid hook config is left alone when it names no managed entry, and fails the uninstall
+    /// when it does. Codex `config.toml` may use any TOML, but one that ends inside a multi-line value fails it too.
     public func uninstallProvider(named name: String) async throws {
         guard let spec = providers.first(where: { $0.provider == name }) else {
             throw InstallError.providerNotFound
@@ -353,6 +355,11 @@ public actor HookInstaller {
         }
 
         var file = try HookConfigFile(spec.configPath)
+        if let original = file.original, !HookConfigInstaller.holdsManagedEntry(original),
+           (try? validateHooks(original)) == nil {
+            try HookConfigFile.apply([file], using: fileManager) { try dropManifestEntry(named: name) }
+            return
+        }
         let prepared = spec.statusLineSocketPath == nil
             ? file.original : try ClaudeStatusLineConfig.uninstall(existingData: file.original)
         try validateHooks(prepared)
@@ -365,8 +372,12 @@ public actor HookInstaller {
             ).map(\.key)
             var flags = try HookConfigFile(path)
             if let data = flags.original, !keys.isEmpty {
-                let checked = try CodexHookConfiguration.prepare(data, installing: false)
-                flags.contents = CodexHookTrustWriter.removingTrustEntries(keys: Set(keys), fromConfigTomlData: checked)
+                let remaining = try CodexHookTrustWriter.removingTrustEntries(keys: Set(keys), fromConfigTomlData: data)
+                if keys.contains(where: { String(decoding: remaining, as: UTF8.self).contains($0) }) {
+                    // Trust without a handler in hooks.json is inert, so it does not fail the switch.
+                    SlashVibeLog.log("Codex config still names a removed hook", category: .agent, level: .warning)
+                }
+                flags.contents = remaining
                 changes.append(flags)
             }
         }
