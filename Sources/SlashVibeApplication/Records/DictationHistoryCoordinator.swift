@@ -345,7 +345,7 @@ public actor DictationHistoryCoordinator {
             ) {
                 replaceSnapshotRecord(updated)
             } else {
-                logHandler("dictation record retry-attempt accounting failed: \(error)")
+                logHandler("dictation record retry-attempt accounting failed: \(LogErrorLabel.describe(error))")
             }
             throw error
         }

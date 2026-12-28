@@ -384,7 +384,7 @@ final class VoiceCaptureSessionRunner {
         let duration = Date().timeIntervalSince(session.startedAt)
         // Take the recording duration before teardown clears the capture line: afterwards recordedDuration is always nil.
         let recordingDuration = captureLine.recordedDuration
-        logHandler("voice session cancelled sessionId=\(serverSessionID ?? "-") duration=\(String(format: "%.3f", duration))s", .info)
+        logHandler("voice session cancelled sessionId=\(serverSessionID ?? "-") duration=\(String(format: "%.3f", duration))s", .notice)
 
         await teardown()
         await captureLine.discardAudio()
@@ -762,7 +762,7 @@ final class VoiceCaptureSessionRunner {
         do {
             caps = try await preparation.capabilities.value
         } catch {
-            logHandler("capabilities load failed type=\(type(of: error))", .error)
+            logHandler("capabilities load failed: \(SpeechFailure.logLabel(for: error))", .error)
             guard isCurrent(gen), session != nil else { return }
             await transition(from: .capsFailed(error))
             return
@@ -824,7 +824,7 @@ final class VoiceCaptureSessionRunner {
         do {
             client = try await preparation.route.start(request, handshakeTimeout: caps.timeouts.handshake, context: context)
         } catch {
-            logHandler("speech session start failed type=\(type(of: error))", .error)
+            logHandler("speech session start failed: \(SpeechFailure.logLabel(for: error))", .error)
             guard isCurrent(gen), session != nil else { return }
             await transition(from: .sessionStartFailed(error))
             return
@@ -851,7 +851,7 @@ final class VoiceCaptureSessionRunner {
         logHandler(
             "speech session opened sessionId=\(serverSessionID ?? "-") audioReadyMs=\(ms(pressed.duration(to: audioReady))) connectAtMs=\(ms(pressed.duration(to: connecting))) openedMs=\(ms(pressed.duration(to: .now)))"
             + " context=\(preparation.reason) waitMs=\(preparation.waitMs) contextChars=\(preparation.contextChars) hotWords=\(request.hotWords.count) smartCleanup=\(request.smartCleanup)",
-            .info
+            .notice
         )
 
         // sessionStarted: on the normal path commit recording and start the audio pump; if the handshake phase already asked to end,
@@ -1009,6 +1009,7 @@ final class VoiceCaptureSessionRunner {
         case .deliverToScreen:
             guard let result else { preconditionFailure("Screen Other delivery requires a transcript result") }
             kind = .deliveredToScreen(result: result)
+            logHandler("voice session delivered to screen chars=\(result.original.count)", .notice)
             message = nil
         case .deliver(_, .clipboardWriteFailed):
             kind = .failed(failure: .internalError)
@@ -1024,7 +1025,7 @@ final class VoiceCaptureSessionRunner {
             case (.copiedToClipboard, false): Self.userMessage(key: "voice.outcome.copied")
             case (.clipboardWriteFailed, _): preconditionFailure("Failed delivery cannot be successful")
             }
-            logHandler("voice session delivered chars=\(text.count) outcome=\(outcome) polishFailed=\(polishFailed)", .info)
+            logHandler("voice session delivered chars=\(text.count) outcome=\(outcome) polishFailed=\(polishFailed)", .notice)
         }
 
         let audio: DictationAudioFile?
@@ -1371,7 +1372,7 @@ final class VoiceCaptureSessionRunner {
         }
         // non-fatal hints (WS_AUDIO_IDLE etc.) are shown only in recording; ignored in finalizing.
         // Server hint signals also go to the log (warning), so they do not appear only in the UI with no trace in the log stream.
-        logHandler("server hint received", .warning)
+        logHandler("server hint code=\(code)", .warning)
         if code == "WS_AUDIO_IDLE", session.state == .recording {
             commit(userMessage: Self.userMessage(key: "voice.hint.audioIdle"))
         }

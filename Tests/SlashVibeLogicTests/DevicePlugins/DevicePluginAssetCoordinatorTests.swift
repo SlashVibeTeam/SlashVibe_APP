@@ -51,7 +51,9 @@ struct DevicePluginAssetCoordinatorTests {
         let installer: StubDevicePluginInstaller
     }
 
-    private func makeEnvironment() -> Environment {
+    private func makeEnvironment(
+        logHandler: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
+    ) -> Environment {
         let manifests = StubDevicePluginManifestSource()
         let configStore = StubDevicePluginConfigStore()
         let enablement = StubDevicePluginEnablementStore()
@@ -60,7 +62,8 @@ struct DevicePluginAssetCoordinatorTests {
             manifestSource: manifests,
             installer: installer,
             configStore: configStore,
-            enablementStore: enablement)
+            enablementStore: enablement,
+            logHandler: logHandler)
         return Environment(
             assets: assets,
             manifests: manifests,
@@ -95,6 +98,20 @@ struct DevicePluginAssetCoordinatorTests {
         #expect(failures.map(\.directoryName) == ["broken", "two"])
         #expect(failures[0].reason.contains("manifestMissing"))
         #expect(failures[1].reason.contains("duplicate"))
+    }
+
+    @Test
+    func scanFailureLogNamesTheFieldWithoutTheManifestText() async {
+        let logs = LogCapture()
+        let environment = makeEnvironment(logHandler: logs.handler)
+        await environment.manifests.setOutcomes([
+            .failed(directoryName: "broken",
+                    error: .invalidField(field: "config[PRIVATE-KEY].type", reason: "PRIVATE-MARKER")),
+        ])
+
+        await environment.assets.start()
+
+        #expect(logs.messages() == ["plugin.scan failed directory=broken error=invalidField config[].type"])
     }
 
     @Test

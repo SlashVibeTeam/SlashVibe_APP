@@ -127,4 +127,13 @@ struct UpdateManifestClientTests {
         }
     }
 
+
+    @Test
+    func loggedResponseSummaryCarriesTheSizeInsteadOfTheBody() throws {
+        let response = try #require(HTTPURLResponse(
+            url: Self.endpoint, statusCode: 502, httpVersion: nil, headerFields: ["Content-Type": "text/html"]))
+        let body = Data("PRIVATE-MARKER".utf8)
+
+        #expect(UpdateManifestClient.responseSummary(response, data: body) == "status=502 contentType=text/html bytes=14")
+    }
 }

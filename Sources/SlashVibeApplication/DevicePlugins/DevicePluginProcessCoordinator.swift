@@ -688,7 +688,7 @@ public actor DevicePluginProcessCoordinator {
         if let requirement = inputs.plugin.manifest.engine {
             switch await engineResolver.resolve(requirement) {
             case .failed(let issue):
-                logHandler("plugin.engine unresolved id=\(pluginID) issue=\(issue)", .warning)
+                logHandler("plugin.engine unresolved id=\(pluginID) \(issue.logLabel)", .warning)
                 note(pluginID, "engine not ready: \(issue)")
                 await handle(.engineNotReady(issue), for: pluginID)
                 return

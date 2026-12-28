@@ -37,7 +37,7 @@ public struct UpdateManifestClient: UpdateManifestSource, Sendable {
 
         guard (200..<300).contains(response.statusCode) else {
             SlashVibeLog.log(
-                "update check rejected status=\(response.statusCode)",
+                "update check rejected \(Self.responseSummary(response, data: data))",
                 category: .update,
                 level: .error)
             throw UpdateManifestError.serverRejected(response.statusCode)
@@ -52,11 +52,17 @@ public struct UpdateManifestClient: UpdateManifestSource, Sendable {
             return manifest
         } catch {
             SlashVibeLog.log(
-                "update manifest decode failed",
+                "update manifest decode failed: \(LogErrorLabel.describe(error)) \(Self.responseSummary(response, data: data))",
                 category: .update,
                 level: .error)
             throw UpdateManifestError.malformedResponse("manifest decode failed: \(error.localizedDescription)")
         }
+    }
+
+    /// The body stays out of the log: an error page or a proxy can answer with anything.
+    static func responseSummary(_ response: HTTPURLResponse, data: Data) -> String {
+        let contentType = response.value(forHTTPHeaderField: "Content-Type") ?? "-"
+        return "status=\(response.statusCode) contentType=\(contentType) bytes=\(data.count)"
     }
 
     /// Being offline (local network unreachable) is classified separately; other transport-layer failures (timeout/interruption) fall under requestFailed and are retryable.

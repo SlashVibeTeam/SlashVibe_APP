@@ -72,4 +72,16 @@ struct KeymapStepPerformerTests {
         #expect(chunks.map(\.count) == [19, 3])
         #expect(chunks.flatMap { $0 } == Array((String(repeating: "a", count: 19) + "😀" + "b").utf16))
     }
+
+    @Test
+    func unopenableURLIsReportedBySchemeAndHostOnly() throws {
+        let url = try #require(URL(string: "https://example.com/PRIVATE-PATH?q=PRIVATE-QUERY"))
+
+        #expect(KeymapStepPerformer.cannotOpenReason(url) == "cannot open URL scheme=https host=example.com")
+    }
+
+    @Test
+    func missingAppIsReportedWithoutItsName() async {
+        #expect(await KeymapStepPerformer.openApp("PRIVATE-MARKER") == .failed("app not found"))
+    }
 }

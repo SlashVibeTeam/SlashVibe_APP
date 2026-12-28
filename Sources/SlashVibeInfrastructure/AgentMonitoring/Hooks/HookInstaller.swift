@@ -1,4 +1,5 @@
 import Foundation
+import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
 /// Hook install orchestration: chains `RelayBinaryDeployer` (deploy) → `HookConfigInstaller` (install) → backup → `HookManifestJournal`; supports per-provider
@@ -68,6 +69,20 @@ public actor HookInstaller {
         case userDisabledCodexHooks
         /// A user file with the same name occupies the plugin directory: do not overwrite, do not write partially (inline red text tells the user to handle it).
         case pluginFileConflict([String])
+    }
+
+    /// What the system log says about a hook failure: this app's own error names, and only domain and number for any
+    /// other error, whose text quotes the user's path. Of an install error only the case name is logged, never its
+    /// associated values, which can hold the user's paths. Unparsed `--version` output is third-party text and stays out.
+    public static func logLabel(for error: any Error) -> String {
+        switch error {
+        case let installError as InstallError:
+            // Mirror labels a case with associated values by its name; a case without them has no child.
+            Mirror(reflecting: installError).children.first?.label ?? "\(installError)"
+        case CodexHookTrustWriter.TrustError.codexVersionUnparsable: "codexVersionUnparsable"
+        case is RelayBinaryDeployer.DeployError, is CodexHookTrustWriter.TrustError: "\(error)"
+        default: LogErrorLabel.describe(error)
+        }
     }
 
     /// Install result. A trust-step failure after hooks are installed is not treated as an install failure: config is in place, trust is pending
@@ -232,7 +247,7 @@ public actor HookInstaller {
                     written += try HookConfigFile.apply(install.files, using: fileManager)
                     entries.append(install.entry)
                     if let reason = install.trustPendingReason {
-                        outcomes.append("\(health.provider)=installed(trustPending:\(reason.diagnosticText))")
+                        outcomes.append("\(health.provider)=installed(trustPending:\(reason.logLabel))")
                     } else {
                         outcomes.append("\(health.provider)=installed")
                     }
@@ -241,7 +256,7 @@ public actor HookInstaller {
                         entries.append(prior)
                     }
                     SlashVibeLog.log(
-                        "hook install failed provider=\(health.provider): \(error)",
+                        "hook install failed provider=\(health.provider): \(Self.logLabel(for: error))",
                         category: .agent,
                         level: .error
                     )
@@ -317,7 +332,7 @@ public actor HookInstaller {
         guard let install else { return .trusted }
         if let reason = install.trustPendingReason {
             SlashVibeLog.log(
-                "hook install ok provider=\(name) trustPending=\(reason.diagnosticText)",
+                "hook install ok provider=\(name) trustPending=\(reason.logLabel)",
                 category: .agent,
                 level: .info
             )
@@ -511,6 +526,9 @@ public actor HookInstaller {
                     flags.contents = CodexHookTrustWriter.mergingTrustEntries(entries, intoConfigTomlData: config)
                 } catch {
                     trustPendingReason = codexTrustPendingReason(from: error)
+                    // The pending reason merges several writer errors, so the cause is recorded here.
+                    SlashVibeLog.log("codex hook trust step failed: \(Self.logLabel(for: error))",
+                                     category: .agent, level: .warning)
                 }
             }
             if let updated = flags.contents, updated != config {

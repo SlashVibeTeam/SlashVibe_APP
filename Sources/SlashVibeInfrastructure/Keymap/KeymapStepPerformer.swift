@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import SlashVibeDomain
 
 /// The execution side of "step strings" in the mapping file: simulate shortcuts, type text, open apps or URLs.
 /// Simulating keys needs Accessibility permission; the caller checks it before the step by `KeymapStep.needsAccessibility`
@@ -165,12 +166,13 @@ public enum KeymapStepPerformer {
             }
         }
         guard !Task.isCancelled else { return .failed("cancelled") }
-        guard let url else { return .failed("app not found: \(app)") }
+        // The reason goes to the log, and the app name is the user's own text.
+        guard let url else { return .failed("app not found") }
         do {
             _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
             return .done
         } catch {
-            return .failed(error.localizedDescription)
+            return .failed("cannot open app: \(LogErrorLabel.describe(error))")
         }
     }
 
@@ -187,7 +189,12 @@ public enum KeymapStepPerformer {
     }
 
     public static func openURL(_ url: URL) -> Outcome {
-        NSWorkspace.shared.open(url) ? .done : .failed("cannot open \(url.absoluteString)")
+        NSWorkspace.shared.open(url) ? .done : .failed(cannotOpenReason(url))
+    }
+
+    /// The reason goes to the log, so it names the URL by scheme and host: the path and query are user content.
+    static func cannotOpenReason(_ url: URL) -> String {
+        "cannot open URL scheme=\(url.scheme ?? "-") host=\(url.host ?? "-")"
     }
 
     public static func frontmostBundleIdentifier() -> String? {

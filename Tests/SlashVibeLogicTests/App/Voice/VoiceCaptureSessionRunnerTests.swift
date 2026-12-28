@@ -516,6 +516,42 @@ struct VoiceCaptureSessionRunnerTests {
         try await eventually { delegate.lastSnapshot?.userMessage?.key == "voice.hint.audioIdle" }
     }
 
+    @Test(arguments: [true, false])
+    func serverErrorDuringRecordingLogsItsCodeWithoutItsMessage(fatal: Bool) async throws {
+        let starter = MockSpeechSessionStarter()
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let logs = LogCapture()
+        let runner = makeTestVoiceRunner(starter: starter, delegate: delegate, logHandler: logs.handler)
+
+        await runner.handleKeyDown(source: .onScreenButton)
+        try await eventually { delegate.lastSnapshot?.state == .recording }
+        starter.client.emit(.error(code: "WS_PROBE", message: "PRIVATE-MARKER", fatal: fatal))
+        try await eventually { logs.messages().contains { $0.contains("WS_PROBE") } }
+        await runner.handleKeyUp()
+        if fatal {
+            try await eventually { logs.messages().contains { $0.hasPrefix("voice session failed") } }
+        }
+        await runner.cancel()
+
+        #expect(!logs.messages().contains { $0.contains("PRIVATE-MARKER") })
+    }
+
+    @Test(arguments: [true, false])
+    func refusedStartLogsItsCodeWithoutTheServerMessage(atCapabilities: Bool) async throws {
+        let capabilitiesError: Error? = atCapabilities
+            ? SpeechCapabilitiesError.server(code: "PROBE_CODE", message: "PRIVATE-MARKER") : nil
+        let starter = MockSpeechSessionStarter(startError: atCapabilities
+            ? nil : SpeechSessionStartError.server(code: "PROBE_CODE", message: "PRIVATE-MARKER"))
+        let logs = LogCapture()
+        let runner = makeTestVoiceRunner(starter: starter, capabilitiesError: capabilitiesError, logHandler: logs.handler)
+
+        await runner.handleKeyDown(source: .onScreenButton)
+        try await eventually { logs.messages().contains { $0.contains("PROBE_CODE") } }
+        await runner.cancel()
+
+        #expect(!logs.messages().contains { $0.contains("PRIVATE-MARKER") })
+    }
+
     @Test
     func microphonePermissionDeniedFailsSession() async throws {
         let audio = MockAudioInputSource()
