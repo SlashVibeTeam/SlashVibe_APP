@@ -92,6 +92,7 @@ The app loads the library from the bundle, or from the path named by the `SLASHV
 | `lab/agent-monitoring/fixtures/` | Recorded agent sessions (Claude Code, Codex, OpenCode) replayed by the agent monitoring tests |
 | `sdk/` | Plugin SDK: Swift and Node libraries, message schemas and plugin templates |
 | `Examples/speech-plugins/` | Example speech recognition plugins |
+| `Examples/device-plugins/` | Example device screen plugin in Python |
 | `Config/` | Build settings, entitlements and backend environments |
 | `docs/modules/Device/` | Device link, runtime IPC, wire protocols, settings and firmware update |
 | `docs/modules/Plugins/` | Unified plugin host, PluginLink protocol and plugin package format |
