@@ -8,10 +8,11 @@ struct CodexDaemonTerminal: Decodable {
         let type: String
         let activeFlags: [String]?
 
-        /// nil: the status does not tell — the daemon has not loaded the thread, or failed on it.
+        /// nil: the status does not tell — the daemon has not loaded the thread, failed on it, or left the flags out of
+        /// an active status.
         var waitingOnApproval: Bool? {
             switch type {
-            case "active": activeFlags?.contains("waitingOnApproval") == true
+            case "active": activeFlags.map { $0.contains("waitingOnApproval") }
             case "idle": false
             default: nil
             }
