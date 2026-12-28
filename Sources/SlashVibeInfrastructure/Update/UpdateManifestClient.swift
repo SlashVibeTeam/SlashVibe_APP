@@ -36,7 +36,7 @@ public struct UpdateManifestClient: UpdateManifestSource, Sendable {
 
         guard (200..<300).contains(response.statusCode) else {
             SlashVibeLog.log(
-                "update check rejected status=\(response.statusCode) body=\(Self.bodySnippet(data))",
+                "update check rejected \(Self.responseSummary(response, data: data))",
                 category: .update,
                 level: .error)
             throw UpdateManifestError.serverRejected(response.statusCode)
@@ -51,16 +51,17 @@ public struct UpdateManifestClient: UpdateManifestSource, Sendable {
             return manifest
         } catch {
             SlashVibeLog.log(
-                "update manifest decode failed: \(error.localizedDescription) body=\(Self.bodySnippet(data))",
+                "update manifest decode failed: \(LogErrorLabel.describe(error)) \(Self.responseSummary(response, data: data))",
                 category: .update,
                 level: .error)
             throw UpdateManifestError.malformedResponse("manifest decode failed: \(error.localizedDescription)")
         }
     }
 
-    /// The response body is truncated into the log; the manifest is public distribution data and contains no credentials.
-    private static func bodySnippet(_ data: Data) -> String {
-        String(data: data.prefix(200), encoding: .utf8) ?? "<\(data.count) bytes>"
+    /// The body stays out of the log: an error page or a proxy can answer with anything.
+    static func responseSummary(_ response: HTTPURLResponse, data: Data) -> String {
+        let contentType = response.value(forHTTPHeaderField: "Content-Type") ?? "-"
+        return "status=\(response.statusCode) contentType=\(contentType) bytes=\(data.count)"
     }
 
     /// Being offline (local network unreachable) is classified separately; other transport-layer failures (timeout/interruption) fall under requestFailed and are retryable.

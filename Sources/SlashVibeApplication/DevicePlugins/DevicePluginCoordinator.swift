@@ -512,7 +512,6 @@ public actor DevicePluginCoordinator {
         case .rejected(let id):
             logHandler("plugin.handshake rejected id=\(id)", .warning)
         case .protocolError(let id, let detail):
-            logHandler("plugin.protocol error id=\(id) detail=\(detail)", .warning)
             await logBuffer.appendHostNote(id, "[SlashVibe] protocol error: \(detail)")
             for continuation in protocolErrorContinuations.values {
                 continuation.yield(DevicePluginProtocolError(pluginID: id, detail: detail))
@@ -697,7 +696,7 @@ extension DevicePluginCoordinator: SpeechPluginLaunchSource {
             } else {
                 switch await engineResolver.resolve(requirement) {
                 case .failed(let issue):
-                    logHandler("plugin.speech engine unresolved id=\(pluginID) issue=\(issue)", .warning)
+                    logHandler("plugin.speech engine unresolved id=\(pluginID) \(issue.logLabel)", .warning)
                     speechEngineIssues[pluginID] = issue
                     publishSnapshot()
                     throw .engineNotReady(issue)

@@ -139,7 +139,8 @@ process is still alive 2 seconds later, and `SIGKILL` 2 seconds after that.
 | `not-configured` | A setting is missing or wrong | The recognition service is not configured yet; check Settings |
 | `failed` | Anything else | The recognition plugin failed to recognize (recording saved) |
 
-- `message` goes to the log, not to the user. Never put the API Key in it.
+- `message` goes to the plugin's log panel, not to the system log or the user.
+  Never put the API Key in it.
 - Whatever the failure, the recording is saved when any sound was captured,
   and the user can retry it from the record.
 

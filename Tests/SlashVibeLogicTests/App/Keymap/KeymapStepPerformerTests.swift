@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import SlashVibeInfrastructure
 
@@ -37,5 +38,17 @@ struct KeymapStepPerformerTests {
             #expect(event.getIntegerValueField(.eventSourceUserData) == SyntheticInputMarker.value)
             #expect(event.flags.contains([.maskCommand, .maskShift]))
         }
+    }
+
+    @Test
+    func unopenableURLIsReportedBySchemeAndHostOnly() throws {
+        let url = try #require(URL(string: "https://example.com/PRIVATE-PATH?q=PRIVATE-QUERY"))
+
+        #expect(KeymapStepPerformer.cannotOpenReason(url) == "cannot open URL scheme=https host=example.com")
+    }
+
+    @Test
+    func missingAppIsReportedWithoutItsName() async {
+        #expect(await KeymapStepPerformer.openApp("PRIVATE-MARKER") == .failed("app not found"))
     }
 }

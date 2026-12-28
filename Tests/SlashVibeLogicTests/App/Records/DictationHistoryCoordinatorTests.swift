@@ -260,6 +260,25 @@ struct DictationHistoryCoordinatorTests {
         #expect(record.attemptCount == 1)
     }
 
+    /// A speech failure carries the server's or the plugin's own text, such as an engine's version output.
+    @Test
+    func aRetryThatCannotBeCountedIsLoggedWithoutTheFailureText() async throws {
+        let store = MockDictationRecordStore()
+        let failed = makeStoredRecord(text: "", audioFileName: "f.wav")
+        await store.seed([failed])
+        let logs = LogCapture()
+        let coordinator = DictationHistoryCoordinator(store: store, logHandler: { logs.handler($0, .warning) })
+        try await coordinator.load()
+        let failure = DictationTranscriptionRetryError.speech(.server(code: "ENGINE", message: "PRIVATE-MARKER"))
+        coordinator.attachRetryEngine(MockRetryEngine(result: nil, error: failure))
+        await store.setShouldFail(true)
+
+        await #expect(throws: failure) { try await coordinator.retryRecord(id: failed.id) }
+
+        #expect(logs.messages().contains { $0.hasPrefix("dictation record retry-attempt accounting failed") })
+        #expect(!logs.messages().contains { $0.contains("PRIVATE-MARKER") })
+    }
+
     @Test
     func retryPromotesInterruptedRecordToDeliveredAndClearsTheMarker() async throws {
         let store = MockDictationRecordStore()

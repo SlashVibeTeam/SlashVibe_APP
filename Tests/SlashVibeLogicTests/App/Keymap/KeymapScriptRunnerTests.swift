@@ -19,4 +19,11 @@ struct KeymapScriptRunnerTests {
     func javascriptRunsThroughOsascript() async {
         #expect(await KeymapScriptRunner.run("1 + 2", language: .javascript) == .finished(status: 0, output: "3\n"))
     }
+
+    @Test
+    func logSummaryOfARunCarriesTheExitStatusAndSizeInsteadOfTheOutput() {
+        let outcome = KeymapScriptRunner.Outcome.finished(status: 3, output: "PRIVATE-MARKER")
+
+        #expect(outcome.logSummary == "exited 3, 14 output bytes")
+    }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import SlashVibeDomain
 
 /// Why the Codex trust step is incomplete (install succeeded; the UI shows an amber "Confirm trust" row).
 public enum CodexTrustPendingReason: Sendable, Equatable {
@@ -19,5 +20,18 @@ public enum CodexTrustPendingReason: Sendable, Equatable {
         case .unsupportedCodexVersion(let version): return "unsupportedCodexVersion(\(version))"
         case .trustWriteFailed: return "trustWriteFailed"
         }
+    }
+
+    /// The system log's form of `diagnosticText`: the unparsed `--version` output is third-party text and stays out.
+    public var logLabel: String {
+        if case .codexVersionUnparsable = self { return "codexVersionUnparsable" }
+        return diagnosticText
+    }
+
+    /// The system log's words for a trust step that failed with `error`. A failed write names its cause: a trust writer
+    /// error carries only this app's own names, while a file error's text quotes the user's path.
+    public func logLabel(for error: any Error) -> String {
+        guard self == .trustWriteFailed else { return logLabel }
+        return error is CodexHookTrustWriter.TrustError ? "\(error)" : LogErrorLabel.describe(error)
     }
 }

@@ -165,19 +165,22 @@ public struct BackendAccountClient: AccountClient, Sendable {
         var request = request
         request.timeoutInterval = request.httpMethod == "POST" ? 30 : 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let path = request.url?.path ?? "?"
+        let path = BackendEndpointConfiguration.Account.logPath(request.url?.path ?? "?")
         let data: Data
         let response: HTTPURLResponse
         do {
             (data, response) = try await authenticatedSession.data(for: request)
         } catch {
             let translated = Self.translateTransport(error)
-            SlashVibeLog.log("account request failed path=\(path) error=\(translated)", category: .auth, level: .warning)
+            let cause = error is AuthTokenError ? "\(error)" : LogErrorLabel.describe(error)
+            SlashVibeLog.log("account request failed path=\(path) cause=\(cause)", category: .auth, level: .warning)
             throw translated
         }
         guard (200..<300).contains(response.statusCode) else {
             let error = Self.translateStatus(response.statusCode, data: data)
-            SlashVibeLog.log("account request rejected path=\(path) status=\(response.statusCode) error=\(error)",
+            // The server's `message` stays out of the log.
+            SlashVibeLog.log("account request rejected path=\(path) status=\(response.statusCode) "
+                             + "code=\(error.serverCode ?? "\(error)")",
                              category: .auth, level: .warning)
             throw error
         }
@@ -188,8 +191,11 @@ public struct BackendAccountClient: AccountClient, Sendable {
         do {
             return try AccountWire.decoder.decode(type, from: data)
         } catch {
-            // The response body may carry a clientSecret: log only the decode error, never the body.
-            SlashVibeLog.log("account response decode failed path=\(path) error=\(error)", category: .auth, level: .error)
+            // The response body may carry a clientSecret, and a decoding error's description can quote it: log only
+            // the kind of failure and the field.
+            let logged = BackendEndpointConfiguration.Account.logPath(path)
+            SlashVibeLog.log("account response decode failed path=\(logged) error=\(LogErrorLabel.describe(error))",
+                             category: .auth, level: .error)
             throw AccountClientError.malformedResponse("\(path): \(error.localizedDescription)")
         }
     }

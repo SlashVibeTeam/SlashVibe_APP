@@ -5,6 +5,28 @@ import Testing
 @Suite("CodexHookTrustWriter")
 struct CodexHookTrustWriterTests {
 
+    @Test
+    func unparsedVersionOutputStaysOutOfTheLogLabel() {
+        #expect(CodexTrustPendingReason.codexVersionUnparsable("PRIVATE-MARKER").logLabel == "codexVersionUnparsable")
+        #expect(CodexTrustPendingReason.unsupportedCodexVersion("0.1.0").logLabel
+                == CodexTrustPendingReason.unsupportedCodexVersion("0.1.0").diagnosticText)
+    }
+
+    @Test
+    func failedTrustFileWriteIsLoggedWithoutTheUsersFilePath() {
+        let error = CocoaError(
+            .fileWriteNoPermission, userInfo: [NSFilePathErrorKey: "/Users/PRIVATE-MARKER/.codex/config.toml"])
+
+        #expect(CodexTrustPendingReason.trustWriteFailed.logLabel(for: error) == "NSCocoaErrorDomain 513")
+    }
+
+    @Test
+    func trustWriterFailureIsStillLoggedByName() {
+        let error = CodexHookTrustWriter.TrustError.hooksJSONUnreadable
+
+        #expect(CodexTrustPendingReason.trustWriteFailed.logLabel(for: error) == "hooksJSONUnreadable")
+    }
+
     private let hooksJSONPath = "/Users/user/.codex/hooks.json"
     private let marker = "# slashvibe-codex-managed"
 

@@ -138,12 +138,12 @@ public actor SoftwareUpdateCoordinator: SoftwareUpdatePort {
         case .available(let entry):
             resolved.available = entry
             resolved.phase = .available
-            log("update available \(entry.version) (current \(resolved.currentVersion))", .info)
+            log("update available \(entry.version) (current \(resolved.currentVersion))", .notice)
         case .upToDate(let reason):
             resolved.available = nil
             resolved.stagedPackageURL = nil
             resolved.phase = .upToDate
-            log("no update: \(reason)", .info)
+            log("no update: \(reason)", .notice)
         }
         resolved.failure = nil
         commit(resolved)

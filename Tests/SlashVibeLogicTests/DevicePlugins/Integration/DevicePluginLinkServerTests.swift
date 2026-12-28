@@ -76,11 +76,12 @@ struct DevicePluginLinkServerTests {
     /// are not interleaved by ping; heartbeat cases pass in short durations separately.
     private func makeServer(
         heartbeatInterval: TimeInterval = 60,
-        heartbeatTimeout: TimeInterval = 60
+        heartbeatTimeout: TimeInterval = 60,
+        log: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
     ) -> DevicePluginLinkServer {
         DevicePluginLinkServer(configuration: .init(
             heartbeatIntervalSeconds: heartbeatInterval,
-            heartbeatTimeoutSeconds: heartbeatTimeout))
+            heartbeatTimeoutSeconds: heartbeatTimeout), log: log)
     }
 
     /// Starts the server and issues an access point for a plugin: the token is minted by the server at admit.
@@ -174,6 +175,32 @@ struct DevicePluginLinkServerTests {
         try await sendJSON(client, ["op": "displayView", "tree": ["type": "text", "text": "Again"]])
         #expect(await views.next() == DevicePluginViewEvent(pluginID: "plug.a", view: .text("Again", style: .body, tone: .normal)))
         #expect(await !collector.contains(.closed(pluginID: "plug.a")))
+        await server.stop()
+    }
+
+    /// The plugin is told what it sent; the system log only which rule it broke.
+    @Test
+    func rejectionLogNamesTheRuleWithoutWhatThePluginSent() async throws {
+        let logs = LogCapture()
+        let server = makeServer(log: logs.handler)
+        let (port, token) = try await startServer(server)
+
+        let ready = makeClient(port: port)
+        try await sendJSON(ready, ["op": "hello", "protocolVersion": 1, "token": token])
+        _ = try await receiveText(ready)
+        try await sendJSON(ready, ["op": "ready"])
+        try await sendJSON(ready, ["op": "displayView", "tree": ["type": "PRIVATE-MARKER"]])
+        _ = try await receiveText(ready)
+        try await sendJSON(ready, ["op": "PRIVATE-MARKER"])
+        #expect(try await receiveText(ready).contains("PRIVATE-MARKER"))
+
+        let greeting = makeClient(port: port)
+        try await sendJSON(greeting, ["op": "PRIVATE-MARKER"])
+        #expect(try await receiveText(greeting).contains("PRIVATE-MARKER"))
+
+        #expect(logs.messages().filter { $0.hasSuffix("detail=unknownOp") }.count == 2)
+        #expect(logs.messages().contains { $0.hasSuffix("detail=unknown component") })
+        #expect(!logs.messages().contains { $0.contains("PRIVATE-MARKER") })
         await server.stop()
     }
 

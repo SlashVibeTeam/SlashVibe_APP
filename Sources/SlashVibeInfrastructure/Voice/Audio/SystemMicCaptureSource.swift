@@ -222,9 +222,11 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
             + "formatTapMs=\(ms(bound, installed)) prepareMs=\(ms(installed, prepared)) startMs=\(ms(prepared, running)) totalMs=\(ms(started, running))",
             category: .voice
         )
+        let transport = SlashVibeUACDeviceCatalog.transportLabel(for: deviceBinding.currentDeviceID(inputNode.audioUnit))
         SlashVibeLog.log(
-            "capture started device=\(device.name) uid=\(device.uid) tap=\(tapFormat) targetRate=\(targetSampleRate)",
-            category: .voice
+            "capture started transport=\(transport) uid=\(SlashVibeLog.redact(device.uid)) tap=\(tapFormat) targetRate=\(targetSampleRate)",
+            category: .voice,
+            level: .notice
         )
         return stream
     }

@@ -58,12 +58,17 @@ struct CaptureDeviceBinding: Sendable {
         )
         guard status == noErr else {
             SlashVibeLog.log(
-                "failed to bind capture device, status=\(status), uid=\(uid)",
+                "failed to bind capture device, status=\(status), "
+                + "transport=\(SlashVibeUACDeviceCatalog.transportLabel(for: deviceID)) uid=\(SlashVibeLog.redact(uid))",
                 category: .voice,
                 level: .warning
             )
             throw AudioInputResolutionError.deviceBindingFailed
         }
-        SlashVibeLog.log("capture device bound uid=\(uid) deviceID=\(deviceID)", category: .voice)
+        SlashVibeLog.log(
+            "capture device bound transport=\(SlashVibeUACDeviceCatalog.transportLabel(for: deviceID)) "
+            + "uid=\(SlashVibeLog.redact(uid)) deviceID=\(deviceID)",
+            category: .voice
+        )
     }
 }

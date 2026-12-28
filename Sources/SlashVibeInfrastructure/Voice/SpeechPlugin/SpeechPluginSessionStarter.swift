@@ -37,6 +37,8 @@ public struct SpeechPluginSessionStarter: SpeechSessionStarter {
         do {
             launch = try await launchSource.launch(pluginID: pluginID)
         } catch {
+            SlashVibeLog.log("speech adapter launch failed plugin=\(pluginID) code=\(Self.errorCode(for: error)) "
+                             + "cause=\(LogErrorLabel.describe(error))", category: .voice, level: .error)
             throw SpeechSessionStartError.server(code: Self.errorCode(for: error), message: "plugin \(pluginID): \(error)")
         }
         // In engine mode the interpreter has already been confirmed executable by the resolver; a self-contained entry must itself be executable (a manually dropped directory may have lost +x).
@@ -46,6 +48,7 @@ public struct SpeechPluginSessionStarter: SpeechSessionStarter {
         let pluginID = pluginID
         let note = note
         let client = SpeechPluginSessionClient(configuration: .init(
+            pluginID: pluginID,
             command: launch.command,
             environment: launch.environment,
             model: launch.model,

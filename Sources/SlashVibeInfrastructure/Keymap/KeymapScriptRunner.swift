@@ -1,7 +1,7 @@
 import Foundation
 
 /// Script steps in key actions: AppleScript / JavaScript for Automation go to `/usr/bin/osascript`, and shell goes to `/bin/zsh -c`.
-/// Separate subprocess with a time limit, and the process is ended on timeout; standard output and errors are truncated and written to the log, with no dialog.
+/// Separate subprocess with a time limit, and the process is ended on timeout; standard output and errors are truncated, and only their size is written to the log, with no dialog.
 /// AppleScript that controls other apps has the system request "Automation" permission from the user according to `NSAppleEventsUsageDescription`.
 public enum KeymapScriptRunner {
     public enum Language: Sendable {
@@ -14,6 +14,15 @@ public enum KeymapScriptRunner {
         case finished(status: Int32, output: String)
         case timedOut
         case failedToLaunch(String)
+
+        /// What the log may say about a run: the script's output is user content, so only its size goes in.
+        public var logSummary: String {
+            switch self {
+            case .finished(let status, let output): "exited \(status), \(output.utf8.count) output bytes"
+            case .timedOut: "timed out"
+            case .failedToLaunch(let reason): "failed to launch: \(reason)"
+            }
+        }
     }
 
     public static let defaultTimeout: Duration = .seconds(10)

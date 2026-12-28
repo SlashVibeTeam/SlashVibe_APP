@@ -36,3 +36,28 @@ public enum SpeechFailure: Error, Sendable, Equatable {
         return false
     }
 }
+
+public extension SpeechFailure {
+    /// The only description of a speech error that may reach the system log: the case and the error code. The
+    /// `message` beside a server code is server or plugin text, and an error of an unknown type may quote a response.
+    static func logLabel(for error: any Error) -> String {
+        switch error {
+        case let failure as SpeechFailure:
+            if case .server(let code, _) = failure { return "server(code: \(code))" }
+            return "\(failure)"
+        case let startError as SpeechSessionStartError:
+            if case .server(let code, _) = startError { return "server(code: \(code))" }
+            return "\(startError)"
+        case let capabilitiesError as SpeechCapabilitiesError:
+            if case .server(let code, _) = capabilitiesError { return "server(code: \(code))" }
+            return "\(capabilitiesError)"
+        case let authError as AuthTokenError:
+            return "\(authError)"
+        case let rulesError as SceneRulesError:
+            if case .server(let code, _) = rulesError { return "server(code: \(code))" }
+            return "\(rulesError)"
+        default:
+            return LogErrorLabel.describe(error)
+        }
+    }
+}

@@ -79,12 +79,16 @@ public final class DictationTranscriptionRetryEngine: DictationTranscriptionRetr
                 let result = try await sessionTask.value
                 logHandler(
                     "dictation retry delivered sessionId=\(result.serverSessionID ?? serverSessionID ?? "-") chars=\(result.polished.count) polish=\(result.polishStatus?.rawValue ?? "off")",
-                    .info
+                    .notice
                 )
                 return result
             } catch {
                 await client.close()
-                logHandler("dictation retry failed sessionId=\(serverSessionID ?? "-") error=\(Self.map(error))", .error)
+                let reason = switch Self.map(error) {
+                case .speech(let failure): "speech \(SpeechFailure.logLabel(for: failure))"
+                case let other: "\(other)"
+                }
+                logHandler("dictation retry failed sessionId=\(serverSessionID ?? "-") error=\(reason)", .error)
                 throw error
             }
         } catch {

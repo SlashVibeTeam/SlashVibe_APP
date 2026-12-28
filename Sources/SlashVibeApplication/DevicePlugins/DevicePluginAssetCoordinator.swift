@@ -107,7 +107,7 @@ public actor DevicePluginAssetCoordinator {
             case .failed(let directoryName, let error):
                 failures.append(DevicePluginScanFailure(
                     directoryName: directoryName, reason: String(describing: error)))
-                logHandler("plugin.scan failed directory=\(directoryName) error=\(error)", .warning)
+                logHandler("plugin.scan failed directory=\(directoryName) error=\(error.logLabel)", .warning)
             case .loaded(let plugin):
                 // The manifest id is the sole identity: for duplicate ids only the first directory is kept; the later ones are recorded as conflicts.
                 if diskByID[plugin.manifest.id] != nil {
