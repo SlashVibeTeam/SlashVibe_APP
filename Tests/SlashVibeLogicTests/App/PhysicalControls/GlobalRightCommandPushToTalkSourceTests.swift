@@ -30,6 +30,18 @@ struct GlobalRightCommandPushToTalkSourceTests {
         return keys
     }
 
+    @Test(.bug(id: "command-modifier-release", "The next right Command press could not stop recording"))
+    func releasingCommandBeforeShiftAllowsTheNextToggle() async throws {
+        let keys = try await emittedKeys { source in
+            source.handleFlagsChanged(try rightCommand(down: true))
+            let release = try rightCommand(down: false)
+            release.flags = .maskShift
+            source.handleFlagsChanged(release)
+            try press(source)
+        }
+        #expect(keys == [.toggleDictation, .toggleDictation])
+    }
+
     @Test
     func eachDistinctPressRequestsOneToggle() async throws {
         let keys = try await emittedKeys { source in

@@ -42,20 +42,21 @@ public final class GlobalRightCommandPushToTalkSource: PhysicalControlEventSourc
 
         mutating func beganRightCommand(key: CGKeyCode, flags: CGEventFlags) -> Bool {
             let down = flags.contains(.maskCommand)
-            if key == 55 { // Left Command
-                leftDown = down
-                return false
-            }
-            guard key == 54, flags.intersection([.maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]).isEmpty else {
-                return false
-            }
+            guard key == 54 || key == 55 else { return false }
+            // The flags describe both Command keys. Once neither is down, both
+            // edges are released, even if another modifier is still held.
             guard down else {
+                leftDown = false
                 rightDown = false
+                return false
+            }
+            if key == 55 {
+                leftDown = true
                 return false
             }
             guard !leftDown, !rightDown else { return false }
             rightDown = true
-            return true
+            return flags.intersection([.maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]).isEmpty
         }
     }
 }
