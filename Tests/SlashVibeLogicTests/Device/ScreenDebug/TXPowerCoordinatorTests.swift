@@ -9,6 +9,16 @@ import Testing
 @Suite
 @MainActor
 struct TXPowerCoordinatorTests {
+    /// What keeps a connected Screen from being ready for a while.
+    enum ReadinessGap: CaseIterable, Sendable {
+        case firmwareMaintenance, degraded
+    }
+
+    /// How a read that was in flight ends after a newer one has answered.
+    enum UnusableAnswer: CaseIterable, Sendable {
+        case failure, replyFromAnotherConnection
+    }
+
     @Test
     func controllerCommunicationRequiresFreshSampleAndCurrentScreenBinding() {
         let clock = PowerClock()
@@ -74,6 +84,70 @@ struct TXPowerCoordinatorTests {
         _ = await eventuallyHolds { coordinator.snapshot.state == .available }
         #expect(coordinator.snapshot.power?.percent == 77)
         #expect(port.readCount == 1)
+    }
+
+    @Test(.bug(id: "tx-battery-not-read-when-binding-turns-ready",
+               "after a firmware maintenance session the controller showed as not connected until the device announced a change"),
+          arguments: ReadinessGap.allCases)
+    func theBatteryIsReadAgainOnceTheScreenIsReadyAgain(gap: ReadinessGap) async {
+        let endpoints = powerEndpoints()
+        let port = PowerPort {
+            reading(generation: endpoints.endpointState.screen?.bindingGeneration.rawValue ?? 0)
+        }
+        let coordinator = TXPowerCoordinator(reader: port, endpoints: endpoints)
+        await eventuallyHolds("the battery is read on the first ready") { coordinator.snapshot.state == .available }
+        // CDCTransport keeps the connection through a maintenance session and reports these states around it.
+        let states: [(ScreenConnectionPhase, UInt64, TXPowerSnapshot.State)] = switch gap {
+        case .firmwareMaintenance: [(.degraded, 2, .unavailable), (.connecting, 3, .disconnected)]
+        case .degraded: [(.degraded, 1, .unavailable)]
+        }
+
+        // The coordinator observes late: without waiting, it would only ever see the last state.
+        for (status, generation, shown) in states {
+            endpoints.connectPowerDevice(status: status, generation: generation)
+            await eventuallyHolds { coordinator.snapshot.state == shown }
+        }
+        endpoints.connectPowerDevice(generation: gap == .firmwareMaintenance ? 3 : 1)
+
+        await eventuallyHolds("the battery is shown once the Screen is ready again") {
+            coordinator.snapshot.state == .available
+        }
+        #expect(port.readCount == 2)
+    }
+
+    @Test(.bug(id: "tx-battery-not-read-when-screen-turns-ready-during-read",
+               "a Screen that was ready again while a battery read was in flight showed the controller as not connected"),
+          arguments: UnusableAnswer.allCases)
+    func theBatteryIsShownWhenTheScreenTurnsReadyAgainDuringARead(answer: UnusableAnswer) async throws {
+        let endpoints = powerEndpoints()
+        let gate = PowerQueryGate()
+        let requests = OSAllocatedUnfairLock(initialState: 0)
+        let port = PowerPort {
+            switch requests.withLock({ $0 += 1; return $0 }) {
+            case 1: return reading(percent: 45)
+            case 2:
+                await gate.wait()
+                if answer == .failure { throw ScreenDebugCommandError.failed("timeout") }
+                return reading(percent: 10, generation: 9)
+            default: return reading(percent: 77)
+            }
+        }
+        let coordinator = TXPowerCoordinator(reader: port, endpoints: endpoints)
+        try #require(await eventuallyHolds { coordinator.snapshot.power?.percent == 45 })
+        let held = Task { await coordinator.load() }
+        try #require(await eventuallyHolds { await gate.started })
+        endpoints.connectPowerDevice(status: .degraded)
+        try #require(await eventuallyHolds { coordinator.snapshot.state == .unavailable })
+        endpoints.connectPowerDevice()
+
+        await eventuallyHolds("the battery is read while the old read is still out") {
+            coordinator.snapshot.power?.percent == 77
+        }
+        await gate.release()
+        await held.value
+
+        #expect(coordinator.snapshot.power?.percent == 77)
+        #expect(port.readCount == 3)
     }
 
     @Test(.bug(id: "simulated-endpoint-triggers-tx-battery-read",
