@@ -344,6 +344,11 @@ typeset -a PHASE_LABELS
 typeset -A PHASE_BUNDLES PHASE_LOGS PHASE_EXITS PHASE_HOST_READY PHASE_ELAPSED
 XCODE_EXIT=0
 
+# Shard children run the hostless target only, whatever the plan says about the hosted one.
+if [[ -z "$SHARD_SPEC" ]] && (( HAS_HOSTED_RUN )); then
+    require_test_host_products
+fi
+
 if [[ -n "$SHARD_SPEC" ]]; then
     # A shard whose share is empty has its logic phase switched off: with no -only/-skip arguments xcodebuild would run every suite.
     if (( HAS_LOGIC_RUN )); then
