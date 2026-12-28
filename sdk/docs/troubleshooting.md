@@ -115,13 +115,17 @@ delays.
 | `unknown binary op <n>` | The first byte of a binary frame was not `0x01` or `0x03` |
 | `empty binary frame` | An empty binary frame was sent |
 | `fps must be one of 15/30/45/60` | `displayStart` asked for another frame rate |
-| `display frame without an active display session` | A pixel frame was sent with no session |
-| `displayView without an active display session` | A component tree was sent with no session |
-| `displayStop without an active display session` | `displayStop` was sent with no session |
+| `display frame without an active display session` | A pixel frame was sent, but you never had a session on this connection or gave it up with `displayStop` |
+| `displayView without an active display session` | The same, for a component tree |
+| `displayStop without an active display session` | The same, for `displayStop` |
 
 The last four are judged by the part of the app that manages the screen, a
 moment after the message passed the connection. All of them end the same way:
 `error` with `invalidMessage`, then the connection closes.
+
+After the app ends your session, your late frames, component trees and
+`displayStop` are dropped and the connection stays, so they do not cause these
+errors.
 
 If you use a library, none of these should happen. If one does, it is a bug in
 the library: report it with the `detail` line and what your plugin did.

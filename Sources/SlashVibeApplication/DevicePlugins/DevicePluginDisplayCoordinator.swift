@@ -34,11 +34,6 @@ public actor DevicePluginDisplayCoordinator {
         /// Minimum interval between two component-tree renders: rendering lays out on the main thread, and component trees arriving in the meantime keep only the latest one.
         /// The count is global to the coordinator: when the device slot and the inspection surface coexist, the combined render rate is still bound by this gate.
         public var viewRenderMinimumInterval: TimeInterval = 0.1
-        /// Grace window for the former holder's in-flight frames after the host ends a session: late frames inside the window are silently dropped as stale,
-        /// outside the window (or if it never held a session) they remain timing violations. Host-ended covers device drop, real-device takeover,
-        /// preview switching, source switching and rejected re-authorization; a plugin yielding on its own (displayStop) is not included — it already
-        /// knows the session has ended.
-        public var lateFrameGrace: TimeInterval = 0.5
         /// Interval of the inspection session's device-slot reclaim probe (see "inspection surface stickiness"): while the inspection holder's frames keep
         /// flowing, the device surface is probed at this interval; 0 lets tests eliminate wall-clock waits.
         public var logicalPromotionProbeInterval: TimeInterval = 2
@@ -49,13 +44,11 @@ public actor DevicePluginDisplayCoordinator {
 
         public init(
             viewRenderMinimumInterval: TimeInterval = 0.1,
-            lateFrameGrace: TimeInterval = 0.5,
             logicalPromotionProbeInterval: TimeInterval = 2,
             nameCardDelay: TimeInterval = 0.3,
             nameCardMinimumDuration: TimeInterval = 0.3
         ) {
             self.viewRenderMinimumInterval = viewRenderMinimumInterval
-            self.lateFrameGrace = lateFrameGrace
             self.logicalPromotionProbeInterval = logicalPromotionProbeInterval
             self.nameCardDelay = nameCardDelay
             self.nameCardMinimumDuration = nameCardMinimumDuration
@@ -153,11 +146,10 @@ public actor DevicePluginDisplayCoordinator {
         }
     }
 
-    /// Grace records for sessions the host terminated unilaterally, per slot: while the terminal notice is in flight the former holder's late frames
-    /// are dropped through the grace; it is voided when any new session starts on that slot.
-    private struct LateSessionRecord {
-        let holder: String
-        let endedAt: ContinuousClock.Instant
+    /// A plugin's latest session, ended by the host: the link it ran on and the late messages dropped since.
+    private struct HostEndedSession {
+        let link: DevicePluginLink
+        var dropped = 0
     }
 
     /// Latest frame held back during the name screen dwell: when the selected plugin starts displaying early, its image waits until the dwell ends before replacing.
@@ -189,7 +181,10 @@ public actor DevicePluginDisplayCoordinator {
     /// preserving the order that starts with reset; cleared entirely on leaving and on cancellation.
     private var pendingDeviceInput: [DevicePluginDisplayInputEvent] = []
     private static let pendingDeviceInputLimit = 256
-    private var lateSessions: [DisplayTarget: LateSessionRecord] = [:]
+    /// Plugins whose latest session the host ended (device drop or takeover, preview or source switching, rejected
+    /// re-authorization). The next end of the plugin's session rewrites the entry, and a reconnect after a close brings a new
+    /// link, which never matches it. There is no expiry, because how late a message arrives depends on the plugin's load.
+    private var hostEndedSessions: [String: HostEndedSession] = [:]
     /// Time of the last inspection-surface reclaim probe: frame-driven probes are throttled by `logicalPromotionProbeInterval`.
     private var lastPromotionProbe: ContinuousClock.Instant?
     /// Preview focus plugin (the plugin selected for preview in the App): it is admitted to the inspection surface by this.
@@ -958,8 +953,8 @@ public actor DevicePluginDisplayCoordinator {
         return true
     }
 
-    /// The single exit for slot session establishment: record ownership, void the slot's late-frame grace record (the new session counts from now),
-    /// publish state, and deliver started to the holder; on the inspection surface the log carries a surface annotation.
+    /// The single exit for slot session establishment: record ownership, publish state, and deliver started to the holder;
+    /// on the inspection surface the log carries a surface annotation.
     /// A plugin holds at most one session: its old session on the other slot disappears together with the new one (surface-change rebuild)
     /// — the new slot is set up first and then the old slot's outlet is released, with in-flight frames routed to the new slot in between; deactivate is idempotent on a
     /// non-activated state.
@@ -979,7 +974,6 @@ public actor DevicePluginDisplayCoordinator {
         var releasedDevice = false
         if let previous = display(in: other), previous.content.pluginID == holder.pluginID {
             setDisplay(nil, in: other)
-            lateSessions[other] = nil
             released = previous.sink
             // What is yielded is the device slot: the device session ends with it. The new slot is set up first and then the old slot is released, with
             // in-flight frames routed to the new slot in between; the confirmation that the device surface returned to the built-in source must be awaited, and the display source stays leaving.
@@ -992,7 +986,6 @@ public actor DevicePluginDisplayCoordinator {
         }
         let current = DisplaySlot(parameters: parameters, fps: fps, sink: sink, content: .plugin(holder))
         setDisplay(current, in: slot)
-        lateSessions[slot] = nil
         if slot == .device, entrySequence == nil {
             // Re-authorization: the session was not interrupted, and what is on the device is still this plugin.
             sourceState = .showing(.plugin(holder))
@@ -1059,11 +1052,8 @@ public actor DevicePluginDisplayCoordinator {
         hostEnded: Bool = true
     ) async {
         let previousHolder = deviceSlot?.content.link
-        if let previousHolder, hostEnded {
-            lateSessions[.device] = LateSessionRecord(
-                holder: previousHolder.pluginID, endedAt: ContinuousClock().now)
-        } else {
-            lateSessions[.device] = nil
+        if let previousHolder {
+            recordSessionEnd(on: previousHolder, hostEnded: hostEnded)
         }
         deviceSlot = next
         if case .nameCard = next.content {
@@ -1086,6 +1076,8 @@ public actor DevicePluginDisplayCoordinator {
     private func handleDisplayStop(_ link: DevicePluginLink) async {
         let pluginID = link.pluginID
         guard let slot = slot(of: pluginID), display(in: slot)?.content.link === link else {
+            // A late displayStop gets no reply: displayStopped was already sent when the host ended the session.
+            if dropIfLate("displayStop", from: link) { return }
             logHandler("plugin.display violation id=\(pluginID) reason=displayStop without an active session", .warning)
             await linkServer.closeForProtocolViolation(link: link, message: "displayStop without an active display session")
             return
@@ -1449,17 +1441,12 @@ public actor DevicePluginDisplayCoordinator {
 
     /// The exit for inspection session termination. The device slot goes through releaseDeviceSlot: there the device must also be driven
     /// back to the built-in source and the confirmation awaited.
-    /// Publish first and then wait for the release, so the page reflects at once that the slot is empty. hostEnded = host-terminated (preview switch):
-    /// the plugin does not yet know, so record the former holder and time, and through it late in-flight frames while the terminal state is in transit enter
-    /// the grace drop; a plugin's own yield is not recorded — it announced itself that it will send no more frames. The name screen has no protocol session
-    /// and records no grace.
+    /// Publish first and then wait for the release, so the page reflects at once that the slot is empty. hostEnded = false when the
+    /// plugin yielded on its own (see `recordSessionEnd`).
     private func endPreviewSession(hostEnded: Bool = true) async {
         guard let display = previewSlot else { return }
-        let holder = livePluginID(in: .preview)
-        if let holder, hostEnded {
-            lateSessions[.preview] = LateSessionRecord(holder: holder, endedAt: ContinuousClock().now)
-        } else {
-            lateSessions[.preview] = nil
+        if let link = display.content.link {
+            recordSessionEnd(on: link, hostEnded: hostEnded)
         }
         setDisplay(nil, in: .preview)
         publish()
@@ -1478,11 +1465,8 @@ public actor DevicePluginDisplayCoordinator {
         notice: DevicePluginDisplayNotice?
     ) async -> DisplayContent? {
         guard let display = deviceSlot else { return nil }
-        let holder = livePluginID(in: .device)
-        if let holder, hostEnded {
-            lateSessions[.device] = LateSessionRecord(holder: holder, endedAt: ContinuousClock().now)
-        } else {
-            lateSessions[.device] = nil
+        if let link = display.content.link {
+            recordSessionEnd(on: link, hostEnded: hostEnded)
         }
         setDisplay(nil, in: .device)
         activeEntry = nil
@@ -1502,16 +1486,24 @@ public actor DevicePluginDisplayCoordinator {
         return display.content
     }
 
-    /// Whether the former holder's in-flight frame/component tree falls within either slot's grace window: if so it is silently dropped as stale,
-    /// otherwise it is still a timing violation; a plugin that never held a session gets no grace.
-    private func isWithinLateFrameGrace(pluginID: String) -> Bool {
-        for record in lateSessions.values where record.holder == pluginID {
-            let elapsed = record.endedAt.duration(to: ContinuousClock().now) / .seconds(1)
-            if elapsed < configuration.lateFrameGrace {
-                return true
-            }
+    /// Called wherever a plugin protocol session ends; the name screen is not one. A plugin whose session the host ended may not
+    /// know yet, while one that yielded on its own has announced that it sends no more.
+    private func recordSessionEnd(on link: DevicePluginLink, hostEnded: Bool) {
+        hostEndedSessions[link.pluginID] = hostEnded ? HostEndedSession(link: link) : nil
+    }
+
+    /// Whether a message that presupposes a session, arriving without one, is late rather than a timing violation: true when the
+    /// host ended the latest session the plugin had on this link. The first dropped message and every 100th are logged, so a
+    /// plugin that keeps drawing neither floods the log nor goes unnoticed.
+    private func dropIfLate(_ kind: String, from link: DevicePluginLink) -> Bool {
+        let id = link.pluginID
+        guard var session = hostEndedSessions[id], session.link === link else { return false }
+        session.dropped += 1
+        hostEndedSessions[id] = session
+        if session.dropped == 1 || session.dropped.isMultiple(of: 100) {
+            logHandler("plugin.display \(kind) dropped id=\(id) reason=late after session end total=\(session.dropped)", .info)
         }
-        return false
+        return true
     }
 
     private func handleFrame(_ message: DevicePluginInbound<DevicePluginFrameEvent>) async {
@@ -1519,10 +1511,7 @@ public actor DevicePluginDisplayCoordinator {
         guard !stopped, link.isOpen else { return }
         let id = link.pluginID
         guard let slotDisplay = display(of: id) else {
-            if isWithinLateFrameGrace(pluginID: id) {
-                logHandler("plugin.display frame dropped id=\(id) reason=late after session end", .debug)
-                return
-            }
+            if dropIfLate("frame", from: link) { return }
             logHandler("plugin.display violation id=\(id) reason=frame without an active session", .warning)
             await linkServer.closeForProtocolViolation(link: link, message: "display frame without an active display session")
             return
@@ -1560,10 +1549,7 @@ public actor DevicePluginDisplayCoordinator {
         guard !stopped, link.isOpen else { return }
         let id = link.pluginID
         guard let viewDisplay = display(of: id) else {
-            if isWithinLateFrameGrace(pluginID: id) {
-                logHandler("plugin.display view dropped id=\(id) reason=late after session end", .debug)
-                return
-            }
+            if dropIfLate("view", from: link) { return }
             logHandler("plugin.display violation id=\(id) reason=view without an active session", .warning)
             await linkServer.closeForProtocolViolation(link: link, message: "displayView without an active display session")
             return
