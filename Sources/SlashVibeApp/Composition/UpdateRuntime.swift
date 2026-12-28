@@ -11,6 +11,7 @@ final class UpdateRuntime {
     private let remote: DeviceFirmwareRemoteUpdateFlow
     private let badgeStore: UpdateBadgeStore
     private let checkInterval: Duration
+    private var softwareStopTask: Task<Void, Never>?
     private var softwareStartTask: Task<Void, Never>?
     private var firmwareCycleTask: Task<Void, Never>?
 
@@ -28,7 +29,9 @@ final class UpdateRuntime {
 
     func start() {
         badgeStore.setServicesActive(true)
-        softwareStartTask = Task { [software] in
+        softwareStartTask = Task { [software, softwareStopTask] in
+            await softwareStopTask?.value
+            guard !Task.isCancelled else { return }
             await software.start()
         }
         let interval = checkInterval
@@ -48,7 +51,8 @@ final class UpdateRuntime {
         softwareStartTask = nil
         firmwareCycleTask?.cancel()
         firmwareCycleTask = nil
-        Task { [software] in
+        softwareStopTask = Task { [software, softwareStopTask] in
+            await softwareStopTask?.value
             await software.stop()
         }
     }

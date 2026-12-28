@@ -29,6 +29,7 @@ public struct UpdateManifestClient: UpdateManifestSource, Sendable {
         do {
             (data, response) = try await authenticatedSession.data(for: request)
         } catch let error as URLError {
+            if error.code == .cancelled { throw CancellationError() }
             throw Self.translateTransport(error)
         } catch let error as AuthenticatedURLSessionError {
             throw UpdateManifestError.requestFailed(error.localizedDescription)
@@ -36,7 +37,7 @@ public struct UpdateManifestClient: UpdateManifestSource, Sendable {
 
         guard (200..<300).contains(response.statusCode) else {
             SlashVibeLog.log(
-                "update check rejected status=\(response.statusCode) body=\(Self.bodySnippet(data))",
+                "update check rejected status=\(response.statusCode)",
                 category: .update,
                 level: .error)
             throw UpdateManifestError.serverRejected(response.statusCode)
@@ -51,16 +52,11 @@ public struct UpdateManifestClient: UpdateManifestSource, Sendable {
             return manifest
         } catch {
             SlashVibeLog.log(
-                "update manifest decode failed: \(error.localizedDescription) body=\(Self.bodySnippet(data))",
+                "update manifest decode failed",
                 category: .update,
                 level: .error)
             throw UpdateManifestError.malformedResponse("manifest decode failed: \(error.localizedDescription)")
         }
-    }
-
-    /// The response body is truncated into the log; the manifest is public distribution data and contains no credentials.
-    private static func bodySnippet(_ data: Data) -> String {
-        String(data: data.prefix(200), encoding: .utf8) ?? "<\(data.count) bytes>"
     }
 
     /// Being offline (local network unreachable) is classified separately; other transport-layer failures (timeout/interruption) fall under requestFailed and are retryable.

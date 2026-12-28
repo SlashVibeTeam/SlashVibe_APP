@@ -4,7 +4,7 @@ The manifest decides what is pending. **Only connected, pending targets can be s
 
 ## Check gates
 
-Background checks run every 24 hours after onboarding on signed-in official builds. Sign-out stops scheduled checks and lets active device writes finish. Background firmware planning uses local records without opening a maintenance session.
+Background checks run every 24 hours after onboarding on signed-in official builds. Sign-out stops scheduled checks and lets active device writes finish. A late launch or check result cannot restart the timer or replace a newer result. Cancelling a check restores the previous state and allows another check. Background firmware planning uses local records without opening a maintenance session.
 
 Settings reconciles any previous workflow first. Fetch the manifest before probing. If unavailable, show that online checks failed and skip local files and probes. Yield to active recording. Lightweight probes leave the display running.
 
