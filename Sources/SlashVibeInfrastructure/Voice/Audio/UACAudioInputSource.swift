@@ -33,6 +33,7 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
     private let deviceProvider: @Sendable () -> SlashVibeUACAudioDeviceDescriptor?
     private let nativeFormatProvider: @Sendable (SlashVibeUACAudioDeviceDescriptor) -> NativeInputStreamFormat?
     private let source: any AudioInputSource
+    private let open: @Sendable (String, Int) async throws -> AsyncThrowingStream<AudioChunk, Error>
     private let startupTimeout: Duration
     private let stateLock = NSLock()
     private var forwardingTask: Task<Void, Never>?
@@ -42,7 +43,6 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
         deviceProvider: @escaping @Sendable () -> SlashVibeUACAudioDeviceDescriptor? = {
             SlashVibeUACDeviceCatalog.slashVibeUACDevice()
         },
-        targetSampleRateProvider: @escaping @Sendable () -> Int = { 16_000 },
         startupTimeout: Duration = .seconds(2)
     ) {
         self.deviceProvider = deviceProvider
@@ -52,12 +52,9 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
             }
             return AudioInputDeviceCatalog.nativeInputStreamFormat(deviceID: deviceID)
         }
-        self.source = SystemMicCaptureSource(
-            preferredDeviceUIDProvider: {
-                deviceProvider()?.uid
-            },
-            targetSampleRateProvider: targetSampleRateProvider
-        )
+        let input = SystemMicCaptureSource(requiresSelectedDevice: true)
+        self.source = input
+        self.open = { uid, rate in try await input.startCapture(sampleRate: rate, deviceUID: uid) }
         self.startupTimeout = startupTimeout
         audioLevels = source.audioLevels
     }
@@ -66,11 +63,13 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
         deviceProvider: @escaping @Sendable () -> SlashVibeUACAudioDeviceDescriptor?,
         nativeFormatProvider: @escaping @Sendable (SlashVibeUACAudioDeviceDescriptor) -> NativeInputStreamFormat?,
         source: any AudioInputSource,
+        open: @escaping @Sendable (String, Int) async throws -> AsyncThrowingStream<AudioChunk, Error>,
         startupTimeout: Duration
     ) {
         self.deviceProvider = deviceProvider
         self.nativeFormatProvider = nativeFormatProvider
         self.source = source
+        self.open = open
         self.startupTimeout = startupTimeout
         audioLevels = source.audioLevels
     }
@@ -88,7 +87,7 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
         stateLock.withLock { pcmObserver = observer }
     }
 
-    public func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    public func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         await stopCapture()
         guard let device = deviceProvider(), device.isSlashVibeUAC else {
             throw UACAudioInputError.deviceUnavailable
@@ -105,7 +104,7 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
             "nativeRate=\(nativeFormat.sampleRate) channels=\(nativeFormat.channelCount)",
             category: .voice
         )
-        let upstream = try await source.startCapture()
+        let upstream = try await open(device.uid, sampleRate)
 
         let (startupSignal, signalContinuation) = AsyncThrowingStream<Void, Error>.makeStream(
             bufferingPolicy: .bufferingNewest(1))

@@ -40,7 +40,6 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
 
     private let preferredDeviceUIDProvider: @Sendable () -> String?
     private let requiresSelectedDevice: Bool
-    private let targetSampleRateProvider: @Sendable () -> Int
     private let processingQueue = DispatchQueue(
         label: "com.slashvibe.mic-capture",
         qos: .userInitiated
@@ -70,12 +69,10 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
     ///   and the system default input is not followed.
     public init(
         preferredDeviceUIDProvider: @escaping @Sendable () -> String? = { nil },
-        requiresSelectedDevice: Bool = false,
-        targetSampleRateProvider: @escaping @Sendable () -> Int = { 16_000 }
+        requiresSelectedDevice: Bool = false
     ) {
         self.preferredDeviceUIDProvider = preferredDeviceUIDProvider
         self.requiresSelectedDevice = requiresSelectedDevice
-        self.targetSampleRateProvider = targetSampleRateProvider
         var capturedLevelsContinuation: AsyncStream<AudioLevelSample>.Continuation?
         self.audioLevels = AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             capturedLevelsContinuation = continuation
@@ -138,11 +135,15 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
 
     // MARK: - Capture lifecycle
 
-    public func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    public func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        try await startCapture(sampleRate: sampleRate, deviceUID: preferredDeviceUIDProvider())
+    }
+
+    func startCapture(sampleRate: Int, deviceUID: String?) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         stopActiveCapture()
 
         let started = ContinuousClock.now
-        let device = try resolveDesiredDevice()
+        let device = try resolveDesiredDevice(deviceUID)
         let resolved = ContinuousClock.now
 
         let (stream, continuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream(
@@ -160,7 +161,7 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
             throw AudioInputResolutionError.nativeFormatUnavailable
         }
         // Conversion target = the user-configured sample rate (the same source as the session.start declaration, ensuring the server interprets bytes at the correct rate)
-        let targetSampleRate = targetSampleRateProvider()
+        let targetSampleRate = sampleRate
         guard let monoFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: tapFormat.sampleRate,
@@ -205,7 +206,13 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
         let installed = ContinuousClock.now
         engine.prepare()
         let prepared = ContinuousClock.now
-        try startEngineWithRetry()
+        do {
+            try startEngineWithRetry()
+            try deviceBinding.verify(audioUnit: inputNode.audioUnit, expected: device.deviceID)
+        } catch {
+            stopActiveCapture(failure: error)
+            throw error
+        }
         let running = ContinuousClock.now
         stateLock.withLock { isEngineStarted = true }
 
@@ -320,7 +327,7 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
             maxPeak = max(maxPeak, Double(level.peak))
             let chunk = AudioChunk(
                 data: data,
-                format: .deepgramLinear16,
+                format: AudioEncodingDescriptor(sampleRate: Int(targetFormat.sampleRate), channelCount: 1, encoding: "linear16"),
                 sequenceNumber: sequence
             )
             sequenceNumber += 1
@@ -341,8 +348,8 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
         let deviceID: AudioDeviceID?
     }
 
-    private func resolveDesiredDevice() throws -> DesiredDevice {
-        let preferredUID = preferredDeviceUIDProvider()?
+    private func resolveDesiredDevice(_ uid: String?) throws -> DesiredDevice {
+        let preferredUID = uid?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         if let preferredUID, !preferredUID.isEmpty {

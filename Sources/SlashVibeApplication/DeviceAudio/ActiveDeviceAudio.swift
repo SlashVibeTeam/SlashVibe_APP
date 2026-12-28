@@ -86,13 +86,13 @@ public final class ActiveDeviceAudio: RoutableAudioInputSource, DevicePluginSpea
         await route.isCapturing()
     }
 
-    public func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    public func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         guard let microphone = await route.microphone() else { throw CaptureError.microphoneUnavailable }
         // The endpoint changed while the previous capture has not stopped: stop it first, so the two ends do not hold the microphone at the same time.
         if let previous = await route.takeCapture() {
             await previous.stopCapture()
         }
-        let stream = try await microphone.startCapture()
+        let stream = try await microphone.startCapture(sampleRate: sampleRate)
         await route.recordCapture(microphone)
         return stream
     }

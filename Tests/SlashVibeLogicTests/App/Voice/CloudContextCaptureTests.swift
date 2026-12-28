@@ -85,9 +85,9 @@ struct CloudContextCaptureTests {
 
     private final class GatedMicrophone: MockAudioInputSource, @unchecked Sendable {
         let gate = AsyncStream<Void>.makeStream()
-        override func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        override func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
             for await _ in gate.stream {}
-            return try await super.startCapture()
+            return try await super.startCapture(sampleRate: sampleRate)
         }
     }
 

@@ -46,7 +46,7 @@ class MockAudioInputSource: AudioInputSource, @unchecked Sendable {
         permissionStatus
     }
 
-    func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         startCallCount += 1
         if let startError {
             throw startError
@@ -704,8 +704,8 @@ final class StopWitness: MockAudioInputSource, @unchecked Sendable {
     private let opened = DispatchSemaphore(value: 0)
     private let stopped = DispatchSemaphore(value: 0)
 
-    override func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
-        let stream = try await super.startCapture()
+    override func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        let stream = try await super.startCapture(sampleRate: sampleRate)
         opened.signal()
         return stream
     }

@@ -107,7 +107,7 @@ final class DictationCaptureLine {
         willStart()
         let stream: AsyncThrowingStream<AudioChunk, Error>
         do {
-            stream = try await openMicrophone()
+            stream = try await openMicrophone(sampleRate: sampleRate)
         } catch {
             logHandler("capture start failed: \(error)", .error)
             guard shouldContinue() else { return .superseded }
@@ -119,7 +119,7 @@ final class DictationCaptureLine {
             try? await sleepClock.sleep(for: .milliseconds(200))
             guard shouldContinue() else { return .superseded }
             do {
-                stream = try await openMicrophone()
+                stream = try await openMicrophone(sampleRate: sampleRate)
             } catch {
                 logHandler("capture start retry failed: \(error)", .error)
                 guard shouldContinue() else { return .superseded }
@@ -154,10 +154,10 @@ final class DictationCaptureLine {
         return .started
     }
 
-    private func openMicrophone() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    private func openMicrophone(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         let task = Task { [audioInputSource] in
             try Task.checkCancellation()
-            return try await audioInputSource.startCapture()
+            return try await audioInputSource.startCapture(sampleRate: sampleRate)
         }
         opening = task
         return try await task.value

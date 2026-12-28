@@ -72,7 +72,7 @@ public actor DeviceMicStreamFanout {
     /// A start failure only leaves a trace and terminates the subscriptions to this source: the plugin has already received subscribed, and only the termination notification tells it to resubscribe.
     private func startCapture(_ id: UUID) async {
         do {
-            let stream = try await audioInputSource.startCapture()
+            let stream = try await audioInputSource.startCapture(sampleRate: 16_000)
             guard await micAccess.activeSubscriptions(for: origin).first?.captureID == id,
                   !Task.isCancelled else {
                 await stopCapture()

@@ -37,7 +37,7 @@ public final class SwitchableAudioInputSource: RoutableAudioInputSource, @unchec
     private let isUACAvailableProvider: @Sendable () -> Bool
     private let uacDeviceUIDProvider: @Sendable () -> String?
     private let systemDeviceUIDProvider: @Sendable () -> String?
-    private let outputSampleRateProvider: @Sendable () -> Int
+    private var outputSampleRate: Int?
     private let diagnosticsSink: @Sendable (AudioInputRoutingSnapshot) -> Void
     private let audioLevelsContinuation: AsyncStream<AudioLevelSample>.Continuation
     private var levelForwardingTasks: [Task<Void, Never>] = []
@@ -56,7 +56,6 @@ public final class SwitchableAudioInputSource: RoutableAudioInputSource, @unchec
         isUACAvailableProvider: @escaping @Sendable () -> Bool = { false },
         uacDeviceUIDProvider: @escaping @Sendable () -> String? = { nil },
         systemDeviceUIDProvider: @escaping @Sendable () -> String? = { nil },
-        outputSampleRateProvider: @escaping @Sendable () -> Int = { 16_000 },
         diagnosticsSink: @escaping @Sendable (AudioInputRoutingSnapshot) -> Void = { _ in }
     ) {
         self.systemAudioInputSource = systemAudioInputSource
@@ -66,7 +65,6 @@ public final class SwitchableAudioInputSource: RoutableAudioInputSource, @unchec
         self.isUACAvailableProvider = isUACAvailableProvider
         self.uacDeviceUIDProvider = uacDeviceUIDProvider
         self.systemDeviceUIDProvider = systemDeviceUIDProvider
-        self.outputSampleRateProvider = outputSampleRateProvider
         self.diagnosticsSink = diagnosticsSink
 
         var capturedAudioLevelsContinuation: AsyncStream<AudioLevelSample>.Continuation?
@@ -138,11 +136,11 @@ public final class SwitchableAudioInputSource: RoutableAudioInputSource, @unchec
         )
     }
 
-    public func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    public func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         await transitionGate.acquire()
         do {
             try Task.checkCancellation()
-            let stream = try await startCaptureExclusively()
+            let stream = try await startCaptureExclusively(sampleRate: sampleRate)
             await transitionGate.release()
             return stream
         } catch {
@@ -151,7 +149,7 @@ public final class SwitchableAudioInputSource: RoutableAudioInputSource, @unchec
         }
     }
 
-    private func startCaptureExclusively() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    private func startCaptureExclusively(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         await stopActiveCapture(clearPreparedRoute: false)
 
         if systemAudioInputSource.currentRecordPermissionStatus() == .denied ||
@@ -164,6 +162,7 @@ public final class SwitchableAudioInputSource: RoutableAudioInputSource, @unchec
             let isForced = forcedNextRoute != nil
             let route = resolveRoute(forcedNextRoute: forcedNextRoute)
             forcedNextRoute = nil
+            outputSampleRate = sampleRate
             activeRoute = route
             captureSessionID &+= 1
             return (route, captureSessionID, isForced)
@@ -174,7 +173,7 @@ public final class SwitchableAudioInputSource: RoutableAudioInputSource, @unchec
         logRoute("start", route: route, sessionID: sessionID)
 
         do {
-            let stream = try await audioInputSource(for: route).startCapture()
+            let stream = try await audioInputSource(for: route).startCapture(sampleRate: sampleRate)
             publishDiagnostics(phase: .active, route: route, sessionID: sessionID)
             logRoute("active", route: route, sessionID: sessionID)
             return stream
@@ -204,7 +203,7 @@ public final class SwitchableAudioInputSource: RoutableAudioInputSource, @unchec
                     sessionID: sessionID,
                     fallbackReason: uacFallbackReason
                 )
-                let stream = try await systemAudioInputSource.startCapture()
+                let stream = try await systemAudioInputSource.startCapture(sampleRate: sampleRate)
                 publishDiagnostics(
                     phase: .active,
                     route: .system,
@@ -303,7 +302,7 @@ public final class SwitchableAudioInputSource: RoutableAudioInputSource, @unchec
             route: route,
             sessionID: sessionID,
             deviceUID: route.flatMap(deviceUID(for:)),
-            outputSampleRateHz: route == nil ? nil : outputSampleRateProvider(),
+            outputSampleRateHz: route == nil ? nil : outputSampleRate,
             fallbackReason: fallbackReason
         )
         diagnosticsSink(snapshot)
@@ -326,7 +325,7 @@ public final class SwitchableAudioInputSource: RoutableAudioInputSource, @unchec
         let reason = fallbackReason ?? "none"
         hardwareDebugLog(
             "audio route \(event) session=\(sessionID) route=\(route.rawValue) " +
-            "deviceUID=\(uid) outputRate=\(outputSampleRateProvider()) fallback=\(reason)"
+            "deviceUID=\(uid) outputRate=\(outputSampleRate.map(String.init) ?? "unknown") fallback=\(reason)"
         )
     }
 

@@ -106,7 +106,7 @@ enum DevicePluginComposition {
         let deviceAudio = ActiveDeviceAudio(
             physicalMicrophone: deviceMicrophone,
             physicalSpeaker: physicalSpeaker,
-            simulatedMicrophone: simulatedAudio?.makeMicrophone(outputSampleRateProvider: { 16_000 }),
+            simulatedMicrophone: simulatedAudio?.makeMicrophone(),
             simulatedSpeaker: simulatedAudio?.speaker)
         let coordinator = DevicePluginCoordinator(
             manifestSource: DevicePluginManifestReader(),

@@ -26,7 +26,7 @@ struct ActiveDeviceAudioTests {
         // The real device is the endpoint: capture goes through its microphone, and PCM is handed to its speaker.
         arbitration.continuation.yield(.physicalDevice)
         try await Task.sleep(for: .milliseconds(50))
-        _ = try await audio.startCapture()
+        _ = try await audio.startCapture(sampleRate: 16_000)
         await audio.submitSpeakerPCM(Data([1]))
         await audio.stopCapture()
         #expect(physicalMicrophone.startCallCount == 1)
@@ -38,7 +38,7 @@ struct ActiveDeviceAudioTests {
         // The simulated device is the endpoint: switch to its microphone and speaker, and the real device's two paths are no longer used.
         arbitration.continuation.yield(.simulator)
         try await Task.sleep(for: .milliseconds(50))
-        _ = try await audio.startCapture()
+        _ = try await audio.startCapture(sampleRate: 16_000)
         await audio.submitSpeakerPCM(Data([2]))
         await audio.stopCapture()
         await audio.stopSpeaker()
@@ -65,7 +65,7 @@ struct ActiveDeviceAudioTests {
         let hasMicrophone = await audio.hasMicrophone()
         #expect(!hasMicrophone)
         await #expect(throws: ActiveDeviceAudio.CaptureError.self) {
-            _ = try await audio.startCapture()
+            _ = try await audio.startCapture(sampleRate: 16_000)
         }
         await audio.submitSpeakerPCM(Data([1]))
         #expect(physicalMicrophone.startCallCount == 0)

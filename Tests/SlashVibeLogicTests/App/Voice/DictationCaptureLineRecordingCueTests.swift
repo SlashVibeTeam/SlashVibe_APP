@@ -134,7 +134,7 @@ private final class GatedRoutableAudioInputSource: MockAudioInputSource, Routabl
     func prepare(for source: PhysicalControlSourceKind) async {}
     func isCapturingFromDeviceMicrophone() async -> Bool { true }
 
-    override func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    override func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         await withCheckedContinuation { continuation in
             lock.withLock {
                 if released {
@@ -145,7 +145,7 @@ private final class GatedRoutableAudioInputSource: MockAudioInputSource, Routabl
                 }
             }
         }
-        return try await super.startCapture()
+        return try await super.startCapture(sampleRate: sampleRate)
     }
 
     func waitUntilStarting() async {

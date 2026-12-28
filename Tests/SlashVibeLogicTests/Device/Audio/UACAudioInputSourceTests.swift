@@ -13,7 +13,7 @@ struct UACAudioInputSourceTests {
         let upstream = UACTestAudioInputSource(chunks: [Self.nonZeroChunk])
         let source = makeSource(source: upstream)
 
-        let stream = try await source.startCapture()
+        let stream = try await source.startCapture(sampleRate: 16_000)
         var iterator = stream.makeAsyncIterator()
         let chunk = try await iterator.next()
 
@@ -25,7 +25,7 @@ struct UACAudioInputSourceTests {
         let observedSource = makeSource(source: observedUpstream)
         let observed = ObservedChunks()
         observedSource.setPCMObserver { observed.append($0) }
-        let observedStream = try await observedSource.startCapture()
+        let observedStream = try await observedSource.startCapture(sampleRate: 16_000)
         var observedIterator = observedStream.makeAsyncIterator()
         _ = try await observedIterator.next()
         #expect(observed.values == [Self.nonZeroChunk])
@@ -39,7 +39,7 @@ struct UACAudioInputSourceTests {
         }
         let upstream = UACTestAudioInputSource(chunks: Array(chunks.dropLast()), tail: chunks.last)
         let source = makeSource(source: upstream)
-        let stream = try await source.startCapture()
+        let stream = try await source.startCapture(sampleRate: 16_000)
         await source.stopCapture()
         var captured: [AudioChunk] = []
         for try await chunk in stream { captured.append(chunk) }
@@ -50,7 +50,7 @@ struct UACAudioInputSourceTests {
     func aStalledReaderGetsAnInterruptionInsteadOfATruncatedSuccess() async throws {
         let upstream = UACTestAudioInputSource(chunks: Array(repeating: Self.nonZeroChunk, count: 1_024))
         let source = makeSource(source: upstream)
-        let stream = try await source.startCapture()
+        let stream = try await source.startCapture(sampleRate: 16_000)
         await source.stopCapture()
         await #expect(throws: AudioInputCaptureError.bufferOverflow) {
             for try await _ in stream {}
@@ -72,7 +72,7 @@ struct UACAudioInputSourceTests {
         )
 
         await #expect(throws: UACAudioInputError.incompatibleNativeFormat) {
-            _ = try await source.startCapture()
+            _ = try await source.startCapture(sampleRate: 16_000)
         }
         #expect(upstream.startCallCount == 0)
     }
@@ -89,7 +89,7 @@ struct UACAudioInputSourceTests {
         let source = makeSource(source: upstream, startupTimeout: .milliseconds(20))
 
         await #expect(throws: UACAudioInputError.startupTimedOut) {
-            _ = try await source.startCapture()
+            _ = try await source.startCapture(sampleRate: 16_000)
         }
         #expect(upstream.stopCallCount == 2)
     }
@@ -101,11 +101,12 @@ struct UACAudioInputSourceTests {
             deviceProvider: { nil },
             nativeFormatProvider: { _ in Self.nativeFormat },
             source: upstream,
+            open: { _, rate in try await upstream.startCapture(sampleRate: rate) },
             startupTimeout: .milliseconds(20)
         )
 
         await #expect(throws: UACAudioInputError.deviceUnavailable) {
-            _ = try await source.startCapture()
+            _ = try await source.startCapture(sampleRate: 16_000)
         }
         #expect(upstream.startCallCount == 0)
     }
@@ -119,6 +120,10 @@ struct UACAudioInputSourceTests {
             deviceProvider: { Self.device },
             nativeFormatProvider: { _ in nativeFormat },
             source: source,
+            open: { uid, rate in
+                #expect(uid == Self.device.uid)
+                return try await source.startCapture(sampleRate: rate)
+            },
             startupTimeout: startupTimeout
         )
     }
@@ -177,7 +182,7 @@ private final class UACTestAudioInputSource: AudioInputSource, @unchecked Sendab
     func currentRecordPermissionStatus() -> AudioInputPermissionStatus { .granted }
     func requestRecordPermission() async -> AudioInputPermissionStatus { .granted }
 
-    func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         startCallCount += 1
         return AsyncThrowingStream { continuation in
             self.continuation = continuation

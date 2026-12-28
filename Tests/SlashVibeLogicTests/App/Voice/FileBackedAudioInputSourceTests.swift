@@ -17,7 +17,7 @@ struct FileBackedAudioInputSourceTests {
         let source = FileBackedAudioInputSource(fileURL: fileURL, chunkSize: 64)
         #expect(await source.requestRecordPermission() == .granted)
 
-        let stream = try await source.startCapture()
+        let stream = try await source.startCapture(sampleRate: 16_000)
         var collected = Data()
         var chunkCount = 0
 

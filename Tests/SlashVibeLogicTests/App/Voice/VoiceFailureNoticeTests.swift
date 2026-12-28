@@ -87,8 +87,8 @@ struct VoiceFailureNoticeTests {
 
 /// Capture that already holds one chunk of speech when it opens.
 private final class AlreadySpeakingAudioInputSource: MockAudioInputSource, @unchecked Sendable {
-    override func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
-        let stream = try await super.startCapture()
+    override func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        let stream = try await super.startCapture(sampleRate: sampleRate)
         emit(AudioChunk(data: Data(repeating: 0x33, count: 320), format: .deepgramLinear16, sequenceNumber: 0))
         return stream
     }

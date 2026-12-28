@@ -132,7 +132,7 @@ struct DeviceMicStreamFanoutTests {
         func currentRecordPermissionStatus() -> AudioInputPermissionStatus { .granted }
         func requestRecordPermission() async -> AudioInputPermissionStatus { .granted }
 
-        func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
             let shouldFail = lock.withLock {
                 starts += 1
                 return failsStarts
