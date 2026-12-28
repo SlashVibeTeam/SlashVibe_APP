@@ -10,7 +10,7 @@ import Testing
 /// Claude Code's hooks (`Tests/Fixtures/AgentMonitor/replay/claude/hook/`) run through the packaged relay.
 ///
 /// A scenario hands in the agent it exercises and the consent that starts its plane (`ClaudeDataPlaneScenario` hands in Claude's).
-/// Only explicitly configured hooks and provider planes run.
+/// Only explicitly configured hooks and provider planes run; the installer writes nothing outside the sandbox.
 ///
 /// Entry: the runtime's lifecycle verbs, and the hook stdin Claude Code hands to its hook command. Exit: the published snapshot,
 /// the JSON the relay prints for the agent, and the completion notifications the outside world receives.

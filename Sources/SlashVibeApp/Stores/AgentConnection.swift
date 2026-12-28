@@ -11,6 +11,14 @@ enum AgentConnection: Equatable {
 }
 
 extension AgentProduct {
+    /// The agent's name as the user reads it.
+    var displayName: String {
+        switch connection {
+        case .hooks(let provider): provider.displayName
+        case .readOnly: "Grok Bot"
+        }
+    }
+
     /// The switch is exhaustive: an agent added to `AgentProduct` says how it connects before the settings page builds again.
     var connection: AgentConnection {
         switch self {

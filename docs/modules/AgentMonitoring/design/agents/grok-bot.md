@@ -20,6 +20,6 @@ Show an outstanding secret, email confirmation, form or widget as end-of-turn te
 
 ## Resources
 
-Settings → Agent Connection enables reading by default. Changes take effect immediately without installing hooks. No quota, viewed or token data is collected.
+The onboarding agents page and Settings → Agent connections switch reading. It is off on a new install ([persistent state](../../../App/persistent-state.md)). Changes take effect immediately without installing hooks. No quota, viewed or token data is collected.
 
 Read the running host (`com.anysphere.sand`) and `~/Library/Application Support/Grok Bot/sand-client-persistence/*.blob` for `roster.last-roster` v4 and `transcript.replicas.<botId>` v1.

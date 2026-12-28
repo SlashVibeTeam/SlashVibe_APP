@@ -15,6 +15,8 @@ Setup progress, window visibility and the lifetime of the app change independent
 | Situation | User-visible behavior |
 |---|---|
 | First preparation, signed out | The account page comes first. Signing in advances it. Next asks for confirmation before continuing signed out. Back from preparation can reopen a skipped account page. |
+| Permission page left during setup | The agents page shows every supported agent as a lineup of icons. Selecting one connects it as Settings does, and a failure or a pending Codex trust is told under the lineup. Next works with nothing selected and asks for no confirmation. The page never advances by itself. A saved checkpoint past preparation resumes its lesson without this page. |
+| Back on the agents page | Return to the permission page. If that page would continue again at once, reopen a skipped account page instead, or keep Back disabled. |
 | Screen Recording granted during setup | Save progress across the required relaunch, including whether the account page was passed. Accessibility alone does not require a restart. |
 | Onboarding finished or skipped | Open the workbench even when signed out. Rerunning the tutorial is distinct from a first install. |
 | A lesson lacks prerequisites | Next remains available. Explain what is missing and pause only the affected practice. Reconnection takes priority over a permission notice. |
