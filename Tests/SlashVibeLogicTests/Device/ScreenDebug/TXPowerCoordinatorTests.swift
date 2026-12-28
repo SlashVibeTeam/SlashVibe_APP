@@ -14,6 +14,11 @@ struct TXPowerCoordinatorTests {
         case firmwareMaintenance, degraded
     }
 
+    /// How a read that was in flight ends when it gives the coordinator nothing to show.
+    enum UnusableAnswer: CaseIterable, Sendable {
+        case failure, replyFromAnotherConnection
+    }
+
     @Test
     func controllerCommunicationRequiresFreshSampleAndCurrentScreenBinding() {
         let clock = PowerClock()
@@ -119,6 +124,63 @@ struct TXPowerCoordinatorTests {
             await coordinator.snapshot.state == .available
         }
         #expect(port.readCount == 2)
+    }
+
+    @Test(.bug(id: "tx-battery-not-read-when-screen-turns-ready-during-read",
+               "a Screen that was ready again while a battery read was in flight showed the controller as not connected"),
+          arguments: UnusableAnswer.allCases)
+    func theBatteryIsShownWhenTheScreenTurnsReadyAgainDuringARead(answer: UnusableAnswer) async {
+        let endpoints = PowerEndpoints()
+        let gate = PowerQueryGate()
+        let port = PowerPort {
+            guard !(await gate.started) else { return reading(percent: 77) }
+            await gate.wait()
+            if answer == .failure { throw ScreenDebugCommandError.failed("timeout") }
+            return reading(generation: 9)
+        }
+        let coordinator = TXPowerCoordinator(
+            reader: port, endpoints: endpoints, currentScreenEndpoint: endpoints.screenEndpoint)
+        await turnReadyAgainDuringARead(coordinator, endpoints: endpoints, gate: gate)
+
+        await gate.release()
+
+        await eventuallyHolds("the battery is shown") {
+            await coordinator.snapshot.power?.percent == 77
+        }
+        #expect(port.readCount == 2)
+    }
+
+    @Test
+    func aBatteryReadThatKeepsFailingIsRepeatedOnlyOncePerReady() async {
+        let endpoints = PowerEndpoints()
+        let gate = PowerQueryGate()
+        let port = PowerPort {
+            if !(await gate.started) { await gate.wait() }
+            throw ScreenDebugCommandError.failed("timeout")
+        }
+        let coordinator = TXPowerCoordinator(
+            reader: port, endpoints: endpoints, currentScreenEndpoint: endpoints.screenEndpoint)
+        await turnReadyAgainDuringARead(coordinator, endpoints: endpoints, gate: gate)
+
+        await gate.release()
+
+        await eventuallyHolds("the read is repeated and its failure shown") {
+            let state = await coordinator.snapshot.state
+            return port.readCount == 2 && state == .queryFailed
+        }
+        for _ in 0..<500 { await Task.yield() }
+        #expect(port.readCount == 2)
+    }
+
+    /// Leaves the first read held by `gate`, with the Screen ready again on the same binding.
+    private func turnReadyAgainDuringARead(
+        _ coordinator: TXPowerCoordinator, endpoints: PowerEndpoints, gate: PowerQueryGate
+    ) async {
+        await eventuallyHolds("the first read is in flight") { await gate.started }
+        endpoints.set(.degraded, generation: 1)
+        await eventuallyHolds { await coordinator.snapshot.state == .unavailable }
+        endpoints.set(.ready, generation: 1)
+        await eventuallyHolds { await coordinator.snapshot.state == .unknown }
     }
 
     @Test(.bug(id: "simulated-endpoint-triggers-tx-battery-read",

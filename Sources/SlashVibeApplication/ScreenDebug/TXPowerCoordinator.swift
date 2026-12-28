@@ -29,6 +29,8 @@ public final class TXPowerCoordinator: ObservableObject {
     private var observationRevision: UInt64 = 0
     private var connectionSubscription: AnyCancellable?
     private var queryInFlight = false
+    /// The Screen turned ready while a read was in flight, so the read for that ready is still to be made.
+    private var isReadPending = false
     private var expirationTask: Task<Void, Never>?
     private var expiresAt: ContinuousClock.Instant?
     /// The binding last observed ready. It is cleared while the Screen is not ready, so that the next
@@ -81,8 +83,13 @@ public final class TXPowerCoordinator: ObservableObject {
         } else if changed {
             clear(.unknown)
             // The device announces only changes. A Screen that just became ready may have announced
-            // nothing yet, so read the current sample once.
-            Task { await refresh() }
+            // nothing yet, so read the current sample once. A read already in flight was started
+            // before this ready and may answer nothing for it, so this one follows it.
+            if queryInFlight {
+                isReadPending = true
+            } else {
+                Task { await refresh() }
+            }
         }
     }
 
@@ -100,10 +107,11 @@ public final class TXPowerCoordinator: ObservableObject {
         queryInFlight = true
         await read(from: endpoint.bindingGeneration)
         queryInFlight = false
-        // A binding that took over during the read had its own read skipped. The new task is not
+        guard isReadPending else { return }
+        isReadPending = false
+        // A Screen that left ready again is read when it next turns ready. The new task is not
         // cancelled along with the caller of this one.
-        if endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]?.bindingGeneration
-            != endpoint.bindingGeneration {
+        if endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]?.status == .ready {
             Task { await refresh() }
         }
     }
