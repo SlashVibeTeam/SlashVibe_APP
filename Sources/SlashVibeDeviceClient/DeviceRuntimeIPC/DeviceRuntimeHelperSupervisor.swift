@@ -36,7 +36,7 @@ public actor DeviceRuntimeHelperSupervisor {
         case attachTimedOut(String)
     }
 
-    static let helperName = "slashvibe-device-runtime"
+    public static let helperName = "slashvibe-device-runtime"
 
     /// Upper limit of a single stderr forward: only a fallback for runaway output; a start failure or fatal runtime error has only a line or two.
     private static let maximumStderrChunkBytes = 4096

@@ -94,6 +94,26 @@ enum AppCopy {
     static var monthlyBalance: String { L10n.string("monthlyBalance", table: "AppUI") }
     static var offeredCredits: String { L10n.string("offeredCredits", table: "AppUI") }
     static func currentAllowance(_ a0: String, _ a1: String) -> String { L10n.string("currentAllowance", table: "AppUI", arguments: [a0, a1]) }
+    static var problemReportAction: String { L10n.string("problemReportAction", table: "AppUI") }
+    static var problemReportEarlierUnread: String { L10n.string("problemReportEarlierUnread", table: "AppUI") }
+    static var problemReportFailed: String { L10n.string("problemReportFailed", table: "AppUI") }
+    static var problemReportHideLog: String { L10n.string("problemReportHideLog", table: "AppUI") }
+    static func problemReportLogsDay(_ a0: String) -> String { L10n.string("problemReportLogsDay", table: "AppUI", arguments: [a0]) }
+    static func problemReportLogsRun(_ a0: String) -> String { L10n.string("problemReportLogsRun", table: "AppUI", arguments: [a0]) }
+    static var problemReportLogsUnavailable: String { L10n.string("problemReportLogsUnavailable", table: "AppUI") }
+    static var problemReportPlaceholder: String { L10n.string("problemReportPlaceholder", table: "AppUI") }
+    static var problemReportPrivacyNote: String { L10n.string("problemReportPrivacyNote", table: "AppUI") }
+    static var problemReportPrivacyNoteSignedIn: String { L10n.string("problemReportPrivacyNoteSignedIn", table: "AppUI") }
+    static var problemReportQuoteID: String { L10n.string("problemReportQuoteID", table: "AppUI") }
+    static var problemReportRateLimited: String { L10n.string("problemReportRateLimited", table: "AppUI") }
+    static func problemReportRateLimitedMinutes(_ a0: Int) -> String { L10n.string("problemReportRateLimitedMinutes", table: "AppUI", arguments: [a0]) }
+    static var problemReportReading: String { L10n.string("problemReportReading", table: "AppUI") }
+    static var problemReportRejected: String { L10n.string("problemReportRejected", table: "AppUI") }
+    static var problemReportSend: String { L10n.string("problemReportSend", table: "AppUI") }
+    static var problemReportSentTitle: String { L10n.string("problemReportSentTitle", table: "AppUI") }
+    static var problemReportTitle: String { L10n.string("problemReportTitle", table: "AppUI") }
+    static func problemReportTooLong(_ a0: Int, _ a1: Int) -> String { L10n.string("problemReportTooLong", table: "AppUI", arguments: [a0.formatted(.number.locale(AppLocale.resolutionLocale)), a1.formatted(.number.locale(AppLocale.resolutionLocale))]) }
+    static var problemReportViewLog: String { L10n.string("problemReportViewLog", table: "AppUI") }
     static func reservePlan(_ a0: String) -> String { L10n.string("reservePlan", table: "AppUI", arguments: [a0]) }
     static func giftOffer(_ a0: String) -> String { L10n.string("giftOffer", table: "AppUI", arguments: [a0]) }
     static var giftAuthorize: String { L10n.string("giftAuthorize", table: "AppUI") }

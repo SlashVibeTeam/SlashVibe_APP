@@ -18,6 +18,7 @@ Install the first `ai.slashvibe.desktop` build manually after quitting the old a
 
 | Key | Purpose |
 |----|------|
+| `problemReport.logCollectionStart` | When [problem reports](problem-report.md) may start reading the log. Written at launch when absent, ahead of the clock or unreadable; deleting it narrows the next report to entries from the next launch on. |
 | `onboarding.completed` / `onboarding.pendingStep` | Onboarding completion flag / resume-from-step marker; **first-launch gate** |
 | `onboarding.accessibilityPrompted` / `onboarding.tutorial` / `onboarding.outcome` | One-time accessibility-permission prompt flag during onboarding / device tutorial checkpoint snapshot (JSON) / first-launch determination and outcome (`completed` / `skipped`) |
 | `onboarding.accountSkipped` | The account page was passed signed out; kept across the Screen Recording relaunch, cleared on completion and rerun |

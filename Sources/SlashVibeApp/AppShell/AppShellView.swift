@@ -78,6 +78,7 @@ struct AppShellView: View {
         HStack(spacing: 0) {
             ShellSidebar(
                 router: router,
+                onReportBug: router.reportBugAction(appServices.makeProblemReportModel),
                 account: appServices.account,
                 plugins: appServices.devicePluginStore,
                 accountDisplayName: accountName,
@@ -272,6 +273,7 @@ private struct PluginPageRoute: View {
 /// Only the sidebar refreshes with the avatar menu toggle and membership state; the rest of the shell does not redraw.
 private struct ShellSidebar: View {
     @ObservedObject var router: ShellRouter
+    let onReportBug: (() -> Void)?
     @ObservedObject var account: AccountStore
     let plugins: DevicePluginStore
     let accountDisplayName: String
@@ -290,6 +292,7 @@ private struct ShellSidebar: View {
             isAccountMenuOpen: router.overlay == .accountMenu,
             onAccountMenu: { router.toggle(.accountMenu) },
             onStatusPanel: { router.toggle(.statusPanel) },
+            onReportBug: onReportBug,
             onUpgrade: { router.present(.plans) }
         )
     }

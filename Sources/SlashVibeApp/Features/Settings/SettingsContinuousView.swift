@@ -11,6 +11,7 @@ struct SettingsContinuousView: View {
 
     @Environment(\.locale) private var interfaceLocale
     @EnvironmentObject private var appServices: AppServices
+    @Environment(\.shellRouter) private var shellRouter
     @AppStorage(AppPreferenceKeys.Developer.mode, store: AppPreferenceStore.current) private var developerMode = false
     @ObservedObject private var deviceWindow = DeviceWindowPresence.shared
     let initialChapter: SettingsChapter
@@ -397,6 +398,11 @@ struct SettingsContinuousView: View {
                         SVSettingsRow(title: CreatorCopy.contactUs) {
                             SVSmallButton(title: AppCopy.aboutEmailSupport) { NSWorkspace.shared.open(SupportLinks.gmailCompose) }
                                 .help(SupportLinks.email)
+                        }
+                        if let reportBug = shellRouter?.reportBugAction(appServices.makeProblemReportModel) {
+                            SVSettingsRow(title: AppCopy.problemReportTitle) {
+                                SVSmallButton(title: AppCopy.problemReportAction, action: reportBug)
+                            }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
