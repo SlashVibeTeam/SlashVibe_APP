@@ -300,12 +300,12 @@ final class MockNetworkInterfaceStatusSource: NetworkInterfaceStatusSource, @unc
 actor MockAuthTokenSource: AuthTokenSource {
     var token: String?
     var refreshError: Error?
-    var localCredentialsPresent: Bool
+    let credentialState: LocalCredentialState
     private(set) var refreshCallCount = 0
 
-    init(token: String? = "mock-token", localCredentialsPresent: Bool = true) {
+    init(token: String? = "mock-token", credentialState: LocalCredentialState = .present) {
         self.token = token
-        self.localCredentialsPresent = localCredentialsPresent
+        self.credentialState = credentialState
     }
 
     func currentToken() async throws -> String {
@@ -313,10 +313,6 @@ actor MockAuthTokenSource: AuthTokenSource {
             throw NSError(domain: "MockAuthTokenProvider", code: 1)
         }
         return token
-    }
-
-    func hasLocalCredentials() async -> Bool {
-        localCredentialsPresent
     }
 
     func refresh() async throws -> String {

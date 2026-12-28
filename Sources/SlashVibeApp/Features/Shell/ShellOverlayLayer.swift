@@ -10,7 +10,7 @@ struct ShellOverlayLayer: View {
     @ObservedObject var router: ShellRouter
     let accountName: String
     let accountEmail: String?
-    var isSignedIn = true
+    var credentialState = LocalCredentialState.present
     var signIn = BrowserSignInSnapshot()
     var signInActions = BrowserSignInActions()
     let onSettings: () -> Void
@@ -31,7 +31,7 @@ struct ShellOverlayLayer: View {
                     onClose: router.dismiss, onSettings: onSettings,
                     onContact: { router.present(.contact) }, onHelp: onHelp,
                     onGettingStarted: { router.present(.rerunGuide) },
-                    isSignedIn: isSignedIn, signIn: signIn, signInActions: signInActions,
+                    credentialState: credentialState, signIn: signIn, signInActions: signInActions,
                     onSignOut: { router.present(.signOut) })
                     // The menu header must overlap the sidebar account row pixel for pixel, so this row does not jump on expansion:
                     // the sidebar row's top-left is at (xxl + xs, 48), and the menu header is at (outer margin + overlay inner padding + xs, outer margin + overlay inner padding + xxs).

@@ -5,6 +5,7 @@ import Foundation
 /// The "3-tier handling" (silent / needs user / generic) is the Application layer's policy for mapping this enum to actions, and is not expressed here.
 public enum SpeechFailure: Error, Sendable, Equatable {
     case networkUnavailable                       // network unavailable → "check network"
+    case credentialsUnavailable
     case loginRequired                            // no local login credentials (class A preflight, decided on keyDown) → "please sign in first"
     case connectionFailed                         // connection failed → "retry / see instructions"
     case permissionDenied                         // microphone permission missing → "grant permission" (preparing phase)

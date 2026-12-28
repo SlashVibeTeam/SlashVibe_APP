@@ -17,7 +17,10 @@ final class AccountActivityBinding {
         // The credential store has already changed when the presentation notifies.
         // Reading on a later turn can collapse a sign-out and sign-in into two signed-in events.
         let signInChanges = credentials.objectWillChange
-            .compactMap { [weak credentials] _ in credentials?.isLoggedIn }
+            .compactMap { [weak credentials] _ -> Bool? in
+                guard let state = credentials?.credentialState, state != .unavailable else { return nil }
+                return state == .present
+            }
             .eraseToAnyPublisher()
         self.init(account: account, signInChanges: signInChanges,
                   usageDidPersist: recording.usageDidPersistPublisher, quotaRefusals: recording.quotaRefusalPublisher)

@@ -34,6 +34,11 @@ public enum AuthTokenError: LocalizedError, Sendable, Equatable {
     }
 }
 
+/// A failed read says nothing about whether the user signed out.
+public enum LocalCredentialState: Sendable, Equatable {
+    case present, absent, unavailable
+}
+
 /// Access token source (JWT Bearer). The client treats the token as an opaque string and does not parse it.
 public protocol AuthTokenSource: Sendable {
     /// Current access token; throws ``AuthTokenError.notAuthenticated`` when not signed in / no token.
@@ -43,5 +48,5 @@ public protocol AuthTokenSource: Sendable {
     /// Whether local credentials are held (class A pre-check "not signed in" determination, capture-settlement.md "Failure classification"):
     /// the refresh credential is authoritative (access missing but refresh present counts as recoverable by refresh, not as not signed in).
     /// Only probes possession; does not trigger a refresh and does not return token content.
-    func hasLocalCredentials() async -> Bool
+    var credentialState: LocalCredentialState { get async }
 }

@@ -628,9 +628,10 @@ struct VoiceCaptureSessionRunnerTests {
     }
 
     /// capture-settlement.md "Failure classification" class A: the official cloud is selected but there are no local credentials; pressing fails immediately with a prompt, without starting the microphone.
-    @Test
-    func missingLocalCredentialsFailsWithLoginGuide() async throws {
-        let auth = MockAuthTokenSource(token: nil, localCredentialsPresent: false)
+    @Test(.bug(id: "keychain-read-failure", "Temporary credential errors prompted a new login"),
+          arguments: [LocalCredentialState.absent, .unavailable])
+    func loginGuideOnlyAppearsForMissingCredentials(state: LocalCredentialState) async throws {
+        let auth = MockAuthTokenSource(token: nil, credentialState: state)
         let audio = MockAudioInputSource()
         let delegate = MockVoiceSessionRunnerDelegate()
         let runner = makeTestVoiceRunner(
@@ -642,8 +643,9 @@ struct VoiceCaptureSessionRunnerTests {
         await runner.handleKeyDown(source: .onScreenButton)
 
         try await eventually { delegate.lastSnapshot?.state == .failed }
-        #expect(delegate.lastSnapshot?.userMessage?.key == "voice.error.signInOrConnectSpeech")
-        #expect(delegate.completions.last?.failure == .loginRequired)
+        let expected = state == .absent ? "voice.error.signInOrConnectSpeech" : "voice.error.credentialsUnavailable"
+        #expect(delegate.lastSnapshot?.userMessage?.key == expected)
+        #expect(delegate.completions.last?.failure == (state == .absent ? .loginRequired : .credentialsUnavailable))
         #expect(audio.startCallCount == 0)
     }
 

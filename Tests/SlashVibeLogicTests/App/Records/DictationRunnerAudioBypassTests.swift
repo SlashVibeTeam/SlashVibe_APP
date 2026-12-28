@@ -39,7 +39,7 @@ struct DictationRunnerAudioBypassTests {
         let starter = MockSpeechSessionStarter()
         let delegate = MockVoiceSessionRunnerDelegate()
         let runner = makeTestVoiceRunner(audioInputSource: audio, starter: starter,
-            authTokenProvider: MockAuthTokenSource(token: nil, localCredentialsPresent: false), delegate: delegate)
+            authTokenProvider: MockAuthTokenSource(token: nil, credentialState: .absent), delegate: delegate)
         await runner.handleKeyDown(source: source, delivery: delivery)
         #expect(audio.startCallCount == 0)
         #expect(starter.startRequests.isEmpty)

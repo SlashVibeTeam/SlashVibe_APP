@@ -1,4 +1,5 @@
 import SlashVibeApplication
+import SlashVibeDomain
 import SwiftUI
 
 /// Avatar menu (design mock "Avatar menu expanded"): expands in place on the account row, width 238, left-aligned with the sidebar content.
@@ -12,7 +13,8 @@ struct AccountMenuPopover: View {
     let onContact: () -> Void
     let onHelp: () -> Void
     let onGettingStarted: () -> Void
-    let isSignedIn: Bool
+    let credentialState: LocalCredentialState
+    private var isSignedIn: Bool { credentialState == .present }
     var signIn = BrowserSignInSnapshot()
     var signInActions = BrowserSignInActions()
     let onSignOut: () -> Void
@@ -48,7 +50,9 @@ struct AccountMenuPopover: View {
                 .buttonStyle(.svText)
                 .accessibilityLabel(AppCopy.accountMenu)
                 .accessibilityAddTraits(.isSelected)
-                if showsSessionExpired {
+                if credentialState == .unavailable {
+                    accountLine(L10n.AppMain.credentialsUnavailable, color: Theme.Colors.warning)
+                } else if showsSessionExpired {
                     accountLine(signIn.sessionNotice, color: Theme.Colors.warning)
                 } else if let email {
                     accountLine(email, color: Theme.Colors.textMuted)
@@ -94,7 +98,7 @@ struct AccountMenuPopover: View {
         SVPopoverMenuSeparator()
         if isSignedIn {
             SVPopoverMenuItem(title: AppCopy.signOut, icon: "V2Logout", action: onSignOut)
-        } else {
+        } else if credentialState == .absent {
             SVPopoverMenuItem(title: signIn.sessionExpired ? AppCopy.signInAgain : AppCopy.signIn, icon: "V2User",
                        action: signInActions.begin)
         }

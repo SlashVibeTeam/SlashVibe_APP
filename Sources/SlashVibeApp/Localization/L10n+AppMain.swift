@@ -4,6 +4,10 @@ import Foundation
 /// coverage is guarded in both directions by `Scripts/checks/check_localization.sh`.
 extension L10n {
     enum AppMain {
+        static var credentialsUnavailable: String {
+            String(localized: LocalizedStringResource("hostAccount.credentialsUnavailable", table: "AppMain", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
         static var hostAccountFallback: String {
             String(localized: LocalizedStringResource("hostAccount.fallback", table: "AppMain", locale: AppLocale.resolutionLocale, bundle: .main))
         }

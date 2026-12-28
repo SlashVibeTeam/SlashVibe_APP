@@ -53,7 +53,7 @@ struct AppShellView: View {
         .overlay {
             ShellOverlayLayer(account: appServices.account, router: router, accountName: accountName,
                 accountEmail: appServices.credentials.accountEmail,
-                isSignedIn: appServices.credentials.isLoggedIn,
+                credentialState: appServices.credentials.credentialState,
                 signIn: appServices.credentials.signIn,
                 signInActions: BrowserSignInActions(appServices.credentials),
                 onSettings: { router.dismiss(); openSettings(SettingsChapter.landing) },
@@ -221,9 +221,11 @@ struct AppShellView: View {
     /// When not signed in, the account row shows the product name, not "Sign in" or "Not signed in".
     private func syncAccountName() {
         let credentials = appServices.credentials
-        accountName = credentials.isLoggedIn
-            ? credentials.accountDisplayName ?? L10n.AppMain.hostAccountFallback
-            : Self.productName
+        switch credentials.credentialState {
+        case .present: accountName = credentials.accountDisplayName ?? L10n.AppMain.hostAccountFallback
+        case .absent: accountName = Self.productName
+        case .unavailable: accountName = CreatorCopy.notRetrieved
+        }
     }
 
     private static let productName = "SlashVibe"

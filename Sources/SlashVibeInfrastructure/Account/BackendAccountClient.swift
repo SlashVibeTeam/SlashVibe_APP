@@ -172,12 +172,12 @@ public struct BackendAccountClient: AccountClient, Sendable {
             (data, response) = try await authenticatedSession.data(for: request)
         } catch {
             let translated = Self.translateTransport(error)
-            SlashVibeLog.log("account request failed path=\(path) error=\(translated)", category: .auth, level: .warning)
+            SlashVibeLog.log("account request failed path=\(path)", category: .auth, level: .warning)
             throw translated
         }
         guard (200..<300).contains(response.statusCode) else {
             let error = Self.translateStatus(response.statusCode, data: data)
-            SlashVibeLog.log("account request rejected path=\(path) status=\(response.statusCode) error=\(error)",
+            SlashVibeLog.log("account request rejected path=\(path) status=\(response.statusCode)",
                              category: .auth, level: .warning)
             throw error
         }
@@ -189,7 +189,7 @@ public struct BackendAccountClient: AccountClient, Sendable {
             return try AccountWire.decoder.decode(type, from: data)
         } catch {
             // The response body may carry a clientSecret: log only the decode error, never the body.
-            SlashVibeLog.log("account response decode failed path=\(path) error=\(error)", category: .auth, level: .error)
+            SlashVibeLog.log("account response decode failed path=\(path)", category: .auth, level: .error)
             throw AccountClientError.malformedResponse("\(path): \(error.localizedDescription)")
         }
     }

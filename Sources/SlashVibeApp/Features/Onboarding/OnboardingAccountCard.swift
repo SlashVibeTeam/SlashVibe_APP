@@ -8,14 +8,16 @@ struct OnboardingAccountCard: View {
 
     var body: some View {
         let status = credentials.signIn.status
+        let unavailable = credentials.credentialState == .unavailable
         VStack(alignment: .leading, spacing: n(20)) {
             OnboardingPermissionCard(
                 title: OnboardingCopy.account,
-                hint: status.copy?.title ?? L10n.AppVoice.voiceEngineCloudSignInHint,
+                hint: unavailable ? L10n.AppMain.credentialsUnavailable : status.copy?.title ?? L10n.AppVoice.voiceEngineCloudSignInHint,
                 granted: credentials.isLoggedIn,
-                actionLabel: AppCopy.signIn, grantedLabel: CreatorCopy.signedIn
+                actionLabel: unavailable ? AppCopy.tryAgain : AppCopy.signIn, grantedLabel: CreatorCopy.signedIn
             ) {
-                if status.isInProgress { credentials.reopenBrowserSignIn() } else { credentials.beginBrowserSignIn() }
+                if unavailable { credentials.retryCredentials() }
+                else if status.isInProgress { credentials.reopenBrowserSignIn() } else { credentials.beginBrowserSignIn() }
             }
             if let detail = status.copy?.detail {
                 Text(detail)

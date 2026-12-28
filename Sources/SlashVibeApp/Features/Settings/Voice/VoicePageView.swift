@@ -161,7 +161,7 @@ struct VoicePageView: View {
         let engine = speechSettings.speechEngine
         SVSettingsRow(title: L10n.AppVoice.voiceEngineTitle, hint: engineHint(engine), hintBelow: true) {
             HStack(spacing: Theme.Spacing.md) {
-                if engine == .slashVibeCloud, !appServices.credentials.isLoggedIn { cloudSignInButton }
+                if engine == .slashVibeCloud, appServices.credentials.credentialState == .absent { cloudSignInButton }
                 SVSelect(values: engineOptions(engine),
                          selection: setting(\.speechEngineID, update: speechSettings.setSpeechEngineID))
             }
@@ -201,7 +201,7 @@ struct VoicePageView: View {
 
     /// Value = `SpeechEngine.storedID`. Cloud is always the first item, marked "Sign-in required" when not signed in.
     private func engineOptions(_ engine: SpeechEngine) -> [(String, String)] {
-        var options = [(SpeechSettingsSnapshot.cloudEngineID, appServices.credentials.isLoggedIn
+        var options = [(SpeechSettingsSnapshot.cloudEngineID, appServices.credentials.credentialState != .absent
             ? L10n.AppVoice.voiceEngineCloud : L10n.AppVoice.voiceEngineCloudSignInRequired)]
         let entries = DevicePluginStatus.speechRecognitionEntries(pluginStore.plugins)
         options += entries.map { (SpeechEngine.plugin(id: $0.manifest.id).storedID, $0.manifest.displayName) }
@@ -216,6 +216,7 @@ struct VoicePageView: View {
     private func engineHint(_ engine: SpeechEngine) -> String? {
         switch engine {
         case .slashVibeCloud:
+            if appServices.credentials.credentialState == .unavailable { return L10n.AppMain.credentialsUnavailable }
             guard !appServices.credentials.isLoggedIn else { return nil }
             switch appServices.credentials.signIn.status {
             case .idle: return L10n.AppVoice.voiceEngineCloudSignInHint

@@ -471,10 +471,10 @@ final class VoiceCaptureSessionRunner {
         // Class A precheck: locally determinable facts, judged at keyDown, prompted immediately, mic not started (capture-settlement.md "Failure classification").
         // Sign-in is only a precondition of SlashVibe Cloud; speech recognition plugins need no account.
         if settingsProvider().speechEngine == .slashVibeCloud, let authTokenProvider {
-            let hasCredentials = await authTokenProvider.hasLocalCredentials()
+            let credentials = await authTokenProvider.credentialState
             guard isCurrent(gen) else { return }
-            if !hasCredentials {
-                await fail(.loginRequired)
+            if credentials != .present {
+                await fail(credentials == .absent ? .loginRequired : .credentialsUnavailable)
                 return
             }
         }
@@ -1507,6 +1507,7 @@ final class VoiceCaptureSessionRunner {
         captureInterrupted: Bool = false
     ) -> UserFacingMessage {
         if failure == .permissionDenied { return Self.userMessage(key: "microphonePermissionRequired") }
+        if failure == .credentialsUnavailable { return Self.userMessage(key: "voice.error.credentialsUnavailable") }
         if failure == .loginRequired { return Self.userMessage(key: "voice.error.signInOrConnectSpeech") }
         if failure.isLanguageUnsupported { return Self.userMessage(key: "voice.error.languageUnsupported") }
         // The codes that end the session on a refresh: one shared set, so the notice covers every one of them.

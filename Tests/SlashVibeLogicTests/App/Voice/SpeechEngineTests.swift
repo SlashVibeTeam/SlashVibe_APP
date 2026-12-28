@@ -85,7 +85,7 @@ struct SpeechEngineTests {
     /// Login is only a cloud-side precondition: a speech recognition plugin that is not logged in can still start dictation.
     @Test
     func customEngineDoesNotRequireLogin() async throws {
-        let auth = MockAuthTokenSource(token: nil, localCredentialsPresent: false)
+        let auth = MockAuthTokenSource(token: nil, credentialState: .absent)
         let audio = MockAudioInputSource()
         let delegate = MockVoiceSessionRunnerDelegate()
         let runner = makeTestVoiceRunner(
