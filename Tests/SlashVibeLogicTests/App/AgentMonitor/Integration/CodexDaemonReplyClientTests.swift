@@ -57,10 +57,11 @@ import Testing
     }
 
     /// design/agents/codex-contracts.md "Questions and approvals": the terminal answers while SlashVibe's connection is
-    /// down. A failed read, or a thread the daemon has not loaded, says nothing about the request.
+    /// down. A failed read, a thread the daemon has not loaded, or an active one without its flags says nothing about the
+    /// request.
     @Test(.bug(id: "codex-daemon-answer-lost-in-outage",
                "a terminal answer during a dropped connection left the card waiting until the turn ended"),
-          arguments: [FakeCodexDaemon.ThreadState.unreadable, .notLoaded])
+          arguments: [FakeCodexDaemon.ThreadState.unreadable, .notLoaded, .activeWithoutFlags])
     func anAnswerLostInAnOutageStopsWaitingOnceTheThreadReadsAsSettled(unknown: FakeCodexDaemon.ThreadState) async throws {
         let daemon = FakeCodexDaemon(behavior: .answers)
         try daemon.start()
@@ -196,6 +197,8 @@ final class FakeCodexDaemon: @unchecked Sendable {
         case waiting
         /// Running on after the terminal answered.
         case answered
+        /// Active, with a status that carries no flags.
+        case activeWithoutFlags
         /// Not loaded by the daemon.
         case notLoaded
         /// The read is rejected.
@@ -335,6 +338,7 @@ final class FakeCodexDaemon: @unchecked Sendable {
                     switch lock.withLock({ state }) {
                     case .waiting: status = ["type": "active", "activeFlags": ["waitingOnApproval"]]
                     case .answered: status = ["type": "active", "activeFlags": [String]()]
+                    case .activeWithoutFlags: status = ["type": "active"]
                     case .notLoaded: status = ["type": "notLoaded"]
                     case .unreadable:
                         reply(fd, id: id, error: "thread not found")

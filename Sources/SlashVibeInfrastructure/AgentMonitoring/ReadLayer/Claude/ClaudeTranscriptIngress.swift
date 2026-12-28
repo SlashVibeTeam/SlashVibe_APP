@@ -84,6 +84,8 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         /// Most recent activity (the over-age eviction baseline, sourced from the manifest activity value as with transcript discovery;
         /// falls back to the discovery time when missing).
         var lastActivityAt: Date?
+        /// Same meaning as on a tracked transcript.
+        var approvalDialogsClosedAt: Date?
     }
 
     /// 24h window criterion (single source of numeric semantics). On the Claude side a missing activity value = let through, with semantics by source: registry
@@ -316,12 +318,13 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         }
     }
 
-    /// Sends a tracked session's newly closed dialogs on, dated by the time the registry gives them.
+    /// Sends the newly closed dialogs of a tracked session, transcript or GUI-only, dated by the time the registry gives them.
     private func reportApprovalDialogsClosed(sessionKey: String, at closedAt: Date, now: Date) {
-        guard var existing = tracked[sessionKey],
-              closedAt > (existing.approvalDialogsClosedAt ?? .distantPast) else { return }
-        existing.approvalDialogsClosedAt = closedAt
-        tracked[sessionKey] = existing
+        guard tracked[sessionKey] != nil || trackedGuiOnly[sessionKey] != nil else { return }
+        let sent = tracked[sessionKey]?.approvalDialogsClosedAt ?? trackedGuiOnly[sessionKey]?.approvalDialogsClosedAt
+        guard closedAt > (sent ?? .distantPast) else { return }
+        tracked[sessionKey]?.approvalDialogsClosedAt = closedAt
+        trackedGuiOnly[sessionKey]?.approvalDialogsClosedAt = closedAt
         batchesContinuation.yield([
             Self.sessionObservation(sessionKey, .approvalDialogsClosed, occurredAt: closedAt, observedAt: now)
         ])
