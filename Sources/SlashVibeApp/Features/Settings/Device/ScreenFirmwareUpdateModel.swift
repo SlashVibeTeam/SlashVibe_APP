@@ -32,13 +32,15 @@ struct ScreenFirmwareUpdateUIState: Equatable {
     var voiceDeferred = false
     var isHydrated = false
     var isChecking = false
+    /// The running check was not asked for: a failed workflow stays on the page instead of giving way to "Checking".
+    var keepsFailureShown = false
     var actionErrorMessage: String?
 
     var phase: FirmwareUpdatePresentationPhase {
         DeviceFirmwarePresentation.project(
             remote: remote,
             workflow: snapshot,
-            isChecking: isChecking,
+            isChecking: isChecking && !(keepsFailureShown && snapshot.phase == .failed),
             servicesActive: servicesActive)
     }
     var servicesActive = false
@@ -110,8 +112,9 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
 
     /// Once a pending record concludes, nothing else reads the versions, and whatever verdict the page holds predates it.
     private func checkAfterConcludedInstall() async {
-        guard await coordinator.snapshot().phase == .idle, isServiceActive() else { return }
-        await runCheck()
+        let phase = await coordinator.snapshot().phase
+        guard phase == .idle || phase == .failed, isServiceActive() else { return }
+        await runCheck(keepsFailureShown: true)
     }
 
     private func subscribeStreams() {
@@ -128,7 +131,8 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
         streamTasks.append(Task { [weak self, coordinator] in
             for await snapshot in await coordinator.makeSnapshotStream() {
                 guard let self else { return }
-                let concluded = self.uiState.snapshot.phase == .outcomeUnknown && snapshot.phase == .idle
+                let concluded = self.uiState.snapshot.phase == .outcomeUnknown
+                    && (snapshot.phase == .idle || snapshot.phase == .failed)
                 var value = self.uiState
                 value.snapshot = snapshot
                 value.actionErrorMessage = nil
@@ -145,12 +149,13 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
     /// Check entry: "Checking" shows at once, since re-reading a pending record takes seconds; then the flow takes the
     /// three-end connection snapshot (P4 first, voice yields) and the manifest verdict. When the refreshLive conclusion
     /// equals the old state there is no snapshot event, and isChecking is cleared based on the await returning.
-    private func runCheck(resetFailure: Bool = false) async {
+    private func runCheck(resetFailure: Bool = false, keepsFailureShown: Bool = false) async {
         // Tested and set with no suspension between: a second click, or what the re-read concludes, finds the page busy.
         guard !uiState.isBusy else { return }
         let wasShowingFailure = uiState.snapshot.phase == .failed
         var value = uiState
         value.isChecking = true
+        value.keepsFailureShown = keepsFailureShown
         value.voiceDeferred = false
         // A re-check revokes the authority of the old error: the copy of the previous round's action failure does not survive across checks,
         // otherwise red text would still hang on the page after the success state is restored (the remote verdict stream does not clear action errors).

@@ -48,10 +48,14 @@ public actor DeviceFirmwareWorkflowCoordinator {
     }
 
     public func refresh() async {
-        guard task == nil else { return }
+        _ = await refreshUnlessHeld()
+    }
+
+    /// `refresh()`, answering false when another operation held the device and nothing was read.
+    func refreshUnlessHeld() async -> Bool {
+        guard task == nil else { return false }
         do {
-            let pending = try await device.status(target: .p4)
-            guard task == nil else { return }
+            guard let pending = try await device.statusUnlessHeld(target: .p4), task == nil else { return false }
             var value = current
             if pending.failure?.requiresReconciliation == true {
                 value.phase = .outcomeUnknown; value.currentTarget = pending.target
@@ -64,6 +68,7 @@ public actor DeviceFirmwareWorkflowCoordinator {
             }
             commit(value)
         } catch { fail(error, update: nil) }
+        return true
     }
 
     /// files: the staged packages of the batch, one per planned target. The package bytes already on disk are the first half of the unified progress.

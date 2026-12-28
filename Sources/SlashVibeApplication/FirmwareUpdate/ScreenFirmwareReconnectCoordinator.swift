@@ -3,9 +3,10 @@ import SlashVibeDeviceProtocols
 /// Checks a pending update each time the physical Screen gets a new ready binding: the Screen restarts or is replugged
 /// to activate an update, and the result must not wait for someone to open the firmware page. The check is
 /// `DeviceFirmwareWorkflowCoordinator.refresh()`, which reads the device only while a record is pending.
+/// While another operation holds the Screen nothing can be read, so the check waits for it to end.
 ///
 /// A check that leaves the outcome unknown is repeated while that binding lasts: new firmware verifies itself for up to 20 s
-/// after its first boot before it confirms or rolls back, and another operation may hold the Screen meanwhile.
+/// after its first boot before it confirms or rolls back.
 ///
 /// A check can restart the Screen and nobody asked for this one, so it waits while voice is busy. Voice that starts during
 /// a check holds its restart, and these repeats send it afterwards.
@@ -64,9 +65,8 @@ public actor ScreenFirmwareReconnectCoordinator {
     private func confirm(_ binding: EndpointBindingGeneration) async {
         var checks = 0
         while isCurrent(binding) {
-            // Waiting for voice is not a check: a long dictation must not use up the rechecks.
-            if !(await isVoiceBusy()) {
-                await workflow.refresh()
+            // Waiting for voice or for another operation is not a check: neither may use up the rechecks.
+            if !(await isVoiceBusy()), await workflow.refreshUnlessHeld() {
                 // Voice that began during the check held its restart, so that check does not use up a recheck.
                 if !(await isVoiceBusy()) { checks += 1 }
                 guard await workflow.snapshot().phase == .outcomeUnknown, checks <= recheckLimit else { return }
