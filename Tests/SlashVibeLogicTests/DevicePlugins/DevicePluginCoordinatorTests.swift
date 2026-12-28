@@ -148,6 +148,28 @@ struct DevicePluginCoordinatorTests {
             directory: URL(fileURLWithPath: "/tmp/plugins/\(id)", isDirectory: true))
     }
 
+    @Test(.bug(id: "speech-grant-lifetime", "A removed or re-enabled plugin could receive audio from an earlier dictation"))
+    func onlyNewDictationsCanUseAReenabledRecognizer() async throws {
+        let environment = makeEnvironment()
+        let id = "a.asr"
+        await environment.manifests.setOutcomes([.loaded(try makeSpeechPlugin(id: id))])
+        let coordinator = environment.coordinator
+        await coordinator.start()
+        let first = coordinator.speechAccess(for: id)
+        #expect(first())
+        try await coordinator.disablePlugin(pluginID: id)
+        let whileDisabled = coordinator.speechAccess(for: id)
+        try await coordinator.enablePlugin(pluginID: id)
+        #expect(!first())
+        #expect(!whileDisabled())
+        let second = coordinator.speechAccess(for: id)
+        #expect(second())
+        try await coordinator.uninstallPlugin(pluginID: id)
+        #expect(!second())
+        #expect(!coordinator.speechAccess(for: id)())
+        await coordinator.stop()
+    }
+
     /// A recognition plugin is not handed to process management (not launched, no access point taken), and the phase is on-demand start; launch parameters are fetched once per dictation:
     /// engine resolution happens only once, the Key goes through an environment variable, retained configuration items go into start; after being disabled, starting is refused, and after being enabled it resumes.
     @Test

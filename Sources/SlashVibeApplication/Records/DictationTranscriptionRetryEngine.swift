@@ -17,8 +17,7 @@ public enum DictationTranscriptionRetryError: Error, Sendable, Equatable {
 /// Does not go through `VoiceCaptureSessionRunner` -- a retry has no PTT / overlay / target capture / paste semantics;
 /// the delivery action (update the record + copy to clipboard) is decided by the caller.
 public final class DictationTranscriptionRetryEngine: DictationTranscriptionRetrier, Sendable {
-    private let speechSessionStarter: any SpeechSessionStarter
-    private let capabilitiesProvider: any SpeechCapabilitiesSource
+    private let router: SpeechEngineRouter
     private let settingsProvider: @Sendable () -> VoiceInputSettings
     private let hotWordsProvider: @Sendable () async -> [String]
     private let sleepClock: any SleepClock
@@ -29,8 +28,7 @@ public final class DictationTranscriptionRetryEngine: DictationTranscriptionRetr
     private let chunkInterval: Duration?
 
     public init(
-        speechSessionStarter: any SpeechSessionStarter,
-        capabilitiesProvider: any SpeechCapabilitiesSource,
+        router: SpeechEngineRouter,
         settingsProvider: @escaping @Sendable () -> VoiceInputSettings,
         hotWordsProvider: @escaping @Sendable () async -> [String],
         sleepClock: any SleepClock = ContinuousSleepClock(),
@@ -38,8 +36,7 @@ public final class DictationTranscriptionRetryEngine: DictationTranscriptionRetr
         chunkInterval: Duration? = .milliseconds(25),
         logHandler: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
     ) {
-        self.speechSessionStarter = speechSessionStarter
-        self.capabilitiesProvider = capabilitiesProvider
+        self.router = router
         self.settingsProvider = settingsProvider
         self.hotWordsProvider = hotWordsProvider
         self.sleepClock = sleepClock
@@ -50,16 +47,19 @@ public final class DictationTranscriptionRetryEngine: DictationTranscriptionRetr
 
     public func transcribe(pcm: Data, sampleRate: Int) async throws -> VoiceTranscriptResult {
         do {
-            let caps = try await capabilitiesProvider.load()
+            let settings = settingsProvider()
+            let route = router.route(for: settings)
+            let caps = try await route.capabilities.load()
             var request = try SpeechSessionRequestBuilder.makeRequest(
                 caps: caps,
-                settings: settingsProvider(),
-                hotWords: await hotWordsProvider()
+                settings: settings,
+                hotWords: settings.applyingCurrentGrants(settingsProvider()).hotwords ? await hotWordsProvider() : []
             )
             // The sample rate follows the actual value of the recording (the user may have changed settings); session.start must match the PCM
             request.sampleRate = sampleRate
 
-            let client = try await speechSessionStarter.start(request, handshakeTimeout: caps.timeouts.handshake)
+            try Task.checkCancellation()
+            let client = try await route.start(request, handshakeTimeout: caps.timeouts.handshake)
             // opened (including sessionId) was already consumed by the starter's handshake wait; read it from the client.
             let serverSessionID = await client.serverSessionID()
 
@@ -76,7 +76,12 @@ public final class DictationTranscriptionRetryEngine: DictationTranscriptionRetr
 
             logHandler("dictation retry started bytes=\(pcm.count) sampleRate=\(sampleRate) sessionId=\(serverSessionID ?? "-")", .info)
             do {
-                let result = try await sessionTask.value
+                let result = try await withTaskCancellationHandler {
+                    try await sessionTask.value
+                } onCancel: {
+                    sessionTask.cancel()
+                }
+                await client.close()
                 logHandler(
                     "dictation retry delivered sessionId=\(result.serverSessionID ?? serverSessionID ?? "-") chars=\(result.polished.count) polish=\(result.polishStatus?.rawValue ?? "off")",
                     .info
@@ -84,7 +89,7 @@ public final class DictationTranscriptionRetryEngine: DictationTranscriptionRetr
                 return result
             } catch {
                 await client.close()
-                logHandler("dictation retry failed sessionId=\(serverSessionID ?? "-") error=\(Self.map(error))", .error)
+                logHandler("dictation retry failed sessionId=\(serverSessionID ?? "-") type=\(type(of: error))", .error)
                 throw error
             }
         } catch {

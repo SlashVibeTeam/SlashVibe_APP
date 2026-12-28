@@ -13,8 +13,7 @@ struct ASRContextFallbackBudgetTests {
         let delegate = MockVoiceSessionRunnerDelegate()
         // Omit the budget argument to exercise the production default, not the test helper's override.
         let runner = VoiceCaptureSessionRunner(
-            audioInputSource: MockAudioInputSource(), speechSessionStarter: starter,
-            capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+            audioInputSource: MockAudioInputSource(), router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
             transcriptPublisher: MockTranscriptPublisher(), transcriptTargetCapturer: MockTranscriptTargetCapturer(),
             settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000,
                 useAXApplicationContext: false, useScreenOCRContext: true) },

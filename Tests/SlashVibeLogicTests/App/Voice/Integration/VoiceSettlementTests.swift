@@ -231,8 +231,7 @@ struct VoiceSettlementTests {
         history: DictationHistoryCoordinator? = nil
     ) -> VoiceSessionCoordinator {
         VoiceSessionCoordinator(
-            physicalControlSource: controls, audioInputSource: audio, speechSessionStarter: speech,
-            capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+            physicalControlSource: controls, audioInputSource: audio, router: .init(starter: speech, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
             transcriptPublisher: publisher,
             settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
             sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),

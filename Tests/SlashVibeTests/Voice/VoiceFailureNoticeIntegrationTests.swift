@@ -51,9 +51,8 @@ struct VoiceFailureNoticeIntegrationTests {
         if scenario == .copyFailed { await publisher.setOutcome(.clipboardWriteFailed) }
         let logs = LogCapture()
         let coordinator = VoiceSessionCoordinator(
-            physicalControlSource: MockPhysicalControlEventSource(), audioInputSource: audio, speechSessionStarter: starter,
-            capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities(),
-                error: networkFails ? URLError(.notConnectedToInternet) : nil),
+            physicalControlSource: MockPhysicalControlEventSource(), audioInputSource: audio, router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities(),
+                error: networkFails ? URLError(.notConnectedToInternet) : nil)),
             transcriptPublisher: publisher,
             settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
             sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),

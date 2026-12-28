@@ -26,8 +26,7 @@ struct VoiceCaptureBackpressureTests {
         let clock = ManualSleepClock()
         let logs = LogCapture()
         let runner = VoiceCaptureSessionRunner(
-            audioInputSource: audio, speechSessionStarter: service,
-            capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+            audioInputSource: audio, router: .init(starter: service, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
             transcriptPublisher: publisher, transcriptTargetCapturer: nil,
             settingsProvider: { VoiceInputSettings(polishEnabled: false, language: nil, sampleRate: 16_000) },
             sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),

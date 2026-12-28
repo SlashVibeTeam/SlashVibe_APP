@@ -11,33 +11,62 @@ struct SpeechEngineTests {
         speechEngine: .plugin(id: "example.asr")
     )
 
+    @Test(.bug(id: "recognizer-changed-during-start", "Changing the selection could redirect an in-flight dictation"),
+          arguments: [false, true])
+    func changingEngineWhileReadingDictionaryKeepsTheOriginalRecipient(retry: Bool) async throws {
+        let initial = MockSpeechSessionStarter()
+        let other = MockSpeechSessionStarter()
+        let caps = MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())
+        let engine = LockedEngine(.plugin(id: "first"))
+        let fallback = SpeechEngineRoute(starter: other, capabilities: caps)
+        let router = SpeechEngineRouter(cloud: fallback) { id, _ in
+            id == "first" ? SpeechEngineRoute(starter: initial, capabilities: caps) : fallback
+        }
+        let settings: @Sendable () -> VoiceInputSettings = {
+            VoiceInputSettings(polishEnabled: false, language: "en", sampleRate: 16_000, speechEngine: engine.value)
+        }
+        let words: @Sendable () async -> [String] = {
+            engine.value = .plugin(id: "second")
+            return ["private"]
+        }
+        if retry {
+            let retrier = DictationTranscriptionRetryEngine(
+                router: router, settingsProvider: settings, hotWordsProvider: words, chunkInterval: nil)
+            for client in [initial.client, other.client] {
+                client.emit(.final(text: "result", secondPass: nil))
+                client.emit(.closed)
+            }
+            _ = try await retrier.transcribe(pcm: Data([1, 0]), sampleRate: 16_000)
+        } else {
+            let delegate = MockVoiceSessionRunnerDelegate()
+            let runner = VoiceCaptureSessionRunner(
+                audioInputSource: MockAudioInputSource(), router: router,
+                transcriptPublisher: MockTranscriptPublisher(), transcriptTargetCapturer: nil,
+                settingsProvider: settings, hotWordsProvider: words,
+                sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),
+                sleepClock: ManualSleepClock(), delegate: delegate)
+            await runner.handleKeyDown(source: .onScreenButton)
+            try #require(await eventuallyHolds { await delegate.lastSnapshot?.state == .recording })
+            await runner.cancel()
+        }
+        #expect(engine.value == .plugin(id: "second"))
+        #expect(initial.startRequests.count == 1)
+        #expect(other.startRequests.isEmpty)
+    }
+
     @Test
-    func routerFollowsCurrentEngineSetting() async throws {
-        let cloudStarter = MockSpeechSessionStarter()
-        let pluginStarter = MockSpeechSessionStarter()
-        let cloudCaps = MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())
-        let pluginCaps = MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())
-        let engine = LockedEngine(.slashVibeCloud)
-        let routedPluginIDs = LockedStrings()
-        let router = SpeechEngineRouter(
-            cloud: SpeechEngineRoute(starter: cloudStarter, capabilities: cloudCaps),
-            plugin: { id in
-                routedPluginIDs.append(id)
-                return SpeechEngineRoute(starter: pluginStarter, capabilities: pluginCaps)
-            },
-            engine: { engine.value }
-        )
-        let request = SpeechSessionRequest(model: "", sampleRate: 16_000)
-
-        _ = try await router.load()
-        _ = try await router.start(request, handshakeTimeout: .seconds(1))
-        engine.value = .plugin(id: "example.asr")
-        _ = try await router.start(request, handshakeTimeout: .seconds(1))
-
-        #expect(await cloudCaps.loadCallCount == 1)
-        #expect(cloudStarter.startRequests.count == 1)
-        #expect(pluginStarter.startRequests.count == 1)
-        #expect(routedPluginIDs.values == ["example.asr"])
+    func aLaterGrantCannotWidenTheOriginalContext() {
+        var initial = Self.customSettings
+        initial.useAXApplicationContext = true
+        initial.sendsHotWords = false
+        var latest = initial
+        latest.sendsHotWords = true
+        latest.useScreenOCRContext = true
+        #expect(initial.applyingCurrentGrants(latest) ==
+            .init(screenContext: true, screenOCR: false, hotwords: false))
+        latest.useAXApplicationContext = false
+        #expect(initial.applyingCurrentGrants(latest) ==
+            .init(screenContext: false, screenOCR: false, hotwords: false))
     }
 
     @Test(.bug(id: "speech-stale-capabilities", "A request the backend rejected for outdated capabilities was built from the same cached copy until it expired"),
@@ -48,17 +77,16 @@ struct SpeechEngineTests {
         let rejection = SpeechSessionStartError.server(code: rejected.code, message: "")
         let capabilities = CachingCapabilitiesSource()
         let route = SpeechEngineRoute(starter: MockSpeechSessionStarter(startError: rejection), capabilities: capabilities)
-        let router = SpeechEngineRouter(cloud: route, plugin: { _ in route }, engine: { .slashVibeCloud })
 
-        _ = try await router.load()
+        _ = try await route.capabilities.load()
         await #expect(throws: rejection) {
             let request = SpeechSessionRequest(model: "", sampleRate: 16_000)
             _ = resolvesWindowText
-                ? try await router.start(request, handshakeTimeout: .seconds(1),
+                ? try await route.start(request, handshakeTimeout: .seconds(1),
                                          context: SpeechStartContext(transportReady: {}, resolve: { nil }))
-                : try await router.start(request, handshakeTimeout: .seconds(1))
+                : try await route.start(request, handshakeTimeout: .seconds(1))
         }
-        _ = try await router.load()
+        _ = try await route.capabilities.load()
 
         #expect(await capabilities.backendReads == rejected.expectedReads)
     }
@@ -156,14 +184,6 @@ private actor CachingCapabilitiesSource: SpeechCapabilitiesSource {
     }
 
     func invalidate() async { isCached = false }
-}
-
-private final class LockedStrings: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [String] = []
-
-    func append(_ value: String) { lock.withLock { storage.append(value) } }
-    var values: [String] { lock.withLock { storage } }
 }
 
 private final class LockedEngine: @unchecked Sendable {

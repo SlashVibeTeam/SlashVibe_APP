@@ -19,6 +19,21 @@ public enum SpeechFailure: Error, Sendable, Equatable {
     /// language in Settings". The app never picks another language for the user.
     case languageUnsupported(language: String)
 
+    /// Server messages can contain user text. Only the local category is public.
+    public var diagnosticName: String {
+        switch self {
+        case .server: "server"
+        case .languageUnsupported: "languageUnsupported"
+        case .networkUnavailable: "networkUnavailable"
+        case .credentialsUnavailable: "credentialsUnavailable"
+        case .loginRequired: "loginRequired"
+        case .connectionFailed: "connectionFailed"
+        case .permissionDenied: "permissionDenied"
+        case .finalizeTimeout: "finalizeTimeout"
+        case .internalError: "internalError"
+        }
+    }
+
     /// The server judged no speech detected (WS_NO_SPEECH): the failure attribution for an empty recording.
     public var isNoSpeechVerdict: Bool {
         if case .server(let code, _) = self, code == "WS_NO_SPEECH" { return true }

@@ -88,9 +88,7 @@ public actor DevicePluginCoordinator {
         launchInputs: { [weak self] pluginID in
             await self?.makeLaunchInputs(pluginID)
         },
-        isEnabled: { [weak self] pluginID in
-            self?.assets.isEnabled(pluginID) ?? false
-        },
+        isEnabled: { [weak self] in self?.assets.isEnabled($0) ?? false },
         requestShutdown: { [weak self] pluginID in
             guard let self else { return false }
             return await self.linkServer.sendShutdown(to: pluginID)
@@ -265,13 +263,12 @@ public actor DevicePluginCoordinator {
     public func stop() async {
         guard started, !stopped else { return }
         stopped = true
+        assets.revokeAllSpeechPlugins()
         await process.stopAll()
         await linkServer.stop()
         processStates = await process.currentStates()
         publishSnapshot()
-        for task in ingestionTasks {
-            task.cancel()
-        }
+        for task in ingestionTasks { task.cancel() }
         ingestionTasks.removeAll()
         for continuation in snapshotContinuations.values {
             continuation.finish()
@@ -682,6 +679,10 @@ public actor DevicePluginCoordinator {
 }
 
 extension DevicePluginCoordinator: SpeechPluginLaunchSource {
+    public nonisolated func speechAccess(for id: String) -> @Sendable () -> Bool {
+        assets.speechAccess(for: id)
+    }
+
     /// Launch parameters of the recognition plugin: entry or engine command, an environment from the same source as device plugins (config file, data directory,
     /// login PATH, UI language), plus reserved config items.
     public func launch(pluginID: String) async throws(SpeechPluginLaunchError) -> SpeechPluginLaunch {

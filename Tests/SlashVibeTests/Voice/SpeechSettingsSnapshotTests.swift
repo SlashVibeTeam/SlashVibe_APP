@@ -52,6 +52,11 @@ struct SpeechSettingsSnapshotTests {
         #expect(snapshot.polishEnabled == false)
         #expect(snapshot.speechLanguage == "en")
         #expect(snapshot.sampleRate == 48_000)
+        #if DEBUG
+        #expect(snapshot.effectiveVoiceInputSettings.sampleRate == 48_000)
+        #else
+        #expect(snapshot.effectiveVoiceInputSettings.sampleRate == 16_000)
+        #endif
         #expect(snapshot.useAXApplicationContext == true)
         #expect(snapshot.useScreenOCRContext == true)
         #expect(snapshot.keepsTranscriptInClipboardHistory == false)

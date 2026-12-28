@@ -98,8 +98,7 @@ struct VoiceSessionCoordinatorTests {
         let recorder = MockDictationAudioRecorder()
         let coordinator = VoiceSessionCoordinator(
             physicalControlSource: MockPhysicalControlEventSource(), audioInputSource: audio,
-            speechSessionStarter: starter,
-            capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+            router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
             transcriptPublisher: publisher,
             settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
             sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),

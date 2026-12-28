@@ -7,6 +7,8 @@ import SlashVibeDomain
 /// For the protocol see docs/modules/Plugins/speech-adapter-protocol-v1.md.
 public struct SpeechPluginSessionStarter: SpeechSessionStarter {
     private let pluginID: String
+    private let isEnabled: @Sendable () -> Bool
+    private let permissions: @Sendable () -> SpeechPluginContextSwitches
     private let launchSource: any SpeechPluginLaunchSource
     /// Written to the plugin log panel (plugin id, text).
     private let note: @Sendable (String, String) -> Void
@@ -15,17 +17,24 @@ public struct SpeechPluginSessionStarter: SpeechSessionStarter {
     public init(
         pluginID: String,
         launchSource: any SpeechPluginLaunchSource,
+        isEnabled: @escaping @Sendable () -> Bool,
+        permissions: @escaping @Sendable () -> SpeechPluginContextSwitches,
         note: @escaping @Sendable (String, String) -> Void
     ) {
-        self.init(pluginID: pluginID, launchSource: launchSource, note: note, timeouts: .production)
+        self.init(pluginID: pluginID, launchSource: launchSource, isEnabled: isEnabled,
+                  permissions: permissions, note: note, timeouts: .production)
     }
 
     init(
         pluginID: String,
         launchSource: any SpeechPluginLaunchSource,
+        isEnabled: @escaping @Sendable () -> Bool,
+        permissions: @escaping @Sendable () -> SpeechPluginContextSwitches,
         note: @escaping @Sendable (String, String) -> Void,
         timeouts: SpeechPluginSessionClient.Timeouts
     ) {
+        self.isEnabled = isEnabled
+        self.permissions = permissions
         self.pluginID = pluginID
         self.launchSource = launchSource
         self.note = note
@@ -54,6 +63,8 @@ public struct SpeechPluginSessionStarter: SpeechSessionStarter {
             language: SpeechPluginText.isoLanguage(request.language),
             hotWords: request.hotWords,
             contextPlanned: request.asrContextPlanned,
+            isEnabled: isEnabled,
+            permissions: permissions,
             timeouts: timeouts,
             diagnostics: { note(pluginID, $0) }
         ))

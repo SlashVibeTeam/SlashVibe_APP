@@ -14,8 +14,7 @@ import SlashVibeDomain
 /// empty text ignored, KEY3 cancels an active Screen capture.
 @VoiceCaptureActor
 final class VoiceCaptureSessionRunner {
-    private let speechSessionStarter: any SpeechSessionStarter
-    private let capabilitiesProvider: any SpeechCapabilitiesSource
+    private let router: SpeechEngineRouter
     private let transcriptPublisher: any TranscriptPublishPort
     private let transcriptTargetCapturer: (any TranscriptTargetCapturePort)?
     private let sceneEnvironmentCapturer: (any SceneEnvironmentSource)?
@@ -123,8 +122,7 @@ final class VoiceCaptureSessionRunner {
 
     init(
         audioInputSource: any AudioInputSource,
-        speechSessionStarter: any SpeechSessionStarter,
-        capabilitiesProvider: any SpeechCapabilitiesSource,
+        router: SpeechEngineRouter,
         transcriptPublisher: any TranscriptPublishPort,
         transcriptTargetCapturer: (any TranscriptTargetCapturePort)?,
         settingsProvider: @escaping @Sendable () -> VoiceInputSettings,
@@ -144,8 +142,7 @@ final class VoiceCaptureSessionRunner {
         recordingCue: (any DictationRecordingCuePort)? = nil,
         delegate: (any VoiceCaptureSessionRunnerDelegate)? = nil
     ) {
-        self.speechSessionStarter = speechSessionStarter
-        self.capabilitiesProvider = capabilitiesProvider
+        self.router = router
         self.transcriptPublisher = transcriptPublisher
         self.transcriptTargetCapturer = transcriptTargetCapturer
         self.sceneEnvironmentCapturer = sceneEnvironmentCapturer
@@ -470,7 +467,9 @@ final class VoiceCaptureSessionRunner {
 
         // Class A precheck: locally determinable facts, judged at keyDown, prompted immediately, mic not started (capture-settlement.md "Failure classification").
         // Sign-in is only a precondition of SlashVibe Cloud; speech recognition plugins need no account.
-        if settingsProvider().speechEngine == .slashVibeCloud, let authTokenProvider {
+        let settings = settingsProvider()
+        let route = router.route(for: settings)
+        if settings.speechEngine == .slashVibeCloud, let authTokenProvider {
             let credentials = await authTokenProvider.credentialState
             guard isCurrent(gen) else { return }
             if credentials != .present {
@@ -498,11 +497,10 @@ final class VoiceCaptureSessionRunner {
         let captureOutcome = await captureLine.begin(
             source: source,
             recordAudio: delivery == .focusedInput,
-            sampleRate: settingsProvider().sampleRate,
+            sampleRate: settings.sampleRate,
             willStart: {
-                let settings = self.settingsProvider()
                 self.preparation = SpeechSessionPreparation(
-                    settings: settings, capabilities: self.capabilitiesProvider, hotWords: self.hotWordsProvider,
+                    settings: settings, route: route, current: self.settingsProvider, hotWords: self.hotWordsProvider,
                     target: self.transcriptTargetCapturer, source: self.sceneEnvironmentCapturer, ocr: self.screenLineCapturer,
                     allowContext: self.delivery == .focusedInput && !self.inputEnded,
                     deadline: pressed.advanced(by: .milliseconds(800))
@@ -729,7 +727,8 @@ final class VoiceCaptureSessionRunner {
         guard isCurrent(gen), session != nil, let preparation else { return }
         await preparation.target.value
         guard isCurrent(gen), session != nil, !Task.isCancelled else { return }
-        var settings = settingsProvider()
+        let grants = preparation.settings.applyingCurrentGrants(settingsProvider())
+        var settings = preparation.settings.applying(grants)
         if delivery == .screenOther {
             // Dictation in the Other row fills back the original text and requests no polish; the scene polish context is also no longer sent up.
             settings.polishEnabled = false
@@ -750,6 +749,9 @@ final class VoiceCaptureSessionRunner {
         // authorization, checked inside the collector). Two consumers: sceneContext merged lines (still requiring the polish chain on,
         // guarded by sceneBaseContext) + the AX-empty fallback of context.asr (within budget). When off, synthesize a
         // "parsed with no lines" terminal state — the sceneContext delivery guard is released by it, so AX alone can be sent up.
+        if settings.useScreenOCRContext {
+            settings.useScreenOCRContext = settings.applyingCurrentGrants(settingsProvider()).screenOCR
+        }
         if delivery == .focusedInput, settings.useScreenOCRContext, screenLineCapturer != nil {
             startScreenLineCapture(gen: gen)
         } else {
@@ -760,7 +762,7 @@ final class VoiceCaptureSessionRunner {
         do {
             caps = try await preparation.capabilities.value
         } catch {
-            logHandler("capabilities load failed: \(error)", .error)
+            logHandler("capabilities load failed type=\(type(of: error))", .error)
             guard isCurrent(gen), session != nil else { return }
             await transition(from: .capsFailed(error))
             return
@@ -797,14 +799,19 @@ final class VoiceCaptureSessionRunner {
         } catch {
             // An unoffered recognition language: nothing can be recognized, so the session settles now, not at key-up.
             // Capabilities can arrive seconds into the recording: what was already said is kept for a manual retry.
-            logHandler("speech request rejected before connecting: \(error)", .error)
+            logHandler("speech request rejected before connecting type=\(type(of: error))", .error)
             await fail(error)
             return
         }
         guard isCurrent(gen), session != nil, !Task.isCancelled else { return }
+        guard request.sampleRate == settings.sampleRate else {
+            logHandler("Recognition does not accept the recording sample rate", .error)
+            await transition(from: .sessionStartFailed(SpeechSessionStartError.internalError))
+            return
+        }
         let context = SpeechStartContext(transportReady: { preparation.transportReady() }) { @VoiceCaptureActor [weak self] in
             guard let self, self.isCurrent(gen) else { throw CancellationError() }
-            let text = await preparation.context(for: request, caps: caps, current: self.settingsProvider)
+            let text = await preparation.context(for: request, caps: caps)
             guard self.isCurrent(gen), self.canContinueSessionHandshake else { throw CancellationError() }
             return text
         }
@@ -815,9 +822,9 @@ final class VoiceCaptureSessionRunner {
         // Create the WS session (opened wait budget = caps handshake, sent down by the server, with the starter as fallback)
         let client: any SpeechSessionClient
         do {
-            client = try await speechSessionStarter.start(request, handshakeTimeout: caps.timeouts.handshake, context: context)
+            client = try await preparation.route.start(request, handshakeTimeout: caps.timeouts.handshake, context: context)
         } catch {
-            logHandler("speech session start failed: \(error)", .error)
+            logHandler("speech session start failed type=\(type(of: error))", .error)
             guard isCurrent(gen), session != nil else { return }
             await transition(from: .sessionStartFailed(error))
             return
@@ -1054,7 +1061,7 @@ final class VoiceCaptureSessionRunner {
         let gen = generation
         self.session?.state = .failed
         let duration = Date().timeIntervalSince(session.startedAt)
-        logHandler("voice session failed sessionId=\(serverSessionID ?? "-") failure=\(failure)", .error)
+        logHandler("voice session failed sessionId=\(serverSessionID ?? "-") failure=\(failure.diagnosticName)", .error)
 
         // Freeze network work before draining the microphone. A blocked send cannot hold the file open.
         sessionTask?.cancel()
@@ -1364,7 +1371,7 @@ final class VoiceCaptureSessionRunner {
         }
         // non-fatal hints (WS_AUDIO_IDLE etc.) are shown only in recording; ignored in finalizing.
         // Server hint signals also go to the log (warning), so they do not appear only in the UI with no trace in the log stream.
-        logHandler("server hint code=\(code) message=\(message)", .warning)
+        logHandler("server hint received", .warning)
         if code == "WS_AUDIO_IDLE", session.state == .recording {
             commit(userMessage: Self.userMessage(key: "voice.hint.audioIdle"))
         }
@@ -1407,7 +1414,7 @@ final class VoiceCaptureSessionRunner {
         if pendingConnectionFailure == nil { pendingConnectionFailure = failure }
         transmission?.cancel()
         captureLine.buffer?.stopUpload()
-        logHandler("connection failure marked (deferred settlement) failure=\(failure)", .warning)
+        logHandler("connection failure marked (deferred settlement) failure=\(failure.diagnosticName)", .warning)
         guard recognitionInterruptedMark == false,
               session?.state == .finalizing || endRequestedBeforeReady
         else { return }

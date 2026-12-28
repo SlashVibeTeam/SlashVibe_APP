@@ -157,7 +157,13 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
         if case .plugin(let id) = settings.speechEngine {
             return settings.applying(contextSwitches(pluginID: id))
         }
+        #if !DEBUG
+        // The rate picker is Debug-only. An older preference must not lock
+        // Release users into a rate the cloud no longer accepts.
+        settings.sampleRate = Self.default.sampleRate
+        #endif
         // Plugin grants never authorize sharing text with cloud recognition.
+        settings.sendsHotWords = sendsHotWords
         settings.cloudAXEnabled = !usesCloudAuto && cloudAXEnabled
         settings.cloudOCREnabled = !usesCloudAuto && cloudOCREnabled
         settings.useAXApplicationContext = false
@@ -202,11 +208,6 @@ struct SpeechSettingsSnapshot: Codable, Equatable, Sendable {
             return SpeechSettingsSnapshot.default
         }
         return snapshot
-    }
-
-    /// The capture layer reads the currently configured sample rate (for scenarios without a store instance, such as the composition layer's capture source construction).
-    static func storedSampleRate(from defaults: UserDefaults) -> Int {
-        load(from: defaults).sampleRate
     }
 }
 

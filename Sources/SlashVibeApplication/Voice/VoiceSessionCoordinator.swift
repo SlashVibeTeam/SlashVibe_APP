@@ -49,8 +49,7 @@ public final class VoiceSessionCoordinator: ObservableObject, Sendable {
     public init(
         physicalControlSource: any PhysicalControlEventSource,
         audioInputSource: any AudioInputSource,
-        speechSessionStarter: any SpeechSessionStarter,
-        capabilitiesProvider: any SpeechCapabilitiesSource,
+        router: SpeechEngineRouter,
         transcriptPublisher: any TranscriptPublishPort,
         transcriptTargetCapturer: (any TranscriptTargetCapturePort)? = nil,
         settingsProvider: @escaping @Sendable () -> VoiceInputSettings,
@@ -79,8 +78,7 @@ public final class VoiceSessionCoordinator: ObservableObject, Sendable {
         ) { delegate in
             VoiceCaptureSessionRunner(
                 audioInputSource: audioInputSource,
-                speechSessionStarter: speechSessionStarter,
-                capabilitiesProvider: capabilitiesProvider,
+                router: router,
                 transcriptPublisher: transcriptPublisher,
                 transcriptTargetCapturer: transcriptTargetCapturer,
                 settingsProvider: settingsProvider,

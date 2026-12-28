@@ -60,40 +60,39 @@ enum SpeechComposition {
             endpoint: BackendEndpointConfiguration.Speech.websocketURL(
                 fromHTTPOrigin: BackendEndpointConfiguration.defaultSpeechOrigin
             ),
-            authenticatedSession: authenticatedSession
+            authenticatedSession: authenticatedSession,
+            allowsHotWords: {
+                let latest = SpeechSettingsSnapshot.load(from: AppPreferenceStore.current)
+                return latest.speechEngine == .slashVibeCloud && latest.sendsHotWords
+            }
         )
         // Cloud and the speech recognition plugin coexist: each time dictation starts, one path is chosen by settings (cloud is the default; when signed out, pressing the key prompts to sign in).
         let pluginCapabilities = SpeechPluginCapabilitiesSource()
         let speechEngineRouter = SpeechEngineRouter(
             cloud: SpeechEngineRoute(starter: cloudSessionStarter, capabilities: capabilitiesClient),
-            plugin: { pluginID in
+            plugin: { pluginID, initial in
                 SpeechEngineRoute(
                     starter: SpeechPluginSessionStarter(
                         pluginID: pluginID,
                         launchSource: devicePlugins,
+                        isEnabled: devicePlugins.speechAccess(for: pluginID),
+                        permissions: {
+                            let latest = SpeechSettingsSnapshot.load(from: AppPreferenceStore.current)
+                            return initial.applyingCurrentGrants(latest.effectiveVoiceInputSettings)
+                        },
                         note: { pluginID, text in Task { await devicePlugins.appendNote(pluginID: pluginID, text: text) } }
                     ),
                     capabilities: pluginCapabilities
                 )
-            },
-            engine: { SpeechSettingsSnapshot.load(from: AppPreferenceStore.current).speechEngine }
+            }
         )
-
-        // When a speech recognition plugin is selected, its context switches are merged in: Screen context and OCR take "global AND plugin", while hot words look only at the plugin.
-        // Live dictation and record retry read the same copy.
         let voiceInputSettings: @Sendable () -> VoiceInputSettings = {
             SpeechSettingsSnapshot.load(from: AppPreferenceStore.current).effectiveVoiceInputSettings
-        }
-        let dictionaryHotWords = hotWordsProvider
-        let hotWordsProvider: @Sendable () async -> [String] = {
-            guard SpeechSettingsSnapshot.load(from: AppPreferenceStore.current).sendsHotWords else { return [] }
-            return await dictionaryHotWords()
         }
 
         // Failed-record manual retry: reuses the same WS link and the settings/hot-word resolution rules
         let dictationRetryEngine = DictationTranscriptionRetryEngine(
-            speechSessionStarter: speechEngineRouter,
-            capabilitiesProvider: speechEngineRouter,
+            router: speechEngineRouter,
             settingsProvider: voiceInputSettings,
             hotWordsProvider: hotWordsProvider,
             logHandler: { message, level in
@@ -135,8 +134,7 @@ enum SpeechComposition {
         let coordinator = VoiceSessionCoordinator(
             physicalControlSource: physicalControls.physicalControlSource,
             audioInputSource: physicalControls.audioInputSource,
-            speechSessionStarter: speechEngineRouter,
-            capabilitiesProvider: speechEngineRouter,
+            router: speechEngineRouter,
             transcriptPublisher: autoLearningPublisher,
             transcriptTargetCapturer: focusedTextTranscriptPublisher,
             settingsProvider: voiceInputSettings,

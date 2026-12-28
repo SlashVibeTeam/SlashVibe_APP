@@ -618,8 +618,7 @@ func makeTestVoiceRunner(
 ) -> VoiceCaptureSessionRunner {
     VoiceCaptureSessionRunner(
         audioInputSource: audioInputSource,
-        speechSessionStarter: starter,
-        capabilitiesProvider: MockCapabilitiesProvider(capabilities: capabilities, error: capabilitiesError),
+        router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: capabilities, error: capabilitiesError)),
         transcriptPublisher: publisher,
         transcriptTargetCapturer: MockTranscriptTargetCapturer(),
         settingsProvider: { settings },
@@ -660,8 +659,7 @@ func makeTestVoiceCoordinator(
     VoiceSessionCoordinator(
         physicalControlSource: physicalControlSource,
         audioInputSource: audioInputSource,
-        speechSessionStarter: starter,
-        capabilitiesProvider: MockCapabilitiesProvider(capabilities: capabilities, error: capabilitiesError),
+        router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: capabilities, error: capabilitiesError)),
         transcriptPublisher: publisher,
         transcriptTargetCapturer: MockTranscriptTargetCapturer(),
         settingsProvider: { settings },
@@ -721,5 +719,12 @@ final class StopWitness: MockAudioInputSource, @unchecked Sendable {
 
     func stoppedWhilePresentationWasBusy() -> Bool {
         stopped.wait(timeout: .now() + 1) == .success
+    }
+}
+
+extension SpeechEngineRouter {
+    init(starter: any SpeechSessionStarter, capabilities: any SpeechCapabilitiesSource) {
+        let route = SpeechEngineRoute(starter: starter, capabilities: capabilities)
+        self.init(cloud: route, plugin: { _, _ in route })
     }
 }

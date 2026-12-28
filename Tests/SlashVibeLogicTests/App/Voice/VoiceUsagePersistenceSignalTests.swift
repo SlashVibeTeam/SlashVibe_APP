@@ -86,8 +86,7 @@ struct VoiceUsagePersistenceSignalTests {
     private func makeCoordinator(store: any UsageStatsStore) -> VoiceSessionCoordinator {
         VoiceSessionCoordinator(
             physicalControlSource: MockPhysicalControlEventSource(), audioInputSource: MockAudioInputSource(),
-            speechSessionStarter: MockSpeechSessionStarter(),
-            capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+            router: .init(starter: MockSpeechSessionStarter(), capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
             transcriptPublisher: MockTranscriptPublisher(),
             settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
             sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),

@@ -1,6 +1,6 @@
 # Recognition through a plugin
 
-Both builds default to SlashVibe Cloud, which requires sign-in. Settings › Voice also offers enabled [recognition plugins](custom-speech-guide.md) without a SlashVibe account. Each dictation or retry uses the current selection.
+Both builds default to SlashVibe Cloud, which requires sign-in. Settings › Voice also offers enabled [recognition plugins](custom-speech-guide.md) without a SlashVibe account. Each dictation or retry chooses its recognizer once. Changes to the selection, language and sample rate apply to the next attempt. Disabling, uninstalling or replacing the selected plugin stops further writes. Enabling it again applies only to new attempts. Preserve recoverable audio when recognition fails.
 
 ## Choosing a recognizer
 
@@ -23,6 +23,8 @@ A recognition plugin declares `apiKey` as a secret. The adapter receives it only
 ## From recording to a transcript
 
 Start recording without waiting for the adapter's readiness. Buffer audio in order and keep writes off the capture path. Fail a backlog over ten seconds. An early exit must never terminate the host. Join segments under the [adapter protocol](../Plugins/speech-adapter-protocol-v1.md) before delivery so the normal segment separator does not introduce spaces into Chinese.
+
+Recheck dictionary and screen consent at delivery. An added grant waits for the next attempt. Omit queued optional data if the recognizer selection changed or the source lost consent. The plugin output panel can show adapter details. System diagnostics omit its command line, stderr and free-form errors.
 
 ### Pause hint
 

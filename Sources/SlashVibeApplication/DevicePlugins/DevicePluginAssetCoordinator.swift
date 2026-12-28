@@ -136,7 +136,18 @@ public actor DevicePluginAssetCoordinator {
             enablementLoadFailed = true
             enablement.replace(with: Set(diskByID.keys))
         }
+        for plugin in discoveredByPlugin.values where plugin.manifest.kind == .speechRecognition {
+            enablement.registerSpeechPlugin(plugin.manifest.id)
+        }
         publish()
+    }
+
+    nonisolated func speechAccess(for id: String) -> @Sendable () -> Bool {
+        enablement.speechAccess(for: id)
+    }
+
+    nonisolated func revokeAllSpeechPlugins() {
+        enablement.revokeAllSpeechPlugins()
     }
 
     // MARK: - Manifest
@@ -204,6 +215,15 @@ public actor DevicePluginAssetCoordinator {
         _ draft: DevicePluginPackageDraft,
         replacing existingDirectory: URL?
     ) async throws(DevicePluginInstallError) -> DiscoveredDevicePlugin {
+        // Stop admitting audio before the executable can change. If installation
+        // rolls back, later attempts can use the original registration again.
+        let id = draft.manifest.id
+        enablement.revokeSpeechPlugin(id)
+        defer {
+            if discoveredByPlugin[id]?.manifest.kind == .speechRecognition {
+                enablement.registerSpeechPlugin(id)
+            }
+        }
         let plugin = try await installer.commit(draft, replacing: existingDirectory)
         discoveredByPlugin[plugin.manifest.id] = plugin
         await materializeConfig(for: plugin)
@@ -246,6 +266,7 @@ public actor DevicePluginAssetCoordinator {
 
     /// Only remove the registration (the process record is cleaned up by orchestration after stop returns).
     public func dropRegistration(_ pluginID: String) {
+        enablement.revokeSpeechPlugin(pluginID)
         discoveredByPlugin.removeValue(forKey: pluginID)
         configValuesByPlugin.removeValue(forKey: pluginID)
         unreadableConfigPlugins.remove(pluginID)

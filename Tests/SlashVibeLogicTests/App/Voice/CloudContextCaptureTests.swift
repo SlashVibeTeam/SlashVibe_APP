@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import SlashVibeApplication
 import SlashVibeDomain
@@ -52,6 +53,35 @@ struct CloudContextCaptureTests {
         #expect(await result.value?.merged(limit: 240) == nil)
         let ended = ContinuousClock.now
         #expect(ended < deadline)
+    }
+
+    @Test(.bug(id: "speech-consent-at-focus", "A delayed target capture started reading the window after revocation"),
+          arguments: [SpeechEngine.slashVibeCloud, .plugin(id: "speech")])
+    func revokingContextWhileWaitingForFocusPreventsWindowReads(engine: SpeechEngine) async throws {
+        let source = WindowFixture(mode: .both)
+        let consent = OSAllocatedUnfairLock(initialState: true)
+        let target = MockTranscriptTargetCapturer { consent.withLock { $0 = false } }
+        let starter = MockSpeechSessionStarter()
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let runner = VoiceCaptureSessionRunner(
+            audioInputSource: MockAudioInputSource(),
+            router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
+            transcriptPublisher: MockTranscriptPublisher(), transcriptTargetCapturer: target,
+            settingsProvider: {
+                let allowed = consent.withLock { $0 }
+                let plugin = engine != .slashVibeCloud
+                var settings = VoiceInputSettings(polishEnabled: false, language: "en", sampleRate: 16_000,
+                    useAXApplicationContext: plugin && allowed, useScreenOCRContext: plugin && allowed, speechEngine: engine)
+                settings.cloudAXEnabled = !plugin && allowed
+                return settings
+            }, sceneEnvironmentCapturer: source, screenLineCapturer: source,
+            sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),
+            sleepClock: ManualSleepClock(), delegate: delegate)
+        await runner.handleKeyDown(source: .onScreenButton)
+        try #require(await eventuallyHolds { await delegate.lastSnapshot?.state == .recording })
+        #expect(await !source.attempted)
+        #expect(starter.startRequests.first?.asrContextPlanned == false)
+        await runner.cancel()
     }
 
     @Test(.bug(id: "cloud-context-mic-start", "Microphone startup used up the window capture budget"))

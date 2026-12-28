@@ -346,8 +346,7 @@ struct ScreenVoiceInputCoordinatorTests {
 
         lazy var host = VoiceSessionCoordinator(
             physicalControlSource: MockPhysicalControlEventSource(), audioInputSource: audio,
-            speechSessionStarter: starter,
-            capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+            router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
             transcriptPublisher: foreground, transcriptTargetCapturer: capturer,
             settingsProvider: { [contextEnabled] in
                 VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000,

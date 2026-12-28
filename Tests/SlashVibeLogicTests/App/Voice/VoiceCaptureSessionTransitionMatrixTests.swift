@@ -405,8 +405,7 @@ private func makePreparingHarness(
     let publisher = MockTranscriptPublisher()
     let runner = VoiceCaptureSessionRunner(
         audioInputSource: audio,
-        speechSessionStarter: starter,
-        capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+        router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
         transcriptPublisher: publisher,
         transcriptTargetCapturer: capturer,
         settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
@@ -443,8 +442,7 @@ private func makeConnectingHarness(
     let publisher = MockTranscriptPublisher()
     let runner = VoiceCaptureSessionRunner(
         audioInputSource: audio,
-        speechSessionStarter: blockingStarter,
-        capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+        router: .init(starter: blockingStarter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
         transcriptPublisher: publisher,
         transcriptTargetCapturer: MockTranscriptTargetCapturer(),
         settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },

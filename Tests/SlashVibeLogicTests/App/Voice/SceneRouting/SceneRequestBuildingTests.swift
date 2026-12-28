@@ -102,8 +102,14 @@ struct SceneRequestBuildingTests {
             polishProviders: [],
             timeouts: TestFixtures.defaultTimeouts
         )
+        // Another service accepting the rate cannot authorize it on this route.
+        var mixed = converged
+        var other = converged.asrProviders[0]
+        other.models = ["another-model"]
+        other.sampleRates = [44_100]
+        mixed.asrProviders.append(other)
         let clamped = try SpeechSessionRequestBuilder.makeRequest(
-            caps: converged,
+            caps: mixed,
             settings: VoiceInputSettings(polishEnabled: false, language: "zh", sampleRate: 44_100),
             hotWords: []
         )
