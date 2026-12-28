@@ -179,6 +179,43 @@ struct ScreenFirmwareReconnectTests {
         }
     }
 
+    @Test
+    func aScreenThatReconnectsWhileVoiceIsBeingAskedIsNotRestarted() async throws {
+        let voice = VoiceAnswerDouble()
+        try await withBench(isVoiceBusy: { await voice.isBusy() }) { bench in
+            _ = try await bench.journal.reserve(reconnectRecord())
+            // Voice is asked once more between the read that wants a restart and the restart itself.
+            voice.beforeAnswering = {
+                guard await bench.screen.inspections > 0 else { return }
+                voice.beforeAnswering = nil
+                do { try await bench.connect(2, runningNewImage: true) } catch { Issue.record(error) }
+            }
+
+            try await bench.connect(1, runningNewImage: false)
+            await eventuallyHolds { await !bench.hasPendingUpdate() }
+            await bench.checkFinished()
+
+            #expect(bench.reboot.count == 0)
+        }
+    }
+
+    @Test
+    func anUpdateIsConfirmedOnceTheOperationHoldingTheReconnectedScreenEnds() async throws {
+        let operation = HeldOperationDouble()
+        // No rechecks to spare: waiting for the Screen must not use one up.
+        try await withBench(sleep: { _ in await operation.waited() }, recheckLimit: 0) { bench in
+            _ = try await bench.journal.reserve(reconnectRecord())
+            await operation.hold(bench.coordinator)
+
+            try await bench.connect(1, runningNewImage: true)
+            await bench.checkFinished()
+            await operation.end()
+
+            #expect(!(await bench.hasPendingUpdate()))
+            #expect(await bench.workflow.snapshot().phase == .idle)
+        }
+    }
+
     private func withBench(
         isVoiceBusy: @escaping @Sendable () async -> Bool = { false },
         sleep: @escaping @Sendable (UInt64) async throws -> Void = { _ in },
@@ -378,6 +415,47 @@ private actor DictationDouble {
         isBusy = false
         held?.resume()
         held = nil
+    }
+}
+
+/// Voice that is never busy, and can have something happen before it says so.
+@MainActor
+private final class VoiceAnswerDouble {
+    var beforeAnswering: (() async -> Void)?
+
+    func isBusy() async -> Bool {
+        await beforeAnswering?()
+        return false
+    }
+}
+
+/// Another firmware operation that holds the Screen until the check has waited for it a few times, or `end()`.
+private actor HeldOperationDouble {
+    private var waits = 0
+    private var release: AsyncStream<Void>.Continuation?
+    private var operation: Task<Void, any Error>?
+
+    func hold(_ coordinator: ScreenFirmwareUpdateCoordinator) async {
+        let started = AsyncStream<Void>.makeStream()
+        let released = AsyncStream<Void>.makeStream()
+        release = released.continuation
+        operation = Task {
+            try await coordinator.withPeripheralMaintenance(requiresResolvedActivation: false) {
+                started.continuation.finish()
+                for await _ in released.stream {}
+            }
+        }
+        for await _ in started.stream {}
+    }
+
+    func waited() async {
+        waits += 1
+        if waits == 3 { await end() }
+    }
+
+    func end() async {
+        release?.finish()
+        _ = await operation?.result
     }
 }
 

@@ -68,9 +68,14 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
     }
 
     public func status(target: DeviceFirmwareTarget) async throws -> DeviceFirmwareUpdateSnapshot {
-        if busy { return current }
+        _ = try await statusUnlessHeld(target: target)
+        return current
+    }
+
+    public func statusUnlessHeld(target: DeviceFirmwareTarget) async throws -> DeviceFirmwareUpdateSnapshot? {
+        if busy { return nil }
         let pending = try await journal.load()
-        if busy { return current }
+        if busy { return nil }
         if let pending {
             var value = DeviceFirmwareUpdateSnapshot(target: pending.image.target, phase: .outcomeUnknown,
                 operationID: pending.operationID, image: pending.image)
@@ -78,11 +83,12 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
                                   requiresReconciliation: true)
             commit(value)
         } else if target == .p4 {
-            let snapshot = await screen.refreshActivationStatus()
-            if busy { return current }
+            let refresh = await screen.refreshActivation()
+            if busy { return nil }
             var value = current.target == .p4 ? current : DeviceFirmwareUpdateSnapshot(target: .p4)
-            applyScreen(snapshot, to: &value)
+            applyScreen(refresh.snapshot, to: &value)
             commit(value)
+            guard refresh.didRead else { return nil }
         } else if current.target != target || current.phase == .outcomeUnknown {
             commit(.init(target: target))
         }

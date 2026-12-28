@@ -387,16 +387,43 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(await remote.liveCalls == 1)
     }
 
-    /// The user's own check re-reads the workflow first, and that re-read is what concludes the pending result here.
+    /// A rolled-back or unapplied install: the versions held predate it, and the failure is what the user has to read.
     @Test
-    func aCheckTheUserStartedIsNotRepeatedByWhatItConcludes() async {
+    func aPendingResultThatConcludesAsFailedIsCheckedAgainWithTheFailureStillShown() async {
         let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
         let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
         let service = ServiceSwitch()
         let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
             isServiceActive: { service.isActive })
         await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote, service: service)
-        await workflow.findOnNextRefresh(.idle) { [model] in
+        await workflow.holdNextRefresh()
+
+        await workflow.setPhase(.failed, failure: "Rolled back")
+
+        // Held at the check's re-read: opening the page was the first one.
+        #expect(await eventuallyHolds { await workflow.refreshes == 2 })
+        #expect(model.uiState.phase == .failed)
+        #expect(model.uiState.snapshot.failure?.description == "Rolled back")
+        #expect(model.uiState.isBusy)
+        await workflow.finishRefresh()
+        await model.concludedInstallCheck?.value
+        #expect(await remote.liveCalls == 1)
+        #expect(await workflow.resets == 0)
+        #expect(await eventuallyHolds { await model.uiState.remote.status == .upToDate })
+        #expect(model.uiState.phase == .failed)
+        #expect(!model.uiState.isBusy)
+    }
+
+    /// The user's own check re-reads the workflow first, and that re-read is what concludes the pending result here.
+    @Test(arguments: [DeviceFirmwareWorkflowPhase.idle, .failed])
+    func aCheckTheUserStartedIsNotRepeatedByWhatItConcludes(conclusion: DeviceFirmwareWorkflowPhase) async {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let service = ServiceSwitch()
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { service.isActive })
+        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote, service: service)
+        await workflow.findOnNextRefresh(conclusion) { [model] in
             // Holds the user's check at its re-read until the page has reacted to the conclusion.
             await eventuallyHolds { await model.concludedInstallCheck != nil }
             await model.concludedInstallCheck?.value
@@ -517,8 +544,12 @@ actor WorkflowModelDouble: DeviceFirmwareWorkflowCoordination {
     func finishRefresh() { refreshGate?.resume(); refreshGate = nil }
     func holdNextReset() { holdingReset = true }
     func finishReset() { resetGate?.resume(); resetGate = nil; holdingReset = false }
-    func setPhase(_ phase: DeviceFirmwareWorkflowPhase) {
-        value.phase = phase; continuation?.yield(value)
+    func setPhase(_ phase: DeviceFirmwareWorkflowPhase, failure: String? = nil) {
+        value.phase = phase
+        if let failure {
+            value.failure = .init(description: failure, requiresReconciliation: false)
+        }
+        continuation?.yield(value)
     }
 }
 

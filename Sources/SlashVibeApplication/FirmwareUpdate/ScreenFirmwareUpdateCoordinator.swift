@@ -33,6 +33,8 @@ public actor ScreenFirmwareUpdateCoordinator {
 
     private var workflowReservation: UUID?
     private var activeOperation: OperationReservation?
+    /// The connection of the reserved operation's last reconciliation read; a restart that read asks for goes to no other.
+    private var observedBinding: EndpointBindingGeneration?
     private var refreshWaiters: [
         CheckedContinuation<ScreenFirmwareUpdateSnapshot, Never>
     ] = []
@@ -70,7 +72,8 @@ public actor ScreenFirmwareUpdateCoordinator {
         self.transfer = transfer
         self.deviceInspector = deviceInspector
         self.restartDevice = restartDevice
-        restartBudget = ScreenFirmwareRestartBudget(restartDevice: restartDevice, isVoiceBusy: isVoiceBusy, log: log)
+        restartBudget = ScreenFirmwareRestartBudget(
+            restartDevice: restartDevice, isVoiceBusy: isVoiceBusy, currentScreenEndpoint: currentScreenEndpoint, log: log)
         self.currentScreenEndpoint = currentScreenEndpoint
         self.activationReconciliationAttempts = max(1, activationReconciliationAttempts)
         self.activationConvergenceAttempts = max(1, activationConvergenceAttempts)
@@ -147,13 +150,16 @@ public actor ScreenFirmwareUpdateCoordinator {
 
     @discardableResult
     public func refreshActivationStatus() async -> ScreenFirmwareUpdateSnapshot {
+        await refreshActivation().snapshot
+    }
+
+    /// `didRead` is false when another operation held the Screen: nothing was read, and the snapshot is the published one.
+    func refreshActivation() async -> (snapshot: ScreenFirmwareUpdateSnapshot, didRead: Bool) {
         if activeOperation?.kind == .refresh {
-            return await withCheckedContinuation { continuation in
-                refreshWaiters.append(continuation)
-            }
+            return (await withCheckedContinuation { refreshWaiters.append($0) }, true)
         }
         guard let reservation = reserveOperation(.refresh) else {
-            return currentSnapshot
+            return (currentSnapshot, false)
         }
 
         let convergence = await convergePendingActivation(
@@ -179,7 +185,7 @@ public actor ScreenFirmwareUpdateCoordinator {
         for waiter in waiters {
             waiter.resume(returning: snapshot)
         }
-        return snapshot
+        return (snapshot, true)
     }
 
     @discardableResult
@@ -324,7 +330,9 @@ public actor ScreenFirmwareUpdateCoordinator {
                 } catch let error as ScreenFirmwareActivationError {
                     switch error {
                     case .activationAwaitingRestart:
-                        if !(await restartBudget.restartIfAllowed(operationID: activation.operationID)) { lastError = error }
+                        let observeAgain = await restartBudget.restartIfAllowed(
+                            operationID: activation.operationID, observedOn: observedBinding)
+                        if !observeAgain { lastError = error }
                     case .activationRolledBack, .activationAborted, .activationNotApplied,
                          .noPendingActivation, .activationJournalUnreadable:
                         // The conclusion is clear: this install did not take, so return a retryable failure immediately instead of idly waiting until timeout.
@@ -466,7 +474,8 @@ public actor ScreenFirmwareUpdateCoordinator {
             } catch is CancellationError {
                 return (await activationCoordinator.status(), false)
             } catch ScreenFirmwareActivationError.activationAwaitingRestart {
-                guard await restartBudget.restartIfAllowed(operationID: record.operationID) else {
+                guard await restartBudget.restartIfAllowed(
+                    operationID: record.operationID, observedOn: observedBinding) else {
                     return (await activationCoordinator.status(), false)
                 }
             } catch ScreenFirmwareActivationError.reconciliationInconclusive {
@@ -525,6 +534,7 @@ public actor ScreenFirmwareUpdateCoordinator {
                 break
             }
             let observedDevice = try await observation()
+            observedBinding = observedDevice.bindingGeneration
             let confirmation = try await activationCoordinator.reconcile(
                 observation: observedDevice
             )
