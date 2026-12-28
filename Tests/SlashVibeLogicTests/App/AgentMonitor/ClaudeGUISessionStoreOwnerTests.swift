@@ -67,8 +67,9 @@ import Testing
         }
     }
 
-    private func readSource() async -> ClaudeGUISessionStoreOwner {
-        let source = ClaudeGUISessionStoreOwner(directoryURL: storeDir, projectsRootURL: projectsRoot)
+    private func readSource(watcherLatency: TimeInterval = 0.5) async -> ClaudeGUISessionStoreOwner {
+        let source = ClaudeGUISessionStoreOwner(
+            directoryURL: storeDir, projectsRootURL: projectsRoot, watcherLatency: watcherLatency)
         await source.activate()
         await eventuallyHolds("the store's snapshot port is read") { await source.guiSnapshot().isRead }
         return source
@@ -482,6 +483,41 @@ import Testing
         let keys = await Self.sessionKeys(of: delivered)
         #expect(keys.filter { $0 == "older-changed" }.count == 1)
         #expect(!keys.contains("older-same"))
+    }
+
+    @Test
+    func sessionsAppearingTogetherInAListReadEmptyAllReachTheStream() async throws {
+        // A latency longer than the test keeps file events out, so that only the full read delivers.
+        let source = await readSource(watcherLatency: 3_600)
+        let delivered = await source.makeEntriesStream()
+
+        let count = AgentMonitorConstants.manifestLimit + 2
+        try writeNewerEntries(count, before: Date(timeIntervalSince1970: 1_783_000_000))
+        await source.reconcile()
+        await source.shutdown()
+
+        #expect(await Self.sessionKeys(of: delivered) == (0..<count).map { String(format: "manifest-%02d", $0) })
+    }
+
+    @Test
+    func aChangeToAnOlderSessionIsDeliveredAfterTheListCouldNotBeRead() async throws {
+        let base = Date(timeIntervalSince1970: 1_783_000_000)
+        let older = base.addingTimeInterval(-86_400)
+        try writeNewerEntries(AgentMonitorConstants.manifestLimit, before: base)
+        try writeGuiEntry(cliSessionID: "older-changed", lastActivityAt: older)
+        let source = await readSource(watcherLatency: 3_600)
+        let delivered = await source.makeEntriesStream()
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: storeDir.path) }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: storeDir.path)
+        await source.reconcile()
+        #expect(await source.guiSnapshot().isRead == false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: storeDir.path)
+        try writeGuiEntry(cliSessionID: "older-changed", lastActivityAt: older, isArchived: true)
+        await source.reconcile()
+        await source.shutdown()
+
+        #expect(await Self.sessionKeys(of: delivered).filter { $0 == "older-changed" }.count == 1)
     }
 
     /// The session ids a finished stream delivered, in delivery order.
