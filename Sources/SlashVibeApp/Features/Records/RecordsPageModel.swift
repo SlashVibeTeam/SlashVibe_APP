@@ -15,6 +15,8 @@ enum RecordsToastKind: Equatable {
     /// The retry was not sent: the recognition language in Settings is not offered now.
     case retryLanguageUnsupported
     case copied
+    case copyFailed
+    case retryCopyFailed
     case audioUnavailable
     case exported
     case exportFailed
@@ -65,6 +67,7 @@ final class RecordsPageModel: ObservableObject {
     @Published private(set) var waveforms: [UUID: RecordWaveform] = [:]
 
     private let coordinator: DictationHistoryCoordinator
+    private let writeClipboard: (String) -> Bool
     private let audioPlayer: any DictationAudioPlaybackPort
     private let waveformReader: any DictationAudioWaveformSource
     private var pollTask: Task<Void, Never>?
@@ -75,8 +78,13 @@ final class RecordsPageModel: ObservableObject {
     init(
         coordinator: DictationHistoryCoordinator,
         audioPlayer: any DictationAudioPlaybackPort,
-        waveformReader: any DictationAudioWaveformSource
+        waveformReader: any DictationAudioWaveformSource,
+        writeClipboard: @escaping (String) -> Bool = { text in
+            NSPasteboard.general.clearContents()
+            return NSPasteboard.general.setString(text, forType: .string)
+        }
     ) {
+        self.writeClipboard = writeClipboard
         self.coordinator = coordinator
         self.audioPlayer = audioPlayer
         self.waveformReader = waveformReader
@@ -172,8 +180,7 @@ final class RecordsPageModel: ObservableObject {
         do {
             let updated = try await coordinator.retryRecord(id: record.id)
             await syncFromSnapshot()
-            copyToClipboard(updated.polishedText ?? updated.rawText)
-            presentToast(.retrySucceeded)
+            copyToClipboard(updated.polishedText ?? updated.rawText, afterRetry: true)
         } catch {
             // The attempt count may already be +1 on the failure side; refresh from the coordinator snapshot
             await syncFromSnapshot()
@@ -185,9 +192,13 @@ final class RecordsPageModel: ObservableObject {
         }
     }
 
-    private func copyToClipboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+    private func copyToClipboard(_ text: String, afterRetry: Bool) {
+        if writeClipboard(text) {
+            presentToast(afterRetry ? .retrySucceeded : .copied)
+        } else {
+            SlashVibeLog.log("Record clipboard write failed", category: .ui, level: .error)
+            presentToast(afterRetry ? .retryCopyFailed : .copyFailed)
+        }
     }
 
     /// The export panel is a presentation effect; the history coordinator remains the audio owner.
@@ -210,8 +221,7 @@ final class RecordsPageModel: ObservableObject {
 
     /// Explicit copy button: writes to the clipboard + toast feedback (the same copy semantics as a successful retry delivery).
     func copyText(_ text: String) {
-        copyToClipboard(text)
-        presentToast(.copied)
+        copyToClipboard(text, afterRetry: false)
     }
 
     // MARK: - Playback

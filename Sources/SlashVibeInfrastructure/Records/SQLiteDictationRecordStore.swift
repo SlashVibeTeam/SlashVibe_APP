@@ -122,8 +122,13 @@ public actor SQLiteDictationRecordStore: DictationRecordStore {
 
     public func deleteAllRecords() async throws {
         do {
-            try await database.execute("DELETE FROM dictation_records;")
-            Self.removeAllAudioFiles(in: audioDirectoryURL, fileManager: fileManager)
+            // The recorder may already be writing the next take in this directory.
+            let deleted = try await database.query("DELETE FROM dictation_records RETURNING audio_file_name;")
+            for row in deleted {
+                if let name = Self.nonEmpty(row.textValue(at: 0)) {
+                    Self.removeAudioFile(named: name, in: audioDirectoryURL, fileManager: fileManager)
+                }
+            }
         } catch {
             throw map(error)
         }
@@ -367,24 +372,16 @@ public actor SQLiteDictationRecordStore: DictationRecordStore {
         in directoryURL: URL,
         fileManager: FileManager
     ) {
+        guard fileName == (fileName as NSString).lastPathComponent, fileName != ".", fileName != ".." else {
+            SlashVibeLog.log("Skipped invalid recording filename", category: .voice, level: .error)
+            return
+        }
         let url = directoryURL.appendingPathComponent(fileName, isDirectory: false)
         do { try fileManager.removeItem(at: url) }
         catch CocoaError.fileNoSuchFile { return }
         catch {
             SlashVibeLog.log("Recording row removed but its audio could not be deleted: \(error)",
                              category: .voice, level: .error)
-        }
-    }
-
-    private nonisolated static func removeAllAudioFiles(in directoryURL: URL, fileManager: FileManager) {
-        guard let entries = try? fileManager.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: nil
-        ) else {
-            return
-        }
-        for entry in entries {
-            try? fileManager.removeItem(at: entry)
         }
     }
 

@@ -7,6 +7,19 @@ import SlashVibeApplication
 
 @Suite("SQLiteDictationRecordStore")
 struct SQLiteDictationRecordStoreTests {
+    @Test(.bug(id: "clear-history-active-audio", "Clearing history removed a recording before it was saved"))
+    func clearOnlyRemovesAudioOwnedByDeletedRows() async throws {
+        let fixture = makeFixture()
+        defer { fixture.tearDown() }
+        try fixture.createAudioFile(named: "saved.wav")
+        try fixture.createAudioFile(named: "pending.wav")
+        try await fixture.store.append(makeRecord(text: "saved", audioFileName: "saved.wav"))
+        try await fixture.store.deleteAllRecords()
+        #expect(try await fixture.store.latestRecords().isEmpty)
+        #expect(!fixture.audioFileExists(named: "saved.wav"))
+        #expect(fixture.audioFileExists(named: "pending.wav"))
+    }
+
     @Test
     func retentionRemovesExpiredAudioWithoutOpeningHistory() async throws {
         let fixture = makeFixture()

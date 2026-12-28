@@ -557,6 +557,8 @@ struct RecordsPageView: View {
     private static func failureNotice(_ kind: RecordsToastKind)
         -> (title: String, body: String?, level: NoticeCenter.Level)? {
         switch kind {
+        case .copyFailed: (L10n.AppRecords.recordsToastCopyFailed, nil, .warning)
+        case .retryCopyFailed: (L10n.AppRecords.recordsToastRetryCopyFailed, nil, .warning)
         case .deleteFailed: (L10n.Notices.Records.deleteFailed, L10n.Notices.Common.diskBody, .error)
         case .clearFailed: (L10n.Notices.Records.clearFailed, L10n.Notices.Common.diskBody, .error)
         case .retryFailed: (L10n.Notices.Records.retryFailedTitle, L10n.Notices.Records.retryFailedBody, .error)
@@ -582,6 +584,8 @@ struct RecordsPageView: View {
             L10n.AppRecords.recordsToastRetrySucceeded
         case .retryFailed, .retryLanguageUnsupported:
             L10n.AppRecords.recordsToastRetryFailed
+        case .copyFailed: L10n.AppRecords.recordsToastCopyFailed
+        case .retryCopyFailed: L10n.AppRecords.recordsToastRetryCopyFailed
         case .copied:
             L10n.AppRecords.recordsToastCopied
         case .audioUnavailable:

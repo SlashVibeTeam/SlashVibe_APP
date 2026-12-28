@@ -72,6 +72,36 @@ struct RecordsPageV8PlaybackTests {
         #expect(player.stopCount == 1)
     }
 
+    @Test(.bug(id: "clipboard-false-success", "A rejected clipboard write was reported as copied"))
+    func aFailedClipboardWriteReportsFailure() {
+        let model = RecordsPageModel(
+            coordinator: DictationHistoryCoordinator(store: PlaybackRecordStore(records: [], urls: [:])),
+            audioPlayer: PlaybackDouble(durations: [:]), waveformReader: StubWaveformReader(),
+            writeClipboard: { _ in false })
+        model.copyText("transcript")
+        #expect(model.uiState.toast?.kind == .copyFailed)
+    }
+
+    @Test(.bug(id: "clipboard-retry-delivery", "A successful retry claimed the clipboard held the transcript"))
+    func failedCopyAfterRetryLeavesTheTranscriptAvailable() async {
+        let record = DictationRecord(id: UUID(), createdAt: Date(), duration: 1, rawText: "",
+                                     polishedText: nil, audioFileName: "retry.wav", audioBytes: 128)
+        let store = PlaybackRecordStore(records: [record], urls: [:])
+        let history = DictationHistoryCoordinator(store: store, retryEngine: SuccessfulRetry())
+        let model = RecordsPageModel(coordinator: history, audioPlayer: PlaybackDouble(durations: [:]),
+                                     waveformReader: StubWaveformReader(), writeClipboard: { _ in false })
+        await model.load()
+        await model.retryRecord(record)
+        #expect(model.uiState.toast?.kind == .retryCopyFailed)
+        #expect(model.uiState.records.first?.rawText == "transcript")
+    }
+
+    private struct SuccessfulRetry: DictationTranscriptionRetrier {
+        func transcribe(pcm: Data, sampleRate: Int) async throws -> VoiceTranscriptResult {
+            VoiceTranscriptResult(original: "transcript", polished: "transcript")
+        }
+    }
+
     private func makeFixture() -> (
         record: DictationRecord,
         player: PlaybackDouble,
@@ -221,11 +251,12 @@ actor PlaybackRecordStore: DictationRecordStore {
         guard let record = records.first(where: { $0.id == id }) else {
             throw DictationRecordError.recordNotFound
         }
-        return record
+        return DictationRecord(id: id, createdAt: record.createdAt, duration: record.duration, rawText: rawText,
+                               polishedText: polishedText, audioFileName: record.audioFileName)
     }
 
     func loadAudioPCM(for record: DictationRecord) -> DictationAudioPCM? {
-        nil
+        DictationAudioPCM(data: Data([1, 0]), sampleRate: 16_000)
     }
 }
 
