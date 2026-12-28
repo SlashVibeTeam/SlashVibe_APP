@@ -1,101 +1,144 @@
 import Foundation
 
-/// Only edit unambiguous, single-line settings. Ambiguous table paths and
-/// multiline values can hide another assignment or put it in a different table.
+/// Adds the hooks flag to a user's `config.toml` without changing any other byte. Only what can affect that line is
+/// checked: statement boundaries, table headers, the shape of each assignment, and what sits under `features` and
+/// `hooks`. Ambiguity there, or a boundary that cannot be determined, is refused. So is a trust table in `managedKeys`
+/// that disables its hook: Codex would skip the handler while the app reads as connected.
 enum CodexHookConfiguration {
-    static func prepare(_ data: Data, installing: Bool) throws -> Data {
-        let unsupported = HookInstaller.InstallError.unsupportedConfiguration
-        guard let text = String(data: data, encoding: .utf8),
-              !text.contains("\0") else { throw unsupported }
+    private static let unsupported = HookInstaller.InstallError.unsupportedConfiguration
+
+    static func prepare(_ data: Data, installing: Bool, managedKeys: Set<String> = []) throws -> Data {
+        guard let text = String(data: data, encoding: .utf8), !text.contains("\0") else { throw unsupported }
         let newline = text.contains("\r\n") ? "\r\n" : "\n"
-        var lines = text.components(separatedBy: newline)
-        var section = ""
-        var rootFlag = false
-        var features: Int?
+        let scan = CodexConfigScanner.scan(text)
+        guard scan.isComplete, text.components(separatedBy: newline).allSatisfy({ line in
+            !line.utf8.contains { $0 == UInt8(ascii: "\r") || $0 == UInt8(ascii: "\n") }
+        }) else { throw unsupported }
+
+        /// A top-level line and the lines of the multi-line value it opens.
+        var statements: [(firstLine: Range<String.Index>, codeEnd: String.Index)] = []
+        for line in scan.lines {
+            guard !line.hasOpenString else { throw unsupported }
+            if line.isTopLevel {
+                statements.append((line.range, line.codeEnd))
+            } else {
+                statements[statements.count - 1].codeEnd = line.codeEnd
+            }
+        }
+
+        var table: [String] = []
+        var tables = Set<[String]>()
+        var arrayTables = Set<[String]>()
+        var keys = Set<[String]>()
         var flag: Bool?
-        var tables = Set<String>()
-        var keys = Set<String>()
-        for (index, raw) in lines.enumerated() {
-            guard !raw.contains(where: \.isNewline) else { throw unsupported }
-            let line = try statement(raw)
-            if line.isEmpty { continue }
-            if line.hasPrefix("[") {
-                guard line.hasSuffix("]"), !line.hasPrefix("[[") else { throw unsupported }
-                section = line.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
-                guard section.range(of: #"^(?:[\w-]+|"[^"\\]+"|'[^']+')(?:\.(?:[\w-]+|"[^"\\]+"|'[^']+'))*$"#,
-                                    options: .regularExpression) != nil,
-                      tables.insert(section).inserted else { throw unsupported }
+        var isRootFlag = false
+        var featuresHeader: Range<String.Index>?
+        for statement in statements {
+            let code = text[statement.firstLine.lowerBound..<statement.codeEnd].trimmingCharacters(in: .whitespaces)
+            if code.isEmpty { continue }
+            if code.utf8.first == UInt8(ascii: "[") {
+                let isArray = code.utf8.starts(with: "[[".utf8)
+                let brackets = isArray ? 2 : 1
+                let (path, rest) = try keyPath(Substring(code.utf8.dropFirst(brackets)))
+                guard rest.utf8.elementsEqual(String(repeating: "]", count: brackets).utf8) else { throw unsupported }
+                table = path
                 keys.removeAll()
-                let root = section.prefix { $0 != "." }.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-                if root == "features" {
-                    guard section == "features" else { throw unsupported }
-                    features = index
+                if isArray {
+                    guard !tables.contains(path) else { throw unsupported }
+                    arrayTables.insert(path)
+                    // Each element of an array may hold the same tables again.
+                    tables = tables.filter { $0.count <= path.count || !$0.starts(with: path) }
+                } else {
+                    guard !arrayTables.contains(path), tables.insert(path).inserted else { throw unsupported }
                 }
-                if root == "hooks" {
-                    guard !rootFlag, line.hasPrefix("[\(section)]") else { throw unsupported }
-                    guard section == "hooks" || section == "hooks.state" ||
-                            (section.hasPrefix("hooks.state.\"") && section.hasSuffix("\"") &&
-                             section.filter({ $0 == "\"" }).count == 2) else { throw unsupported }
+                if path[0] == "features" {
+                    guard !(isArray && path.count == 1), path.dropFirst().first != "hooks" else { throw unsupported }
+                    if path.count == 1 { featuresHeader = statement.firstLine }
+                }
+                if path[0] == "hooks" {
+                    // The trust writer finds a hook's table by this exact text.
+                    let isHookState = path.count == 3 && path[1] == "state" && code == "[hooks.state.\"\(path[2])\"]"
+                    guard !isArray, !isRootFlag,
+                          path == ["hooks"] || path == ["hooks", "state"] || isHookState else { throw unsupported }
                 }
                 continue
             }
-            guard let split = line.firstIndex(of: "=") else { throw unsupported }
-            let key = line[..<split].trimmingCharacters(in: .whitespaces)
-            let value = line[line.index(after: split)...].trimmingCharacters(in: .whitespaces)
-            guard key.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil,
-                  keys.insert(key).inserted, !value.isEmpty else { throw unsupported }
-            if section.isEmpty && key == "features" { throw unsupported }
-            if (section.isEmpty || section == "features") && key == "hooks" {
-                guard flag == nil, let enabled = Bool(value) else { throw unsupported }
+            let (key, rest) = try keyPath(Substring(code))
+            guard rest.utf8.first == UInt8(ascii: "=") else { throw unsupported }
+            let value = String(Substring(rest.utf8.dropFirst())).trimmingCharacters(in: .whitespaces)
+            guard keys.insert(key).inserted, isValue(value) else { throw unsupported }
+            if table.isEmpty && key[0] == "features" { throw unsupported }
+            if (table.isEmpty || table == ["features"]) && key[0] == "hooks" {
+                guard key.count == 1, flag == nil, let enabled = Bool(value) else { throw unsupported }
                 if installing && !enabled { throw HookInstaller.InstallError.userDisabledCodexHooks }
-                rootFlag = section.isEmpty
                 flag = enabled
+                isRootFlag = table.isEmpty
             }
-            if section.hasPrefix("hooks.state.\""), key != "trusted_hash" { throw unsupported }
-            if section == "hooks", key == "state" { throw unsupported }
-            if section == "hooks.state" { throw unsupported }
-            guard value == "true" || value == "false" || Double(value) != nil ||
-                    (value.hasPrefix("\"") && value.hasSuffix("\"")) ||
-                    (value.hasPrefix("'") && value.hasSuffix("'")) ||
-                    (value.hasPrefix("[") && value.hasSuffix("]")) ||
-                    (value.hasPrefix("{") && value.hasSuffix("}")) else { throw unsupported }
+            if table == ["hooks"] && key[0] == "state" { throw unsupported }
+            if table == ["hooks", "state"] { throw unsupported }
+            if table.first == "hooks" && table.count == 3 {
+                guard key.count == 1, CodexHookTrustWriter.hookStateKeys.contains(key[0]),
+                      !(managedKeys.contains(table[2]) && key[0] == "enabled" && value == "false")
+                else { throw unsupported }
+            }
         }
         guard installing, flag == nil else { return data }
-        if let features {
-            lines.insert("hooks = true", at: features + 1)
+
+        let addition: String
+        let position: String.Index
+        if let featuresHeader {
+            let hasEnding = text[featuresHeader].utf8.last == UInt8(ascii: "\n")
+            addition = hasEnding ? "hooks = true" + newline : newline + "hooks = true"
+            position = featuresHeader.upperBound
         } else {
-            if lines.last == "" { lines.removeLast() }
-            lines += ["[features]", "hooks = true", ""]
+            let lacksEnding = !text.isEmpty && text.utf8.last != UInt8(ascii: "\n")
+            addition = (lacksEnding ? newline : "") + "[features]" + newline + "hooks = true" + newline
+            position = text.endIndex
         }
-        return Data(lines.joined(separator: newline).utf8)
+        // Inserted into the original bytes: decoding drops a byte order mark.
+        var output = data
+        let decodedStart = data.count - text.utf8.count
+        output.insert(contentsOf: addition.utf8,
+                      at: data.startIndex + decodedStart + text.utf8.distance(from: text.startIndex, to: position))
+        return output
     }
 
-    private static func statement(_ line: String) throws -> String {
-        var quote: Character?
-        var escaped = false
-        var closing: [Character] = []
-        for (index, character) in line.enumerated() {
-            if escaped { escaped = false; continue }
-            if let current = quote {
-                if character == "\\" && current == "\"" { escaped = true }
-                else if current == character { quote = nil }
-                continue
+    /// The dotted key at the start of `text`, unquoted, and what follows it.
+    private static func keyPath(_ text: Substring) throws -> (path: [String], rest: Substring) {
+        var path: [String] = []
+        var rest = text
+        repeat {
+            if !path.isEmpty { rest = Substring(rest.utf8.dropFirst()) }
+            rest = rest.drop { $0 == " " || $0 == "\t" }
+            guard let match = rest.range(of: #"^(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')"#,
+                                         options: .regularExpression) else { throw unsupported }
+            let token = rest[match]
+            switch token.utf8.first {
+            case UInt8(ascii: "'"):
+                path.append(String(Substring(token.utf8.dropFirst().dropLast())))
+            case UInt8(ascii: "\""):
+                guard let name = try? JSONDecoder().decode(String.self, from: Data(token.utf8))
+                else { throw unsupported }
+                path.append(name)
+            default:
+                path.append(String(token))
             }
-            switch character {
-            case "#":
-                guard closing.isEmpty else { throw HookInstaller.InstallError.unsupportedConfiguration }
-                return String(line.prefix(index)).trimmingCharacters(in: .whitespaces)
-            case "'", "\"": quote = character
-            case "[": closing.append("]")
-            case "{": closing.append("}")
-            case "]", "}":
-                guard closing.popLast() == character else { throw HookInstaller.InstallError.unsupportedConfiguration }
-            default: break
-            }
-        }
-        guard closing.isEmpty, quote == nil else {
-            throw HookInstaller.InstallError.unsupportedConfiguration
-        }
-        return line.trimmingCharacters(in: .whitespaces)
+            rest = rest[match.upperBound...].drop { $0 == " " || $0 == "\t" }
+        } while rest.utf8.first == UInt8(ascii: ".")
+        return (path, rest)
+    }
+
+    /// A string, array or inline table by its two ends; otherwise a boolean, number, date or time.
+    private static func isValue(_ value: String) -> Bool {
+        let bytes = value.utf8
+        if bytes.count > 1, ["\"\"", "''", "[]", "{}"].contains(where: {
+            bytes.first == $0.utf8.first && bytes.last == $0.utf8.last
+        }) { return true }
+        let integer = #"0x[0-9A-Fa-f_]+|0o[0-7_]+|0b[01_]+"#
+        let decimal = #"[+-]?(?:inf|nan|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?)"#
+        let time = #"\d\d:\d\d(?::\d\d(?:\.\d+)?)?"#
+        let date = #"\d{4}-\d\d-\d\d(?:[Tt ]"# + time + #"(?:[Zz]|[+-]\d\d:\d\d)?)?"#
+        return value.range(of: "^(?:true|false|\(integer)|\(decimal)|\(date)|\(time))$",
+                           options: .regularExpression) != nil
     }
 }

@@ -372,7 +372,7 @@ public enum CodexHookTrustWriter {
     }
 
     /// Keys Codex itself writes into a hook state table (`HookStateToml` in codex-rs/config/src/hook_config.rs).
-    private static let hookStateKeys: Set<String> = ["enabled", "trusted_hash", "trusted_content_hash"]
+    static let hookStateKeys: Set<String> = ["enabled", "trusted_hash", "trusted_content_hash"]
 
     /// Remove the trust held by the `[hooks.state."<key>"]` sub-tables of the given keys (for uninstall).
     /// Throws, rather than edit, when the text is not UTF-8 or ends inside a multi-line value.
@@ -381,7 +381,7 @@ public enum CodexHookTrustWriter {
         fromConfigTomlData configTomlData: Data
     ) throws -> Data {
         guard !keys.isEmpty else { return configTomlData }
-        guard var text = String(data: configTomlData, encoding: .utf8), scanLines(text).isComplete else {
+        guard var text = String(data: configTomlData, encoding: .utf8), CodexConfigScanner.scan(text).isComplete else {
             throw HookInstaller.InstallError.unsupportedConfiguration
         }
         for (key, range) in trustSectionRanges(in: text).reversed() where keys.contains(key) {
@@ -394,7 +394,7 @@ public enum CodexHookTrustWriter {
     /// and loses only `trusted_hash`: without the header those settings would fall into the preceding table.
     private static func removingHookState(from section: String) -> String {
         var statements: [Substring] = []
-        for line in scanLines(section).lines {
+        for line in CodexConfigScanner.scan(section).lines {
             if line.isTopLevel {
                 statements.append(section[line.range])
             } else if let last = statements.indices.last {
@@ -417,7 +417,7 @@ public enum CodexHookTrustWriter {
     private static func trustSectionRanges(in text: String) -> [(String, Range<String.Index>)] {
         var sections: [(String, Range<String.Index>)] = []
         var current: (key: String, start: String.Index)?
-        for (range, isTopLevel) in scanLines(text).lines where isTopLevel {
+        for range in CodexConfigScanner.scan(text).lines.filter(\.isTopLevel).map(\.range) {
             let line = text[range].trimmingCharacters(in: .whitespacesAndNewlines)
             guard line.hasPrefix("[") else { continue }
             if let current { sections.append((current.key, current.start..<range.lowerBound)) }
@@ -425,74 +425,6 @@ public enum CodexHookTrustWriter {
         }
         if let current { sections.append((current.key, current.start..<text.endIndex)) }
         return sections
-    }
-
-    /// The lines of a TOML text with their endings ("\n" or "\r\n"), each marked by whether it starts outside every
-    /// multi-line string and bracket, and whether the text ends outside them all. Reads UTF-8 bytes: a combining mark
-    /// after a quote merges with it into one Character.
-    private static func scanLines(
-        _ text: String
-    ) -> (lines: [(range: Range<String.Index>, isTopLevel: Bool)], isComplete: Bool) {
-        let bytes = text.utf8
-        var lines: [(range: Range<String.Index>, isTopLevel: Bool)] = []
-        var lineStart = bytes.startIndex
-        var startsTopLevel = true
-        var quote: UInt8?
-        var isMultiline = false
-        var inComment = false
-        var depth = 0
-        var hasStrayCloser = false
-        var index = bytes.startIndex
-
-        /// Length of the run of `byte` starting at `index`, counted up to `limit`.
-        func run(of byte: UInt8, upTo limit: Int) -> Int {
-            bytes[index...].prefix(limit).prefix { $0 == byte }.count
-        }
-
-        while index < bytes.endIndex {
-            let byte = bytes[index]
-            var width = 1
-            if byte == UInt8(ascii: "\n") {
-                let next = bytes.index(after: index)
-                lines.append((lineStart..<next, startsTopLevel))
-                lineStart = next
-                inComment = false
-                if !isMultiline { quote = nil }
-                startsTopLevel = quote == nil && depth == 0
-            } else if inComment {
-                // Nothing in a comment opens or closes a value.
-            } else if let open = quote {
-                if byte == UInt8(ascii: "\\"), open == UInt8(ascii: "\"") {
-                    // An escaped byte is content; a line end is still counted as one.
-                    if bytes[index...].dropFirst().first != UInt8(ascii: "\n") { width = 2 }
-                } else if byte == open {
-                    // Up to two quotes before the closing three are content.
-                    width = isMultiline ? run(of: open, upTo: 5) : 1
-                    if !isMultiline || width >= 3 {
-                        quote = nil
-                        isMultiline = false
-                    }
-                }
-            } else {
-                switch byte {
-                case UInt8(ascii: "#"):
-                    inComment = true
-                case UInt8(ascii: "\""), UInt8(ascii: "'"):
-                    quote = byte
-                    isMultiline = run(of: byte, upTo: 3) == 3
-                    if isMultiline { width = 3 }
-                case UInt8(ascii: "["), UInt8(ascii: "{"):
-                    depth += 1
-                case UInt8(ascii: "]"), UInt8(ascii: "}"):
-                    if depth == 0 { hasStrayCloser = true } else { depth -= 1 }
-                default:
-                    break
-                }
-            }
-            index = bytes.index(index, offsetBy: width, limitedBy: bytes.endIndex) ?? bytes.endIndex
-        }
-        if lineStart < bytes.endIndex { lines.append((lineStart..<bytes.endIndex, startsTopLevel)) }
-        return (lines, !isMultiline && depth == 0 && !hasStrayCloser)
     }
 
     private static func trustSectionKey(of line: String) -> String? {
@@ -506,7 +438,8 @@ public enum CodexHookTrustWriter {
         with hash: String
     ) -> String {
         let section = String(text[range])
-        let newline = section.contains("\r\n") ? "\r\n" : "\n"
+        // From the whole text: a header at the end of the file has no ending of its own.
+        let newline = text.contains("\r\n") ? "\r\n" : "\n"
         var lines = section.components(separatedBy: newline)
         if let index = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("trusted_hash") }) {
             let comment = lines[index].firstIndex(of: "#").map { " " + lines[index][$0...] } ?? ""

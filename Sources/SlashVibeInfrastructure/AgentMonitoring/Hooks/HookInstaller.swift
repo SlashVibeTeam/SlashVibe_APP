@@ -509,24 +509,25 @@ public actor HookInstaller {
         if let path = spec.featureFlagPath {
             var flags = try HookConfigFile(path)
             let config = try CodexHookConfiguration.prepare(flags.original ?? Data(), installing: true)
-            flags.contents = config
+            var updated = config
+            var trustKeys = Set<String>()
             if spec.managesHookTrust {
                 guard !spec.configPath.contains(where: { $0 == "\"" || $0 == "\\" || $0.isNewline }) else {
                     throw InstallError.unsupportedConfiguration
                 }
                 do {
-                    try CodexHookTrustWriter.assertVersionSupported(
-                        process: codexVersionProbe ?? CodexHookTrustWriter.runCodexVersionCommand)
                     let entries = try CodexHookTrustWriter.trustEntries(
                         hooksJSONData: json, hooksJSONPath: spec.configPath, marker: marker)
-                    flags.contents = CodexHookTrustWriter.mergingTrustEntries(entries, intoConfigTomlData: config)
+                    trustKeys = Set(entries.map(\.key))
+                    try CodexHookTrustWriter.assertVersionSupported(
+                        process: codexVersionProbe ?? CodexHookTrustWriter.runCodexVersionCommand)
+                    updated = CodexHookTrustWriter.mergingTrustEntries(entries, intoConfigTomlData: config)
                 } catch {
                     trustPendingReason = codexTrustPendingReason(from: error)
                 }
             }
-            if let updated = flags.contents, updated != config {
-                _ = try CodexHookConfiguration.prepare(updated, installing: false)
-            }
+            _ = try CodexHookConfiguration.prepare(updated, installing: false, managedKeys: trustKeys)
+            flags.contents = updated
             changes.append(flags)
         }
 
