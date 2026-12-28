@@ -50,7 +50,7 @@ public struct AgentUserInputIntakeEvent: Sendable, Equatable {
         self.requestKey = input.requestKey
         self.kind = input.kind
         self.source = observation.evidence == .directEvent ? .direct : .record
-        self.requestedCapability = Self.capability(of: request)
+        self.requestedCapability = request.responseCapability
         self.disposition = disposition
         let turnID = TurnID(sessionID: observation.sessionID, turnKey: turnKey)
         self.question = (registry.allPresences[observation.sessionID]?.turns[turnID]?.inputInbox).flatMap { inbox in
@@ -64,20 +64,31 @@ public struct AgentUserInputIntakeEvent: Sendable, Equatable {
         }
     }
 
-    private static func capability(of request: UserInputRequestObservation) -> UserInputResponseCapability {
-        switch request {
-        case .approval(let approval): approval.responseCapability
-        case .question(let question): question.responseCapability
-        case .planApproval(let plan): plan.responseCapability
-        case .userAction(let action): action.responseCapability
-        }
-    }
-
     private static func shape(_ question: QuestionItem) -> String {
         switch question.answerMode {
         case .freeText: "free"
         case .singleChoice(let options): "single\(options.count)"
         case .multipleChoice(let options): "multi\(options.count)"
         }
+    }
+}
+
+extension UserInputRequestObservation {
+    var responseCapability: UserInputResponseCapability {
+        switch self {
+        case .approval(let request): request.responseCapability
+        case .question(let request): request.responseCapability
+        case .planApproval(let request): request.responseCapability
+        case .userAction(let request): request.responseCapability
+        }
+    }
+}
+
+extension AgentObservation {
+    var requestedWriteBackID: UserInputID? {
+        guard case .activity(let key, .userInput(let input)) = payload,
+              case .requested(let request) = input.update, request.responseCapability == .writeBack else { return nil }
+        return UserInputID(turnID: TurnID(sessionID: sessionID, turnKey: key),
+                           kind: input.kind, requestKey: input.requestKey)
     }
 }

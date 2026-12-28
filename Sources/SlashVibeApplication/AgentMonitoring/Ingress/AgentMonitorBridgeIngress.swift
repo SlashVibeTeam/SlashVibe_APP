@@ -10,7 +10,7 @@ import SlashVibeDeviceProtocols
 /// and a conflict rejects the whole frame; on success the whole batch is handed to the coordinator for reduction. When the adapter rejects a whole frame, only
 /// `frameID` + a readable reason are recorded (not the raw payload), exposed through `rejections` and then discarded.
 ///
-/// disconnect: subscribe to the transport's `connectionLost` → `AgentWritebackCoordinator` removes all routes of that connection → for each revoked inputID
+/// disconnect: subscribe to the transport disconnect event → `AgentWritebackCoordinator` removes all routes of that connection → for each revoked inputID
 /// produce a `ResponseRouteUnavailable` for the coordinator to reduce.
 ///
 /// Serialism: this actor isolates all frame processing and route registration; the coordinator is itself an actor and further
@@ -35,8 +35,7 @@ public actor AgentMonitorBridgeIngress {
     private let yieldContinuation: AsyncStream<HookLaneYieldEvent>.Continuation
     public let yieldEvents: AsyncStream<HookLaneYieldEvent>
 
-    /// Transport subscription tasks that have been attached; held to keep them alive.
-    private var transportTasks: [Task<Void, Never>] = []
+    private var transportTask: Task<Void, Never>?
     private var screenInputAvailable = false
     private var modeTask: Task<Void, Never>?
     private var isActive = false
@@ -88,48 +87,24 @@ public actor AgentMonitorBridgeIngress {
         }
     }
 
-    /// Subscribe to the `frames` stream and the `connectionLost` stream of `HookTransport`.
-    /// Per frame: adapter parses → atomically registers a route for `.writeBack` requests → a conflict rejects the whole frame → deliver to the coordinator.
-    /// Per disconnect: `AgentWritebackCoordinator` removes routes → for each revoked inputID produce a route-unavailable for the coordinator.
+    /// A resident consumer survives suspend. EOF must follow reduction and route registration.
     public func attach(_ transport: any HookFrameSource) {
-        if isStopped {
-            preconditionFailure("attach() after shutdown(): bridge ingress has terminated and cannot be revived")
-        }
-        if !transportTasks.isEmpty {
-            isActive = true
-            lifecycleGeneration &+= 1
-            return
-        }
+        precondition(!isStopped, "Cannot revive a terminated ingress")
         isActive = true
         lifecycleGeneration &+= 1
-        let frameTask = Task { [weak self] in
-            let stream = transport.frames
-            for await (connectionID, frame) in stream {
+        guard transportTask == nil else { return }
+        transportTask = Task { [weak self] in
+            for await event in transport.events {
                 guard let self else { return }
-                // `deactivate()` deliberately keeps this consumer alive so the same
-                // AsyncStream iterator can be reused after reactivation.  A frame
-                // emitted while deactivated is stale and must be ignored, but it
-                // must not terminate the consumer (otherwise the next login would
-                // have no hook lane at all).
-                if let generation = await self.currentGeneration() {
-                    await self.ingestTransportFrame(frame, on: connectionID, generation: generation)
+                guard let generation = await self.currentGeneration() else { continue }
+                switch event {
+                case .frame(let connection, let frame):
+                    await self.ingestTransportFrame(frame, on: connection, generation: generation)
+                case .disconnected(let connection):
+                    await self.handleConnectionLost(connection, generation: generation)
                 }
             }
         }
-        transportTasks.append(frameTask)
-
-        let lostTask = Task { [weak self] in
-            let stream = transport.connectionLost
-            for await connectionID in stream {
-                guard let self else { return }
-                // Ignore disconnect notifications from a deactivated generation,
-                // while continuing to wait for the next active generation.
-                if let generation = await self.currentGeneration() {
-                    await self.handleConnectionLost(connectionID, generation: generation)
-                }
-            }
-        }
-        transportTasks.append(lostTask)
     }
 
     /// Gate disabled: pause transport consumption; keep the single consumer and event stream, and resume after reactivation.
@@ -146,10 +121,9 @@ public actor AgentMonitorBridgeIngress {
     public func shutdown() async {
         isStopped = true
         _ = await deactivate()
-        let tasks = transportTasks
-        transportTasks.removeAll()
-        for task in tasks { task.cancel() }
-        for task in tasks { await task.value }
+        transportTask?.cancel()
+        await transportTask?.value
+        transportTask = nil
         modeTask?.cancel()
         await modeTask?.value
         modeTask = nil
@@ -227,7 +201,7 @@ public actor AgentMonitorBridgeIngress {
             if let executor = frame.emitterAncestry.flatMap(AncestryExecutor.resolve) {
                 observations = observations.map { $0.withExecutor(executor) }
             }
-            let writeBackIDs = Self.writeBackInputIDs(in: observations)
+            let writeBackIDs = observations.compactMap(\.requestedWriteBackID)
             if !writeBackIDs.isEmpty {
                 let registered = await routeRuntime.registerBatch(writeBackIDs, on: connectionID)
                 guard registered else {
@@ -246,7 +220,7 @@ public actor AgentMonitorBridgeIngress {
                 }
             }
             guard isCurrent(generation),
-                  await coordinator?.ingestHook(observations, activation: activation) == true else {
+                  await coordinator?.ingestHook(observations, routes: writeBackIDs, activation: activation) == true else {
                 if frame.deliveryMode == .blocking { await routeRuntime.abandonConnection(on: connectionID) }
                 return
             }
@@ -338,36 +312,6 @@ public actor AgentMonitorBridgeIngress {
             observedAt: frame.observedAt
         )
         return adapted
-    }
-
-    /// Extract, from a frame's observations, the identities of `.writeBack` userInput requests that need route registration.
-    /// coordinate = the four components of UserInputID, consistent with the rules by which the reducer constructs UserInputID
-    /// (TurnID(sessionID, turnKey) + kind + requestKey).
-    private static func writeBackInputIDs(in observations: [AgentObservation]) -> [UserInputID] {
-        var ids: [UserInputID] = []
-        for observation in observations {
-            guard case .activity(let turnKey, .userInput(let uiObs)) = observation.payload else {
-                continue
-            }
-            guard case .requested(let requestObs) = uiObs.update else { continue }
-            let capability: UserInputResponseCapability
-            switch requestObs {
-            case .approval(let approvalObs):
-                capability = approvalObs.responseCapability
-            case .question(let questionObs):
-                capability = questionObs.responseCapability
-            case .planApproval(let planObs):
-                capability = planObs.responseCapability
-            case .userAction(let actionObs):
-                // The hook lane produces no userAction, and capability is never writeBack —
-                // the guard below is necessarily skipped; the branch exists only to close exhaustiveness.
-                capability = actionObs.responseCapability
-            }
-            guard capability == .writeBack else { continue }
-            let turnID = TurnID(sessionID: observation.sessionID, turnKey: turnKey)
-            ids.append(UserInputID(turnID: turnID, kind: uiObs.kind, requestKey: uiObs.requestKey))
-        }
-        return ids
     }
 
     /// Filter before binding/publishing so a yielded approval cannot flash a hook card.

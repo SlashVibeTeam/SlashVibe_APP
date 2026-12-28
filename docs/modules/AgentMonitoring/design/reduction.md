@@ -102,7 +102,7 @@ Yield means releasing the blocking connection without a decision. Immediate yiel
 | Manual window | Keep only for a human reviewer with a known manual policy while Screen can take input, until the deadline | Yield |
 | Never or unspecified | Keep request | Keep request |
 
-Apply this only to approvals. On switching to auto, release eligible pending hooks unless submission has already begun. Switching back or losing the native channel cannot recreate them. An unreadable frame or missing answer route also returns no decision.
+Apply this only to approvals. On switching to auto, release eligible pending hooks unless submission has already begun. Switching back or losing the native channel cannot recreate them. An unreadable frame or missing answer route also returns no decision. Retain a blocking connection only for an accepted, pending request with write-back capability. If its turn is missing or already ended, hand control back immediately. Process disconnect after earlier frames from that connection.
 
 ### Dual-source lifecycle (hook + persisted)
 

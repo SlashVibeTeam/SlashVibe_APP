@@ -104,10 +104,23 @@ public actor AgentMonitorCoordinator {
     func activation(for product: AgentProduct) -> AgentMonitoringActivation? { activations[product] }
 
     /// Recheck after the ingress has registered the route. A rejected blocking relay must be released.
-    func ingestHook(_ observations: [AgentObservation], activation: AgentMonitoringActivation?) async -> Bool {
+    func ingestHook(_ observations: [AgentObservation], routes: [UserInputID],
+                    activation: AgentMonitoringActivation?) async -> Bool {
         guard !isShuttingDown, activation?.isValid != false else { return false }
-        await ingest(observations)
-        return true
+        let accepted = await reduceBatch(observations, invalidatingRoutes: [], checkingRoutes: routes)
+        guard activation?.isValid != false, !isShuttingDown else { return false }
+        // A rejected request cannot claim an older card with the same ID. A replay
+        // already resolved at source cannot own a blocking connection either.
+        return accepted && routes.allSatisfy { id in
+            guard let input = registry.shownPresences[id.sessionID]?.turns[id.turnID]?.activityLog
+                .findUserInput(activityID: id.activityID), input.isPending else { return false }
+            switch input.request {
+            case .approval(let item): return item.responseCapability == .writeBack
+            case .question(let item): return item.responseCapability == .writeBack
+            case .planApproval(let item): return item.responseCapability == .writeBack
+            case .userAction: return false
+            }
+        }
     }
 
     /// Subscribe to an `AgentObservationSource`: hand each batch to `ingest(_:)` for reduction in arrival order.
@@ -129,7 +142,13 @@ public actor AgentMonitorCoordinator {
     /// Reduce a whole batch of observations (the bridge ingress has already ordered them Session→Turn→Activity).
     /// Reduce one by one, thread the registry through, accumulate effects, and finally execute + publish once.
     public func ingest(_ batch: [AgentObservation], invalidatingRoutes inputIDs: [UserInputID] = []) async {
-        guard !isTerminated else { return }
+        _ = await reduceBatch(batch, invalidatingRoutes: inputIDs, checkingRoutes: [])
+    }
+
+    private func reduceBatch(_ batch: [AgentObservation], invalidatingRoutes inputIDs: [UserInputID],
+                             checkingRoutes routes: [UserInputID]) async -> Bool {
+        guard !isTerminated else { return false }
+        var pending = Set(routes)
         var effects: [AgentMonitorEffect] = []
         for id in inputIDs {
             let reduction = RouteUnavailableReducer.reduce(
@@ -142,6 +161,9 @@ public actor AgentMonitorCoordinator {
             let reduction = AgentObservationReducer.reduce(observation, in: registry)
             registry = reduction.registry
             effects.append(contentsOf: reduction.effects)
+            if !pending.isEmpty, case .applied = reduction.disposition, let id = observation.requestedWriteBackID {
+                pending.remove(id)
+            }
             if let intake = AgentUserInputIntakeEvent(
                 observation: observation, disposition: reduction.disposition, registry: registry
             ) {
@@ -150,6 +172,7 @@ public actor AgentMonitorCoordinator {
         }
         await executeEffects(effects)
         publishSnapshot()
+        return pending.isEmpty
     }
 
     // MARK: - Ingest (non-observation inputs)

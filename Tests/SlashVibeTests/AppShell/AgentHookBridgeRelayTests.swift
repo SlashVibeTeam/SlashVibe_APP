@@ -31,9 +31,12 @@ struct AgentHookBridgeRelayTests {
         try process.run()
         defer { if process.isRunning { process.terminate() } }
         let sentAt = Date()
-        try stdin.fileHandleForWriting.write(contentsOf: Data("{\"session_id\":\"timing\"}".utf8))
+        let payload = statusLine ? "timing" : String(repeating: "x", count: 512 * 1024)
+        try stdin.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: ["session_id": payload]))
         try stdin.fileHandleForWriting.close()
-        let (_, frame) = try #require(await nextHookFrame(from: transport.frames))
+        let (_, frame) = try #require(await nextHookFrame(from: transport.events))
+        let received = try #require(JSONSerialization.jsonObject(with: frame.payload) as? [String: String])
+        #expect(received["session_id"]?.count == payload.count)
         // capturedAt is generated after reading stdin; millisecond encoding allows quantization error under 1 ms.
         // Truncating to whole seconds would make this time appear to occur before this input was sent.
         #expect(frame.context.capturedAt.timeIntervalSince(sentAt) > -0.001)
@@ -234,7 +237,7 @@ struct AgentHookBridgeRelayTests {
         #expect(relay.output.fileHandleForReading.readDataToEndOfFile().isEmpty)
         let stderr = relay.error.fileHandleForReading.readDataToEndOfFile()
         #expect(String(data: stderr, encoding: .utf8)?.contains(#"unknown --source "grok""#) == true)
-        let frame = try? await nextHookFrame(from: await transport.frames, timeout: .milliseconds(300))
+        let frame = try? await nextHookFrame(from: await transport.events, timeout: .milliseconds(300))
         #expect(frame == nil)
     }
 
@@ -268,7 +271,7 @@ struct AgentHookBridgeRelayTests {
         relay.input.fileHandleForWriting.write(stdin)
         try relay.input.fileHandleForWriting.close()
 
-        let frameStream = await transport.frames
+        let frameStream = await transport.events
         let (connectionID, _) = try #require(await nextHookFrame(from: frameStream))
         #expect(await transport.sendResponse(wire, on: connectionID))
         try await waitForProcessExit(relay.process)
@@ -431,7 +434,7 @@ private func waitForProcessExit(
 }
 
 private func nextHookFrame(
-    from stream: AsyncStream<(HookTransportConnectionID, HookIngestFrame)>,
+    from stream: AsyncStream<HookTransportEvent>,
     timeout: Duration = .seconds(5)
 ) async throws -> (HookTransportConnectionID, HookIngestFrame)? {
     // The wait for the frame reads the stream inside its group child. A child that awaited an unstructured task would not end
@@ -440,8 +443,8 @@ private func nextHookFrame(
         of: (HookTransportConnectionID, HookIngestFrame)?.self
     ) { group in
         group.addTask {
-            var iterator = stream.makeAsyncIterator()
-            return await iterator.next()
+            for await case .frame(let id, let frame) in stream { return (id, frame) }
+            return nil
         }
         group.addTask {
             try await Task.sleep(for: timeout)

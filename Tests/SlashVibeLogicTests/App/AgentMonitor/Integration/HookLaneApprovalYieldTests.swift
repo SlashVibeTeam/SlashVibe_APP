@@ -112,6 +112,28 @@ import Testing
         }
     }
 
+    @Test(.bug(id: "approval-missed-turn", "A relay waited for a request with no turn to display it"))
+    func aBlockingRequestWithoutItsTurnImmediatelyReturnsToClaude() async throws {
+        let harness = await makeHarness()
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(claudePermissionFrame(), on: connection)
+        try #require(await eventuallyHolds { await harness.probe.closed.contains(connection) })
+        #expect(await harness.probe.responses.isEmpty)
+        #expect(pendingApproval(in: await harness.coordinator.latestSnapshot(), sessionID: claudeSessionID) == nil)
+    }
+
+    @Test(.bug(id: "hook-disconnect-order", "An immediate disconnect left the new approval actionable"))
+    func disconnectedRelayLeavesOnlyTheNativeApproval() async throws {
+        let harness = await makeHarness()
+        await seedClaudeSession(in: harness.coordinator)
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(claudePermissionFrame(), on: connection)
+        harness.probe.disconnect(connection)
+        _ = try await pollSnapshot(of: harness.coordinator) { snapshot in
+            self.pendingApproval(in: snapshot, sessionID: self.claudeSessionID)?.responseCapability == .sourceOnly
+        }
+    }
+
     @Test func claudeBypassPermissionsSessionDoesNotYield() async throws {
         // Yield scope is codex only: claude does not yield even with approvalsAutoDecided.
         let harness = await makeHarness()

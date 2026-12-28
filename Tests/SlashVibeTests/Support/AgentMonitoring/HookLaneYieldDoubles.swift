@@ -10,26 +10,24 @@ import SlashVibeDomain
 
 /// Hook transport that can send frames.
 actor HookTransportProbe: HookFrameSource {
-    nonisolated let frames: AsyncStream<(HookTransportConnectionID, HookIngestFrame)>
-    nonisolated let connectionLost: AsyncStream<HookTransportConnectionID>
-
-    private let framesContinuation: AsyncStream<(HookTransportConnectionID, HookIngestFrame)>.Continuation
+    nonisolated let events: AsyncStream<HookTransportEvent>
+    private let continuation: AsyncStream<HookTransportEvent>.Continuation
     private var closedConnections: [HookTransportConnectionID] = []
     private var writtenResponses: [Data] = []
     private var holdsResponses = false
     private var responseContinuation: CheckedContinuation<Void, Never>?
 
     init() {
-        let (frames, continuation) = AsyncStream<(HookTransportConnectionID, HookIngestFrame)>.makeStream()
-        self.frames = frames
-        self.framesContinuation = continuation
-        let (lost, _) = AsyncStream.makeStream(of: HookTransportConnectionID.self)
-        self.connectionLost = lost
+        (events, continuation) = AsyncStream.makeStream()
+    }
+
+    nonisolated func disconnect(_ id: HookTransportConnectionID) {
+        continuation.yield(.disconnected(id))
     }
 
     /// Simulates hook frames arriving after one relay connection.
     nonisolated func emit(_ frame: HookIngestFrame, on connectionID: HookTransportConnectionID) {
-        framesContinuation.yield((connectionID, frame))
+        continuation.yield(.frame(connectionID, frame))
     }
 
     /// Connections closed by the app side (yield / drain wrap-up), in order of occurrence.
