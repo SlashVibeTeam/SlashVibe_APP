@@ -371,13 +371,14 @@ final class AgentMonitoringRuntime {
                 hookHealthStrikes.removeAll()
                 return
             }
-            let unhealthy = await hookInstaller.maintainHooks(
+            let maintenance = await hookInstaller.maintainHooks(
                 consentedProviders: consented, startup: startup, during: pass
             )
             guard canContinue(generation) else { return }
-            guard pass.isValid, let unhealthy else { continue }
+            guard pass.isValid, let maintenance else { continue }
+            hookIntegration.present(maintenance.providers)
             if !startup {
-                for provider in hookHealthStrikes.recordUnhealthy(providers: unhealthy) {
+                for provider in hookHealthStrikes.recordUnhealthy(providers: maintenance.unhealthy) {
                     hookIntegration.autoDisable(providerNamed: provider)
                     SlashVibeLog.log("hook health requested auto-disable provider=\(provider)", category: .agent, level: .warning)
                 }

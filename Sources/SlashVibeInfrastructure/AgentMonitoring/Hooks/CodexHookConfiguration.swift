@@ -3,6 +3,17 @@ import Foundation
 /// Only edit unambiguous, single-line settings. Ambiguous table paths and
 /// multiline values can hide another assignment or put it in a different table.
 enum CodexHookConfiguration {
+    /// Whether the user wrote `hooks = false`. A file that is missing or cannot be edited does not say so.
+    static func turnsHooksOff(_ data: Data?) -> Bool {
+        guard let data else { return false }
+        do {
+            _ = try prepare(data, installing: true)
+            return false
+        } catch {
+            return error as? HookInstaller.InstallError == .userDisabledCodexHooks
+        }
+    }
+
     static func prepare(_ data: Data, installing: Bool) throws -> Data {
         let unsupported = HookInstaller.InstallError.unsupportedConfiguration
         guard let text = String(data: data, encoding: .utf8),
