@@ -303,8 +303,11 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
         guard let prompt = OpenCodeQuestionPrompt.prompt(fields: form.value(forKey: "fields")) else {
             return .failure(frame.reject("form.created without usable fields"))
         }
+        // The tool that raised the form waits for the answer, so its end closes the question. A form no tool raised
+        // closes only on its own events.
+        let toolID = sanitized(form.value(forKey: "metadata")?.value(forKey: "tool")?.value(forKey: "id")?.string)
         let request = QuestionRequestObservation(
-            anchor: .toolActivity(key: formID),
+            anchor: .toolActivity(key: toolID ?? formID),
             responseCapability: .sourceOnly,
             prompt: prompt
         )

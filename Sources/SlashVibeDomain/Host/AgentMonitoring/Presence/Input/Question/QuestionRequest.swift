@@ -9,7 +9,8 @@ public struct QuestionRequest: Sendable, Equatable {
     public let id: UserInputID
     public let requestedAt: Date
 
-    /// Request identity anchor; `key` equals `id.requestKey`.
+    /// What the question is anchored to. A message anchor's `key` equals `id.requestKey`; a tool anchor's `key` is the
+    /// gating tool's `activityKey`, which the source's request id can differ from.
     public let anchor: QuestionAnchor
 
     /// The current response capability confirmed by Application reconciliation;
@@ -32,10 +33,12 @@ public struct QuestionRequest: Sendable, Equatable {
             responseCapability != .dismissOnly,
             "QuestionRequest capability must be writeBack or sourceOnly"
         )
-        precondition(
-            id.requestKey == anchor.key,
-            "QuestionRequest.id.requestKey must equal anchor key"
-        )
+        if case .assistantMessage(let messageID) = anchor {
+            precondition(
+                id.requestKey == messageID,
+                "QuestionRequest.id.requestKey must equal the message anchor key"
+            )
+        }
         precondition(
             prompt.questions.allSatisfy { $0.id.requestID == id },
             "every question must belong to this request"

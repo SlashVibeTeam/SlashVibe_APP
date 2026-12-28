@@ -168,6 +168,51 @@ import Testing
         #expect(session.status == .working)
     }
 
+    /// OpenCode names the tool that raised a form, and that tool waits for the answer.
+    @Test(.bug(id: "opencode-question-outlives-tool", "A question whose form event was lost kept the card waiting"),
+          arguments: ["question-answer", "question-cancel"])
+    func anOpenCodeQuestionStopsWaitingOnceItsToolHasFinished(_ scenario: String) throws {
+        let recorded = try OpenCodePluginSimulator.frames(scenario: scenario)
+        let formEnd = try #require(recorded.firstIndex { ["form.replied", "form.cancelled"].contains($0.type) })
+        let toolEnd = try #require(recorded.firstIndex { ["session.tool.success", "session.tool.failed"].contains($0.type) })
+        var session = try Session(openCode: recorded)
+
+        try session.receive(openCode: recorded[..<formEnd])
+        #expect(session.status == .needsAnswer)
+        try session.receive(openCode: recorded[toolEnd...toolEnd])
+
+        #expect(session.status == .working)
+        #expect(session.pendingRequestKeys.isEmpty)
+
+        // The form event can also follow the end of its tool.
+        try session.receive(openCode: recorded[formEnd...formEnd])
+        #expect(session.status == .working)
+    }
+
+    @Test
+    func anOpenCodeFormNoToolRaisedWaitsForItsOwnReply() throws {
+        var service = FramedOpenCodeService()
+        let asked = service.frames([
+            ("session.created", ["sessionID": "ses_parent", "location": ["directory": "/tmp/proj"]]),
+            ("session.execution.started", ["sessionID": "ses_parent"]),
+            ("form.created", ["form": [
+                "id": "frm_1", "sessionID": "ses_parent",
+                "fields": [["key": "q0", "description": "Which one?", "type": "string"]],
+            ]]),
+            ("session.tool.input.started", ["sessionID": "ses_parent", "id": "call_1", "name": "shell"]),
+            ("session.tool.called", ["sessionID": "ses_parent", "id": "call_1", "input": ["command": "make"]]),
+            ("session.tool.success", ["sessionID": "ses_parent", "id": "call_1"]),
+        ])
+        let replied = service.frames([("form.replied", ["sessionID": "ses_parent", "id": "frm_1"])])
+        var session = try Session(openCode: asked)
+
+        try session.receive(openCode: asked[...])
+        #expect(session.status == .needsAnswer)
+        try session.receive(openCode: replied[...])
+
+        #expect(session.status == .working)
+    }
+
     /// The `subagent` tool returns at once, so the parent's turn usually completes before its subagent asks.
     @Test(.bug(id: "opencode-subagent-approval-hidden", "A subagent waited for an approval while the card showed the turn done"),
           arguments: [true, false])
