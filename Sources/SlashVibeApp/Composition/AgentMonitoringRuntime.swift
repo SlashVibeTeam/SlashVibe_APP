@@ -123,11 +123,12 @@ final class AgentMonitoringRuntime {
 
         guard await continueOrSuspend(generation) else { return }
 
+        // A switch can change across any await of this start, so each step reads the consent set as it is then.
+        await tokenWidgetRuntime.applyConsent(Self.widgetProviders(hookIntegration.enabledProviders))
+        await tokenWidgetRuntime.refresh(forceRefresh: true)
         // Consent-driven hook repair (health check → reconcile): covers only providers
         // whose switch the user turned on; if none are on, nothing is installed or repaired (no consent = do not touch user config).
         let consented = hookIntegration.enabledProviders
-        await tokenWidgetRuntime.applyConsent(Self.widgetProviders(consented))
-        await tokenWidgetRuntime.refresh(forceRefresh: true)
         if !consented.isEmpty {
             let report = await hookInstaller.startupHealthCheck(consentedProviders: consented)
             guard await continueOrSuspend(generation) else { return }
@@ -138,7 +139,7 @@ final class AgentMonitoringRuntime {
 
         // Consent lands on the tracker before activate: deviations from switches changed during suspend are
         // aligned here, and later manifest consumption filters by the new set.
-        await sessionTokenUsageTracker.applyConsent(consented)
+        await sessionTokenUsageTracker.applyConsent(hookIntegration.enabledProviders)
         await sessionTokenUsageTracker.activate()
         await agentQuotaCoordinator.activate()
 
@@ -337,7 +338,7 @@ final class AgentMonitoringRuntime {
         await runHookHealthPass()
     }
 
-    /// Hook health patrol (the idempotent chain shared by tick / activation): healthy changes nothing (no relay redeploy;
+    /// Hook health patrol (the idempotent chain shared by tick / activation): healthy writes no file (no relay redeploy;
     /// binary version sync belongs to the startup path); CLI not installed (providerNotPresent) is likewise a steady state —
     /// no self-heal, no failure count, and the bootstrap branch installs automatically once the config directory appears; drift is self-healed first
     /// then rechecked, and two consecutive unfixable beats automatically turn off the switch per the user's ruling — the switch state is the user-visible signal,
@@ -358,6 +359,7 @@ final class AgentMonitoringRuntime {
         let initial = await hookInstaller.startupHealthCheck(consentedProviders: consented)
         if initial.entries.allSatisfy({ isSteadyHookStatus($0.status) }) {
             hookHealthStrikes.removeAll()
+            hookIntegration.clearFailures(providersNamed: initial.entries.map(\.provider))
             return
         }
 

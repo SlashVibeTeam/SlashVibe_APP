@@ -164,10 +164,20 @@ final class HookIntegrationStore: ObservableObject {
         }
     }
 
+    /// A check found these agents in place or not present, so a failure shown for one no longer holds. The Codex trust state
+    /// stays: such a check does not try the trust write again.
+    func clearFailures(providersNamed names: [String]) {
+        for name in names where lastFailureTexts[name] != nil {
+            guard let provider = Provider(rawValue: name), isEnabled(provider), !isInFlight(provider) else { continue }
+            lastFailureTexts[name] = nil
+            resolveNotice(provider)
+        }
+    }
+
     /// Automatic shutoff after the health check repeatedly fails to repair: goes through the same uninstall path to remove consent and managed hooks,
     /// and the inline text explains the reason for the automatic shutoff (distinguished from a manual shutoff). If uninstall fails, consent is not changed — the switch stays
     /// in place, and the check retries the automatic shutoff on the next tick. A configuration file that cannot be read does not
-    /// count as such a failure: the shutoff completes and leaves the file as it is. A Claude settings file that is not valid JSON
+    /// count as such a failure: the shutoff completes and leaves the files as they are. A Claude settings file that is not valid JSON
     /// does: the switch stays on, and the next check after the file is fixed connects again.
     func autoDisable(providerNamed name: String) {
         guard let provider = Provider(rawValue: name) else { return }

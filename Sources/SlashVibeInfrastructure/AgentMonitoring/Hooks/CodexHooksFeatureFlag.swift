@@ -59,7 +59,7 @@ enum CodexHooksFeatureFlag {
                 }
             } else if table == nil, key == "features" || key.hasPrefix("features.") {
                 featuresSetAtTopLevel = true
-            } else if let table, table.hasPrefix("hooks.state"), key == "hooks", value == "true" {
+            } else if let table, table == "hooks.state" || table.hasPrefix("hooks.state."), key == "hooks", value == "true" {
                 changed = true
                 continue
             }

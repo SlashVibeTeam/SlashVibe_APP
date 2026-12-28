@@ -181,6 +181,30 @@ struct AgentMonitoringRuntimeTests {
         }
     }
 
+    /// Switching off failed on a settings file that could not be read. Once the user has fixed the file, the check finds every
+    /// hook in place and has nothing to repair.
+    @Test
+    func aFailureTheUserFixedByHandLeavesTheAgentsRowAtTheNextCheck() async throws {
+        try await Self.withDirectory { directory in
+            let hooks = try HookLaneScenario.claudeHooks(in: directory)
+            let scenario = try await HookLaneScenario.start(
+                jumpPort: RecordingJumpExecutor(), consented: [.claudeCode], hooks: [hooks])
+            let integration = scenario.lane.hookIntegration
+            try await withTeardown({ await scenario.stop() }) {
+                #expect(chmod(hooks.configPath, 0) == 0)
+                integration.setEnabled(false, for: .claudeCode)
+                while integration.isInFlight(.claudeCode) { await Task.yield() }
+                try #require(integration.lastFailureText(for: .claudeCode) != nil)
+
+                #expect(chmod(hooks.configPath, 0o600) == 0)
+                await Self.checkHooks(of: scenario, provider: .claudeCode)
+
+                #expect(integration.isEnabled(.claudeCode))
+                #expect(integration.lastFailureText(for: .claudeCode) == nil)
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private static func withDirectory(_ body: (URL) async throws -> Void) async throws {

@@ -354,6 +354,9 @@ import SlashVibeInfrastructure
         [mcp_servers.docs.env]
         hooks_url = "https://example.com/#a"
 
+        [hooks.stateful]
+        hooks = true
+
         [hooks.state]
         hooks = true
 
@@ -367,6 +370,7 @@ import SlashVibeInfrastructure
             "[features] # mine", "hooks = true", "web = true",
             "[profiles.work.features]", "hooks = false",
             "[mcp_servers.docs.env]", "hooks_url = \"https://example.com/#a\"",
+            "[hooks.stateful]", "hooks = true",
             "[hooks.state]",
         ])
     }
@@ -1056,20 +1060,23 @@ import SlashVibeInfrastructure
         #expect(!FileManager.default.fileExists(atPath: flagPath + ".slashvibe-backup"))
     }
 
-    /// Turning Codex off with a config.toml that stopped being UTF-8 text fails and keeps the file, instead of emptying it.
+    /// Turning Codex off with a config.toml that stopped being UTF-8 text fails and keeps both files: the config is not
+    /// emptied, and the hooks stay in place for the switch that stays on.
     @Test
-    func uninstallKeepsACodexConfigThatIsNotText() async throws {
+    func turningCodexOffWithAConfigThatIsNotTextFailsAndKeepsBothFiles() async throws {
         let flagPath = dir.appendingPathComponent("codex-config.toml").path
         let codex = codexSpec(featureFlagPath: flagPath, managesHookTrust: true)
         let coordinator = makeCoordinator(providers: [codex], codexVersionProbe: { "codex-cli 0.149.1" })
         try await coordinator.installProvider(named: "codex")
         let reencoded = try Data(contentsOf: URL(fileURLWithPath: flagPath)) + Data([0x23, 0xC4, 0xE3, 0x0A])
         try reencoded.write(to: URL(fileURLWithPath: flagPath))
+        let hooks = try Data(contentsOf: URL(fileURLWithPath: codex.configPath))
 
         await #expect(throws: HookInstaller.InstallError.configUnreadable(path: flagPath, reason: "not UTF-8 text")) {
             try await coordinator.uninstallProvider(named: "codex")
         }
         #expect(try Data(contentsOf: URL(fileURLWithPath: flagPath)) == reencoded)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: codex.configPath)) == hooks)
     }
 
     /// config.toml is backed up only by an install that changes it: installing again, as a trust retry does, keeps the backup

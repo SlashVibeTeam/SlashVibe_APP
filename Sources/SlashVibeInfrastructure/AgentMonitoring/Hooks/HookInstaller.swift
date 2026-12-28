@@ -412,6 +412,7 @@ public actor HookInstaller {
 
     /// Uninstall a single provider: keep the originals, back up each configuration file right before changing it, remove managed
     /// hooks + Codex trust entries + manifest entry. Plugin files are SlashVibe's own and are removed without a backup.
+    /// Every configuration file is read before the first write: one that cannot be read fails the uninstall with nothing changed.
     /// The relay binary is kept (it may be shared by other providers; startup reconcile refreshes it as needed).
     public func uninstallProvider(named name: String) async throws {
         guard let spec = providers.first(where: { $0.provider == name }) else {
@@ -437,18 +438,18 @@ public actor HookInstaller {
             existingData: preparedData,
             format: spec.format
         )
+        var trustChange: HookConfigFile.Change?
+        if !trustKeys.isEmpty, let flagPath = spec.featureFlagPath, let data = try readConfigToml(at: flagPath) {
+            let updated = CodexHookTrustWriter.removingTrustEntries(keys: trustKeys, fromConfigTomlData: data)
+            trustChange = updated == data ? nil : HookConfigFile.Change(path: flagPath, before: data, after: updated)
+        }
         if mutation.contents != existingData {
             try keepOriginals(spec)
             try HookConfigBackup.write(existingData, of: spec.configPath)
             try HookConfigFile.write(mutation.contents, to: spec.configPath)
         }
 
-        if !trustKeys.isEmpty, let flagPath = spec.featureFlagPath, let data = try readConfigToml(at: flagPath) {
-            let updated = CodexHookTrustWriter.removingTrustEntries(keys: trustKeys, fromConfigTomlData: data)
-            if updated != data {
-                try HookConfigFile.Change(path: flagPath, before: data, after: updated).write()
-            }
-        }
+        try trustChange?.write()
 
         try dropManifestEntry(named: name)
     }
