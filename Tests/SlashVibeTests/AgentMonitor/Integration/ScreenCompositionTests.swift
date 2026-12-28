@@ -40,11 +40,12 @@ struct ScreenCompositionTests {
         let assembly = ScreenComposition.make(
             monitor: scenario.lane.coordinator,
             deviceEndpointStore: DeviceEndpointStore(),
-            runtimePort: runtime,
-            inputDiagnostics: runtime,
-            pluginInput: runtime,
-            projectionPort: UnconnectedProjectionLink(),
-            simulatedDevice: simulator,
+            deviceEndpoint: ScreenComposition.makeDeviceEndpoint(
+                runtimePort: runtime,
+                inputDiagnostics: runtime,
+                pluginInput: runtime,
+                projectionPort: UnconnectedProjectionLink(),
+                simulatedDevice: simulator),
             voiceCoordinator: IdleVoiceState())
         let deviceCommits = Arrivals(assembly.deviceEndpoint.commits)
         let deviceEvents = Arrivals(simulator.inboundEvents)
