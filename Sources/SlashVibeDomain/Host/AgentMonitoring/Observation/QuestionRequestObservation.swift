@@ -1,8 +1,8 @@
 /// Question request content provided by a source.
 ///
-/// `anchor.key` has the same value as the outer `UserInputActivityObservation.requestKey`:
-/// a sync question is anchored to the same-turn Tool's `activityKey` (native tool_use_id / call_id),
-/// and an async question is anchored to the id of the assistant message entry that carries the questions. QuestionPromptObservation keeps the
+/// A sync question is anchored to the same-turn Tool's `activityKey` (native tool_use_id / call_id), which the outer
+/// `UserInputActivityObservation.requestKey` repeats unless the source names the request separately. An async question
+/// is anchored to the id of the assistant message entry that carries the questions, and `requestKey` equals it. QuestionPromptObservation keeps the
 /// question / option keys (the product's native ID or the content itself), waiting for Application to construct
 /// the full UserInputID, QuestionID and QuestionOptionID.
 public struct QuestionRequestObservation: Sendable, Equatable, Codable {

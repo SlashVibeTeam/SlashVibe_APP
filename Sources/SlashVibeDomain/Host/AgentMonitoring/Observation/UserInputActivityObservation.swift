@@ -2,7 +2,7 @@
 /// request in the current turn.
 ///
 /// `requestKey` uses the same value as `UserInputID.requestKey`, and for tool-gated requests
-/// can be independent of the bound Tool's `activityKey` (native approvals use a separate request ID);
+/// can be independent of the bound Tool's `activityKey` (native approvals and OpenCode forms use a separate request ID);
 /// for planApproval it equals `anchor.key`; for userAction it equals the elicitation requestId
 /// stringified. Application uses the Payload's turnKey to construct the TurnID, then uses kind
 /// to construct the full UserInputID.
@@ -34,10 +34,12 @@ public struct UserInputActivityObservation: Sendable, Equatable, Codable {
                 request.kind == .question,
                 "question observation requires a question request"
             )
-            precondition(
-                request.anchorKey == requestKey,
-                "requestKey must equal request anchorKey"
-            )
+            if case .question(let question) = request, case .assistantMessage = question.anchor {
+                precondition(
+                    request.anchorKey == requestKey,
+                    "requestKey must equal request anchorKey"
+                )
+            }
 
         case (.planApproval, .requested(let request)):
             precondition(
