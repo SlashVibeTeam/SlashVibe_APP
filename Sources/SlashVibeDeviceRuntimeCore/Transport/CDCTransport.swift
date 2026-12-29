@@ -1188,7 +1188,7 @@ public final class CDCTransport: @unchecked Sendable {
         }
     }
 
-    func restartCurrentDevice() async throws {
+    func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) async throws {
         let prepared = try stateLock.withLock { () throws -> (
             connection: any CDCConnection,
             binding: SessionBinding,
@@ -1200,6 +1200,10 @@ public final class CDCTransport: @unchecked Sendable {
             guard let connection, let binding = currentSessionBindingLocked() else {
                 throw ScreenFirmwareDeviceRestartError.deviceNotReady
             }
+            // Compared under the lock that hands out the permit: the permit then fences the write to this connection.
+            guard binding.generation == expectedGeneration.rawValue else {
+                throw ScreenFirmwareDeviceRestartError.notSent
+            }
             let permit = try runtimeWritePermitLocked(for: connection)
             return (connection, binding, permit)
         }
@@ -1208,7 +1212,7 @@ public final class CDCTransport: @unchecked Sendable {
         guard stateLock.withLock({
             currentFirmwareBindingLocked() == prepared.binding
                 && permitMatchesCurrentOwnershipLocked(prepared.permit)
-        }) else { throw ScreenFirmwareDeviceRestartError.bindingChanged }
+        }) else { throw ScreenFirmwareDeviceRestartError.notSent }
 
         do {
             try await writeFrame(
@@ -1220,7 +1224,8 @@ public final class CDCTransport: @unchecked Sendable {
             if !Self.isFencedWriteError(error) {
                 throw ScreenFirmwareDeviceRestartError.writeFailed(error.localizedDescription)
             }
-            throw ScreenFirmwareDeviceRestartError.bindingChanged
+            // CDCWriter and POSIXCDCConnection refuse a fenced write only before its first byte.
+            throw ScreenFirmwareDeviceRestartError.notSent
         }
 
         try await registration.box.wait(timeout: firmwareInspectionTimeout)

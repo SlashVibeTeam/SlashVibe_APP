@@ -132,7 +132,7 @@ enum AgentComposition {
         let screenFirmwareUpdate = ScreenFirmwareUpdateComposition.make(
             provider: maintenancePort,
             deviceInspector: screen.deviceEndpoint.renumbering(maintenancePort),
-            deviceRestarter: maintenancePort,
+            deviceRestarter: screen.deviceEndpoint.renumbering(restarter: maintenancePort),
             currentScreenEndpoint: { [deviceEndpointStore] in
                 deviceEndpointStore.endpointRegistry[
                     DeviceEndpointStore.primaryScreenEndpointID

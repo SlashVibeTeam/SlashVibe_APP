@@ -57,8 +57,12 @@ struct ScreenFirmwareUpdateCompositionTests {
             target: .tx, productID: "AC710TX", version: "1.1.0.111", revision: 0x0101006F,
             byteCount: 1, sha256: String(repeating: "a", count: 64)))
         if pendingActivation { try await micJournal.reserve(pending) }
+        // A restart asked for by hand goes to the connection the Screen is on.
+        let screen = DeviceEndpointSnapshot(
+            descriptor: .init(logicalEndpointID: .init(rawValue: "primary-screen"), role: .screen),
+            bindingGeneration: .init(rawValue: 4), status: .ready)
         let composition = ScreenFirmwareUpdateComposition.make(provider: provider, deviceInspector: inspector,
-            deviceRestarter: OfflineFirmwareDeviceRestarter(), currentScreenEndpoint: { nil }, isVoiceBusy: { false },
+            deviceRestarter: OfflineFirmwareDeviceRestarter(), currentScreenEndpoint: { screen }, isVoiceBusy: { false },
             journalURL: journalURL)
 
         if entry == "restart" {
@@ -284,7 +288,7 @@ private final class OfflineFirmwareDeviceInspector: ScreenFirmwareDeviceInspecto
 }
 
 private struct OfflineFirmwareDeviceRestarter: ScreenFirmwareDeviceRestartPort {
-    func restartCurrentDevice() {}
+    func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) {}
 }
 
 private final class OfflineFirmwareSession: FirmwareMaintenanceSession, @unchecked Sendable {

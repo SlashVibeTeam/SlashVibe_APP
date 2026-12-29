@@ -272,8 +272,9 @@ struct DeviceRuntimeIPCContractTests {
 
         _ = try await client.maintenance.inspectCurrentDevice()
         #expect(harness.maintenance.inspectionCount == 1)
-        try await client.maintenance.restartCurrentDevice()
+        try await client.maintenance.restartCurrentDevice(expectedGeneration: .init(rawValue: 9))
         #expect(harness.maintenance.restartCount == 1)
+        #expect(harness.maintenance.restartGenerations == [.init(rawValue: 9)])
         await client.shutdown()
         await harness.server.stop()
     }
@@ -399,8 +400,26 @@ struct DeviceRuntimeIPCContractTests {
         harness.maintenance.restartError = ScreenFirmwareDeviceRestartError.deviceNotReady
 
         await #expect(throws: ScreenFirmwareDeviceRestartError.deviceNotReady) {
-            try await client.maintenance.restartCurrentDevice()
+            try await client.maintenance.restartCurrentDevice(expectedGeneration: .initial)
         }
+        await client.shutdown()
+        await harness.server.stop()
+    }
+
+    @Test(.bug(id: "restart-hits-replacement-screen",
+               "a restart refused for a replaced connection has to stay apart from one that may have reached the device"))
+    func aRestartRefusedForAReplacedConnectionArrivesAsNotSent() async throws {
+        let harness = DeviceRuntimeIPCContractHarness()
+        defer { harness.cleanup() }
+        try await harness.start()
+        let client = DeviceRuntimeIPCClient()
+        try await client.connect(socketPath: harness.socketPath)
+        harness.maintenance.restartError = ScreenFirmwareDeviceRestartError.notSent
+
+        await #expect(throws: ScreenFirmwareDeviceRestartError.notSent) {
+            try await client.maintenance.restartCurrentDevice(expectedGeneration: .init(rawValue: 4))
+        }
+        #expect(harness.maintenance.restartGenerations == [.init(rawValue: 4)])
         await client.shutdown()
         await harness.server.stop()
     }

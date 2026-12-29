@@ -37,7 +37,7 @@ enum ScreenFirmwareUpdateComposition {
             activationJournal: journal,
             currentScreenEndpoint: currentScreenEndpoint,
             restartDevice: {
-                try await deviceRestarter.restartCurrentDevice()
+                try await deviceRestarter.restartCurrentDevice(expectedGeneration: $0)
             },
             isVoiceBusy: isVoiceBusy,
             validatePeripheralActivation: {

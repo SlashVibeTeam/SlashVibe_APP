@@ -23,7 +23,7 @@ public struct CDCFirmwareMaintenanceTransport: FirmwareMaintenanceSessionStarter
     public func queryMicFirmwareStatus(target: DeviceFirmwareTarget) async throws -> MicFirmwareObservation {
         try await transport.queryMicFirmwareStatus(target: target)
     }
-    public func restartCurrentDevice() async throws {
-        try await transport.restartCurrentDevice()
+    public func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) async throws {
+        try await transport.restartCurrentDevice(expectedGeneration: expectedGeneration)
     }
 }

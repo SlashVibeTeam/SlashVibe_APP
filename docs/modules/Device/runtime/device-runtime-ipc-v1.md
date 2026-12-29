@@ -69,7 +69,8 @@ Field schemas are authoritatively the `Codable` representations of the reference
 | `debug.requestInputDiagnostics` | — | Tutorial polling call (response arrives on `inputDiagnostics`) |
 | `debug.requestBoardLED` | `enabled: Bool?` → `ScreenLEDObservation` | `ScreenLEDPort` |
 | `maintenance.acquireSession` | — → `sessionId: String` | `FirmwareMaintenanceSessionStarter` |
-| `maintenance.inspectCurrentDevice` / `.restartCurrentDevice` | See `ScreenFirmwareDeviceInspector` / `ScreenFirmwareDeviceRestartPort` | Maintenance port |
+| `maintenance.inspectCurrentDevice` | — → `ScreenFirmwareDeviceObservation` | `ScreenFirmwareDeviceInspector` |
+| `maintenance.restartCurrentDevice` | `EndpointBindingGeneration` | `ScreenFirmwareDeviceRestartPort` (restarts that binding only; any other fails with `notSent`, nothing written) |
 | `maintenance.queryRunningFirmwareVersion` | — → `String` | `DeviceLightMaintenanceSource` (address-2 `diag.firmware.read`, no maintenance session) |
 | `maintenance.queryControllerUSB` | — → `ControllerUSBObservation` | `DeviceLightMaintenanceSource` (address-4 `SVDBG:TXUSB STATUS`) |
 | `maintenance.queryMicStatus` | `DeviceFirmwareTarget` → `MicFirmwareObservation` | `DeviceLightMaintenanceSource` (address-5 `0x24`/`0x54` lightweight status) |
