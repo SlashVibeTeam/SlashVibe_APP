@@ -76,6 +76,163 @@ import SlashVibeDomain
         return (installer, URL(fileURLWithPath: spec.configPath), flag)
     }
 
+    /// Each line of `config` that sets one of our hashes, rewritten from the value it holds.
+    private func rewritingTrustedHashes(in config: String, _ rewrite: (_ value: Substring) -> String) -> String {
+        let setting = "trusted_hash = "
+        return config.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.hasPrefix(setting) ? rewrite($0.dropFirst(setting.count)) : String($0) }
+            .joined(separator: "\n")
+    }
+
+    struct RespelledHash: Sendable {
+        let key: String
+        let stale: String
+    }
+
+    /// TOML spellings of a `trusted_hash` setting that no longer matches. The last value holds lines that look like a
+    /// setting and like a table header.
+    private static let respelledHashes = [
+        RespelledHash(key: #""trusted_hash""#, stale: #""sha256:stale""#),
+        RespelledHash(key: "'trusted_hash'", stale: "'sha256:stale'"),
+        RespelledHash(key: #""trusted\u005Fhash""#, stale: #""sha256:stale""#),
+        RespelledHash(key: "trusted_hash",
+                      stale: "\"\"\"\nsha256:stale\ntrusted_hash = 1\n[hooks.state.\"x\"]\n\"\"\""),
+    ]
+
+    @Test(.bug(id: "codex-trust-key-spelling", "A respelled trusted_hash kept Codex from being connected again"),
+          arguments: HookInstallerTests.respelledHashes)
+    func disconnectingRespelledTrustLetsCodexConnectAgain(_ hash: RespelledHash) async throws {
+        let (installer, _, flag) = try await connectCodex()
+        let connected = try String(contentsOf: flag, encoding: .utf8)
+        let respelled = rewritingTrustedHashes(in: connected) { _ in "\(hash.key) = \(hash.stale)" }
+        try Data(respelled.utf8).write(to: flag)
+        let unconnected = "[features]\nhooks = true\n"
+
+        try await installer.uninstallProvider(named: "codex")
+        #expect(try String(contentsOf: flag, encoding: .utf8) == unconnected)
+        try await installer.uninstallProvider(named: "codex")
+        #expect(try String(contentsOf: flag, encoding: .utf8) == unconnected)
+
+        try await installer.installProvider(named: "codex")
+        #expect(try String(contentsOf: flag, encoding: .utf8) == connected)
+        try await installer.installProvider(named: "codex")
+        #expect(try String(contentsOf: flag, encoding: .utf8) == connected)
+    }
+
+    @Test(.bug(id: "codex-trust-key-spelling", "Reconnecting added a second trusted_hash beside a respelled one"),
+          arguments: HookInstallerTests.respelledHashes)
+    func reconnectingChangesOnlyTheStaleHashValue(_ hash: RespelledHash) async throws {
+        let (installer, _, flag) = try await connectCodex()
+        let connected = try String(contentsOf: flag, encoding: .utf8)
+        let respelled = rewritingTrustedHashes(in: connected) { _ in "  \(hash.key) = \(hash.stale)  # mine" }
+        try Data(respelled.utf8).write(to: flag)
+
+        try await installer.installProvider(named: "codex")
+
+        let expected = rewritingTrustedHashes(in: connected) { "  \(hash.key) = \($0)  # mine" }
+        #expect(try String(contentsOf: flag, encoding: .utf8) == expected)
+        try await installer.installProvider(named: "codex")
+        #expect(try String(contentsOf: flag, encoding: .utf8) == expected)
+    }
+
+    @Test(.bug(id: "codex-trust-key-spelling", "Each connect and disconnect left the config longer"),
+          arguments: [
+              "[features]\nhooks = true\n",
+              "[features]\r\nhooks = true\r\n",
+              "\u{FEFF}[features]\nhooks = true\n",
+              "\u{FEFF}# mine\r\n[features]\r\nhooks = true\r\n\r\n",
+          ])
+    func disconnectingRemovesExactlyWhatConnectingAdded(_ original: String) async throws {
+        let newline = original.contains("\r\n") ? "\r\n" : "\n"
+        let flag = dir.appendingPathComponent("config.toml")
+        try Data(original.utf8).write(to: flag)
+        for _ in 1...3 {
+            let (installer, _, _) = try await connectCodex()
+            #expect(try Data(contentsOf: flag).starts(with: Data(original.utf8)))
+            try await installer.uninstallProvider(named: "codex")
+            #expect(try Data(contentsOf: flag) == Data(original.utf8))
+        }
+
+        let (installer, _, _) = try await connectCodex()
+        let later = Data([newline, "[mine]", newline, "note = 1", newline].joined().utf8)
+        try (Data(contentsOf: flag) + later).write(to: flag)
+        try await installer.uninstallProvider(named: "codex")
+
+        #expect(try Data(contentsOf: flag) == Data(original.utf8) + later)
+    }
+
+    struct HeaderSpelling: Sendable {
+        let open: String
+        let close: String
+    }
+
+    @Test(.bug(id: "codex-trust-key-spelling", "A respelled trust table header was refused or left behind"),
+          arguments: [
+              HeaderSpelling(open: "[hooks.state.'", close: "']"),
+              HeaderSpelling(open: "[ hooks . \"state\" . \"", close: "\" ]  # note"),
+          ])
+    func respelledTrustTablesAreFoundByConnectAndDisconnect(_ header: HeaderSpelling) async throws {
+        let (installer, _, flag) = try await connectCodex()
+        let respelled = try String(contentsOf: flag, encoding: .utf8)
+            .replacingOccurrences(of: "[hooks.state.\"", with: header.open)
+            .replacingOccurrences(of: "\"]\n", with: header.close + "\n")
+        try Data(respelled.utf8).write(to: flag)
+
+        try await installer.installProvider(named: "codex")
+        #expect(try String(contentsOf: flag, encoding: .utf8) == respelled)
+        try await installer.uninstallProvider(named: "codex")
+        #expect(try String(contentsOf: flag, encoding: .utf8) == "[features]\nhooks = true\n")
+    }
+
+    /// Lines standing where one of our hashes stood. The bracketed ones have taken in a table the user wrote.
+    private static let unrewritableTrustLines = [
+        "note = \"unfinished\n",
+        "not toml\n",
+        "\"a\\qb\" = 1\n",
+        "trusted_hash = [\n[projects.x]\ntrust_level = \"trusted\"\n]\n",
+        "trusted_hash = \"a\" [\n[projects.x]\ntrust_level = \"trusted\"\n] \"b\"\n",
+        "trusted_hash = \"\"\"a\"\"\" [\n[projects.x]\ntrust_level = \"trusted\"\n]\n",
+        "enabled = {\n[projects.x]\ntrust_level = \"trusted\"\n}\n",
+        "trusted_content_hash = [\"a\"]\n",
+    ]
+
+    @Test(.bug(id: "codex-trust-key-spelling", "Rewriting an unreadable or unclosed trust table lost the user's lines"),
+          arguments: HookInstallerTests.unrewritableTrustLines)
+    func connectAndDisconnectAreRefusedWhileOurTrustTableCannotBeRewritten(_ lines: String) async throws {
+        let (installer, hooks, flag) = try await connectCodex()
+        var config = try String(contentsOf: flag, encoding: .utf8)
+        let hash = try #require(config.range(of: "trusted_hash = \"sha256:[0-9a-f]+\"\n", options: .regularExpression))
+        config.replaceSubrange(hash, with: lines)
+        try Data(config.utf8).write(to: flag)
+        let files = [hooks, flag, manifestURL]
+        let previous = try files.map { try Data(contentsOf: $0) }
+
+        await #expect(throws: HookInstaller.InstallError.unsupportedConfiguration) {
+            try await installer.installProvider(named: "codex")
+        }
+        await #expect(throws: HookInstaller.InstallError.unsupportedConfiguration) {
+            try await installer.uninstallProvider(named: "codex")
+        }
+
+        #expect(try files.map { try Data(contentsOf: $0) } == previous)
+    }
+
+    @Test(.bug(id: "codex-trust-key-spelling", "Disconnecting must leave what is not ours as it was written"))
+    func disconnectingKeepsOtherTrustTablesAndUnreadableLines() async throws {
+        let flag = dir.appendingPathComponent("config.toml")
+        let theirs = "[features]\nhooks = true\n[hooks.state.\"other\"]\n"
+            + "\"trusted_hash\" = \"sha256:theirs\"\n'enabled' = false\n"
+        try Data(theirs.utf8).write(to: flag)
+        let (installer, _, _) = try await connectCodex()
+        #expect(try Data(contentsOf: flag).starts(with: Data(theirs.utf8)))
+        let unreadable = "[not a table]\nnot toml\n"
+        try (Data(contentsOf: flag) + Data(unreadable.utf8)).write(to: flag)
+
+        try await installer.uninstallProvider(named: "codex")
+
+        #expect(try String(contentsOf: flag, encoding: .utf8) == theirs + unreadable)
+    }
+
     /// Shape for a CLI that is not installed: configPath falls under a directory that "is only created on the CLI's first run".
     private func absentCLISpec() -> HookInstaller.ProviderSpec {
         .init(
@@ -326,6 +483,10 @@ import SlashVibeDomain
         "[features.multi_agent]\nenabled = true\n",
         "[hooks.state.\"/Users/someone/hooks.json:stop:0:0\"]\nenabled = false\ntrusted_content_hash = \"00\"\n",
         "model = \"mine\"\r\nargs = [\r\n  \"-l\",\r\n]\r\n[[history]]\r\nname = \"local\"\r\n",
+        "[hooks.state.'x']\n",
+        "\"tab\there \\x41 \\e \\U0001F600\" = 1\n\"\u{301}mark\" = 2\n",
+        // Names that differ only in Unicode normalization are different names.
+        "\"\u{E9}\" = 1\n\"e\u{301}\" = 2\n[t.\"\u{E9}\"]\n[t.\"e\u{301}\"]\n[[\"\u{E9}\"]]\n[\"e\u{301}\"]\n",
     ]
 
     @Test(.bug(id: "codex-connect-valid-toml", "Ordinary settings in config.toml kept Codex from being connected"),
@@ -444,7 +605,7 @@ import SlashVibeDomain
                       "[features]\nhooks = true\nhooks = false\n", "features.hooks = false\n", "not toml",
                       "[features]\n\"hooks\" = false\n", "features = { hooks = true }\n", "[[features]]\n",
                       "[features]\nhooks.x = true\n", "[features.hooks]\n", "[[hooks.PreToolUse]]\n",
-                      "hooks.state = {}\n", "[hooks.state.'x']\n", "[[t]]\na = 1\na = 2\n", "[t]\n[t]\n",
+                      "hooks.state = {}\n", "\"a\\/b\" = 1\n", "\"a\\uD800\" = 1\n", "a = 1\u{A0}\n", "[[t]]\na = 1\na = 2\n", "[t]\n[t]\n",
                       "note = \"\"\"\nunfinished\n", "note = \"unfinished\n"])
     func ambiguousOrDisabledConfigPreventsAllHookWrites(_ text: String) async throws {
         let flag = dir.appendingPathComponent("config.toml")

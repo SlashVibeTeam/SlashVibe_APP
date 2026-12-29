@@ -183,7 +183,8 @@ public enum CodexHookTrustWriter {
         }
 
         var entries: [TrustEntry] = []
-        for (eventPascalCase, rawGroups) in hooks {
+        // In a fixed order: the dictionary's own changes between calls, and the trust tables are appended in this one.
+        for (eventPascalCase, rawGroups) in hooks.sorted(by: { $0.key < $1.key }) {
             guard let eventLabel = eventKeyLabel(eventPascalCase) else { continue }
             guard let groups = rawGroups as? [[String: Any]] else { continue }
             for (groupIndex, group) in groups.enumerated() {
@@ -331,122 +332,136 @@ public enum CodexHookTrustWriter {
         return expected.filter { existing[$0.key] != $0.trustedHash }
     }
 
-    /// Mapping from key to trusted_hash for each `[hooks.state."<key>"]` sub-table in config.toml.
+    /// Mapping from key to trusted_hash for each `[hooks.state."<key>"]` sub-table in config.toml. A value that is not
+    /// a single-line string has no entry.
     static func existingTrustedHashes(inConfigTomlData data: Data) -> [String: String] {
-        guard let text = String(data: data, encoding: .utf8) else { return [:] }
+        guard let text = CodexConfigScanner.decode(data)?.text else { return [:] }
+        let statements = CodexConfigScanner.statements(text).statements
         var hashes: [String: String] = [:]
-        for (key, range) in trustSectionRanges(in: text) {
-            for line in text[range].split(whereSeparator: \.isNewline) {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard trimmed.hasPrefix("trusted_hash"),
-                      let equalsIndex = trimmed.firstIndex(of: "=") else { continue }
-                hashes[key] = trimmed[trimmed.index(after: equalsIndex)...].prefix { $0 != "#" }
-                    .trimmingCharacters(in: .whitespaces)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            }
+        for (key, range) in trustTables(in: statements) {
+            guard let value = trustedHashValue(in: statements[range]) else { continue }
+            hashes[key] = decodedString(at: value, in: text)
         }
         return hashes
     }
 
-    // MARK: - config.toml trust entry read/write (line-level editing, idempotent)
+    // MARK: - config.toml trust entry read/write (statement-level editing, idempotent)
 
-    /// Merge trust entries into config.toml content: an existing `[hooks.state."<key>"]` has its hash updated in place,
-    /// a missing one is appended to the end of the file as a sub-table (appending a table header in TOML is always valid and never produces duplicate keys).
+    /// Merge trust entries into config.toml content: an existing `[hooks.state."<key>"]` has its hash value updated in
+    /// place, a missing one is appended to the end of the file as a sub-table (appending a table header in TOML is
+    /// always valid and never produces duplicate keys).
     public static func mergingTrustEntries(
         _ entries: [TrustEntry],
         intoConfigTomlData configTomlData: Data
     ) -> Data {
-        guard var text = String(data: configTomlData, encoding: .utf8) else { return configTomlData }
+        guard let decoded = CodexConfigScanner.decode(configTomlData) else { return configTomlData }
+        var text = decoded.text
 
         let newline = text.contains("\r\n") ? "\r\n" : "\n"
         for entry in entries {
-            if let range = trustSectionRanges(in: text).first(where: { $0.0 == entry.key })?.1 {
-                text = replacingTrustedHash(of: range, in: text, with: entry.trustedHash)
-            } else {
+            let statements = CodexConfigScanner.statements(text).statements
+            let value = "\"\(entry.trustedHash)\""
+            guard let range = trustTables(in: statements).first(where: { $0.key == entry.key })?.range else {
                 if !text.hasSuffix(newline), !text.isEmpty { text += newline }
-                text += [ "", "[hooks.state.\"\(entry.key)\"]", "trusted_hash = \"\(entry.trustedHash)\"", "" ]
+                text += [ "", "[hooks.state.\"\(entry.key)\"]", "trusted_hash = \(value)", "" ]
                     .joined(separator: newline)
+                continue
+            }
+            if let stored = trustedHashValue(in: statements[range]) {
+                if decodedString(at: stored, in: text) != entry.trustedHash { text.replaceSubrange(stored, with: value) }
+            } else {
+                let header = statements[range.lowerBound].range
+                let line = "trusted_hash = \(value)"
+                // A header at the end of the file may have no ending of its own.
+                let hasEnding = text[header].utf8.last == UInt8(ascii: "\n")
+                text.insert(contentsOf: hasEnding ? line + newline : newline + line, at: header.upperBound)
             }
         }
-        return Data(text.utf8)
+        return decoded.byteOrderMark + Data(text.utf8)
     }
 
     /// Keys Codex itself writes into a hook state table (`HookStateToml` in codex-rs/config/src/hook_config.rs).
     static let hookStateKeys: Set<String> = ["enabled", "trusted_hash", "trusted_content_hash"]
 
     /// Remove the trust held by the `[hooks.state."<key>"]` sub-tables of the given keys (for uninstall).
-    /// Throws, rather than edit, when the text is not UTF-8 or ends inside a multi-line value.
+    /// A table holding only hook state goes away with the blank line before it, which connecting writes; its comment
+    /// and blank lines stay. A table holding anything else keeps its header and loses only `trusted_hash`: without the
+    /// header those settings would fall into the preceding table.
+    /// Throws, rather than edit, when the text is not UTF-8 or ends inside a multi-line value, or when one of those
+    /// tables holds a line that cannot be read or a hook state value that is not a scalar.
     public static func removingTrustEntries(
         keys: Set<String>,
         fromConfigTomlData configTomlData: Data
     ) throws -> Data {
         guard !keys.isEmpty else { return configTomlData }
-        guard var text = String(data: configTomlData, encoding: .utf8), CodexConfigScanner.scan(text).isComplete else {
+        guard let decoded = CodexConfigScanner.decode(configTomlData) else {
             throw HookInstaller.InstallError.unsupportedConfiguration
         }
-        for (key, range) in trustSectionRanges(in: text).reversed() where keys.contains(key) {
-            text.replaceSubrange(range, with: removingHookState(from: String(text[range])))
-        }
-        return Data(text.utf8)
-    }
+        let text = decoded.text
+        let (statements, isComplete) = CodexConfigScanner.statements(text)
+        guard isComplete else { throw HookInstaller.InstallError.unsupportedConfiguration }
 
-    /// A table holding only hook state goes away, comment lines aside. A table holding anything else keeps its header
-    /// and loses only `trusted_hash`: without the header those settings would fall into the preceding table.
-    private static func removingHookState(from section: String) -> String {
-        var statements: [Substring] = []
-        for line in CodexConfigScanner.scan(section).lines {
-            if line.isTopLevel {
-                statements.append(section[line.range])
-            } else if let last = statements.indices.last {
-                statements[last] = section[statements[last].startIndex..<line.range.upperBound]
+        var removed = Set<Int>()
+        for (key, range) in trustTables(in: statements) where keys.contains(key) {
+            var settings: [(index: Int, key: [String])] = []
+            for index in range.dropFirst() {
+                switch statements[index].content {
+                case let .setting(name, _, isScalar):
+                    guard isScalar || name.count != 1 || !hookStateKeys.contains(name[0]) else {
+                        throw HookInstaller.InstallError.unsupportedConfiguration
+                    }
+                    settings.append((index, name))
+                case .unreadable: throw HookInstaller.InstallError.unsupportedConfiguration
+                case .blank, .comment, .table: break
+                }
+            }
+            if settings.allSatisfy({ $0.key.count == 1 && hookStateKeys.contains($0.key[0]) }) {
+                removed.insert(range.lowerBound)
+                removed.formUnion(settings.map(\.index))
+                if range.lowerBound > 0, case .blank = statements[range.lowerBound - 1].content {
+                    removed.insert(range.lowerBound - 1)
+                }
+            } else {
+                removed.formUnion(settings.filter { $0.key == ["trusted_hash"] }.map(\.index))
             }
         }
-        let header = statements.removeFirst()
-        let settings = statements.map { statement -> (key: String?, text: Substring) in
-            let trimmed = statement.trimmingCharacters(in: .whitespacesAndNewlines)
-            let isSetting = !trimmed.isEmpty && !trimmed.hasPrefix("#")
-            return (isSetting ? trimmed.prefix { $0 != "=" }.trimmingCharacters(in: .whitespaces) : nil, statement)
-        }
-        if settings.allSatisfy({ $0.key.map(hookStateKeys.contains) ?? true }) {
-            return settings.filter { $0.key == nil && $0.text.contains("#") }.map { String($0.text) }.joined()
-        }
-        return String(header) + settings.filter { $0.key != "trusted_hash" }.map { String($0.text) }.joined()
+        let kept = statements.indices.filter { !removed.contains($0) }.map { text[statements[$0].range] }.joined()
+        return decoded.byteOrderMark + Data(kept.utf8)
     }
 
-    /// Parse the full section of each `[hooks.state."<key>"]` sub-table in config.toml (from the header line to before the next table header).
-    private static func trustSectionRanges(in text: String) -> [(String, Range<String.Index>)] {
-        var sections: [(String, Range<String.Index>)] = []
-        var current: (key: String, start: String.Index)?
-        for range in CodexConfigScanner.scan(text).lines.filter(\.isTopLevel).map(\.range) {
-            let line = text[range].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard line.hasPrefix("[") else { continue }
-            if let current { sections.append((current.key, current.start..<range.lowerBound)) }
-            current = trustSectionKey(of: line).map { ($0, range.lowerBound) }
+    /// The `[hooks.state."<key>"]` sub-tables in any spelling, each from its header to before the next table header.
+    private static func trustTables(
+        in statements: [CodexConfigScanner.Statement]
+    ) -> [(key: String, range: Range<Int>)] {
+        var tables: [(key: String, range: Range<Int>)] = []
+        var current: (key: String, start: Int)?
+        for (index, statement) in statements.enumerated() {
+            var key: String?
+            switch statement.content {
+            case let .table(path, isArray):
+                if !isArray, path.count == 3, path[0] == "hooks", path[1] == "state" { key = path[2] }
+            case .unreadable(startsWithBracket: true):
+                break
+            default:
+                continue
+            }
+            if let current { tables.append((current.key, current.start..<index)) }
+            current = key.map { ($0, index) }
         }
-        if let current { sections.append((current.key, current.start..<text.endIndex)) }
-        return sections
+        if let current { tables.append((current.key, current.start..<statements.endIndex)) }
+        return tables
     }
 
-    private static func trustSectionKey(of line: String) -> String? {
-        guard line.hasPrefix("[hooks.state.\""), let end = line.range(of: "\"]") else { return nil }
-        return String(line[..<end.lowerBound].dropFirst("[hooks.state.\"".count))
+    private static func trustedHashValue(in table: ArraySlice<CodexConfigScanner.Statement>) -> Range<String.Index>? {
+        for statement in table {
+            if case let .setting(key, value, _) = statement.content, key == ["trusted_hash"] { return value }
+        }
+        return nil
     }
 
-    private static func replacingTrustedHash(
-        of range: Range<String.Index>,
-        in text: String,
-        with hash: String
-    ) -> String {
-        let section = String(text[range])
-        // From the whole text: a header at the end of the file has no ending of its own.
-        let newline = text.contains("\r\n") ? "\r\n" : "\n"
-        var lines = section.components(separatedBy: newline)
-        if let index = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("trusted_hash") }) {
-            let comment = lines[index].firstIndex(of: "#").map { " " + lines[index][$0...] } ?? ""
-            lines[index] = "trusted_hash = \"\(hash)\"" + comment
-        } else if let headerIndex = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("[hooks.state.") }) {
-            lines.insert("trusted_hash = \"\(hash)\"", at: headerIndex + 1)
-        }
-        return text[..<range.lowerBound] + lines.joined(separator: newline) + text[range.upperBound...]
+    /// The single-line string that is the whole value, decoded.
+    private static func decodedString(at value: Range<String.Index>, in text: String) -> String? {
+        guard let string = CodexConfigScanner.quotedString(text[value].utf8), string.rest.isEmpty else { return nil }
+        return string.value
     }
 }

@@ -334,7 +334,8 @@ public actor HookInstaller {
     /// Uninstall a single provider: remove managed hooks + Codex trust entries + manifest entry.
     /// The relay binary is kept (it may be shared by other providers; startup reconcile refreshes it as needed).
     /// A hooks file that is not valid hook config is left alone when it names no managed entry, and fails the uninstall
-    /// when it does. Codex `config.toml` may use any TOML, but one that ends inside a multi-line value fails it too.
+    /// when it does. Codex `config.toml` may use any TOML, but one that ends inside a multi-line value, or whose trust
+    /// tables of ours cannot be rewritten (`CodexHookTrustWriter.removingTrustEntries`), fails it too.
     public func uninstallProvider(named name: String) async throws {
         guard let spec = providers.first(where: { $0.provider == name }) else {
             throw InstallError.providerNotFound

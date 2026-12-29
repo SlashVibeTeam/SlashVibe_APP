@@ -221,6 +221,24 @@ struct CodexHookTrustWriterTests {
         #expect(fromEmpty.count == expected.count)
     }
 
+    @Test(.bug(id: "codex-trust-key-spelling", "A trusted hook read as untrusted under a respelled key or value"),
+          arguments: [("\"trusted_hash\"", "\""), ("'trusted_hash'", "'"), ("\"trusted\\u005Fhash\"", "\"")])
+    func matchingHashIsTrustedInAnySpelling(key: String, quote: String) throws {
+        let ours = ["type": "command", "command": "relay \(marker)", "timeout": 45] as [String: Any]
+        let hooksData = try JSONSerialization.data(withJSONObject: [
+            "hooks": ["Stop": [["hooks": [ours]]] as [Any]],
+        ] as [String: Any])
+        let entry = try #require(CodexHookTrustWriter.trustEntries(
+            hooksJSONData: hooksData, hooksJSONPath: hooksJSONPath, marker: marker
+        ).first)
+        let config = "[hooks.state.'\(entry.key)']\n\(key) = \(quote)\(entry.trustedHash)\(quote) # mine\n"
+
+        #expect(try CodexHookTrustWriter.missingTrustEntries(
+            hooksJSONData: hooksData, hooksJSONPath: hooksJSONPath, marker: marker,
+            configTomlData: Data(config.utf8)
+        ).isEmpty)
+    }
+
     /// Version gate: blocks only versions below 0.129.0 (no upper bound — a routine Codex update must not interrupt trust);
     /// a prerelease version (0.151.0-alpha.7.1) is compared by its numeric triple.
     /// Stubs always reproduce the real output shape (trailing newline): a missing newline once let the whole group of tests stay green while
