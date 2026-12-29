@@ -6,6 +6,9 @@ import SlashVibeDeviceProtocols
 /// one the image went into: the receiver is inside the Screen the record names, and the controller reports no identity, so
 /// its record is never concluded here. It only reads, through light queries: they open no maintenance session, so the
 /// Screen keeps its display session, and nothing is written to the device.
+///
+/// Which Screen is attached comes from the physical Screen's own connection state. The endpoint registry would show the
+/// simulated device whenever the Screen is not ready, an update session included.
 struct MicFirmwareActivationCheck: Sendable {
     enum Verdict: Sendable, Equatable {
         case installed
@@ -14,7 +17,7 @@ struct MicFirmwareActivationCheck: Sendable {
     }
 
     let lightQueries: any DeviceLightMaintenanceSource
-    let currentScreenEndpoint: @Sendable () async -> DeviceEndpointSnapshot?
+    let physicalScreenState: @Sendable () async -> ScreenConnectionState?
     let isVoiceBusy: @Sendable () async -> Bool
     let stableDuration: Duration
     /// How long after the start a stretch that reaches `stableDuration` may still begin; the receiver reboots in this
@@ -31,9 +34,9 @@ struct MicFirmwareActivationCheck: Sendable {
         } else if record.screenIdentity == nil {
             reason = "The update did not record which Screen it went through."
         } else {
-            guard let attached = await currentScreenEndpoint(), attached.status == .ready,
-                  attached.descriptor.deviceInstanceIdentity != record.screenIdentity else { return nil }
-            reason = attached.descriptor.deviceInstanceIdentity == nil
+            guard let attached = await physicalScreenState(), attached.phase == .ready,
+                  attached.deviceInstanceIdentity != record.screenIdentity else { return nil }
+            reason = attached.deviceInstanceIdentity == nil
                 ? "The connected Screen reports no identity."
                 : "The update went through another Screen than the one connected."
         }
@@ -51,7 +54,7 @@ struct MicFirmwareActivationCheck: Sendable {
 
     /// Of the Screen on the current connection; nil when there is none or it reports none.
     func screenIdentity() async -> DeviceInstanceIdentity? {
-        await currentScreenEndpoint()?.descriptor.deviceInstanceIdentity
+        await physicalScreenState()?.deviceInstanceIdentity
     }
 
     /// Reads nothing while voice is busy. What was read counts only if voice is still idle and the Screen the record names
@@ -87,8 +90,8 @@ struct MicFirmwareActivationCheck: Sendable {
 
     /// The connection on which the named Screen is ready.
     private func readyBinding(of screen: DeviceInstanceIdentity?) async -> EndpointBindingGeneration? {
-        guard let screen, let attached = await currentScreenEndpoint(), attached.status == .ready,
-              attached.descriptor.deviceInstanceIdentity == screen else { return nil }
+        guard let screen, let attached = await physicalScreenState(), attached.phase == .ready,
+              attached.deviceInstanceIdentity == screen else { return nil }
         return attached.bindingGeneration
     }
 }

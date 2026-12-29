@@ -140,6 +140,7 @@ enum AgentComposition {
                 ]
             },
             lightQueries: maintenancePort,
+            physicalScreenState: { [endpoint = screen.deviceEndpoint] in await endpoint.physicalScreenState },
             isVoiceBusy: isVoiceBusy
         )
         let screenDebugControlHandler = ScreenDebugComposition.make(

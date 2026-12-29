@@ -18,7 +18,8 @@ struct ScreenFirmwareUpdateCompositionTests {
         let provider = OfflineFirmwareSessionStarter()
         let composition = ScreenFirmwareUpdateComposition.make(provider: provider,
             deviceInspector: OfflineFirmwareDeviceInspector(), deviceRestarter: OfflineFirmwareDeviceRestarter(),
-            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), isVoiceBusy: { false },
+            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), physicalScreenState: { nil },
+            isVoiceBusy: { false },
             journalURL: directory.appendingPathComponent("screen-activation.json"))
         // The package is passed in, the same way the install workflow hands each target its package.
         let fixture = try MicImageFixture(target: target, directory: directory)
@@ -63,7 +64,8 @@ struct ScreenFirmwareUpdateCompositionTests {
             bindingGeneration: .init(rawValue: 4), status: .ready)
         let composition = ScreenFirmwareUpdateComposition.make(provider: provider, deviceInspector: inspector,
             deviceRestarter: OfflineFirmwareDeviceRestarter(),
-            currentScreenEndpoint: { screen }, lightQueries: OfflineLightQueries(), isVoiceBusy: { false },
+            currentScreenEndpoint: { screen }, lightQueries: OfflineLightQueries(), physicalScreenState: { nil },
+            isVoiceBusy: { false },
             journalURL: journalURL)
 
         if entry == "restart" {
@@ -101,16 +103,16 @@ struct ScreenFirmwareUpdateCompositionTests {
             byteCount: 1, sha256: String(repeating: "a", count: 64)),
             screenIdentity: .init(rawValue: "A1B2C3D4E5F6"))
         try await micJournal.reserve(pending)
-        func screen(_ identity: String, _ status: DeviceEndpointStatus) -> DeviceEndpointSnapshot {
-            .init(descriptor: .init(logicalEndpointID: .init(rawValue: "primary-screen"),
-                                    deviceInstanceIdentity: .init(rawValue: identity), role: .screen),
-                  bindingGeneration: .init(rawValue: 4), status: status)
+        func screen(_ identity: String, _ phase: ScreenConnectionPhase) -> ScreenConnectionState {
+            .init(phase: phase, bindingGeneration: .init(rawValue: 4),
+                  deviceInstanceIdentity: .init(rawValue: identity))
         }
         let attached = EndpointBox(screen("0102030405F6", shownOnOpening ? .ready : .disconnected))
         let composition = ScreenFirmwareUpdateComposition.make(provider: OfflineFirmwareSessionStarter(),
             deviceInspector: OfflineFirmwareDeviceInspector(), deviceRestarter: OfflineFirmwareDeviceRestarter(),
-            currentScreenEndpoint: { await attached.value }, lightQueries: OfflineLightQueries(),
-            isVoiceBusy: { false }, journalURL: directory.appendingPathComponent("screen-activation.json"))
+            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(),
+            physicalScreenState: { await attached.value }, isVoiceBusy: { false },
+            journalURL: directory.appendingPathComponent("screen-activation.json"))
         let workflow = composition.workflowCoordinator
         let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
         let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote, isServiceActive: { true })
@@ -153,7 +155,8 @@ struct ScreenFirmwareUpdateCompositionTests {
             provider: provider,
             deviceInspector: deviceInspector,
             deviceRestarter: OfflineFirmwareDeviceRestarter(),
-            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), isVoiceBusy: { false },
+            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), physicalScreenState: { nil },
+            isVoiceBusy: { false },
             journalURL: journalURL
         )
 
@@ -175,7 +178,8 @@ struct ScreenFirmwareUpdateCompositionTests {
         let composition = ScreenFirmwareUpdateComposition.make(
             provider: provider, deviceInspector: OfflineFirmwareDeviceInspector(),
             deviceRestarter: OfflineFirmwareDeviceRestarter(),
-            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), isVoiceBusy: { false })
+            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), physicalScreenState: { nil },
+            isVoiceBusy: { false })
         let handler = ScreenFirmwareUpdateControlHandler(coordinator: composition.coordinator,
             deviceCoordinator: composition.deviceCoordinator, imageInspector: composition.imageInspector)
         for target in [DeviceFirmwareTarget.p4, .tx, .rx] {
@@ -195,7 +199,8 @@ struct ScreenFirmwareUpdateCompositionTests {
             provider: OfflineFirmwareSessionStarter(),
             deviceInspector: OfflineFirmwareDeviceInspector(),
             deviceRestarter: OfflineFirmwareDeviceRestarter(),
-            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), isVoiceBusy: { false },
+            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), physicalScreenState: { nil },
+            isVoiceBusy: { false },
             journalURL: ScreenFirmwareUpdateComposition.activationJournalURL(
                 applicationSupportDirectory: applicationSupport
             )
@@ -340,11 +345,11 @@ private final class OfflineFirmwareDeviceInspector: ScreenFirmwareDeviceInspecto
 }
 
 private actor EndpointBox {
-    private(set) var value: DeviceEndpointSnapshot
+    private(set) var value: ScreenConnectionState
 
-    init(_ value: DeviceEndpointSnapshot) { self.value = value }
+    init(_ value: ScreenConnectionState) { self.value = value }
 
-    func set(_ value: DeviceEndpointSnapshot) { self.value = value }
+    func set(_ value: ScreenConnectionState) { self.value = value }
 }
 
 private struct OfflineLightQueries: DeviceLightMaintenanceSource {

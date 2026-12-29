@@ -8,8 +8,10 @@ public struct CDCPortCandidate: Sendable, Equatable {
     public let productID: UInt16?
     public let productName: String?
     public let physicalUSBRegistryID: UInt64?
-    /// The unit's USB serial string, unlike the registry ID the same across restarts and updates. It never goes to a log
-    /// or to copied diagnostics.
+    /// The unit's USB serial string, unlike the registry ID the same across restarts and updates. Only the form current
+    /// firmware derives from the factory MAC, twelve upper-case hex digits, counts: some firmware reports a fixed string
+    /// such as `SLASHVIBE_11`, shared by many units. Nothing logs this value or copies it into diagnostics, but the port
+    /// path can contain the same string, and some connection states carry the path as their reason.
     public let deviceInstanceIdentity: DeviceInstanceIdentity?
 
     public init(path: String, vendorID: UInt16? = nil, productID: UInt16? = nil,
@@ -19,6 +21,9 @@ public struct CDCPortCandidate: Sendable, Equatable {
         self.productID = productID
         self.productName = productName
         self.physicalUSBRegistryID = physicalUSBRegistryID
-        deviceInstanceIdentity = serialNumber.flatMap { $0.isEmpty ? nil : DeviceInstanceIdentity(rawValue: $0) }
+        deviceInstanceIdentity = serialNumber.flatMap { serial in
+            guard serial.count == 12, serial.allSatisfy({ "0123456789ABCDEF".contains($0) }) else { return nil }
+            return DeviceInstanceIdentity(rawValue: serial)
+        }
     }
 }

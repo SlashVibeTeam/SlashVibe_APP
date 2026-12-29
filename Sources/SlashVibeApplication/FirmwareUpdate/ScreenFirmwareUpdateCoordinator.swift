@@ -482,7 +482,7 @@ public actor ScreenFirmwareUpdateCoordinator {
         }
         return ScreenFirmwareDeviceInspection(
             observation: observation,
-            // The inspection is printed by the CLI; the USB serial behind the identity stays inside the app.
+            // The CLI prints the inspection, so the identity, a USB serial, is left out of it.
             deviceIdentity: nil,
             endpointStatus: endpoint?.status
         )

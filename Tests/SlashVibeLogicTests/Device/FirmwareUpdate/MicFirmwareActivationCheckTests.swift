@@ -142,7 +142,7 @@ struct MicFirmwareActivationCheckTests {
         try await journal.reserve(pendingMicRecord(.rx))
         let peripherals = LightQueriesDouble(revisions: [pendingMicRevision])
         let pair = makeCoordinator(session: MicSessionDouble(), journal: journal, lightQueries: peripherals,
-                                   screenEndpoint: ScreenEndpointDouble(status: .disconnected))
+                                   screenEndpoint: ScreenEndpointDouble(phase: .disconnected))
 
         let checked = try await pair.device.status(target: .rx)
 

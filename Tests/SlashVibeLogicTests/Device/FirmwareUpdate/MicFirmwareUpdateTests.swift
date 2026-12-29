@@ -908,7 +908,7 @@ struct UnusedScreenInspector: ScreenFirmwareDeviceInspector {
     func queryRunningFirmwareVersion() async throws -> String { throw DeviceFirmwareUpdateError.invalidRequest("unused") }
     func inspectCurrentDevice() async throws -> ScreenFirmwareDeviceObservation { throw DeviceFirmwareUpdateError.invalidRequest("unused") }
 }
-private struct EmptyScreenJournal: ScreenFirmwareActivationJournalStore {
+struct EmptyScreenJournal: ScreenFirmwareActivationJournalStore {
     func archiveFailedUpdate(reasons: [String]) async throws {}
     func load() async throws -> ScreenFirmwareActivationRecord? { nil }
     func reserve(_ record: ScreenFirmwareActivationRecord) async throws -> ScreenFirmwareActivationReservation { .reserved }
@@ -931,7 +931,7 @@ func makeCoordinator(session: MicSessionDouble, journal: any MicFirmwareActivati
         })
     let device = DeviceFirmwareUpdateCoordinator(screen: screen, controller: controller, screenInspector: screenInspector,
         micInspector: TXRXFirmwareImageInspector(), provider: session,
-        journal: journal, lightQueries: lightQueries, currentScreenEndpoint: { await screenEndpoint.snapshot },
+        journal: journal, lightQueries: lightQueries, physicalScreenState: { await screenEndpoint.state },
         isVoiceBusy: isVoiceBusy, stableDuration: stableDuration,
         confirmationTimeout: { _ in timeout }, confirmationPollInterval: pollInterval,
         pendingCheckSettleTimeout: settleTimeout, log: log)
@@ -946,29 +946,27 @@ private func stagedPackage(_ fixture: MicImageFixture) -> StagedDeviceFirmwareFi
 let testScreenIdentity = "A1B2C3D4E5F6"
 let otherScreenIdentity = "0102030405F6"
 
-/// The Screen's endpoint as the store publishes it.
+/// The physical Screen's own connection state.
 actor ScreenEndpointDouble {
-    private(set) var snapshot: DeviceEndpointSnapshot
+    private(set) var state: ScreenConnectionState
 
-    init(_ identity: String? = testScreenIdentity, status: DeviceEndpointStatus = .ready) {
-        snapshot = Self.make(identity, status: status, generation: .init(rawValue: 1))
+    init(_ identity: String? = testScreenIdentity, phase: ScreenConnectionPhase = .ready) {
+        state = Self.make(identity, phase: phase, generation: .init(rawValue: 1))
     }
 
     /// A new connection, with the named Screen on it.
     func reconnect(_ identity: String?) {
-        snapshot = Self.make(identity, status: .ready, generation: snapshot.bindingGeneration.advanced())
+        state = Self.make(identity, phase: .ready, generation: (state.bindingGeneration ?? .initial).advanced())
     }
 
     func disconnect() {
-        snapshot = Self.make(nil, status: .disconnected, generation: snapshot.bindingGeneration)
+        state = Self.make(nil, phase: .disconnected, generation: state.bindingGeneration ?? .initial)
     }
 
-    private static func make(_ identity: String?, status: DeviceEndpointStatus,
-                             generation: EndpointBindingGeneration) -> DeviceEndpointSnapshot {
-        DeviceEndpointSnapshot(
-            descriptor: .init(logicalEndpointID: .init(rawValue: "primary-screen"),
-                              deviceInstanceIdentity: identity.map { .init(rawValue: $0) }, role: .screen),
-            bindingGeneration: generation, status: status)
+    private static func make(_ identity: String?, phase: ScreenConnectionPhase,
+                             generation: EndpointBindingGeneration) -> ScreenConnectionState {
+        ScreenConnectionState(phase: phase, bindingGeneration: generation,
+                              deviceInstanceIdentity: identity.map { .init(rawValue: $0) })
     }
 }
 

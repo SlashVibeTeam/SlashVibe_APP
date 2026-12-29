@@ -407,7 +407,7 @@ private final class ReconnectBench {
         let device = DeviceFirmwareUpdateCoordinator(
             screen: coordinator, controller: workflowEngine, screenInspector: unused, micInspector: unused,
             provider: unused, journal: micJournal, lightQueries: peripherals,
-            currentScreenEndpoint: { [store] in store.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID] },
+            physicalScreenState: { [endpoint] in await endpoint.physicalScreenState },
             isVoiceBusy: isVoiceBusy,
             stableDuration: .zero, confirmationPollInterval: .milliseconds(10))
         workflow = DeviceFirmwareWorkflowCoordinator(

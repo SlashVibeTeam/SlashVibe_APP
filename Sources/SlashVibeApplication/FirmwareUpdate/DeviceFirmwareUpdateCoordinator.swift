@@ -28,7 +28,7 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
                 provider: any MicFirmwareSessionStarter,
                 journal: any MicFirmwareActivationJournalStore,
                 lightQueries: any DeviceLightMaintenanceSource,
-                currentScreenEndpoint: @escaping @Sendable () async -> DeviceEndpointSnapshot?,
+                physicalScreenState: @escaping @Sendable () async -> ScreenConnectionState?,
                 isVoiceBusy: @escaping @Sendable () async -> Bool,
                 stableDuration: Duration = .seconds(12),
                 confirmationTimeout: @escaping @Sendable (DeviceFirmwareTarget) -> Duration = { $0 == .tx ? .seconds(90) : .seconds(45) },
@@ -45,7 +45,7 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
         self.stableDuration = stableDuration
         self.confirmationTimeout = confirmationTimeout
         self.confirmationPollInterval = confirmationPollInterval
-        pendingCheck = .init(lightQueries: lightQueries, currentScreenEndpoint: currentScreenEndpoint,
+        pendingCheck = .init(lightQueries: lightQueries, physicalScreenState: physicalScreenState,
                              isVoiceBusy: isVoiceBusy, stableDuration: stableDuration,
                              settleTimeout: pendingCheckSettleTimeout, pollInterval: confirmationPollInterval)
         snapshots.yield(current)

@@ -1899,8 +1899,8 @@ public final class CDCTransport: @unchecked Sendable {
             return selectPathLocked(from: candidates)
         }
         guard let path = selectedPath else {
-            let message = reset.reservation.map {
-                "Waiting for the reserved CDC endpoint at \($0.expectedPath)."
+            let message = reset.reservation.map { _ in
+                "Waiting for the reserved CDC endpoint."
             } ?? "No CDC display serial device found."
             connectionStateBroadcaster.publish(ScreenConnectionState(phase: .disconnected, reason: message))
             if let reservation = reset.reservation {

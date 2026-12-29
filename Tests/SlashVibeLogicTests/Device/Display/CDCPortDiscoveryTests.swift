@@ -1,4 +1,5 @@
 import Foundation
+import SlashVibeDeviceProtocols
 import Testing
 @testable import SlashVibeDeviceRuntimeCore
 
@@ -13,6 +14,14 @@ import Testing
 
     private func recovery(_ path: String) -> CDCPortCandidate {
         CDCPortCandidate(path: path, vendorID: 0x303A, productID: 0x40A2, productName: "SlashVibe-Recovery")
+    }
+
+    @Test(arguments: [
+        ("A1B2C3D4E5F6", "A1B2C3D4E5F6"), ("SLASHVIBE_11", nil), ("a1b2c3d4e5f6", nil), ("A1B2C3D4E5F", nil), ("", nil),
+    ] as [(String, String?)])
+    func onlyASerialInTheFactoryMACFormTellsOneUnitFromAnother(serial: String, identity: String?) {
+        let candidate = CDCPortCandidate(path: "/dev/cu.usbmodem0001", serialNumber: serial)
+        #expect(candidate.deviceInstanceIdentity?.rawValue == identity)
     }
 
     @Test

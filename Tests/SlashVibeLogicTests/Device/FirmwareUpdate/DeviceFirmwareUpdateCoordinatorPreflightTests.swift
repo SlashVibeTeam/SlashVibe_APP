@@ -75,7 +75,7 @@ struct DeviceFirmwareUpdateCoordinatorPreflightTests {
             micInspector: StubMicInspector(),
             provider: StubMicSessionStarter(),
             journal: StubMicJournal(),
-            lightQueries: LightQueriesDouble(), currentScreenEndpoint: { nil },
+            lightQueries: LightQueriesDouble(), physicalScreenState: { nil },
             isVoiceBusy: { false })
     }
 

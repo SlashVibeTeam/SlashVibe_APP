@@ -165,6 +165,12 @@ public final class ActiveDeviceEndpoint:
         }
     }
 
+    /// The physical Screen's own latest connection state, with the runtime's numbering, also while the simulated device
+    /// holds the endpoint. nil until the runtime has published one.
+    public var physicalScreenState: ScreenConnectionState? {
+        get async { await route.latestRealState }
+    }
+
     var simulatedDeviceHolds: Bool {
         get async { await route.activeEndpoint() == .simulator }
     }
@@ -255,7 +261,7 @@ private actor EndpointRoute {
     private let pluginInput: AsyncStreamFanout<DevicePluginDisplayInputEvent>
 
     private var active: Endpoint?
-    private var latestRealState: ScreenConnectionState?
+    private(set) var latestRealState: ScreenConnectionState?
     /// Remains a floor after deactivation. A late simulator result must never route to USB.
     private var simulatedGeneration = EndpointBindingGeneration.initial
     /// The largest binding generation already handed to the coordinator.
