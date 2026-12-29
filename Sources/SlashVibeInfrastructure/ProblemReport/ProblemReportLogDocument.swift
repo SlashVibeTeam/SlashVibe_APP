@@ -5,6 +5,7 @@ import SlashVibeDomain
 struct ProblemReportLogEntry: Sendable {
     let date: Date
     let level: String
+    let subsystem: String
     let category: String
     let process: String
     let processID: Int32

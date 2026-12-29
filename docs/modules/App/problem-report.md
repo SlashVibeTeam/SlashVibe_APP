@@ -17,7 +17,7 @@ A bug button in the sidebar's bottom status row, left of the update button (the 
 
 - A click on the dimmed window does not close it, so typed words are not lost by accident. Esc, the close button and Cancel do.
 - While a report is on its way the description cannot be edited, and Esc, the close button and Cancel are unavailable.
-- Send waits for the log to be read, and for a description within the limit.
+- Send waits for the log to be read, and for a description within the limit. It does not require opening the preview.
 - The eye button shows the text the upload carries, and the size beside it is the size of that text, not of the compressed file.
 - The dialog says how far back the log reaches, or that it could not be read, without naming a cause.
 - The account is mentioned to everyone but a signed-out user: while the sign-in cannot be read from the keychain, the report may still carry the account.
@@ -27,11 +27,11 @@ A bug button in the sidebar's bottom status row, left of the update button (the 
 
 ## What the log holds
 
-Only lines that SlashVibe's own two processes, the app and `slashvibe-device-runtime`, wrote to the macOS system log, running as the current macOS user. The saved log is the whole Mac's, so reading it names the user. A system that does not accept that condition is treated as unable to read the saved log, which is never read without it, and the report covers the current run instead. The current run's log holds the app process's own lines alone and is read without the condition. The app keeps no log file. What may be written there is a logging rule ([Layer guidance, section 5](../../architecture/layer-guidance.md#5-logging-and-diagnostics-injection)): never user content, third-party text or names.
+Only lines that SlashVibe's own two processes, the app and `slashvibe-device-runtime`, wrote to the macOS system log under the app's own subsystem, `ai.slashvibe.desktop.v2`, running as the current macOS user, in the last 24 hours. The subsystem is matched exactly. A line whose origin cannot be shown this way is left out, and so are the lines that system frameworks write inside these processes under their own subsystems. The saved log is the whole Mac's, so reading it names the user. A system that does not accept that condition is treated as unable to read the saved log, which is never read without it, and the report covers the current run instead. The current run's log holds the app process's own lines alone and is read without the condition. The app keeps no log file.
 
-It reaches back 24 hours, and never before the first launch of a build that follows that rule. Earlier builds wrote script output, server messages and device names into the log, so their lines must not leave the machine. The launch records that time whether or not the build offers reports; when the value is missing, unreadable or ahead of the clock, collection starts from now ([Persistent state](persistent-state.md)).
+The subsystem name stands for a logging rule ([Layer guidance, section 5](../../architecture/layer-guidance.md#5-logging-and-diagnostics-injection)): never user content, third-party text or names. A build may log under the name only if its lines keep to the rule. Earlier builds wrote script output, server messages and device names under `ai.slashvibe.desktop`, so their lines are left out, even when such a build ran between two launches of this one. If a shipped build breaks the rule, rename the subsystem, keeping the `ai.slashvibe.desktop` prefix that the log commands match.
 
-One gap is known. The recorded time does not move when an earlier build is installed again, so after going back to one and returning within 24 hours, the lines it wrote in between are in the report. The user can see them in the preview.
+The system log does not authenticate a writer. Another program of the same user that deliberately uses both a process name of ours and this subsystem would be included, though it can only add its own text.
 
 Reading the saved log needs an administrator account. What the report covers depends on what could be read. The header says which scope it is, and so does the `log_scope` field except for `unavailable`, which the backend does not accept:
 

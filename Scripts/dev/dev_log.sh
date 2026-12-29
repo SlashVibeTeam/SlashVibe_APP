@@ -2,8 +2,9 @@
 
 # Stream SlashVibe unified logging (os.Logger) for the desktop app.
 #
-# All app logs flow through subsystem `ai.slashvibe.desktop`; the subsystem
-# predicate keeps system noise out. `--level debug` surfaces everything the app
+# All app logs flow through subsystem `ai.slashvibe.desktop.v2`; the subsystem
+# predicate keeps system noise out. It matches by prefix, so it also takes the
+# lines of earlier builds. `--level debug` surfaces everything the app
 # emits, including debug-level routing details (hardware events, scene
 # classification, connection state changes).
 #
@@ -19,9 +20,9 @@
 
 set -euo pipefail
 
-SUBSYSTEM="ai.slashvibe.desktop"
+SUBSYSTEM_PREFIX="ai.slashvibe.desktop"
 
-PREDICATE="subsystem == \"$SUBSYSTEM\""
+PREDICATE="subsystem BEGINSWITH \"$SUBSYSTEM_PREFIX\""
 if (( $# >= 1 )); then
     or_parts=()
     for category in "$@"; do

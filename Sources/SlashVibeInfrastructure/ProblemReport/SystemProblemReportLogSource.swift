@@ -8,8 +8,12 @@ public struct SystemProblemReportLogSource: ProblemReportLogSource {
 
     private static let window: TimeInterval = 24 * 60 * 60
 
+    /// What the running process itself has logged.
+    static let readCurrentRunLog: Reader = {
+        try entries(in: OSLogStore(scope: .currentProcessIdentifier), since: $0)
+    }
+
     private let processNames: Set<String>
-    private let collectingSince: Date
     private let homeDirectory: String
     private let now: @Sendable () -> Date
     /// The saved log of all processes, across restarts. Needs an administrator account.
@@ -17,30 +21,25 @@ public struct SystemProblemReportLogSource: ProblemReportLogSource {
     /// What the running app process itself has logged.
     private let readCurrentRun: Reader
 
-    /// - Parameters:
-    ///   - processNames: the app's own processes; other builds and test runners log under the same subsystem.
-    ///   - collectingSince: nothing older is read, because earlier builds logged content that must not be sent.
-    public init(processNames: Set<String>, collectingSince: Date) {
+    /// - Parameter processNames: the app's own processes; other builds and test runners log under the same subsystem.
+    public init(processNames: Set<String>) {
         self.init(
             processNames: processNames,
-            collectingSince: collectingSince,
             homeDirectory: NSHomeDirectory(),
             now: { Date() },
             // The saved log is the whole Mac's: without the user, another account's lines would be sent.
             readSavedLog: { try Self.entries(in: OSLogStore.local(), since: $0, writtenBy: getuid()) },
-            readCurrentRun: { try Self.entries(in: OSLogStore(scope: .currentProcessIdentifier), since: $0) })
+            readCurrentRun: Self.readCurrentRunLog)
     }
 
     init(
         processNames: Set<String>,
-        collectingSince: Date,
         homeDirectory: String,
         now: @escaping @Sendable () -> Date,
         readSavedLog: @escaping Reader,
         readCurrentRun: @escaping Reader
     ) {
         self.processNames = processNames
-        self.collectingSince = collectingSince
         self.homeDirectory = homeDirectory
         self.now = now
         self.readSavedLog = readSavedLog
@@ -58,13 +57,16 @@ public struct SystemProblemReportLogSource: ProblemReportLogSource {
     }
 
     private func read(_ environment: ProblemReportEnvironment) throws -> ProblemReportLog {
-        let since = max(now().addingTimeInterval(-Self.window), collectingSince)
+        let since = now().addingTimeInterval(-Self.window)
         var fallbackReasons: [String] = []
         func attempt(
             _ scope: ProblemReportLog.Scope, _ reader: Reader
         ) throws -> [ProblemReportLogEntry]? {
             do {
-                return try reader(since).filter { $0.date >= since && processNames.contains($0.process) }
+                // This filter decides what is sent; the predicate of the store query only narrows the reading.
+                return try reader(since).filter {
+                    $0.subsystem == LogSubsystem.identifier && processNames.contains($0.process) && $0.date >= since
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -112,8 +114,8 @@ public struct SystemProblemReportLogSource: ProblemReportLogSource {
             try Task.checkCancellation()
             guard let line = entry as? OSLogEntryLog else { continue }
             entries.append(ProblemReportLogEntry(
-                date: line.date, level: name(of: line.level), category: line.category, process: line.process,
-                processID: line.processIdentifier, message: line.composedMessage))
+                date: line.date, level: name(of: line.level), subsystem: line.subsystem, category: line.category,
+                process: line.process, processID: line.processIdentifier, message: line.composedMessage))
         }
         return entries
     }

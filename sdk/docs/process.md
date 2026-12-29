@@ -218,11 +218,12 @@ Status labels on the **Manage plugins** page:
 
 Events about your process (launched, exited, launch failures, protocol
 violations, dropped frames) go to the macOS unified log, subsystem
-`ai.slashvibe.desktop`, category `devicePlugin`. Read it in a terminal:
+`ai.slashvibe.desktop.v2`, category `devicePlugin`. Read it in a terminal; the
+predicate matches by prefix, so it also finds the lines of earlier app versions:
 
 ```sh
 /usr/bin/log stream --level debug \
-  --predicate 'subsystem == "ai.slashvibe.desktop" AND category == "devicePlugin"'
+  --predicate 'subsystem BEGINSWITH "ai.slashvibe.desktop" AND category == "devicePlugin"'
 ```
 
 Use `log show --last 10m` with the same predicate to look at the past instead of

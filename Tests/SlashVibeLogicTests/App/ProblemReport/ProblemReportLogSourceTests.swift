@@ -10,20 +10,20 @@ private let environment = ProblemReportEnvironment(
     appVersion: "1.2.3", appBuild: "45", osVersion: "14.5.0", firmwareVersion: nil)
 
 private func entry(
-    _ message: String, secondsAgo: TimeInterval = 60, process: String = "SlashVibe"
+    _ message: String, secondsAgo: TimeInterval = 60, process: String = "SlashVibe",
+    subsystem: String = LogSubsystem.identifier
 ) -> ProblemReportLogEntry {
     ProblemReportLogEntry(
-        date: now.addingTimeInterval(-secondsAgo), level: "notice", category: "voice", process: process,
-        processID: 7, message: message)
+        date: now.addingTimeInterval(-secondsAgo), level: "notice", subsystem: subsystem, category: "voice",
+        process: process, processID: 7, message: message)
 }
 
 private func source(
-    collectingSince: Date = .distantPast,
     saved: @escaping @Sendable (Date) throws -> [ProblemReportLogEntry],
     currentRun: @escaping @Sendable (Date) throws -> [ProblemReportLogEntry] = { _ in [] }
 ) -> SystemProblemReportLogSource {
     SystemProblemReportLogSource(
-        processNames: ["SlashVibe", "slashvibe-device-runtime"], collectingSince: collectingSince,
+        processNames: ["SlashVibe", "slashvibe-device-runtime"],
         homeDirectory: "/Users/example", now: { now }, readSavedLog: saved, readCurrentRun: currentRun)
 }
 
@@ -67,24 +67,71 @@ struct ProblemReportLogSourceTests {
     }
 
     @Test
-    func readsOnlyThisAppsProcessesFromTheLaterOfADayAgoAndTheCollectionStart() async throws {
-        let read: @Sendable (Date) throws -> [ProblemReportLogEntry] = { _ in
+    func readsOnlyThisAppsProcessesFromTheLastDay() async throws {
+        let log = try await source(saved: { _ in
             [
                 entry("two days old", secondsAgo: 48 * 3600),
-                entry("before the start", secondsAgo: 3600),
+                entry("an hour old", secondsAgo: 3600),
                 entry("app", secondsAgo: 30),
                 entry("device helper", secondsAgo: 20, process: "slashvibe-device-runtime"),
                 entry("test runner", secondsAgo: 10, process: "xctest"),
             ]
+        }).snapshot(environment)
+
+        #expect(log.text.contains("] app\n") && log.text.contains("] device helper\n"))
+        #expect(log.text.contains("an hour old"))
+        #expect(!log.text.contains("two days old") && !log.text.contains("test runner"))
+    }
+
+    @Test(.bug(id: "problem-report-earlier-build-lines",
+               "Lines an earlier build logged with user content between two launches were sent with the report"),
+          arguments: ["SlashVibe", "slashvibe-device-runtime"],
+          [ProblemReportLog.Scope.last24Hours, .currentRun])
+    func linesAnEarlierBuildWroteBetweenTwoLaunchesAreNotSent(
+        process: String, scope: ProblemReportLog.Scope
+    ) async throws {
+        let read: @Sendable (Date) throws -> [ProblemReportLogEntry] = { _ in
+            let earlier = [
+                "keymap shell output: PRIVATE-SAMPLE",
+                "server message: PRIVATE-SAMPLE",
+                "device name: PRIVATE-SAMPLE",
+            ].map { entry($0, secondsAgo: 60, process: process, subsystem: "ai.slashvibe.desktop") }
+            return [entry("before going back", secondsAgo: 120, process: process)]
+                + earlier
+                + [entry("after returning", secondsAgo: 30, process: process)]
         }
+        let reading = scope == .currentRun
+            ? source(saved: { _ in throw NSError(domain: "LogDomain", code: 9) }, currentRun: read)
+            : source(saved: read)
 
-        let sinceStart = try await source(collectingSince: now.addingTimeInterval(-600), saved: read)
-            .snapshot(environment)
-        let sinceADayAgo = try await source(saved: read).snapshot(environment)
+        let log = try await reading.snapshot(environment)
+        let attachment = String(decoding: try gunzip(log.gzip), as: UTF8.self)
 
-        #expect(sinceStart.text.contains("] app\n") && sinceStart.text.contains("] device helper\n"))
-        #expect(!sinceStart.text.contains("before the start") && !sinceStart.text.contains("test runner"))
-        #expect(sinceADayAgo.text.contains("before the start") && !sinceADayAgo.text.contains("two days old"))
+        #expect(log.scope == scope)
+        for text in [log.text, attachment] {
+            #expect(!text.contains("PRIVATE-SAMPLE"))
+            #expect(text.contains("] before going back\n") && text.contains("] after returning\n"))
+        }
+        #expect(try gunzip(log.gzip) == Data(log.text.utf8))
+    }
+
+    @Test
+    func aLineThatDoesNotShowThisAppAsItsOriginIsLeftOut() async throws {
+        let log = try await source(saved: { _ in
+            [
+                entry("left out: no subsystem", subsystem: ""),
+                entry("left out: truncated", subsystem: String(LogSubsystem.identifier.dropLast())),
+                entry("left out: other case", subsystem: LogSubsystem.identifier.uppercased()),
+                entry("left out: extended", subsystem: LogSubsystem.identifier + ".debug"),
+                entry("left out: system framework", subsystem: "com.apple.network"),
+                entry("left out: quotes \(LogSubsystem.identifier)", subsystem: "ai.slashvibe.desktop"),
+                entry("left out: other process", process: "xctest"),
+                entry("kept"),
+            ]
+        }).snapshot(environment)
+
+        #expect(log.text.contains("] kept\n"))
+        #expect(!log.text.contains("left out"))
     }
 
     @Test

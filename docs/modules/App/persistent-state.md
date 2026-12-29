@@ -18,7 +18,6 @@ Install the first `ai.slashvibe.desktop` build manually after quitting the old a
 
 | Key | Purpose |
 |----|------|
-| `problemReport.logCollectionStart` | When [problem reports](problem-report.md) may start reading the log. Written at launch when absent, ahead of the clock or unreadable; deleting it narrows the next report to entries from the next launch on. |
 | `onboarding.completed` / `onboarding.pendingStep` | Onboarding completion flag / resume-from-step marker; **first-launch gate** |
 | `onboarding.accessibilityPrompted` / `onboarding.tutorial` / `onboarding.outcome` | One-time accessibility-permission prompt flag during onboarding / device tutorial checkpoint snapshot (JSON) / first-launch determination and outcome (`completed` / `skipped`) |
 | `onboarding.accountSkipped` | The account page was passed signed out; kept across the Screen Recording relaunch, cleared on completion and rerun |
@@ -90,7 +89,7 @@ The self-record is `hook-manifest.json`.
 |----|------|
 | `com.apple.TCC` permission database | Managed by the system; the app cannot modify it directly. On the app side, only delete `permissions.accessibility.promptRequested` so the prompt is sent again. Reset the system permissions themselves with `tccutil reset` |
 | LaunchAgents / privileged helpers | Not used (Release builds register a standard Login Item via `SMAppService.mainApp` once on first launch; manage in Settings or System Settings › Login Items) |
-| Unified logging (subsystem `ai.slashvibe.desktop`) | No effect on first-launch behavior, can be ignored |
+| Unified logging (subsystem `ai.slashvibe.desktop.v2`) | No effect on first-launch behavior, can be ignored |
 | Read-only consumed directories such as `~/.claude/projects`, `~/.codex/sessions` | Read-only; must not be touched during a reset |
 
 ## Reset for a first-launch test
