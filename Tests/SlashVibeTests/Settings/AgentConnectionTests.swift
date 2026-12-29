@@ -42,6 +42,18 @@ import Testing
             }
         }
     }
+
+    @Test @MainActor
+    func onboardingAgentPageShowsSharpIconsRatherThanEnlargedDevicePixels() throws {
+        // The page's largest icon is 114 pt, which a 2x display draws with 228 px.
+        for product in AgentProduct.allCases {
+            let asset = try #require(AgentIcon.assetName(for: product, size: 114), "\(product)")
+            let image = try #require(NSImage(named: NSImage.Name(asset)), "\(asset) is not in the App bundle")
+            // A vector representation has no pixel size of its own.
+            #expect(image.representations.contains { $0.pixelsWide == NSImageRepMatchesDevice || $0.pixelsWide >= 228 },
+                    "\(asset)")
+        }
+    }
 }
 
 /// `Scripts/firmware-screen/agent_icons_provenance.json`, written by `export_agent_icons.py`.

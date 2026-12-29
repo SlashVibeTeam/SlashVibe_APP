@@ -60,7 +60,7 @@ struct OnboardingAgentList: View {
 
     private func column(_ product: AgentProduct, large: Bool) -> some View {
         let selected = isOn(product)
-        // Whole multiples of the 38 px icon art on a 2x display, so these are not rescaled from the 1440 design.
+        // Point sizes of this page, not rescaled from the 1440 design.
         let size: CGFloat = large ? 114 : 76
         return Button { toggle(product) } label: {
             VStack(spacing: 0) {
