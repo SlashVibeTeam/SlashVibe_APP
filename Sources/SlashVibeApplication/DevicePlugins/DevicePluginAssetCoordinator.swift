@@ -306,7 +306,7 @@ public actor DevicePluginAssetCoordinator {
             try await configStore.save(pluginID: id, values: effective)
         } catch {
             // A materialization failure is a degraded path, not a blocker: the process launches as usual, and the plugin copes with an old file or a read failure itself.
-            logHandler("plugin.config materialize failed id=\(id) error=\(error)", .error)
+            logHandler("plugin.config materialize failed id=\(id) error=\(error.logLabel)", .error)
         }
     }
 
