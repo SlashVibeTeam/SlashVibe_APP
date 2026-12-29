@@ -175,6 +175,13 @@ public final class ActiveDeviceEndpoint:
         await route.forwarded(generation)
     }
 
+    /// The reverse of `forwardedGeneration`, for a request that skips the forwarded streams.
+    /// nil when `generation` is not a binding of the physical device.
+    func runtimeGeneration(_ generation: EndpointBindingGeneration) async -> EndpointBindingGeneration? {
+        guard case .real(let runtime) = await route.target(for: generation) else { return nil }
+        return runtime
+    }
+
     public func sendUserActionResult(
         _ result: USBUserActionResult,
         expectedGeneration: EndpointBindingGeneration

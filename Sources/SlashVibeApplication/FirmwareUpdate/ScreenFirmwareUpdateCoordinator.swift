@@ -21,7 +21,7 @@ public actor ScreenFirmwareUpdateCoordinator {
     private let validatePeripheralActivation: @Sendable () async throws -> Void
     private let transfer: any ScreenFirmwareTransferPort
     private let deviceInspector: any ScreenFirmwareDeviceInspector
-    private let restartDevice: @Sendable () async throws -> Void
+    private let restartDevice: @Sendable (EndpointBindingGeneration) async throws -> Void
     private let restartBudget: ScreenFirmwareRestartBudget
     private let activationCoordinator: ScreenFirmwareActivationCoordinator
     private let currentScreenEndpoint: @Sendable () async -> DeviceEndpointSnapshot?
@@ -55,7 +55,7 @@ public actor ScreenFirmwareUpdateCoordinator {
         deviceInspector: any ScreenFirmwareDeviceInspector,
         activationJournal: any ScreenFirmwareActivationJournalStore,
         currentScreenEndpoint: @escaping @Sendable () async -> DeviceEndpointSnapshot? = { nil },
-        restartDevice: @escaping @Sendable () async throws -> Void = {
+        restartDevice: @escaping @Sendable (EndpointBindingGeneration) async throws -> Void = { _ in
             throw ScreenFirmwareDeviceRestartError.deviceNotReady
         },
         isVoiceBusy: @escaping @Sendable () async -> Bool = { false },
@@ -72,8 +72,7 @@ public actor ScreenFirmwareUpdateCoordinator {
         self.transfer = transfer
         self.deviceInspector = deviceInspector
         self.restartDevice = restartDevice
-        restartBudget = ScreenFirmwareRestartBudget(
-            restartDevice: restartDevice, isVoiceBusy: isVoiceBusy, currentScreenEndpoint: currentScreenEndpoint, log: log)
+        restartBudget = ScreenFirmwareRestartBudget(restartDevice: restartDevice, isVoiceBusy: isVoiceBusy, log: log)
         self.currentScreenEndpoint = currentScreenEndpoint
         self.activationReconciliationAttempts = max(1, activationReconciliationAttempts)
         self.activationConvergenceAttempts = max(1, activationConvergenceAttempts)
@@ -310,7 +309,7 @@ public actor ScreenFirmwareUpdateCoordinator {
         )
 
         do {
-            try await restartWhenReady(reservation: reservation)
+            try await restartWhenReady(activation: activation, reservation: reservation)
             var lastError: (any Error)?
             for attempt in 0..<activationReconciliationAttempts {
                 if attempt > 0 {
@@ -330,8 +329,7 @@ public actor ScreenFirmwareUpdateCoordinator {
                 } catch let error as ScreenFirmwareActivationError {
                     switch error {
                     case .activationAwaitingRestart:
-                        let observeAgain = await restartBudget.restartIfAllowed(
-                            operationID: activation.operationID, observedOn: observedBinding)
+                        let observeAgain = await restartOnObservedBinding(operationID: activation.operationID)
                         if !observeAgain { lastError = error }
                     case .activationRolledBack, .activationAborted, .activationNotApplied,
                          .noPendingActivation, .activationJournalUnreadable:
@@ -365,25 +363,49 @@ public actor ScreenFirmwareUpdateCoordinator {
         }
     }
 
+    /// The restart that follows a committed END. It is not counted against the restart budget, and goes only to a connection just
+    /// read as still awaiting it. Any other verdict ends here with no restart and no conclusion: the reconciliation that follows
+    /// reads again and concludes.
     private func restartWhenReady(
+        activation: ScreenFirmwareActivationRecord,
         reservation: OperationReservation
     ) async throws {
         precondition(activeOperation == reservation)
+        var lastError: (any Error)?
+        var heldByVoice = false
         for attempt in 0..<activationReconciliationAttempts {
             if attempt > 0 {
                 try await sleep(activationReconciliationDelayNanoseconds)
             }
+            let observation: ScreenFirmwareDeviceObservation
             do {
-                try await restartDevice()
+                observation = try await deviceInspector.inspectCurrentDevice()
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+                continue
+            }
+            guard ScreenFirmwareActivationVerifier.verdict(record: activation, observation: observation)
+                    == .awaitingRestart else { return }
+            if await restartBudget.isHeldByVoice(operationID: activation.operationID, records: !heldByVoice) {
+                heldByVoice = true
+                lastError = ScreenFirmwareActivationError.activationAwaitingRestart(
+                    targetPartition: activation.targetPartition)
+                continue
+            }
+            do {
+                try await restartDevice(observation.bindingGeneration)
                 return
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as ScreenFirmwareDeviceRestartError {
                 switch error {
+                case .notSent:
+                    await restartBudget.recordUnsent(operationID: activation.operationID)
+                    lastError = error
                 case .deviceNotReady, .maintenanceActive:
-                    if attempt + 1 == activationReconciliationAttempts {
-                        throw error
-                    }
+                    lastError = error
                 case .operationAlreadyInProgress, .responseTimeout,
                      .bindingChanged, .writeFailed:
                     // These outcomes can mean bytes reached the device. Replaying
@@ -392,15 +414,26 @@ public actor ScreenFirmwareUpdateCoordinator {
                 }
             }
         }
+        throw lastError ?? ScreenFirmwareDeviceInspectionError.responseTimeout
     }
 
+    /// For a reconciliation read that found the restart still awaited.
+    private func restartOnObservedBinding(operationID: UUID) async -> Bool {
+        guard let observedBinding else { preconditionFailure("Only a device read finds a restart awaited") }
+        return await restartBudget.restartIfAllowed(operationID: operationID, observedOn: observedBinding)
+    }
+
+    /// Asked for by a person, so it goes to the connection the Screen is on now.
     public func restartCurrentDevice() async throws {
         guard let reservation = reserveOperation(.restart) else {
             throw ScreenFirmwareDeviceRestartError.operationAlreadyInProgress
         }
         defer { releaseOperation(reservation) }
         try await validatePeripheralActivation()
-        try await restartDevice()
+        guard let generation = await currentScreenEndpoint()?.bindingGeneration else {
+            throw ScreenFirmwareDeviceRestartError.deviceNotReady
+        }
+        try await restartDevice(generation)
     }
 
     @discardableResult
@@ -474,8 +507,7 @@ public actor ScreenFirmwareUpdateCoordinator {
             } catch is CancellationError {
                 return (await activationCoordinator.status(), false)
             } catch ScreenFirmwareActivationError.activationAwaitingRestart {
-                guard await restartBudget.restartIfAllowed(
-                    operationID: record.operationID, observedOn: observedBinding) else {
+                guard await restartOnObservedBinding(operationID: record.operationID) else {
                     return (await activationCoordinator.status(), false)
                 }
             } catch ScreenFirmwareActivationError.reconciliationInconclusive {
