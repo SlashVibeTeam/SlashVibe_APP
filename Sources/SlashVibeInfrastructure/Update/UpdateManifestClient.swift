@@ -59,10 +59,10 @@ public struct UpdateManifestClient: UpdateManifestSource, Sendable {
         }
     }
 
-    /// The body stays out of the log: an error page or a proxy can answer with anything.
+    /// The body and the content type stay out of the log: an error page or a proxy can answer with anything.
     static func responseSummary(_ response: HTTPURLResponse, data: Data) -> String {
-        let contentType = response.value(forHTTPHeaderField: "Content-Type") ?? "-"
-        return "status=\(response.statusCode) contentType=\(contentType) bytes=\(data.count)"
+        let isJSON = response.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("json") == true
+        return "status=\(response.statusCode) json=\(isJSON) bytes=\(data.count)"
     }
 
     /// Being offline (local network unreachable) is classified separately; other transport-layer failures (timeout/interruption) fall under requestFailed and are retryable.

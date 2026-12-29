@@ -70,7 +70,7 @@ struct SlashVibeApp: App {
             #endif
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
             SlashVibeLog.log(
-                "version=\(version) bundlePath=\(Bundle.main.bundlePath) bundleID=\(Bundle.main.bundleIdentifier ?? "nil") trusted=\(AccessibilityPermissionManager.isTrusted()) packaged=\(AppBundleIdentity.isPackagedApp)",
+                "version=\(version) inApplications=\(AppBundleIdentity.isInApplications) bundleID=\(Bundle.main.bundleIdentifier ?? "nil") trusted=\(AccessibilityPermissionManager.isTrusted()) packaged=\(AppBundleIdentity.isPackagedApp)",
                 category: .ui,
                 level: .notice
             )

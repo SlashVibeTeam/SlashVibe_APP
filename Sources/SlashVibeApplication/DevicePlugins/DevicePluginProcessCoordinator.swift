@@ -710,7 +710,7 @@ public actor DevicePluginProcessCoordinator {
                 plugin: inputs.plugin, command: command, environment: environment)
             await handleBirth(pluginID, pid: pid)
         } catch {
-            logHandler("plugin.launch failed id=\(pluginID) error=\(error)", .error)
+            logHandler("plugin.launch failed id=\(pluginID) error=\(error.logLabel)", .error)
             note(pluginID, "launch failed: \(error)")
             await handle(.launchFailed, for: pluginID)
         }

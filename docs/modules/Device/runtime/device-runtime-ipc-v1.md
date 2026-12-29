@@ -150,8 +150,10 @@ Evidence lines use `notice` or above (`notice` persists as the os_log default le
 | `deviceRuntime.helper started pid=… attempt=#n` | host supervisor | notice | n-th helper launch and handshake succeeded |
 | `deviceRuntime.helper stopped pid=…` | host supervisor | info | Explicit host-initiated helper stop |
 | `deviceRuntime.helper exited unexpectedly pid=… exit=… attempt=#n next_in_ms=…` | host supervisor | error | Unexpected helper exit (`signal(9) "Killed: 9"` or `code(1)`) |
-| `deviceRuntime.helper launch failed pid=… attempt=#n reason=… next_in_ms=…` | host supervisor | error | Launch or handshake timed out |
-| `deviceRuntime.helper stderr pid=… <raw text>` | host supervisor | notice | Verbatim helper stderr (startup failures and CLI socket contention fallback notices) |
+| `deviceRuntime.helper launch failed pid=… attempt=#n reason=… next_in_ms=…` | host supervisor | error | Launch or handshake timed out; `reason` is `helperMissing`, `attachTimedOut`, or another error's domain and code |
+| `deviceRuntime.helper stderr pid=… bytes=N` | host supervisor | notice | The helper wrote to stderr. Only the size is logged: the text can quote anything, and a fatal runtime error's text is in the macOS crash report |
+| `deviceRuntime.helper cannot serve error=…` | helper | error | The IPC server could not start and the helper exits; `error` is the domain and code |
+| `deviceRuntime.helper <label> socket unavailable error=…` | helper | notice | A CLI control socket (`screen-ota`, `screen-debug`) did not start, for example because another process of the same user holds it |
 
 `cause` values on `ipc.session end`:
 
@@ -166,7 +168,7 @@ Evidence lines use `notice` or above (`notice` persists as the os_log default le
 | `writeFailed label=…` | error | Host write failure |
 | `shutdown` | info | Explicit host shutdown (app quit) |
 
-When the helper terminates via a signal, macOS writes a crash report to `~/Library/Logs/DiagnosticReports/slashvibe-device-runtime-*.ips`.
+When the helper terminates via a signal, macOS writes a crash report to `~/Library/Logs/DiagnosticReports/slashvibe-device-runtime-*.ips`, which also carries the text of a fatal runtime error.
 
 ## Version
 

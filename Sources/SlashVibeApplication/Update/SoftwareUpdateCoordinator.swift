@@ -236,7 +236,8 @@ public actor SoftwareUpdateCoordinator: SoftwareUpdatePort {
             outcome = try await installer.install(fromDMG: dmgURL, currentAppURL: currentAppURL())
         } catch {
             await registry.end(.softwareUpdate)
-            log("install failed: \(error)", .error)
+            let label = (error as? AppPackageInstallError)?.logLabel ?? LogErrorLabel.describe(error)
+            log("install failed: \(label)", .error)
             var failed = current
             failed.phase = .idle
             failed.failure = .init(description: Self.installFailureDescription(error), isRetryable: false)
@@ -334,12 +335,12 @@ public actor SoftwareUpdateCoordinator: SoftwareUpdatePort {
                                         currentVersion: String,
                                         macOS running: AppVersion?) -> String? {
         guard let current = AppVersion(currentVersion) else { return "current version unparseable: \(currentVersion)" }
-        guard let candidate = AppVersion(entry.version) else { return "entry version unparseable: \(entry.version)" }
+        guard let candidate = AppVersion(entry.version) else { return "entry version unparseable" }
         guard candidate > current else { return "entry \(entry.version) not newer than current \(currentVersion)" }
         // An empty gate is equivalent to a missing one = no restriction: the server serializes "no gate" as "" rather than omitting the key
         // (slashvibe_server apps/user-api/internal/config/update.go MinMacOS "empty = no restriction").
         guard let floorText = entry.minMacOS, !floorText.isEmpty else { return nil }
-        guard let floor = AppVersion(floorText) else { return "minMacOS unparseable: \(floorText)" }
+        guard let floor = AppVersion(floorText) else { return "minMacOS unparseable" }
         guard let running else { return "running macOS version unknown, minMacOS \(floorText) required" }
         if running < floor { return "macOS \(running) below minMacOS \(floorText)" }
         return nil

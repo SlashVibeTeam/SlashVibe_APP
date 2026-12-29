@@ -348,7 +348,7 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
                !Self.calibratedEntrypoints.contains(entrypoint),
                reportedDrift.insert("entrypoint:\(entrypoint)").inserted {
                 SlashVibeLog.log(
-                    "registry.drift unknown entrypoint=\(entrypoint) (admitted; recalibrate filter domains)",
+                    "registry.drift unknown entrypoint (admitted; recalibrate filter domains)",
                     category: .agent,
                     level: .warning
                 )
@@ -357,15 +357,17 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
                !Self.calibratedKinds.contains(kind),
                reportedDrift.insert("kind:\(kind)").inserted {
                 SlashVibeLog.log(
-                    "registry.drift unknown kind=\(kind) (admitted; recalibrate filter domains)",
+                    "registry.drift unknown kind (admitted; recalibrate filter domains)",
                     category: .agent,
                     level: .warning
                 )
             }
             if let version = entry.version,
                reportedDrift.insert("version:\(version)").inserted {
+                // The field is third-party text: only a plain version number reaches the log.
+                let isNumber = !version.isEmpty && version.allSatisfy { $0 == "." || ($0.isASCII && $0.isNumber) }
                 SlashVibeLog.log(
-                    "registry.cli-version \(version) (re-verify session filter calibration)",
+                    "registry.cli-version \(isNumber ? version : "other") (re-verify session filter calibration)",
                     category: .agent,
                     level: .info
                 )

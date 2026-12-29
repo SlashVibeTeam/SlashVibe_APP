@@ -192,9 +192,9 @@ public enum KeymapStepPerformer {
         NSWorkspace.shared.open(url) ? .done : .failed(cannotOpenReason(url))
     }
 
-    /// The reason goes to the log, so it names the URL by scheme and host: the path and query are user content.
-    static func cannotOpenReason(_ url: URL) -> String {
-        "cannot open URL scheme=\(url.scheme ?? "-") host=\(url.host ?? "-")"
+    /// The reason goes to the log, and every part of the URL is user content, so it names none of it.
+    static func cannotOpenReason(_: URL) -> String {
+        "cannot open URL"
     }
 
     public static func frontmostBundleIdentifier() -> String? {

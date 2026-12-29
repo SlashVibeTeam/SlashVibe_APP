@@ -74,10 +74,10 @@ struct KeymapStepPerformerTests {
     }
 
     @Test
-    func unopenableURLIsReportedBySchemeAndHostOnly() throws {
-        let url = try #require(URL(string: "https://example.com/PRIVATE-PATH?q=PRIVATE-QUERY"))
+    func unopenableURLIsReportedWithoutAnyPartOfIt() throws {
+        let url = try #require(URL(string: "private-scheme://private-host/PRIVATE-PATH?q=PRIVATE-QUERY"))
 
-        #expect(KeymapStepPerformer.cannotOpenReason(url) == "cannot open URL scheme=https host=example.com")
+        #expect(KeymapStepPerformer.cannotOpenReason(url) == "cannot open URL")
     }
 
     @Test

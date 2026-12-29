@@ -57,6 +57,7 @@ actor StubDevicePluginInstaller: DevicePluginInstallerPort {
     private(set) var commits: [(pluginID: String, replacing: Bool)] = []
     private(set) var uninstalls: [(pluginID: String, directory: URL)] = []
     var commitError: DevicePluginInstallError?
+    private var uninstallError: DevicePluginInstallError?
 
     func setDraft(
         id: String,
@@ -70,6 +71,10 @@ actor StubDevicePluginInstaller: DevicePluginInstallerPort {
 
     func setCommitError(_ error: DevicePluginInstallError?) {
         commitError = error
+    }
+
+    func setUninstallError(_ error: DevicePluginInstallError?) {
+        uninstallError = error
     }
 
     func inspect(archiveURL: URL) throws(DevicePluginInstallError) -> DevicePluginPackageDraft {
@@ -95,6 +100,9 @@ actor StubDevicePluginInstaller: DevicePluginInstallerPort {
     }
 
     func uninstall(directory: URL, pluginID: String) throws(DevicePluginInstallError) {
+        if let uninstallError {
+            throw uninstallError
+        }
         uninstalls.append((pluginID, directory))
     }
 
