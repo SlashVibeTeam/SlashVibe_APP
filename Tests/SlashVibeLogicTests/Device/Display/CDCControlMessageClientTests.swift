@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import SlashVibeDeviceProtocols
+import SlashVibeDomain
 @testable import SlashVibeDeviceRuntimeCore
 
 /// Contract tests for the control message client: request id, handshake, reply matching, serial sending, reset on disconnect, page turning and events.
@@ -175,6 +176,18 @@ struct CDCControlMessageClientTests {
             ])])
         #expect(client.frameRejectionCount == 1)
         #expect(client.malformedReplyCount == 1)
+    }
+
+    @Test
+    func anUnreadableFrameIsLoggedWithoutTheTextItCarried() {
+        let logs = LogCapture()
+        let client = CDCControlMessageClient(
+            write: { _ in }, configuration: .init(log: { logs.handler($0, .notice) }))
+
+        client.receive(Data(#"{"id":1,"target":"PRIVATE-MARKER","method":"diag.read","ok":{}}"#.utf8), onEvent: { _ in })
+
+        #expect(logs.messages().count == 1)
+        #expect(!logs.messages().contains { $0.contains("PRIVATE-MARKER") })
     }
 
     private func makeClient(_ device: ControlDevice) -> CDCControlMessageClient {
