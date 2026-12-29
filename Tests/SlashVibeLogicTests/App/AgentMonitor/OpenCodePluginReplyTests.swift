@@ -19,7 +19,7 @@ import Testing
         try service.ask(requestID: "per_1", sessionID: "ses_b", directory: "B")
 
         #expect(try service.acceptedReplies() == [
-            Reply(directory: "B", sessionID: "ses_b", requestID: "per_1", decision: decision),
+            OpenCodeAcceptedReply(directory: "B", sessionID: "ses_b", requestID: "per_1", decision: decision),
         ])
         #expect(try service.reportsToSlashVibe().isEmpty)
     }
@@ -62,7 +62,7 @@ import Testing
         try service.ask(requestID: "per_1", sessionID: "ses_b", directory: "B")
 
         #expect(try service.acceptedReplies() == [
-            Reply(directory: "B", sessionID: "ses_b", requestID: "per_1", decision: "once"),
+            OpenCodeAcceptedReply(directory: "B", sessionID: "ses_b", requestID: "per_1", decision: "once"),
         ])
     }
 
@@ -78,12 +78,29 @@ import Testing
 
         #expect(try !service.attemptedDirectories().contains("A"))
         #expect(try service.acceptedReplies() == [
-            Reply(directory: "C", sessionID: "ses_c", requestID: "per_1", decision: "once"),
+            OpenCodeAcceptedReply(directory: "C", sessionID: "ses_c", requestID: "per_1", decision: "once"),
         ])
+    }
+
+    @Test
+    func aScreenAnswerGivenAfterThePluginReloadsReachesOpenCodeThroughTheNewInstances() throws {
+        let service = try OpenCodeService(screenDecision: nil)
+        try service.loadPlugin(directory: "A")
+        try service.loadPlugin(directory: "B")
+        try service.ask(requestID: "per_1", sessionID: "ses_b", directory: "B")
+
+        try service.reloadPlugin()
+        try service.answerOnScreen(requestID: "per_1", decision: "once")
+
+        #expect(try service.attemptedDirectories() == ["A", "B"])
+        #expect(try service.acceptedReplies() == [
+            OpenCodeAcceptedReply(directory: "B", sessionID: "ses_b", requestID: "per_1", decision: "once"),
+        ])
+        #expect(try service.reportsToSlashVibe().isEmpty)
     }
 }
 
-private struct Reply: Equatable, Decodable {
+struct OpenCodeAcceptedReply: Equatable, Decodable {
     let directory: String
     let sessionID: String
     let requestID: String
@@ -94,20 +111,30 @@ private struct Reply: Equatable, Decodable {
 ///
 /// Nothing in it waits on time: every step is a script evaluation, and JavaScriptCore drains the microtask queue before the
 /// evaluation returns.
-private final class OpenCodeService {
+final class OpenCodeService {
+    /// What the plugin handed one relay process.
+    struct RelayedFrame: Decodable {
+        let text: String
+        let blocking: Bool
+    }
+
     private let context: JSContext
+    private let module: String
 
     /// - Parameters:
-    ///   - screenDecision: what the relay of an approval frame prints before it exits.
+    ///   - screenDecision: what the relay of an approval frame prints as soon as it starts; nil holds it until
+    ///     `answerOnScreen`.
     ///   - priorRealm: script run before the plugin module, for state an earlier module left in the realm.
-    init(screenDecision: String, priorRealm: String = "") throws {
+    init(screenDecision: String?, priorRealm: String = "") throws {
         context = try #require(JSContext())
         let file = try #require(OpenCodePluginTemplates.files.first { $0.name == "server.js" })
-        var module = try Self.replacingOnce(
+        var source = try Self.replacingOnce(
             #"import { spawn } from "node:child_process""#, with: "const spawn = world.spawn", in: file.template)
-        module = try Self.replacingOnce("export default {", with: "world.plugin = {", in: module)
+        source = try Self.replacingOnce("export default {", with: "world.plugin = {", in: source)
+        // A block, so that evaluating it again is a reload: fresh module bindings over the same realm.
+        module = "{\n\(source)\n}"
         try run(Self.runtime)
-        try run("world.decision = '\(screenDecision)'")
+        if let screenDecision { try run("world.decision = '\(screenDecision)'") }
         try run(priorRealm)
         try run(module)
     }
@@ -120,22 +147,53 @@ private final class OpenCodeService {
         try run("world.unload('\(directory)')")
     }
 
-    /// OpenCode asks for a permission in `directory`; every loaded instance reads the event, in load order.
+    /// Replaces the module and every loaded instance, as a plugin update does inside the running service.
+    func reloadPlugin() throws {
+        let directories: [String] = try decode("world.loaded()")
+        for directory in directories { try unloadPlugin(directory: directory) }
+        try run(module)
+        for directory in directories { try loadPlugin(directory: directory) }
+    }
+
+    /// A session in `directory` starts a turn and asks for a permission; every loaded instance reads the events.
     func ask(requestID: String, sessionID: String, directory: String) throws {
         try run("world.ask('\(requestID)', '\(sessionID)', '\(directory)')")
+    }
+
+    /// The held relay of an approval frame prints the decision and exits.
+    func answerOnScreen(requestID: String, decision: String) throws {
+        try run("world.answer('\(requestID)', '\(decision)')")
+    }
+
+    /// The request is answered in OpenCode while no plugin instance reads the event.
+    func answerInOpenCodeUnheard(requestID: String) throws {
+        try run("world.forget('\(requestID)')")
+    }
+
+    func refuseEveryReply() throws {
+        try run("world.repliesFail = true")
+    }
+
+    func failEveryPendingList() throws {
+        try run("world.listsFail = true")
     }
 
     func attemptedDirectories() throws -> [String] {
         try decode("world.attempts")
     }
 
-    func acceptedReplies() throws -> [Reply] {
+    func acceptedReplies() throws -> [OpenCodeAcceptedReply] {
         try decode("world.accepted")
+    }
+
+    /// Every frame so far, in the order the plugin sent them.
+    func relayedFrames() throws -> [RelayedFrame] {
+        try decode("world.frames")
     }
 
     /// The frames the plugin sent SlashVibe on its own behalf, as the relay reads them.
     func reportsToSlashVibe() throws -> [String] {
-        try decode("world.reports")
+        try decode("world.frames.map((frame) => frame.text).filter((text) => JSON.parse(text).type.startsWith('slashvibe.'))")
     }
 
     private func decode<Value: Decodable>(_ expression: String) throws -> Value {
@@ -167,11 +225,13 @@ private final class OpenCodeService {
 
         globalThis.world = (() => {
           const streams = []
-          const cleanups = {}
-          const askedIn = {}
+          const instances = {}
+          const pending = {}
+          const held = {}
           const attempts = []
           const accepted = []
-          const reports = []
+          const frames = []
+          let published = 0
 
           // An event stream that ends when its subscription is aborted.
           function stream(signal) {
@@ -196,8 +256,16 @@ private final class OpenCodeService {
             }
           }
 
+          function publish(type, data) {
+            const event = { id: `evt_${++published}`, type, created: Date.now(), data }
+            streams.forEach((events) => events.push(event))
+          }
+
           function pluginContext(directory) {
-            return {
+            const location = { directory: `/work/${directory}` }
+            const context = {
+              location,
+              disposed: false,
               event: {
                 subscribe({ signal }) {
                   const events = stream(signal)
@@ -209,32 +277,55 @@ private final class OpenCodeService {
               permission: {
                 async reply({ sessionID, requestID, decision }) {
                   attempts.push(directory)
-                  if (askedIn[requestID] !== directory) throw new Error(`Permission request not found: ${requestID}`)
+                  if (context.disposed || world.repliesFail || pending[requestID]?.directory !== location.directory) {
+                    throw new Error(`Permission request not found: ${requestID}`)
+                  }
+                  delete pending[requestID]
                   accepted.push({ directory, sessionID, requestID, decision })
+                  publish("permission.replied", { sessionID, requestID, reply: decision })
+                },
+                // Scoped to the instance: another directory's list is empty while the request is pending.
+                async list({ sessionID }) {
+                  if (world.listsFail) throw new Error("list failed")
+                  return Object.entries(pending)
+                    .filter(([, asked]) => asked.sessionID === sessionID && asked.directory === location.directory)
+                    .map(([id]) => ({ id }))
                 },
               },
             }
+            return context
           }
 
-          // The relay: an approval frame gets the decision line; every relay process then closes.
-          function spawn() {
+          // The relay: an approval frame's stays until it is answered or killed, every other one exits at once.
+          function spawn(_, args) {
             const noop = () => {}
             let output = noop
             let close = noop
+            let closed = false
+            const exit = () =>
+              Promise.resolve().then(() => {
+                if (closed) return
+                closed = true
+                close()
+              })
             return {
               on: (name, listener) => {
                 if (name === "close") close = listener
               },
-              kill: noop,
+              kill: exit,
               stdout: { on: (_, listener) => (output = listener), resume: noop },
               stdin: {
                 on: noop,
                 end(text) {
                   const frame = JSON.parse(text)
+                  frames.push({ text, blocking: args.includes("--blocking") })
                   Promise.resolve().then(() => {
-                    if (frame.type === "permission.asked") output(JSON.stringify({ decision: world.decision }) + "\n")
-                    if (frame.type.startsWith("slashvibe.")) reports.push(text)
-                    close()
+                    if (frame.type !== "permission.asked") return exit()
+                    held[frame.data.id] = (decision) => {
+                      output(JSON.stringify({ decision }) + "\n")
+                      exit()
+                    }
+                    if (world.decision) held[frame.data.id](world.decision)
                   })
                 },
               },
@@ -245,17 +336,31 @@ private final class OpenCodeService {
             spawn,
             attempts,
             accepted,
-            reports,
+            frames,
             load(directory) {
-              cleanups[directory] = world.plugin.setup(pluginContext(directory))
+              const context = pluginContext(directory)
+              instances[directory] = { context, cleanup: world.plugin.setup(context) }
             },
             unload(directory) {
-              cleanups[directory]()
+              instances[directory].context.disposed = true
+              instances[directory].cleanup()
+              delete instances[directory]
             },
+            loaded: () => Object.keys(instances),
             ask(requestID, sessionID, directory) {
-              askedIn[requestID] = directory
-              const event = { id: `evt_${requestID}`, type: "permission.asked", created: Date.now(), data: { id: requestID, sessionID } }
-              streams.forEach((events) => events.push(event))
+              const location = { directory: `/work/${directory}` }
+              pending[requestID] = { sessionID, directory: location.directory }
+              publish("session.created", { sessionID, location })
+              publish("session.execution.started", { sessionID })
+              publish("permission.asked", {
+                id: requestID, sessionID, action: "shell", resources: ["make"], source: { id: `call_${requestID}` },
+              })
+            },
+            answer(requestID, decision) {
+              held[requestID](decision)
+            },
+            forget(requestID) {
+              delete pending[requestID]
             },
           }
         })()

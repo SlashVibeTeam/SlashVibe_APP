@@ -108,6 +108,8 @@ import Testing
                 ApprovalSubmission(request: approval, decision: .approve)
             )
             #expect(await harness.probe.responses.count == 1)
+            #expect(pendingApproval(in: await harness.coordinator.latestSnapshot()) == nil,
+                    "a hook's answer is the decision: delivery closes the request")
             #expect(harness.yieldEvents.all.isEmpty)
         }
     }

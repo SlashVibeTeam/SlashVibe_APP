@@ -153,10 +153,24 @@ public enum OpenCodePluginTemplates {
     }
 
     // A permission is answerable only through the instance of the location it was asked in; every other instance
-    // rejects it as not found. When all of them reject, it was answered elsewhere first or replying is broken;
-    // nothing here can tell the two apart, so SlashVibe is told, to log it. Only the error's kind is sent: its
-    // message can quote ids and paths.
-    async function reply(answer) {
+    // rejects it as not found. When all of them reject, it was answered elsewhere first or replying is broken. Only
+    // the asking directory's instance lists the request while it is pending (the others list nothing), so only its
+    // list can say the request is settled. Otherwise SlashVibe is told of the failure, to log it. Only the error's
+    // kind is sent: its message can quote ids and paths.
+    async function settled(directory, { sessionID, requestID }) {
+      if (!directory) return false
+      for (const ctx of shared.contexts) {
+        if (ctx.location?.directory !== directory) continue
+        try {
+          const pending = await ctx.permission.list({ sessionID })
+          if (Array.isArray(pending)) return !pending.some((request) => request.id === requestID)
+        } catch {}
+      }
+      return false
+    }
+
+    // `asked` is the frame of the request: it holds the directory and the attribution of the time it was asked.
+    async function reply(asked, answer) {
       let cause = "NoInstance"
       for (const ctx of shared.contexts) {
         try {
@@ -166,7 +180,13 @@ public enum OpenCodePluginTemplates {
           cause = error?._tag ?? error?.name
         }
       }
-      relay({ id: `${answer.requestID}:reply`, type: "slashvibe.reply.failed", created: Date.now(), data: { cause } }, false)
+      const report = { id: `${answer.requestID}:reply`, created: Date.now() }
+      if (await settled(asked.cwd, answer)) {
+        const data = { sessionID: answer.sessionID, requestID: answer.requestID }
+        relay({ ...report, type: "slashvibe.request.settled", cwd: asked.cwd, slashvibe: asked.slashvibe, data }, false)
+      } else {
+        relay({ ...report, type: "slashvibe.reply.failed", data: { cause } }, false)
+      }
     }
 
     function forwardAsk(payload, data) {
@@ -182,7 +202,7 @@ public enum OpenCodePluginTemplates {
           decision = JSON.parse(output.trim().split("\n")[0] || "null")?.decision
         } catch {}
         if (decision !== "once" && decision !== "reject") return
-        await reply({ sessionID: data.sessionID, requestID: data.id, decision })
+        await reply(payload, { sessionID: data.sessionID, requestID: data.id, decision })
       })
     }
 
