@@ -37,11 +37,11 @@ actor ScreenFirmwareRestartBudget {
 
     /// Writes the `update` line of a restart the port refused as `.notSent`.
     func recordUnsent(operationID: UUID) {
-        log("Screen restart for pending firmware update \(operationID.uuidString) not sent: the Screen left the connection it was read on", .notice)
+        log("Screen restart for pending firmware update \(operationID.uuidString) not sent: nothing was written to the Screen", .notice)
     }
 
-    /// Returns true when it is worth observing again in this pass: the device answered the restart, or none was sent because the
-    /// Screen left the connection `observedOn`.
+    /// Returns true when it is worth observing again in this pass: the device answered the restart, or not one byte of it was
+    /// written.
     /// Every attempt spends the budget unless its error proves nothing was written: a rebooting device often fails the call after
     /// taking the command.
     func restartIfAllowed(operationID: UUID, observedOn: EndpointBindingGeneration) async -> Bool {

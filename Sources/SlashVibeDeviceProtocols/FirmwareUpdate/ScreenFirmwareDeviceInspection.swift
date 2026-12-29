@@ -19,7 +19,7 @@ public enum ScreenFirmwareDeviceRestartError: Error, Sendable, Equatable, Locali
     case responseTimeout
     /// The binding changed before the acknowledgement: the request may have reached the device.
     case bindingChanged
-    /// The connection the restart was meant for is not current any more, and not one byte of it was written.
+    /// Not one byte of the restart was written: the connection it was meant for is not current, or the write ended first.
     case notSent
     case writeFailed(String)
 
@@ -36,7 +36,7 @@ public enum ScreenFirmwareDeviceRestartError: Error, Sendable, Equatable, Locali
         case .bindingChanged:
             "The Screen HostLink binding changed before restart was acknowledged."
         case .notSent:
-            "Screen restart was not sent: the HostLink connection it was meant for is not current."
+            "Screen restart was not sent: not one byte of it was written to the Screen."
         case .writeFailed(let detail):
             "Screen restart request failed: \(detail)"
         }

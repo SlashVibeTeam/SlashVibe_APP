@@ -835,11 +835,13 @@ public final class CDCTransport: @unchecked Sendable {
     private func writeFrame(
         _ frame: USBHDLCFrame,
         to connection: any CDCConnection,
-        permit: CDCWritePermit
+        permit: CDCWritePermit,
+        onBytesPossiblyWritten: @escaping @Sendable () -> Void = {}
     ) async throws {
         do {
             try await writer.write(
-                USBHDLCFrameCodec.encode(frame), to: connection, permit: permit, priority: .control)
+                USBHDLCFrameCodec.encode(frame), to: connection, permit: permit, priority: .control,
+                onBytesPossiblyWritten: onBytesPossiblyWritten)
         } catch {
             if !Self.isFencedWriteError(error) {
                 await handleConnectionFailure(
@@ -1214,18 +1216,16 @@ public final class CDCTransport: @unchecked Sendable {
                 && permitMatchesCurrentOwnershipLocked(prepared.permit)
         }) else { throw ScreenFirmwareDeviceRestartError.notSent }
 
+        let possiblyWritten = OSAllocatedUnfairLock(initialState: false)
         do {
             try await writeFrame(
                 USBHDLCFrame(address: .debug, body: Data(CDCDebugTextMapper.firmwareRestartCommand.utf8)),
-                to: prepared.connection, permit: prepared.permit)
-        } catch is CancellationError {
-            throw CancellationError()
+                to: prepared.connection, permit: prepared.permit,
+                onBytesPossiblyWritten: { possiblyWritten.withLock { $0 = true } })
         } catch {
-            if !Self.isFencedWriteError(error) {
-                throw ScreenFirmwareDeviceRestartError.writeFailed(error.localizedDescription)
-            }
-            // CDCWriter and POSIXCDCConnection refuse a fenced write only before its first byte.
-            throw ScreenFirmwareDeviceRestartError.notSent
+            // With no byte written the Screen cannot have taken the command, whatever ended the write.
+            guard possiblyWritten.withLock({ $0 }) else { throw ScreenFirmwareDeviceRestartError.notSent }
+            throw error is CancellationError ? error : ScreenFirmwareDeviceRestartError.writeFailed(error.localizedDescription)
         }
 
         try await registration.box.wait(timeout: firmwareInspectionTimeout)
