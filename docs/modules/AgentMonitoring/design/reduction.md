@@ -119,6 +119,6 @@ Expose an action only with a usable route matching session, turn, request kind a
 | Result | What the user sees |
 |---|---|
 | Hook succeeds | Decision recorded |
-| Native source owns settlement | Sent, still pending until absent from the source's pending list |
+| Source owns settlement (shared Codex terminal, OpenCode) | Sent, still pending until the source closes it |
 | Submission fails | Still pending |
 | Route disappears | Revoke the action immediately and retain the pending request with a jump where available |

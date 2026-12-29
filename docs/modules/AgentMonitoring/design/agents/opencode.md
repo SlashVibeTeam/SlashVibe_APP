@@ -58,7 +58,15 @@ Jump to the TUI displaying the session or the most recently switched TUI. Re-eva
 
 ### Write-back
 
-Both OpenCode and Screen can answer an approval. First answer wins. `permission.replied` closes the card and pending connection. So does the end of the gated tool call: an interrupted session fails its unfinished tools without replying to their requests. Reply through `ctx.permission.reply` inside the service. The service loads one plugin instance per project directory. Each receives every directory's events, but can answer only requests asked in its own. Offer the reply to each loaded instance until one accepts it. If none does, the plugin reports the failure with the kind of the last error and SlashVibe logs it, without the request or the error message. That covers an approval answered in OpenCode first as well as a broken reply. **Deny rejects every pending approval in the session and interrupts its turn.** Never offer `always`. Questions and forms have no reply channel. `form.replied` or `form.cancelled` closes a question. So does the end of the tool that raised its form; a form no tool raised waits for its own event. Ignore global forms.
+Both OpenCode and Screen can answer an approval. First answer wins. `permission.replied` closes the card and pending connection. So does the end of the gated tool call: an interrupted session fails its unfinished tools without replying to their requests. A Screen answer is delivery, not a decision: until OpenCode confirms it, the request stays pending and Screen hands it off to the Mac. Reply through `ctx.permission.reply` inside the service. The service loads one plugin instance per project directory. Each receives every directory's events, but can answer only requests asked in its own. Offer the reply to each loaded instance until one accepts it. If none does, the plugin asks the asking directory's instance for the session's pending requests. Only its list counts: other directories' instances list none. The answer is not sent again.
+
+| The asking directory's list | Result |
+|---|---|
+| Lacks the request: it ended and its event was missed | The plugin reports it settled and the card closes |
+| Has the request | The hand-off stays. SlashVibe logs the kind of the last reply error, without the request or the error message |
+| Unknown: no instance of that directory is loaded, or the list fails | The same, even if the request was answered in OpenCode |
+
+**Deny rejects every pending approval in the session and interrupts its turn.** Never offer `always`. Questions and forms have no reply channel. `form.replied` or `form.cancelled` closes a question. So does the end of the tool that raised its form; a form no tool raised waits for its own event. Ignore global forms.
 
 ## What runs while enabled
 

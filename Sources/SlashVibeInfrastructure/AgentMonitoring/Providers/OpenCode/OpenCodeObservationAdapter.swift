@@ -61,6 +61,8 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
             return formCreated(frame)
         case "form.replied", "form.cancelled":
             return formEnded(frame)
+        case "slashvibe.request.settled":
+            return requestSettled(frame)
         case "slashvibe.reply.failed":
             return .failure(replyFailed(frame))
         default:
@@ -339,8 +341,26 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
 
     // MARK: - Plugin reports
 
-    /// No plugin instance accepted a decision made on the Screen (design/agents/opencode.md "Write-back"). The report has
-    /// nothing to reduce: rejecting it is how it reaches the log. The error kind is outside text, so only an identifier
+    /// A decision made on the Screen found its request no longer pending in OpenCode, the event that closed it missed
+    /// (design/agents/opencode.md "Write-back"). What closed it is unknown.
+    private static func requestSettled(_ frame: Frame) -> Result<[AgentObservation], HookAdapterRejection> {
+        guard let (id, turnKey) = frame.activityOwner() else {
+            return .failure(frame.reject("\(frame.payload.type) unattributed: missing sessionID or slashvibe turn keys"))
+        }
+        guard let requestID = frame.dataString("requestID") else {
+            return .failure(frame.reject("\(frame.payload.type) missing requestID"))
+        }
+        return .success([frame.observation(id, .activity(
+            turnKey: turnKey,
+            observation: .userInput(UserInputActivityObservation(
+                requestKey: requestID, kind: .approval, update: .resolved(.resolvedAtSource)
+            ))
+        ))])
+    }
+
+    /// No plugin instance accepted a decision made on the Screen, and the plugin could not tell that the request is over
+    /// (design/agents/opencode.md "Write-back"). There is nothing to reduce: the request stays pending, handed off to the
+    /// Mac, and rejecting the report is how it reaches the log. The error kind is outside text, so only an identifier
     /// passes.
     private static func replyFailed(_ frame: Frame) -> HookAdapterRejection {
         let cause = frame.dataString("cause").flatMap { name in
