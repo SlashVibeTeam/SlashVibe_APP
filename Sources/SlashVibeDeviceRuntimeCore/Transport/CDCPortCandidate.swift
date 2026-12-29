@@ -9,8 +9,8 @@ public struct CDCPortCandidate: Sendable, Equatable {
     public let productName: String?
     public let physicalUSBRegistryID: UInt64?
     /// The unit's USB serial string, unlike the registry ID the same across restarts and updates. Only the form current
-    /// firmware derives from the factory MAC, twelve upper-case hex digits, counts: some firmware reports a fixed string
-    /// such as `SLASHVIBE_11`, shared by many units. Nothing logs this value or copies it into diagnostics, but the port
+    /// firmware derives from the factory MAC, twelve upper-case hex digits, counts: a firmware build can report a
+    /// fixed string instead, shared by many units. Nothing logs this value or copies it into diagnostics, but the port
     /// path can contain the same string, and some connection states carry the path as their reason.
     public let deviceInstanceIdentity: DeviceInstanceIdentity?
 
