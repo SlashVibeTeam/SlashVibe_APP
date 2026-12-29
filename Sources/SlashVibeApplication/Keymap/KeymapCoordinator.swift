@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 
 /// Reading, writing and watching `keymap.json`. For the implementation see Infrastructure `FileKeymapStore`.
@@ -13,28 +12,48 @@ public protocol KeymapFileStore: AnyObject, Sendable {
 }
 
 public struct KeymapSnapshot: Equatable, Sendable {
-    public var document: KeymapDocument
+    public let document: KeymapDocument
     /// Failed to write the file (permissions, disk); does not affect key presses, only prompts in the settings page.
     public var ioError: String?
     /// The file exists but cannot be read (permissions, corruption): key presses use the default mapping and the UI is not allowed to edit, to avoid overwriting the original file.
     public var readError: String?
 
-    public var keymap: Keymap { document.keymap }
+    public let keymap: Keymap
+    public var canEdit: Bool { problem == nil && readError == nil }
     public var issues: [KeymapIssue] { document.issues }
     public var problem: KeymapFileProblem? { document.problem }
 
     public init(document: KeymapDocument = KeymapDocument(), ioError: String? = nil, readError: String? = nil) {
         self.document = document
+        self.keymap = document.keymap
         self.ioError = ioError
         self.readError = readError
     }
 }
 
-/// Runtime source of truth for the key mapping: the settings page and device input both read it. UI change → write file; file changed → re-read and publish once.
-@MainActor
-public final class KeymapCoordinator: ObservableObject {
-    @Published public private(set) var snapshot = KeymapSnapshot()
+/// The writer queue owns watcher generations and every edit, including encoding
+/// and persistence. Only the last committed snapshot crosses to input or Settings.
+public final class KeymapCoordinator: @unchecked Sendable {
+    private let writer = DispatchQueue(label: "com.slashvibe.keymap.writer", qos: .userInitiated)
+    private let snapshots = AsyncStreamFanout<KeymapSnapshot>(retainsLatest: true)
+    public var isLoaded: Bool { snapshots.retainedValue != nil }
 
+    public var snapshot: KeymapSnapshot {
+        guard let value = snapshots.retainedValue else {
+            preconditionFailure("Keymap input must wait for the initial file read")
+        }
+        return value
+    }
+
+    public var inputMapping: Keymap { snapshot.keymap }
+
+    public func makeSnapshotStream() -> AsyncStream<KeymapSnapshot> {
+        snapshots.subscribe(.bufferingNewest(1))
+    }
+
+    private var watchID: UUID?
+    private var requestedRead: UUID?
+    private var reading = false
     private let store: any KeymapFileStore
     private let log: @Sendable (String) -> Void
 
@@ -46,96 +65,162 @@ public final class KeymapCoordinator: ObservableObject {
     public var fileURL: URL { store.fileURL }
 
     public func start() {
-        reload()
-        store.startWatching { [weak self] in
-            Task { @MainActor in self?.reload() }
+        writer.async { [self] in
+            let id = UUID()
+            watchID = id
+            requestedRead = nil
+            store.startWatching { [weak self] in
+                self?.writer.async { [weak self] in
+                    guard let self, self.watchID == id else { return }
+                    self.requestedRead = UUID()
+                    self.readLatestChange()
+                }
+            }
+            publish(Self.read(store))
         }
     }
 
-    public func stop() {
-        store.stopWatching()
+    /// The device must never interpret its first action using a temporary default.
+    /// Cancellation stops only this waiter. Settings and subsequent starts share the read.
+    public func waitUntilLoaded() async {
+        if isLoaded { return }
+        for await _ in makeSnapshotStream() { return }
     }
 
-    public func reload() {
-        let next: KeymapSnapshot
+    /// Drain accepted writes before quitting. A suspended watcher read cannot
+    /// publish after stop or overwrite a save that overtook it.
+    public func stop() async {
+        await withCheckedContinuation { done in
+            writer.async { [self] in
+                watchID = nil
+                requestedRead = nil
+                store.stopWatching()
+                done.resume()
+            }
+        }
+    }
+
+    // An atomic save can trigger both file and directory notifications. Keep
+    // one read in flight and allow only the newest outstanding edit to publish.
+    private func readLatestChange() {
+        guard !reading, let id = requestedRead else { return }
+        reading = true
+        DispatchQueue.global(qos: .utility).async { [weak self, store] in
+            let next = Self.read(store)
+            self?.writer.async { [weak self] in
+                guard let self else { return }
+                self.reading = false
+                guard id == self.requestedRead else { return self.readLatestChange() }
+                self.requestedRead = nil
+                self.publish(next)
+            }
+        }
+    }
+
+    private static func read(_ store: any KeymapFileStore) -> KeymapSnapshot {
         do {
-            next = KeymapSnapshot(document: KeymapFileCodec.decode(try store.read()))
+            return KeymapSnapshot(document: KeymapFileCodec.decode(try store.read()))
         } catch {
-            log("keymap read failed: \(error)")
-            next = KeymapSnapshot(document: KeymapDocument(), readError: String(describing: error))
+            return KeymapSnapshot(document: KeymapDocument(), readError: String(describing: error))
         }
+    }
+
+    private func publish(_ next: KeymapSnapshot) {
+        if let error = next.readError { log("keymap read failed: \(error)") }
         if let problem = next.problem { log("keymap file unusable, using defaults: \(problem)") }
         if !next.issues.isEmpty { log("keymap file has \(next.issues.count) skipped rule(s)") }
-        if next != snapshot { snapshot = next }
+        if next != snapshots.retainedValue { snapshots.yield(next) }
     }
 
     /// When the file as a whole cannot be read, do not write from the UI, to avoid overwriting a file the user has not finished editing; "Restore Default Settings" is the exception.
-    public var canEdit: Bool { snapshot.problem == nil && snapshot.readError == nil }
+    public var canEdit: Bool { snapshot.canEdit }
 
-    public func set(_ action: KeymapAction, for trigger: KeymapTrigger, app: String?) {
-        guard canEdit else { return }
-        var keymap = snapshot.keymap
-        keymap.set(action, for: trigger, app: app)
-        commit(snapshot.document.replacingBindings(with: keymap))
+    // Enqueue before returning to the caller so rapid UI actions keep their order.
+    private func edit(_ change: @escaping @Sendable (inout Keymap) -> Void) {
+        writer.async { [self] in
+            guard canEdit else { return }
+            var keymap = snapshot.keymap
+            change(&keymap)
+            commit(snapshot.document.replacingBindings(with: keymap))
+        }
     }
 
-    /// Choose an action in the UI: when overriding a default position, the displaced core action is automatically moved to an empty slot. Returns the position it was moved to.
-    @discardableResult
-    public func place(_ action: KeymapAction, at trigger: KeymapTrigger, app: String?) -> KeymapTrigger? {
-        guard canEdit else { return nil }
-        var keymap = snapshot.keymap
-        let slot = keymap.place(action, at: trigger, app: app)
-        commit(snapshot.document.replacingBindings(with: keymap))
-        return slot
+    public func set(_ action: KeymapAction, for trigger: KeymapTrigger, app: String?) {
+        edit { $0.set(action, for: trigger, app: app) }
+    }
+
+    /// Report relocation only after the displaced action has actually been saved.
+    public func place(_ action: KeymapAction, at trigger: KeymapTrigger, app: String?,
+                      didSave: @escaping @Sendable (KeymapBuiltin?, KeymapTrigger?) -> Void) {
+        writer.async { [self] in
+            guard canEdit else { return }
+            var keymap = snapshot.keymap
+            let displaced = keymap.displacedCore(by: action, at: trigger, app: app)
+            let slot = keymap.place(action, at: trigger, app: app)
+            if commit(snapshot.document.replacingBindings(with: keymap)) { didSave(displaced, slot) }
+        }
     }
 
     public func restore(_ trigger: KeymapTrigger, app: String?) {
-        guard canEdit else { return }
-        var keymap = snapshot.keymap
-        keymap.restore(trigger, app: app)
-        commit(snapshot.document.replacingBindings(with: keymap))
+        edit { $0.restore(trigger, app: app) }
     }
 
     public func removeCombo(_ trigger: KeymapTrigger) {
-        guard canEdit else { return }
-        var keymap = snapshot.keymap
-        keymap.removeCombo(trigger)
-        commit(snapshot.document.replacingBindings(with: keymap))
+        edit { $0.removeCombo(trigger) }
     }
 
     public func removeApp(_ app: String) {
-        guard canEdit else { return }
-        var keymap = snapshot.keymap
-        keymap.removeApp(app)
-        commit(snapshot.document.replacingBindings(with: keymap))
+        edit { $0.removeApp(app) }
     }
 
-    /// Restore default = clear the file.
     public func restoreDefaults() {
-        commit(KeymapDocument())
+        writer.async { [self] in commit(KeymapDocument()) }
     }
 
-    /// Import: validate that it can be read before replacing; if unreadable, leave the existing file untouched and return the reason.
-    public func importFile(_ data: Data) -> KeymapFileProblem? {
-        let document = KeymapFileCodec.decode(data)
+    /// Import the reviewed document, even if the chosen file changed after preview.
+    public func importFile(_ document: KeymapDocument) -> KeymapFileProblem? {
         if let problem = document.problem { return problem }
-        commit(document)
+        writer.async { [self] in
+            guard canEdit else { return }
+            commit(document)
+        }
         return nil
     }
 
-    public func exportData() -> Data {
-        KeymapFileCodec.encode(snapshot.document.problem == nil ? snapshot.document : KeymapDocument())
+    public func previewFile(at url: URL) async throws -> KeymapDocument {
+        try await withCheckedThrowingContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                done.resume(with: Result { KeymapFileCodec.decode(try Data(contentsOf: url)) })
+            }
+        }
     }
 
-    private func commit(_ document: KeymapDocument) {
+    public func export(to url: URL) async throws {
+        try await withCheckedThrowingContinuation { done in
+            writer.async { [self] in
+                done.resume(with: Result {
+                    guard canEdit else { throw CocoaError(.fileReadCorruptFile) }
+                    try KeymapFileCodec.encode(snapshot.document)
+                        .write(to: url, options: .atomic)
+                })
+            }
+        }
+    }
+
+    @discardableResult
+    private func commit(_ document: KeymapDocument) -> Bool {
         do {
-            try store.write(KeymapFileCodec.encode(document))
-            snapshot = KeymapSnapshot(document: KeymapFileCodec.decode(KeymapFileCodec.encode(document)))
+            let data = KeymapFileCodec.encode(document)
+            try store.write(data)
+            requestedRead = nil
+            snapshots.yield(KeymapSnapshot(document: KeymapFileCodec.decode(data)))
+            return true
         } catch {
             log("keymap write failed: \(error)")
             var next = snapshot
             next.ioError = String(describing: error)
-            snapshot = next
+            snapshots.yield(next)
+            return false
         }
     }
 }

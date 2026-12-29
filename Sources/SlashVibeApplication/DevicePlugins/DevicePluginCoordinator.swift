@@ -88,9 +88,7 @@ public actor DevicePluginCoordinator {
         launchInputs: { [weak self] pluginID in
             await self?.makeLaunchInputs(pluginID)
         },
-        isEnabled: { [weak self] pluginID in
-            self?.assets.isEnabled(pluginID) ?? false
-        },
+        isEnabled: { [weak self] in self?.assets.isEnabled($0) ?? false },
         requestShutdown: { [weak self] pluginID in
             guard let self else { return false }
             return await self.linkServer.sendShutdown(to: pluginID)
@@ -118,7 +116,8 @@ public actor DevicePluginCoordinator {
     /// Engine diagnosis from the recognition plugin's most recent key press (cleared on success), shown on plugin management and the settings page.
     private var speechEngineIssues: [String: DevicePluginEngineIssue] = [:]
     /// The recognition plugin's engine resolution result is cached once per host run per declaration: version probing has a timeout and cannot run on every key press.
-    /// Only successes are cached: once the environment is fixed, the next key press takes effect.
+    /// Only successes are cached: an engine installed in a directory already searched takes effect at the next key press, one in a directory newly added to the shell's PATH after the user turns the plugin off and on.
+    /// Turning a plugin on drops its engine's entry, so an engine that moved while the App runs is looked for again.
     private var resolvedSpeechEngines: [DevicePluginEngineRequirement: String] = [:]
     private var runtime = RuntimeInfo()
     private var lastPublishedPhases: [String: DevicePluginProcessPhase] = [:]
@@ -264,13 +263,12 @@ public actor DevicePluginCoordinator {
     public func stop() async {
         guard started, !stopped else { return }
         stopped = true
+        assets.revokeAllSpeechPlugins()
         await process.stopAll()
         await linkServer.stop()
         processStates = await process.currentStates()
         publishSnapshot()
-        for task in ingestionTasks {
-            task.cancel()
-        }
+        for task in ingestionTasks { task.cancel() }
         ingestionTasks.removeAll()
         for continuation in snapshotContinuations.values {
             continuation.finish()
@@ -288,6 +286,10 @@ public actor DevicePluginCoordinator {
     public func enablePlugin(pluginID: String) async throws(DevicePluginEnablementStoreError) {
         guard !stopped, !removalInFlight.contains(pluginID),
               let plugin = await assets.plugin(pluginID) else { return }
+        if let engine = plugin.manifest.engine {
+            resolvedSpeechEngines.removeValue(forKey: engine)
+            await engineResolver.discardPathIfUnresolved(engine)
+        }
         // A one-shot plugin has nothing to launch: enabling only records the state (a recognition plugin then appears in the recognition service dropdown).
         if plugin.manifest.kind.attributes.lifecycle == .oneShot {
             try await assets.setEnabled(pluginID, true)
@@ -320,11 +322,12 @@ public actor DevicePluginCoordinator {
     /// process to restart and is left alone.
     public func restartPlugin(pluginID: String) async {
         guard !stopped, !removalInFlight.contains(pluginID),
-              await assets.plugin(pluginID) != nil else { return }
+              let plugin = await assets.plugin(pluginID) else { return }
         guard !linkServerUnavailable else {
             logHandler("plugin.restart rejected id=\(pluginID) reason=link server unavailable", .error)
             return
         }
+        if let engine = plugin.manifest.engine { await engineResolver.discardPathIfUnresolved(engine) }
         await process.restart(pluginID)
     }
 
@@ -676,6 +679,10 @@ public actor DevicePluginCoordinator {
 }
 
 extension DevicePluginCoordinator: SpeechPluginLaunchSource {
+    public nonisolated func speechAccess(for id: String) -> @Sendable () -> Bool {
+        assets.speechAccess(for: id)
+    }
+
     /// Launch parameters of the recognition plugin: entry or engine command, an environment from the same source as device plugins (config file, data directory,
     /// login PATH, UI language), plus reserved config items.
     public func launch(pluginID: String) async throws(SpeechPluginLaunchError) -> SpeechPluginLaunch {

@@ -29,20 +29,21 @@ enum ScreenComposition {
         projectionPort: any DisplayProjectionTransport,
         simulatedDevice: (any SimulatedEndpointLifecycle)?,
         voiceCoordinator: any DisplayVoiceStateSource,
-        voiceInputHandler: (@MainActor (PhysicalControlEventKind, VoiceTarget, USBInputReport.OtherCandidate?) -> Void)? = nil,
+        voiceInputHandler: ScreenCoordinator.VoiceInputHandler? = nil,
         screenOtherDictation: (any ScreenOtherDictationPort)? = nil,
-        undoCurrentInputHandler: @escaping @MainActor () -> Void = {},
-        voiceInputResetHandler: @escaping @MainActor () -> Void = {},
-        txBatteryHandler: @escaping @MainActor (USBTXBattery, EndpointBindingGeneration) -> Void = { _, _ in },
+        undoCurrentInputHandler: @escaping ScreenCoordinator.UndoHandler = {},
+        deviceVoice: ScreenVoiceInputCoordinator? = nil,
+        txBatteryHandler: @escaping @Sendable (USBTXBattery, EndpointBindingGeneration) -> Void = { _, _ in },
         tokenMetricsObservation: (any TokenMetricsStreamSource)? = nil,
         externalAppFocus: (any HostApplicationFocusPort)? = nil,
         jumpPort: (any JumpAnchorExecutionPort)? = nil,
-        hostScrollPort: (any HostConversationScrollPort)? = nil,
+        hostScrollRouter: HostConversationScrollRouter? = nil,
         logHandler: (@Sendable (String, LogLevel) -> Void)? = nil,
-        sessionOrdering: @escaping @MainActor () -> AgentSessionOrdering = { .default },
-        keymap: (@MainActor () -> Keymap)? = nil,
-        frontmostApplication: @escaping @MainActor () -> String? = { nil },
-        keymapActionHandler: @escaping @MainActor (KeymapAction) -> Void = { _ in }
+        sessionOrdering: @escaping @Sendable () -> AgentSessionOrdering = { .default },
+        keymap: (@Sendable () -> Keymap)? = nil,
+        frontmostApplication: @escaping @Sendable () -> String? = { nil },
+        keymapStepRunner: KeymapStepRunner? = nil,
+        keymapBuiltinHandler: @escaping ScreenCoordinator.KeymapHandler = { _ in }
     ) -> Result {
         // The coordinator talks only to the "current device endpoint": real device and simulated device are relayed through it.
         let deviceEndpoint = ActiveDeviceEndpoint(
@@ -62,17 +63,18 @@ enum ScreenComposition {
             voiceInputHandler: voiceInputHandler,
             screenOtherDictation: screenOtherDictation,
             undoCurrentInputHandler: undoCurrentInputHandler,
-            voiceInputResetHandler: voiceInputResetHandler,
+            deviceVoice: deviceVoice,
             txBatteryHandler: txBatteryHandler,
             tokenMetricsObservation: tokenMetricsObservation,
             externalAppFocus: externalAppFocus,
             jumpPort: jumpPort,
-            hostScrollPort: hostScrollPort,
+            hostScrollRouter: hostScrollRouter,
             logHandler: logHandler,
             sessionOrdering: sessionOrdering,
             keymap: keymap,
             frontmostApplication: frontmostApplication,
-            keymapActionHandler: keymapActionHandler
+            keymapStepRunner: keymapStepRunner,
+            keymapBuiltinHandler: keymapBuiltinHandler
         )
         return Result(deviceEndpoint: deviceEndpoint, screenCoordinator: screenCoordinator)
     }

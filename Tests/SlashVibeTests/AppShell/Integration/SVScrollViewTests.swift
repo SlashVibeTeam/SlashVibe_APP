@@ -5,7 +5,7 @@ import Testing
 
 /// An `SVScrollView` in a real window, over the `NSScrollView` SwiftUI builds for it: no system scroller under any
 /// system setting, the design-system thumb and edge fade drawn from the scroll position it reads (none while scrolling
-/// is disabled).
+/// is disabled), and a view pinned to its end following new content.
 @Suite(.serialized)
 @MainActor
 struct SVScrollViewTests {
@@ -73,7 +73,94 @@ struct SVScrollViewTests {
         #expect(try brightness(of: disabled, at: bottomEdge) > 0.95)
     }
 
+    @Test
+    func pinnedScrollViewOpensAtTheEndFollowsNewContentThereAndLeavesAScrolledBackViewWhereItIs() async throws {
+        let pinned = { (length: CGFloat) in
+            SVScrollView(pinsToEnd: true) { Color.clear.frame(height: length) }
+                .frame(width: Self.canvas.width, height: Self.canvas.height)
+        }
+        let host = NSHostingView(rootView: pinned(Self.contentLength))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.canvas),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        let scrollView = try await requireScrollView(in: window)
+
+        try #require(await eventuallyHolds("it opens showing the end") { @MainActor in
+            abs(self.offset(of: scrollView) - (Self.contentLength - Self.canvas.height)) < 1
+        })
+
+        host.rootView = pinned(Self.contentLength + 300)
+        try #require(await eventuallyHolds("new content at the end comes into view") { @MainActor in
+            abs(self.offset(of: scrollView) - (Self.contentLength + 300 - Self.canvas.height)) < 1
+        })
+
+        // A scroll that is not a wheel event is read on a later pass of the main queue, like the size change after it.
+        scroll(scrollView, to: 300)
+        await nextMainQueuePass()
+        host.rootView = pinned(Self.contentLength + 600)
+        host.layoutSubtreeIfNeeded()
+        #expect(scrollView.documentView?.frame.height == Self.contentLength + 600)
+        await nextMainQueuePass()
+        #expect(abs(offset(of: scrollView) - 300) < 1)
+    }
+
+    /// Layout can move a pinned view off its end while its content changes length. `NSApp.currentEvent` still holds the last
+    /// wheel event long after that scroll, and must not make the move count as the user scrolling back.
+    @Test(arguments: [(secondsSinceWheel: 5.0, staysAtTheEnd: true), (secondsSinceWheel: 0.0, staysAtTheEnd: false)])
+    func pinnedScrollViewMovedDuringLayoutLeavesItsEndOnlyForAWheelScrollHappeningNow(
+        secondsSinceWheel: Double, staysAtTheEnd: Bool
+    ) async throws {
+        let pinned = { (length: CGFloat) in
+            SVScrollView(pinsToEnd: true) { Color.clear.frame(height: length) }
+                .frame(width: Self.canvas.width, height: Self.canvas.height)
+        }
+        let host = NSHostingView(rootView: pinned(Self.contentLength))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.canvas),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        let scrollView = try await requireScrollView(in: window)
+        let end = Self.contentLength - Self.canvas.height
+        try #require(await eventuallyHolds("it opens showing the end") { @MainActor in
+            abs(self.offset(of: scrollView) - end) < 1
+        })
+
+        // The content grows and the clip view moves in one pass of the main queue, before the marker reads either.
+        try makeWheelEventCurrent(secondsAgo: secondsSinceWheel)
+        host.rootView = pinned(Self.contentLength + 300)
+        host.layoutSubtreeIfNeeded()
+        #expect(scrollView.documentView?.frame.height == Self.contentLength + 300)
+        scroll(scrollView, to: end - 40)
+        await nextMainQueuePass()
+
+        #expect(abs(offset(of: scrollView) - (staysAtTheEnd ? end + 300 : end - 40)) < 1)
+    }
+
     // MARK: - Helpers
+
+    /// Leaves a wheel event as `NSApp.currentEvent`, the way AppKit does after handling one.
+    private func makeWheelEventCurrent(secondsAgo: Double) throws {
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+        wheel.timestamp = CGEventTimestamp((ProcessInfo.processInfo.systemUptime - secondsAgo) * 1_000_000_000)
+        NSApp.postEvent(try #require(NSEvent(cgEvent: wheel)), atStart: true)
+        _ = NSApp.nextEvent(matching: .scrollWheel, until: .distantPast, inMode: .default, dequeue: true)
+        let current = try #require(NSApp.currentEvent)
+        try #require(current.type == .scrollWheel)
+        try #require(abs(ProcessInfo.processInfo.systemUptime - current.timestamp - secondsAgo) < 0.05)
+    }
+
+    private func nextMainQueuePass() async {
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+    }
+
+    private func offset(of scrollView: NSScrollView) -> CGFloat {
+        guard let document = scrollView.documentView else { return 0 }
+        let visible = scrollView.documentVisibleRect
+        return document.isFlipped ? visible.minY : document.frame.height - visible.maxY
+    }
 
     private func makeWindow() -> NSWindow {
         makeWindow(SVScrollView { Color.clear.frame(height: Self.contentLength) })

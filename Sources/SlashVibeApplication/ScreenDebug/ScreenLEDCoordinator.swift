@@ -1,44 +1,52 @@
 import Combine
-import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
 @MainActor
 public final class ScreenLEDCoordinator: ObservableObject {
-    @Published public private(set) var snapshot = ScreenLEDSnapshot(state: .unknown)
+    @Published private var displayed = ScreenLEDSnapshot(state: .unknown)
+    public var snapshot: ScreenLEDSnapshot {
+        // A new binding can arrive before the UI consumes the stream.
+        if displayed.enabled != nil, endpoints.endpointState.screen?.readyLEDBinding != binding {
+            return .init(state: .disconnected)
+        }
+        return displayed
+    }
 
     private let port: any ScreenLEDPort
     private let endpoints: any DeviceEndpointSource
-    private var subscription: AnyCancellable?
-    private var observedBinding: EndpointBindingGeneration?
-    private var wasReady = false
+    private var subscription: Task<Void, Never>?
+    private var binding: EndpointBindingGeneration?
     private var visible = false
-    private var revision: UInt64 = 0
-    private var activeRequest: UUID?
     private var requestTask: Task<Void, Never>?
 
     public init(port: any ScreenLEDPort, endpoints: any DeviceEndpointSource) {
         self.port = port
         self.endpoints = endpoints
-        let endpoint = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
-        observedBinding = endpoint?.bindingGeneration
-        wasReady = endpoint?.status == .ready
-        subscription = endpoints.endpointRegistryPublisher.sink { [weak self] _ in
-            Task { @MainActor [weak self] in self?.connectionChanged() }
+        connectionChanged(endpoints.endpointState.screen)
+        let changes = endpoints.makeEndpointStream()
+        subscription = Task { [weak self] in
+            for await value in changes {
+                guard let self, !Task.isCancelled else { return }
+                guard value == self.endpoints.endpointState else { continue }
+                self.connectionChanged(value.screen)
+            }
         }
+    }
+
+    deinit {
+        subscription?.cancel()
+        requestTask?.cancel()
     }
 
     public func appear() {
         visible = true
-        connectionChanged(refresh: true)
+        connectionChanged(endpoints.endpointState.screen, refresh: true)
     }
 
     public func disappear() {
         visible = false
-        revision &+= 1
-        requestTask?.cancel()
-        requestTask = nil
-        activeRequest = nil
+        cancelRequest()
     }
 
     public func refresh() { enqueue(enabled: nil) }
@@ -48,76 +56,40 @@ public final class ScreenLEDCoordinator: ObservableObject {
         enqueue(enabled: enabled)
     }
 
+    private func cancelRequest() {
+        requestTask?.cancel()
+        requestTask = nil
+    }
+
     private func enqueue(enabled: Bool?) {
-        guard activeRequest == nil else { return }
-        let id = UUID()
-        activeRequest = id
-        requestTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.request(enabled: enabled)
-            if self.activeRequest == id { self.activeRequest = nil; self.requestTask = nil }
+        guard visible, requestTask == nil, let binding else { return }
+        let request = ScreenLEDRequest(binding: binding, enabled: enabled)
+        requestTask = Task { [weak self, endpoints, port] in
+            guard !Task.isCancelled else { return }
+            self?.commit(.init(state: .working, enabled: self?.snapshot.enabled))
+            let result = await request.readback(port: port, endpoints: endpoints)
+            // Only cancellation can free the slot before this task completes.
+            guard let self, !Task.isCancelled else { return }
+            self.requestTask = nil
+            self.commit(endpoints.endpointState.screen?.readyLEDBinding == binding
+                ? result : .init(state: .disconnected))
         }
     }
 
-    func connectionChanged(refresh: Bool = false) {
-        let endpoint = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
-        let ready = endpoint?.status == .ready
-        let changed = observedBinding != endpoint?.bindingGeneration || wasReady != ready
-        observedBinding = endpoint?.bindingGeneration
-        wasReady = ready
-        if changed {
-            revision &+= 1
-            requestTask?.cancel()
-            requestTask = nil
-            activeRequest = nil
-        }
-        guard ready else {
+    private func connectionChanged(_ endpoint: DeviceEndpointSnapshot?, refresh: Bool = false) {
+        let current = endpoint?.readyLEDBinding
+        let changed = binding != current
+        if changed { cancelRequest() }
+        binding = current
+        guard current != nil else {
             commit(.init(state: .disconnected))
             return
         }
         if changed { commit(.init(state: .unknown)) }
-        if visible && (changed || refresh) { enqueue(enabled: nil) }
-    }
-
-    func request(enabled: Bool?) async {
-        let endpoint = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
-        guard let endpoint, endpoint.status == .ready else {
-            commit(.init(state: .disconnected))
-            return
-        }
-        let revision = self.revision
-        commit(.init(state: .working, enabled: snapshot.enabled))
-        do {
-            let observation = try await port.requestLED(enabled: enabled)
-            guard !Task.isCancelled, self.revision == revision else { return }
-            let current = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
-            guard current?.status == .ready,
-                  current?.bindingGeneration == endpoint.bindingGeneration,
-                  observation.bindingGeneration == endpoint.bindingGeneration else {
-                commit(.init(state: .disconnected))
-                return
-            }
-            guard enabled == nil || enabled == observation.enabled else {
-                commit(.init(state: .failed, failure: .invalidResponse))
-                return
-            }
-            commit(.init(state: .available, enabled: observation.enabled))
-        } catch {
-            guard !Task.isCancelled, self.revision == revision else { return }
-            let failure = error as? ScreenLEDError ?? .transportFailure(String(describing: error))
-            let state: ScreenLEDSnapshot.State
-            switch failure {
-            case .busy: state = .busy
-            case .disconnected: state = .disconnected
-            case .unsupported: state = .unsupported
-            default: state = .failed
-            }
-            // After a timeout/failure clear the old value; do not treat a write success or optimistic UI as the LED having changed.
-            commit(.init(state: state, failure: failure))
-        }
+        if changed || refresh { enqueue(enabled: nil) }
     }
 
     private func commit(_ value: ScreenLEDSnapshot) {
-        if snapshot != value { snapshot = value }
+        if displayed != value { displayed = value }
     }
 }

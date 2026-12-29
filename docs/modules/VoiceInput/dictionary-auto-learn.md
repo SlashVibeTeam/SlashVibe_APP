@@ -47,7 +47,7 @@ A learned hot word can be forced into text the user did not say. When the user r
 
 ## Hot-word order
 
-Each entry keeps a use weight that decays per dictation, not per day. Every delivered text that contains the entry counts one use. Counts read and write the weights in one transaction, so concurrent counts do not lose a use. Manual words are sent first, then the rest by weight, so provider limits cut the least-used learned words.
+Each entry keeps a use weight that decays per dictation, not per day. Every delivered text that contains the entry counts one use. [Tutorial practice](../App/overview.md#first-launch-and-return) delivers nothing, so it is neither counted nor watched. Counts read and write the weights in one transaction, so concurrent counts do not lose a use. Manual words are sent first, then the rest by weight, so provider limits cut the least-used learned words.
 
 ## What the user sees
 

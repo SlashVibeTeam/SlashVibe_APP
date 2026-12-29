@@ -14,34 +14,35 @@ struct HostDisplayPowerPipelineTests {
         let workspace = NotificationCenter()
         let (states, connection) = AsyncStream.makeStream(
             of: ScreenConnectionState.self, bufferingPolicy: .bufferingNewest(16))
-        var deliveries: [(HostDisplayPowerState, EndpointBindingGeneration)] = []
+        let recorded = DisplayPowerDeliveries()
         let relay = DeviceRuntimeIPCHostStateRelay(connectionStates: states) { state, generation in
-            deliveries.append((state, generation))
+            await recorded.append(state, generation)
         }
         let monitor = HostDisplayPowerMonitor(workspaceNotifications: workspace,
             applicationNotifications: NotificationCenter(), readState: { .awake },
-            onChange: relay.update)
+            onChange: { relay.update($0) })
         relay.start()
         monitor.start()
         defer { monitor.stop(); relay.stop(); connection.finish() }
         connection.yield(.init(phase: .ready, bindingGeneration: .init(rawValue: 1)))
-        try await eventually { deliveries.count == 1 }
+        try #require(await eventuallyHolds { await recorded.values.count == 1 })
         workspace.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
-        try await eventually { deliveries.count == 2 }
+        try #require(await eventuallyHolds { await recorded.values.count == 2 })
         connection.yield(.disconnected)
         connection.yield(.init(phase: .ready, bindingGeneration: .init(rawValue: 2)))
-        try await eventually { deliveries.count == 3 }
+        try #require(await eventuallyHolds { await recorded.values.count == 3 })
         workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
-        try await eventually { deliveries.count == 4 }
+        try #require(await eventuallyHolds { await recorded.values.count == 4 })
+        let deliveries = await recorded.values
         #expect(deliveries.map(\.0) == [.awake, .asleep, .asleep, .awake])
         #expect(deliveries.map(\.1.rawValue) == [1, 1, 2, 2])
     }
+}
 
-    private func eventually(_ condition: @escaping @MainActor () -> Bool) async throws {
-        for _ in 0..<100 {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        Issue.record("Display state did not reach the isolated relay")
+private actor DisplayPowerDeliveries {
+    private(set) var values: [(HostDisplayPowerState, EndpointBindingGeneration)] = []
+
+    func append(_ state: HostDisplayPowerState, _ generation: EndpointBindingGeneration) {
+        values.append((state, generation))
     }
 }

@@ -33,10 +33,25 @@ actor DeviceRuntimeIPCConnection {
     typealias ReverseHandler = @Sendable (Data?) async throws -> Data?
     private var reverseHandlers: [String: ReverseHandler] = [:]
 
-    private var fd: Int32 = -1
-    private var pending: [UUID: CheckedContinuation<DeviceRuntimeIPCResponse, Error>] = [:]
+    /// Shutdown wakes a blocked reader or writer. Keep the descriptor reserved until
+    /// every queued use releases this socket, so a new helper cannot inherit old writes.
+    private final class Session: Sendable {
+        let fd: Int32
+        init(fd: Int32) { self.fd = fd }
+        deinit { Darwin.close(fd) }
+    }
+
+    private struct Pending {
+        let reply: CheckedContinuation<DeviceRuntimeIPCResponse, Error>
+        let timer: Task<Void, Never>
+        let write: DispatchWorkItem
+    }
+
+    private var session: Session?
+    var maintenance: Maintenance?
+    private var lastBinding: EndpointBindingGeneration?
+    private var pending: [UUID: Pending] = [:]
     private var readerTask: Task<Void, Never>?
-    private var sessionActive = false
     private var terminated = false
     /// The how-many-th attach within this process (incremented on each helper restart); session logs use it to distinguish before and after a restart.
     private var sessionIndex = 0
@@ -53,16 +68,14 @@ actor DeviceRuntimeIPCConnection {
 
     /// Establish a session (shared by first connect and reconnect): start the read loop immediately after connect.
     func attach(socketPath: String) throws {
-        guard !sessionActive, !terminated else {
+        guard session == nil, !terminated else {
             throw DeviceRuntimeIPCConnectionError.connClosed
         }
-        let descriptor = try Self.connectFD(socketPath: socketPath)
-        fd = descriptor
-        sessionActive = true
+        let socket = Session(fd: try Self.connectFD(socketPath: socketPath))
+        session = socket
         sessionIndex += 1
-        let connection = self
-        readerTask = Task.detached(priority: .userInitiated) {
-            await connection.readLoop(fd: descriptor) ?? ()
+        readerTask = Task.detached(priority: .userInitiated) { [self] in
+            await readLoop(socket)
         }
     }
 
@@ -71,8 +84,7 @@ actor DeviceRuntimeIPCConnection {
         terminated = true
         // Mark inactive first, then close the fd: if the read loop is woken by the fd closing, it must not go through failSession and leave a
         // disconnect log shaped like a crash.
-        let wasActive = sessionActive
-        sessionActive = false
+        let wasActive = session != nil
         failPendingAndClose()
         if wasActive {
             log("ipc.session end side=host session=#\(sessionIndex) cause=shutdown", .info)
@@ -90,40 +102,67 @@ actor DeviceRuntimeIPCConnection {
 
     // MARK: - Requests
 
-    /// Send an op request and wait for the response. Register pending before writing the frame, so a response arriving before registration is not lost;
-    /// when a timeout arrives before the response, revoke pending, and a late response is dropped as an orphan.
-    func request(_ op: String, args: Data?, timeout: TimeInterval) async throws -> Data? {
-        guard sessionActive, !terminated else { throw DeviceRuntimeIPCConnectionError.connClosed }
-        let id = UUID()
-        let request = DeviceRuntimeIPCRequest(id: id, op: op, args: args)
-        let payload = (try? JSONEncoder().encode(request)) ?? Data()
-        return try await withThrowingTaskGroup(of: Data?.self) { group in
-            group.addTask { [weak self] in
-                try await self?.awaitResponse(id: id, frame: DeviceRuntimeIPCFrame(
-                    channel: .control, kind: .message, payload: payload).encoded)
-            }
-            group.addTask { [weak self] in
-                do {
-                    try await Task.sleep(for: .seconds(timeout))
-                } catch {
-                    // A cancellation caused by the response arriving first does not constitute a timeout.
-                    return nil
+    /// Register before writing. A caller can stop waiting even when a maintenance
+    /// acquisition still needs the eventual reply to return ownership.
+    func request(_ op: String, args: Data?, timeout: TimeInterval, id: UUID = UUID()) async throws -> Data? {
+        guard let socket = session else { throw DeviceRuntimeIPCConnectionError.connClosed }
+        let payload = try JSONEncoder().encode(DeviceRuntimeIPCRequest(id: id, op: op, args: args))
+        let frame = DeviceRuntimeIPCFrame(channel: .control, kind: .message, payload: payload).encoded
+        let response: DeviceRuntimeIPCResponse = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                let timer = Task {
+                    do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
+                    resolve(id, .failure(DeviceRuntimeIPCConnectionError.timeout))
                 }
-                await self?.cancelPending(id: id)
-                throw DeviceRuntimeIPCConnectionError.timeout
+                let write = makeWrite(frame, socket: socket, label: "request")
+                pending[id] = Pending(reply: continuation, timer: timer, write: write)
+                writeQueue.async(execute: write)
             }
-            let result = try await group.next()
-            group.cancelAll()
-            return result ?? nil
+        } onCancel: {
+            Task { await self.resolve(id, .failure(CancellationError())) }
         }
+        guard session === socket else { throw DeviceRuntimeIPCConnectionError.connClosed }
+        guard response.ok else {
+            throw DeviceRuntimeIPCConnectionError(response.error ?? DeviceRuntimeIPCError(code: .connClosed))
+        }
+        return response.result
+    }
+
+    private func resolve(_ id: UUID, _ result: Result<DeviceRuntimeIPCResponse, Error>) {
+        guard let operation = pending.removeValue(forKey: id) else {
+            if case .success(let response) = result { reclaimLateGrant(response) }
+            return
+        }
+        operation.timer.cancel()
+        operation.write.cancel()
+        if case .failure = result, case .acquiring(id, let timeout) = maintenance, let socket = session {
+            let expiry = Task {
+                do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
+                guard case .abandoned(id, _, _) = maintenance else { return }
+                failSession(socket, cause: "maintenance grant unknown after cancellation or timeout", level: .error)
+            }
+            maintenance = .abandoned(id, timeout, expiry)
+        }
+        operation.reply.resume(with: result)
+    }
+
+    func maintenanceConnection() throws -> Int {
+        guard session != nil else { throw DeviceRuntimeIPCConnectionError.connClosed }
+        return sessionIndex
+    }
+
+    func maintenanceUnconfirmed(_ cause: String) {
+        if let session { failSession(session, cause: cause, level: .error) }
     }
 
     func handshake(client: String, timeout: TimeInterval) async throws -> DeviceRuntimeIPCCapabilities {
+        guard let socket = session else { throw DeviceRuntimeIPCConnectionError.connClosed }
         let hello = DeviceRuntimeIPCHello(client: client)
-        let args = (try? JSONEncoder().encode(hello)) ?? Data()
+        let args = try JSONEncoder().encode(hello)
         do {
             let result = try await request(Self.helloOp, args: args, timeout: timeout)
-            guard let result,
+            guard session === socket, let result,
                   let ack = try? JSONDecoder().decode(DeviceRuntimeIPCHelloAck.self, from: result) else {
                 throw DeviceRuntimeIPCConnectionError.connClosed
             }
@@ -144,7 +183,8 @@ actor DeviceRuntimeIPCConnection {
         reverseHandlers[op] = handler
     }
 
-    private func dispatchReverse(_ request: DeviceRuntimeIPCRequest) async {
+    private func dispatchReverse(_ request: DeviceRuntimeIPCRequest, socket: Session) async {
+        guard session === socket else { return }
         guard let handler = reverseHandlers[request.op] else {
             writeControlFrame(DeviceRuntimeIPCResponse.failure(
                 id: request.id,
@@ -162,114 +202,84 @@ actor DeviceRuntimeIPCConnection {
                 id: request.id,
                 error: DeviceRuntimeIPCError(code: .notReady, detail: String(describing: error)))
         }
+        guard session === socket else { return }
         writeControlFrame(response)
     }
 
     private func writeControlFrame(_ response: DeviceRuntimeIPCResponse) {
-        guard sessionActive, !terminated else { return }
-        let payload = (try? JSONEncoder().encode(response)) ?? Data()
-        let frame = DeviceRuntimeIPCFrame(channel: .control, kind: .message, payload: payload).encoded
-        let fd = self.fd
-        let probe = writeProbe
-        let queue = writeQueue
-        let log = self.log
-        queue.async { [weak self] in
-            if !Self.writeFrame(frame, fd: fd, probe: probe, label: "controlResponse", log: log) {
-                Task {
-                    await self?.failSession(
-                        cause: "writeFailed label=controlResponse", level: .error)
-                }
+        guard let socket = session else { return }
+        do {
+            let payload = try JSONEncoder().encode(response)
+            let frame = DeviceRuntimeIPCFrame(channel: .control, kind: .message, payload: payload).encoded
+            writeQueue.async(execute: makeWrite(frame, socket: socket, label: "controlResponse"))
+        } catch {
+            log("ipc.control response encoding failed", .error)
+        }
+    }
+
+    private func makeWrite(_ frame: Data, socket: Session, label: String) -> DispatchWorkItem {
+        DispatchWorkItem { @Sendable [self, writeProbe, log] in
+            if !Self.writeFrame(frame, fd: socket.fd, probe: writeProbe, label: label, log: log) {
+                // A partial frame leaves this byte stream unusable.
+                Task { await self.failSession(socket, cause: "writeFailed label=\(label)", level: .error) }
             }
         }
     }
 
     // MARK: - Read loop and routing
 
-    private func awaitResponse(id: UUID, frame: Data) async throws -> Data? {
-        let response: DeviceRuntimeIPCResponse = try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
-            let fd = self.fd
-            let probe = writeProbe
-            let queue = writeQueue
-            let log = self.log
-            queue.async {
-                if !Self.writeFrame(frame, fd: fd, probe: probe, label: "request", log: log) {
-                    Task { await self.failPending(id: id) }
-                }
-            }
-        }
-        guard response.ok else {
-            throw DeviceRuntimeIPCConnectionError(response.error ?? DeviceRuntimeIPCError(code: .connClosed))
-        }
-        return response.result
-    }
-
-    private func cancelPending(id: UUID) {
-        if let continuation = pending.removeValue(forKey: id) {
-            continuation.resume(throwing: DeviceRuntimeIPCConnectionError.timeout)
-        }
-    }
-
-    private func failPending(id: UUID) {
-        if let continuation = pending.removeValue(forKey: id) {
-            continuation.resume(throwing: DeviceRuntimeIPCConnectionError.connClosed)
-        }
-    }
-
     /// A blocking read must run on the global executor (nonisolated): if the actor executor is occupied by read,
     /// request registration (awaitResponse) and disconnect teardown would all queue up and deadlock. Hop back to the actor per frame for routing.
-    private nonisolated func readLoop(fd: Int32) async {
+    private nonisolated func readLoop(_ socket: Session) async {
         var decoder = DeviceRuntimeIPCFrameDecoder()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            let received = read(fd, &buffer, buffer.count)
+            let received = read(socket.fd, &buffer, buffer.count)
             if received > 0 {
                 let frames: [DeviceRuntimeIPCFrame]
                 do {
                     frames = try decoder.append(Data(buffer[0..<received]))
                 } catch {
-                    await failSession(
+                    await failSession(socket,
                         cause: "frameDecode raw=\(String(describing: error)) chunk_bytes=\(received)",
                         level: .error)
                     return
                 }
                 for frame in frames {
-                    let alive = await route(frame)
+                    let alive = await route(frame, socket: socket)
                     if !alive { return }
                 }
                 continue
             }
             if received == 0 {
-                await failSession(cause: "peerClosed", level: .notice)
+                await failSession(socket, cause: "peerClosed", level: .notice)
                 return
             }
             let readError = errno
             if readError != EINTR {
-                await failSession(cause: "readFailed errno=\(readError)", level: .notice)
+                await failSession(socket, cause: "readFailed errno=\(readError)", level: .notice)
                 return
             }
         }
     }
 
     /// Returning false means the session has ended and the read loop exits.
-    private func route(_ frame: DeviceRuntimeIPCFrame) -> Bool {
+    private func route(_ frame: DeviceRuntimeIPCFrame, socket: Session) -> Bool {
+        guard session === socket else { return false }
         switch frame.channel {
         case .control:
             guard frame.kind == .message else { return true }
             // The envelope is isomorphic in both directions (device-runtime-ipc-v1.md "control channel"): a request carries `op` and a response carries `ok`,
             // the two have mutually exclusive fields, so decode order creates no ambiguity.
             if let request = try? JSONDecoder().decode(DeviceRuntimeIPCRequest.self, from: frame.payload) {
-                Task { await dispatchReverse(request) }
+                Task { await dispatchReverse(request, socket: socket) }
                 return true
             }
             if let response = try? JSONDecoder().decode(DeviceRuntimeIPCResponse.self, from: frame.payload) {
-                // Orphan responses (arriving late after a timeout race) are legitimately dropped.
-                if let continuation = pending.removeValue(forKey: response.id) {
-                    continuation.resume(returning: response)
-                }
+                resolve(response.id, .success(response))
                 return true
             }
-            failSession(
+            failSession(socket,
                 cause: "controlFrameUndecodable bytes=\(frame.payload.count)", level: .error)
             return false
         case .events:
@@ -291,6 +301,7 @@ actor DeviceRuntimeIPCConnection {
         switch DeviceRuntimeIPCStream(rawValue: stream) {
         case .connectionStates:
             if let value = try? JSONDecoder().decode(ScreenConnectionState.self, from: payload) {
+                if let binding = value.bindingGeneration { lastBinding = binding }
                 connectionStates.yield(value)
             }
         case .capabilities:
@@ -335,30 +346,28 @@ actor DeviceRuntimeIPCConnection {
     /// Teardown on session disconnect (read EOF / decode failure / peer closed / write failure): the streams stay alive waiting for reconnect;
     /// re-emit disconnected so consumers take the existing disconnect path. cause and level go only into the log and play no part in judgment:
     /// protocol violations and write failures are error, and a peer disconnect is notice.
-    private func failSession(cause: String, level: LogLevel) {
-        guard sessionActive || !pending.isEmpty else { return }
+    private func failSession(_ socket: Session, cause: String, level: LogLevel) {
+        guard session === socket else { return }
         let writeInflightMaximum = writeProbe.maximumInFlight
         log(
             "ipc.session end side=host session=#\(sessionIndex) cause=\(cause) write_inflight_max=\(writeInflightMaximum)",
             level)
-        sessionActive = false
-        readerTask?.cancel()
-        readerTask = nil
+        let disconnected = ScreenConnectionState(phase: .disconnected, bindingGeneration: lastBinding)
         failPendingAndClose()
-        capabilityBox.clear()
-        if !terminated {
-            connectionStates.yield(.disconnected)
-        }
+        connectionStates.yield(disconnected)
     }
 
     private func failPendingAndClose() {
-        for continuation in pending.values {
-            continuation.resume(throwing: DeviceRuntimeIPCConnectionError.connClosed)
-        }
-        pending.removeAll()
-        if fd >= 0 {
-            Darwin.close(fd)
-            fd = -1
+        if let session { Darwin.shutdown(session.fd, SHUT_RDWR) }
+        session = nil
+        if case .abandoned(_, _, let expiry) = maintenance { expiry.cancel() }
+        maintenance = nil
+        lastBinding = nil
+        readerTask?.cancel()
+        readerTask = nil
+        capabilityBox.clear()
+        for id in Array(pending.keys) {
+            resolve(id, .failure(DeviceRuntimeIPCConnectionError.connClosed))
         }
     }
 

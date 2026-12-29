@@ -15,6 +15,8 @@ enum RecordsToastKind: Equatable {
     /// The retry was not sent: the recognition language in Settings is not offered now.
     case retryLanguageUnsupported
     case copied
+    case copyFailed
+    case retryCopyFailed
     case audioUnavailable
     case exported
     case exportFailed
@@ -65,6 +67,7 @@ final class RecordsPageModel: ObservableObject {
     @Published private(set) var waveforms: [UUID: RecordWaveform] = [:]
 
     private let coordinator: DictationHistoryCoordinator
+    private let writeClipboard: (String) -> Bool
     private let audioPlayer: any DictationAudioPlaybackPort
     private let waveformReader: any DictationAudioWaveformSource
     private var pollTask: Task<Void, Never>?
@@ -75,8 +78,13 @@ final class RecordsPageModel: ObservableObject {
     init(
         coordinator: DictationHistoryCoordinator,
         audioPlayer: any DictationAudioPlaybackPort,
-        waveformReader: any DictationAudioWaveformSource
+        waveformReader: any DictationAudioWaveformSource,
+        writeClipboard: @escaping (String) -> Bool = { text in
+            NSPasteboard.general.clearContents()
+            return NSPasteboard.general.setString(text, forType: .string)
+        }
     ) {
+        self.writeClipboard = writeClipboard
         self.coordinator = coordinator
         self.audioPlayer = audioPlayer
         self.waveformReader = waveformReader
@@ -94,25 +102,39 @@ final class RecordsPageModel: ObservableObject {
         }
     }
 
-    /// Commit uiState once from the coordinator snapshot. Trigger points: after a page action completes,
-    /// and objectWillChange while the page is on screen (a new dictation lands a record, including the empty-list case for the first one).
-    /// Only verifies the playability of the audio of newly appearing records; existing conclusions are reused.
+    func observeHistory() async {
+        for await snapshot in coordinator.makeSnapshotStream() {
+            guard !Task.isCancelled else { return }
+            if !snapshot.isLoading { await syncFromSnapshot() }
+        }
+    }
+
+    /// A newer take or a deletion can arrive during an audio check. Only publish
+    /// the matching rows and keep playback changes made while the check was pending.
     func syncFromSnapshot() async {
-        var state = uiState
-        state.records = coordinator.snapshot.records
-        let recordIDs = Set(state.records.map(\.id))
-        state.playableRecordIDs.formIntersection(recordIDs)
-        unavailableAudioRecordIDs.formIntersection(recordIDs)
-        for record in state.records
+        let snapshot = coordinator.snapshot
+        guard !snapshot.isLoading else { return }
+        let recordIDs = Set(snapshot.records.map(\.id))
+        if let playback, !recordIDs.contains(playback.recordID) { stopPlayback() }
+        var playable = Set<UUID>()
+        var missing = Set<UUID>()
+        for record in snapshot.records
         where record.hasPlayableAudio
-            && !state.playableRecordIDs.contains(record.id)
+            && !uiState.playableRecordIDs.contains(record.id)
             && !unavailableAudioRecordIDs.contains(record.id) {
             if await coordinator.audioFileURL(for: record) != nil {
-                state.playableRecordIDs.insert(record.id)
+                playable.insert(record.id)
             } else {
-                unavailableAudioRecordIDs.insert(record.id)
+                missing.insert(record.id)
             }
         }
+        guard coordinator.snapshot == snapshot else { return }
+        var state = uiState
+        state.records = snapshot.records
+        state.playableRecordIDs.formIntersection(recordIDs)
+        unavailableAudioRecordIDs.formIntersection(recordIDs)
+        unavailableAudioRecordIDs.formUnion(missing.subtracting(state.playableRecordIDs))
+        state.playableRecordIDs.formUnion(playable)
         state.playableRecordIDs.subtract(unavailableAudioRecordIDs)
         state.isLoading = false
         uiState = state
@@ -131,17 +153,6 @@ final class RecordsPageModel: ObservableObject {
         } catch {
             presentToast(.deleteFailed)
             return false
-        }
-    }
-
-    /// Delete expired records according to "Settings › General › Transcription record retention"; 0 = keep forever, delete nothing.
-    func applyRetention(days: Int, now: Date = Date()) async {
-        guard days > 0 else { return }
-        do {
-            let removed = try await coordinator.deleteRecords(createdBefore: now.addingTimeInterval(-Double(days) * 86_400))
-            if removed > 0 { await syncFromSnapshot() }
-        } catch {
-            SlashVibeLog.log("record retention cleanup failed: \(error)", category: .voice, level: .warning)
         }
     }
 
@@ -169,8 +180,7 @@ final class RecordsPageModel: ObservableObject {
         do {
             let updated = try await coordinator.retryRecord(id: record.id)
             await syncFromSnapshot()
-            copyToClipboard(updated.polishedText ?? updated.rawText)
-            presentToast(.retrySucceeded)
+            copyToClipboard(updated.polishedText ?? updated.rawText, afterRetry: true)
         } catch {
             // The attempt count may already be +1 on the failure side; refresh from the coordinator snapshot
             await syncFromSnapshot()
@@ -182,31 +192,36 @@ final class RecordsPageModel: ObservableObject {
         }
     }
 
-    private func copyToClipboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+    private func copyToClipboard(_ text: String, afterRetry: Bool) {
+        if writeClipboard(text) {
+            presentToast(afterRetry ? .retrySucceeded : .copied)
+        } else {
+            SlashVibeLog.log("Record clipboard write failed", category: .ui, level: .error)
+            presentToast(afterRetry ? .retryCopyFailed : .copyFailed)
+        }
     }
 
     /// The export panel is a presentation effect; the history coordinator remains the audio owner.
     func exportAudio(for record: DictationRecord) async {
-        guard let source = await coordinator.audioFileURL(for: record) else { presentToast(.audioUnavailable); return }
+        guard let name = record.audioFileName else { presentToast(.audioUnavailable); return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = source.lastPathComponent
+        panel.nameFieldStringValue = name
         guard await panel.begin() == .OK, let destination = panel.url else { return }
-        guard destination.standardizedFileURL != source.standardizedFileURL else { return }
         do {
-            if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
-            try FileManager.default.copyItem(at: source, to: destination)
+            try await coordinator.exportAudio(id: record.id, to: destination)
             presentToast(.exported)
-        } catch { presentToast(.exportFailed) }
+        } catch DictationRecordError.recordNotFound {
+            presentToast(.audioUnavailable)
+        } catch {
+            presentToast(.exportFailed)
+        }
     }
 
     // MARK: - Copy
 
     /// Explicit copy button: writes to the clipboard + toast feedback (the same copy semantics as a successful retry delivery).
     func copyText(_ text: String) {
-        copyToClipboard(text)
-        presentToast(.copied)
+        copyToClipboard(text, afterRetry: false)
     }
 
     // MARK: - Playback
@@ -218,7 +233,7 @@ final class RecordsPageModel: ObservableObject {
             markAudioUnavailable(recordID: record.id)
             return
         }
-        guard playbackRequestID == requestID else { return }
+        guard playbackRequestID == requestID, coordinator.snapshot.records.contains(where: { $0.id == record.id }) else { return }
         if let state = audioPlayer.togglePlayback(url: url) {
             unavailableAudioRecordIDs.remove(record.id)
             uiState.playableRecordIDs.insert(record.id)
@@ -242,7 +257,7 @@ final class RecordsPageModel: ObservableObject {
             markAudioUnavailable(recordID: record.id)
             return
         }
-        guard playbackRequestID == requestID else { return }
+        guard playbackRequestID == requestID, coordinator.snapshot.records.contains(where: { $0.id == record.id }) else { return }
         guard let state = audioPlayer.seekPlayback(url: url, to: time) else {
             markAudioUnavailable(recordID: record.id)
             return

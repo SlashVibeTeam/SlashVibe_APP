@@ -3,7 +3,7 @@ import SlashVibeDomain
 import SlashVibeDeviceProtocols
 @testable import SlashVibeApplication
 
-@Suite @MainActor struct VoiceTargetResolverTests {
+@Suite struct VoiceTargetResolverTests {
     private func target(_ id: UInt64, _ sequence: UInt64 = 41) -> USBInputReport.Target {
         .init(taskID: id, snapshotNumber: sequence)
     }

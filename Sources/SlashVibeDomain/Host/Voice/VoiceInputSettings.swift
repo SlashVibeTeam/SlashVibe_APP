@@ -41,6 +41,7 @@ public struct VoiceInputSettings: Sendable, Equatable {
     public var cloudAXEnabled = false
     public var cloudOCREnabled = false
     public var speechEngine: SpeechEngine
+    public var sendsHotWords = true
 
     public init(
         polishEnabled: Bool,
@@ -68,9 +69,21 @@ public struct VoiceInputSettings: Sendable, Equatable {
         self.speechEngine = speechEngine
     }
 
+    /// A queued context frame has no source tags. Drop it if either of its
+    /// possible sources was revoked. A new grant only applies to a new attempt.
+    public func applyingCurrentGrants(_ current: VoiceInputSettings) -> SpeechPluginContextSwitches {
+        let same = current.speechEngine == speechEngine
+        let allowed = same && (!useAXApplicationContext || current.useAXApplicationContext)
+            && (!useScreenOCRContext || current.useScreenOCRContext)
+        return SpeechPluginContextSwitches(
+            screenContext: allowed && useAXApplicationContext, screenOCR: allowed && useScreenOCRContext,
+            hotwords: same && sendsHotWords && current.sendsHotWords)
+    }
+
     /// Context switches merged into the recognition plugin: screen context and OCR can only be turned off by the plugin, not turned on.
     public func applying(_ switches: SpeechPluginContextSwitches) -> VoiceInputSettings {
         var settings = self
+        settings.sendsHotWords = sendsHotWords && switches.hotwords
         settings.useAXApplicationContext = useAXApplicationContext && switches.screenContext
         settings.useScreenOCRContext = useScreenOCRContext && switches.screenOCR
         return settings

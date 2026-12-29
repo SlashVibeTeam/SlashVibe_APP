@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
@@ -10,16 +11,18 @@ import SlashVibeDomain
 public actor SQLiteDictationRecordStore: DictationRecordStore {
     private let database: AppSQLiteDatabase
     private let audioDirectoryURL: URL
-    private let fileManager: FileManager
+    private let fileManager = FileManager.default
+    private let copyAudio: @Sendable (URL, URL) throws -> Void
+    private let exports = DispatchQueue(label: "SlashVibe.recording-exports", qos: .utility)
 
     public init(
         database: AppSQLiteDatabase,
         audioDirectoryURL: URL = DictationRecordPaths.audioDirectoryURL(),
-        fileManager: FileManager = .default
+        copyAudio: @escaping @Sendable (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }
     ) {
         self.database = database
         self.audioDirectoryURL = audioDirectoryURL
-        self.fileManager = fileManager
+        self.copyAudio = copyAudio
     }
 
     public func append(_ record: DictationRecord) async throws {
@@ -119,8 +122,13 @@ public actor SQLiteDictationRecordStore: DictationRecordStore {
 
     public func deleteAllRecords() async throws {
         do {
-            try await database.execute("DELETE FROM dictation_records;")
-            Self.removeAllAudioFiles(in: audioDirectoryURL, fileManager: fileManager)
+            // The recorder may already be writing the next take in this directory.
+            let deleted = try await database.query("DELETE FROM dictation_records RETURNING audio_file_name;")
+            for row in deleted {
+                if let name = Self.nonEmpty(row.textValue(at: 0)) {
+                    Self.removeAudioFile(named: name, in: audioDirectoryURL, fileManager: fileManager)
+                }
+            }
         } catch {
             throw map(error)
         }
@@ -129,6 +137,49 @@ public actor SQLiteDictationRecordStore: DictationRecordStore {
     public func audioFileURL(forFileName fileName: String) async -> URL? {
         let url = audioDirectoryURL.appendingPathComponent(fileName, isDirectory: false)
         return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
+    public func exportAudio(id: UUID, to destination: URL) async throws {
+        let record = try await record(forID: id)
+        guard let name = record.audioFileName, !name.isEmpty, name == (name as NSString).lastPathComponent,
+              name != ".", name != ".." else { throw DictationRecordError.recordNotFound }
+        let source = audioDirectoryURL.appendingPathComponent(name)
+        // A slow external volume must not hold the record writer or the SQLite connection.
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            exports.async { [copyAudio] in
+                continuation.resume(with: Result {
+                    try Self.export(source, to: destination, copyAudio: copyAudio)
+                })
+            }
+        }
+    }
+
+    private nonisolated static func export(
+        _ source: URL, to destination: URL, copyAudio: (URL, URL) throws -> Void
+    ) throws {
+        let files = FileManager.default
+        guard destination.isFileURL else { throw CocoaError(.fileWriteUnsupportedScheme) }
+        var original = stat()
+        guard lstat(source.path, &original) == 0, original.st_mode & S_IFMT == S_IFREG else {
+            throw DictationRecordError.recordNotFound
+        }
+        var existing = stat()
+        if lstat(destination.resolvingSymlinksInPath().path, &existing) == 0,
+           original.st_dev == existing.st_dev, original.st_ino == existing.st_ino {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".export-\(UUID())")
+        try files.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer {
+            do { try files.removeItem(at: staging) }
+            catch { SlashVibeLog.log("Recording export cleanup failed: \(error)", category: .voice, level: .warning) }
+        }
+        let copy = staging.appendingPathComponent(source.lastPathComponent)
+        try copyAudio(source, copy)
+        // Same-volume rename commits in one step. Never delete the user's existing file first.
+        guard rename(copy.path, destination.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     public func updateRecord(
@@ -304,16 +355,15 @@ public actor SQLiteDictationRecordStore: DictationRecordStore {
         return raw
     }
 
-    private func record(forID id: UUID) async throws -> DictationRecord {
+    public func record(forID id: UUID) async throws -> DictationRecord {
         let sql = """
         SELECT id, created_at, duration_seconds, raw_text, polished_text, audio_file_name, audio_bytes, attempt_count, polish_changed, polish_status, server_session_id, no_speech, interrupted, variant, second_pass, source_bundle_identifier, source_app_name, source_scene, source_match_source
         FROM dictation_records
         WHERE id = ?;
         """
         let rows = try await database.query(sql, bindings: [.text(id.uuidString)])
-        guard let record = try rows.first.flatMap(Self.record(from:)) else {
-            throw DictationRecordError.persistenceFailed
-        }
+        guard let row = rows.first else { throw DictationRecordError.recordNotFound }
+        guard let record = try Self.record(from: row) else { throw DictationRecordError.persistenceFailed }
         return record
     }
 
@@ -322,19 +372,16 @@ public actor SQLiteDictationRecordStore: DictationRecordStore {
         in directoryURL: URL,
         fileManager: FileManager
     ) {
-        let url = directoryURL.appendingPathComponent(fileName, isDirectory: false)
-        try? fileManager.removeItem(at: url)
-    }
-
-    private nonisolated static func removeAllAudioFiles(in directoryURL: URL, fileManager: FileManager) {
-        guard let entries = try? fileManager.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: nil
-        ) else {
+        guard fileName == (fileName as NSString).lastPathComponent, fileName != ".", fileName != ".." else {
+            SlashVibeLog.log("Skipped invalid recording filename", category: .voice, level: .error)
             return
         }
-        for entry in entries {
-            try? fileManager.removeItem(at: entry)
+        let url = directoryURL.appendingPathComponent(fileName, isDirectory: false)
+        do { try fileManager.removeItem(at: url) }
+        catch CocoaError.fileNoSuchFile { return }
+        catch {
+            SlashVibeLog.log("Recording row removed but its audio could not be deleted: \(error)",
+                             category: .voice, level: .error)
         }
     }
 

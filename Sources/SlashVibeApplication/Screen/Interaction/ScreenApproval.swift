@@ -34,14 +34,17 @@ enum ScreenApproval {
     }
 
     static func submission(
-        taskID: UInt64,
-        selectedOptionID: UInt64,
+        for action: ScreenSemanticInteractionAction,
         rendered: TaskCardInteractionSnapshot,
         snapshot: AgentMonitorSnapshot
     ) -> ApprovalSubmission? {
+        guard action.kind == .submitWaitingOption, action.waitingID == rendered.waitingID,
+              action.dictationRound == nil,
+              let selection = ScreenCoordinator.selection(from: action, rendered: rendered),
+              selection.count == 1, let selectedOptionID = selection.first else { return nil }
         let matches = snapshot.presences.values.filter { presence in
             presence.currentMainTurn != nil && TaskCardInteractionIdentifiers.taskID(
-                for: AgentTaskBoardProjection.cardID(for: presence.id)) == taskID
+                for: AgentTaskBoardProjection.cardID(for: presence.id)) == action.taskID
         }
         guard matches.count == 1, let presence = matches.first,
               let request = presence.inputInbox.pendingApprovals.first,

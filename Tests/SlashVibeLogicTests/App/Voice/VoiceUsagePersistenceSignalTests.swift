@@ -15,7 +15,7 @@ struct VoiceUsagePersistenceSignalTests {
         var signals = 0
         let subscription = coordinator.usageDidPersistPublisher.sink { signals += 1 }
         defer { subscription.cancel() }
-        coordinator.captureRunnerDidComplete(VoiceSessionCompletion(
+        try await finish(coordinator, VoiceSessionCompletion(
             kind: .delivered(result: VoiceTranscriptResult(original: "hello", polished: "hello"), outcome: .pasted),
             startedAt: Date(), sessionDuration: 3, audio: nil
         ))
@@ -36,8 +36,23 @@ struct VoiceUsagePersistenceSignalTests {
         var signals = 0
         let subscription = coordinator.usageDidPersistPublisher.sink { signals += 1 }
         defer { subscription.cancel() }
-        coordinator.captureRunnerDidComplete(VoiceSessionCompletion(kind: kind, startedAt: Date(), sessionDuration: 3, audio: nil))
+        try await finish(coordinator, VoiceSessionCompletion(kind: kind, startedAt: Date(), sessionDuration: 3, audio: nil))
         try await Task.sleep(for: .milliseconds(20))
+        #expect(signals == 0)
+        #expect(await store.writeCount == 0)
+    }
+
+    @Test
+    func tutorialPreviewDoesNotPersistSuccessfulUsageOrEmit() async throws {
+        let store = DelayedUsageStore(writeFails: false)
+        let coordinator = makeCoordinator(store: store)
+        var signals = 0
+        let subscription = coordinator.usageDidPersistPublisher.sink { signals += 1 }
+        defer { subscription.cancel() }
+        try await finish(coordinator, VoiceSessionCompletion(
+            kind: .tutorialPreview(result: VoiceTranscriptResult(original: "practice", polished: "practice")),
+            startedAt: Date(), sessionDuration: 3, audio: nil
+        ), delivery: .tutorialPreview)
         #expect(signals == 0)
         #expect(await store.writeCount == 0)
     }
@@ -45,25 +60,33 @@ struct VoiceUsagePersistenceSignalTests {
     /// docs/modules/Account/account-api.md "Speech quota gate": a refused session makes the account reread, the
     /// device tutorial's included; any other failure does not.
     @Test("a QUOTA_EXHAUSTED session publishes a quota refusal in normal and tutorial sessions; other failures do not",
-          arguments: [(SpeechFailure.server(code: "QUOTA_EXHAUSTED", message: "no credits"), false, 1),
-                      (.server(code: "QUOTA_EXHAUSTED", message: "no credits"), true, 1),
-                      (.server(code: "WS_ASR_UPSTREAM", message: "upstream"), false, 0)])
-    func quotaRefusalIsPublished(failure: SpeechFailure, tutorial: Bool, expected: Int) async {
+          arguments: [(SpeechFailure.server(code: "QUOTA_EXHAUSTED", message: "no credits"), VoiceCaptureDelivery.focusedInput, 1),
+                      (.server(code: "QUOTA_EXHAUSTED", message: "no credits"), .tutorialPreview, 1),
+                      (.server(code: "WS_ASR_UPSTREAM", message: "upstream"), .focusedInput, 0)])
+    func quotaRefusalIsPublished(failure: SpeechFailure, delivery: VoiceCaptureDelivery, expected: Int) async throws {
         let coordinator = makeCoordinator(store: DelayedUsageStore(writeFails: false))
-        if tutorial { coordinator.tutorialCompletionHandler = { _ in } }
         var refusals = 0
         let subscription = coordinator.quotaRefusalPublisher.sink { refusals += 1 }
         defer { subscription.cancel() }
-        _ = await coordinator.captureRunnerDidCompleteFailure(VoiceSessionCompletion(
-            kind: .failed(failure: failure), startedAt: Date(), sessionDuration: 1, audio: nil))
+        try await finish(coordinator, VoiceSessionCompletion(
+            kind: .failed(failure: failure), startedAt: Date(), sessionDuration: 1, audio: nil), delivery: delivery)
         #expect(refusals == expected)
+    }
+
+    private func finish(
+        _ coordinator: VoiceSessionCoordinator,
+        _ completion: VoiceSessionCompletion,
+        delivery: VoiceCaptureDelivery = .focusedInput
+    ) async throws {
+        let id = try coordinator.control.reserve(source: .globalShortcut, delivery: delivery, requireEnabled: false)
+        await coordinator.control.captureRunnerDidComplete(completion)
+        await coordinator.control.waitForCompletion(id: id)
     }
 
     private func makeCoordinator(store: any UsageStatsStore) -> VoiceSessionCoordinator {
         VoiceSessionCoordinator(
             physicalControlSource: MockPhysicalControlEventSource(), audioInputSource: MockAudioInputSource(),
-            speechSessionStarter: MockSpeechSessionStarter(),
-            capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+            router: .init(starter: MockSpeechSessionStarter(), capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
             transcriptPublisher: MockTranscriptPublisher(),
             settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
             sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),

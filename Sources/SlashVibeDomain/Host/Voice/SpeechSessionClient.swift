@@ -87,11 +87,11 @@ public protocol SpeechSessionStarter: Sendable {
 /// One-shot window context. A transport can start connecting before the text is
 /// ready and signal when further collection would delay the first frame.
 public struct SpeechStartContext: Sendable {
-    public let transportReady: @MainActor @Sendable () -> Void
-    public let resolve: @MainActor @Sendable () async throws -> String?
+    public let transportReady: @Sendable () -> Void
+    public let resolve: @Sendable () async throws -> String?
 
-    public init(transportReady: @escaping @MainActor @Sendable () -> Void,
-                resolve: @escaping @MainActor @Sendable () async throws -> String?) {
+    public init(transportReady: @escaping @Sendable () -> Void,
+                resolve: @escaping @Sendable () async throws -> String?) {
         self.transportReady = transportReady
         self.resolve = resolve
     }

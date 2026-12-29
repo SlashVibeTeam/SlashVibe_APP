@@ -11,9 +11,8 @@ struct FrontmostApplicationTrackerAXTests {
         // Inject the request; do not access this virtual process's AX interface.
         let pid: pid_t = -1
         var requests = 0
-        let request: (pid_t) -> AXError = { _ in
+        let request: (pid_t) -> Void = { _ in
             requests += 1
-            return .notImplemented
         }
         tracker.preactivateElectronAX(processIdentifier: pid, isTrusted: { false }, request: request)
         #expect(requests == 0)

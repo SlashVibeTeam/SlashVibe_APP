@@ -9,9 +9,9 @@ import Testing
 // the fence event, proving no event was queued before it.
 @Suite
 struct DeviceMicAccessCoordinatorTests {
-    private let alpha = "a.alpha"
-    private let beta = "b.beta"
-    private let gamma = "c.gamma"
+    private let alpha = DevicePluginLink("a.alpha")
+    private let beta = DevicePluginLink("b.beta")
+    private let gamma = DevicePluginLink("c.gamma")
 
     @Test
     func subscribeAddsListenersInOrderAndIsIdempotent() async {
@@ -21,8 +21,8 @@ struct DeviceMicAccessCoordinatorTests {
         await coordinator.subscribe(alpha, origin: .deviceMic)
 
         #expect(await latestListeners(coordinator) == [
-            DeviceMicListener(pluginID: alpha, origin: .deviceMic),
-            DeviceMicListener(pluginID: beta, origin: .deviceMic),
+            DeviceMicListener(pluginID: alpha.pluginID, origin: .deviceMic),
+            DeviceMicListener(pluginID: beta.pluginID, origin: .deviceMic),
         ])
     }
 
@@ -36,8 +36,8 @@ struct DeviceMicAccessCoordinatorTests {
         await coordinator.subscribe(alpha, origin: .systemMic)
 
         #expect(await latestListeners(coordinator) == [
-            DeviceMicListener(pluginID: alpha, origin: .systemMic),
-            DeviceMicListener(pluginID: beta, origin: .deviceMic),
+            DeviceMicListener(pluginID: alpha.pluginID, origin: .systemMic),
+            DeviceMicListener(pluginID: beta.pluginID, origin: .deviceMic),
         ])
     }
 
@@ -55,7 +55,7 @@ struct DeviceMicAccessCoordinatorTests {
         await coordinator.unsubscribe(alpha)
 
         let latest = await snapshots.next()
-        #expect(latest?.listeners == [DeviceMicListener(pluginID: beta, origin: .systemMic)])
+        #expect(latest?.listeners == [DeviceMicListener(pluginID: beta.pluginID, origin: .systemMic)])
     }
 
     @Test
@@ -68,14 +68,14 @@ struct DeviceMicAccessCoordinatorTests {
         // Unsubscribing an id that is not subscribed is a no-op: the list is unchanged and no snapshot is published.
         await coordinator.unsubscribe(beta)
         #expect(await latestListeners(coordinator) == [
-            DeviceMicListener(pluginID: alpha, origin: .deviceMic),
+            DeviceMicListener(pluginID: alpha.pluginID, origin: .deviceMic),
         ])
 
         await coordinator.subscribe(beta, origin: .deviceMic)
         let next = await snapshots.next()
         #expect(next?.listeners == [
-            DeviceMicListener(pluginID: alpha, origin: .deviceMic),
-            DeviceMicListener(pluginID: beta, origin: .deviceMic),
+            DeviceMicListener(pluginID: alpha.pluginID, origin: .deviceMic),
+            DeviceMicListener(pluginID: beta.pluginID, origin: .deviceMic),
         ])
     }
 
@@ -94,7 +94,7 @@ struct DeviceMicAccessCoordinatorTests {
         await coordinator.subscribe(alpha, origin: .deviceMic)
         await coordinator.endAll(origin: .deviceMic, reason: .deviceUnavailable)
         #expect(await terminations.next()
-            == DeviceMicTermination(pluginID: alpha, reason: .deviceUnavailable))
+            == DeviceMicTermination(link: alpha, reason: .deviceUnavailable))
     }
 
     /// Termination falls only on that one source: when the device is unavailable, the `systemMic` subscription does not depend on the device being in the loop and is kept.
@@ -109,11 +109,11 @@ struct DeviceMicAccessCoordinatorTests {
         await coordinator.endAll(origin: .deviceMic, reason: .deviceUnavailable)
 
         #expect(await terminations.next()
-            == DeviceMicTermination(pluginID: alpha, reason: .deviceUnavailable))
+            == DeviceMicTermination(link: alpha, reason: .deviceUnavailable))
         #expect(await terminations.next()
-            == DeviceMicTermination(pluginID: beta, reason: .deviceUnavailable))
+            == DeviceMicTermination(link: beta, reason: .deviceUnavailable))
         #expect(await latestListeners(coordinator) == [
-            DeviceMicListener(pluginID: gamma, origin: .systemMic),
+            DeviceMicListener(pluginID: gamma.pluginID, origin: .systemMic),
         ])
     }
 
@@ -128,7 +128,7 @@ struct DeviceMicAccessCoordinatorTests {
         await coordinator.subscribe(beta, origin: .deviceMic)
         await coordinator.endAll(origin: .deviceMic, reason: .deviceUnavailable)
         #expect(await terminations.next()
-            == DeviceMicTermination(pluginID: beta, reason: .deviceUnavailable))
+            == DeviceMicTermination(link: beta, reason: .deviceUnavailable))
     }
 
     /// The first value of a newly created snapshot stream is the current state.

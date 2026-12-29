@@ -40,6 +40,6 @@ public struct SessionProbeResult: Sendable, Equatable {
 /// The probe reads the agent's reachability detector and starts no process probe of its own ([Process probes](
 /// design/mechanisms.md#process-probes)). It holds no lifecycle state and judges no presence: that is the shell's and the reducer's part.
 public protocol ChannelProbe: Sendable {
-    /// The channel results of the round, one per target.
-    func probe(_ targets: [LivenessProbeTarget]) async -> [SessionProbeResult]
+    /// A refresh or the first check after a pause must bypass the shared process memo.
+    func probe(_ targets: [LivenessProbeTarget], forceRefresh: Bool) async -> [SessionProbeResult]
 }

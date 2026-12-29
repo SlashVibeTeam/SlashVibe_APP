@@ -1,13 +1,13 @@
-import Combine
 import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
-/// Application-layer source-of-truth owner of the User Dictionary.
-/// The UI only sends commands; this class does store calls + one consolidated snapshot publish.
-@MainActor
-public final class UserDictionaryCoordinator: ObservableObject {
-    @Published public private(set) var snapshot: UserDictionarySnapshot
+/// The dictionary actor is the only writer. A file preview needs the last committed entries
+/// synchronously, even while a correction is being learned or the next store read is pending.
+public actor UserDictionaryCoordinator {
+    private let snapshots = AsyncStreamFanout<UserDictionarySnapshot>(retainsLatest: true)
+    public nonisolated var snapshot: UserDictionarySnapshot { snapshots.retainedValue ?? .empty }
+    private(set) var revision: UInt64 = 0
 
     private let store: any UserDictionaryStore
     private var lastDeleted: (entry: UserDictionaryEntry, index: Int)?
@@ -15,14 +15,32 @@ public final class UserDictionaryCoordinator: ObservableObject {
 
     public init(store: any UserDictionaryStore) {
         self.store = store
-        self.snapshot = .empty
+        snapshots.yield(.empty)
+    }
+
+    public nonisolated func makeSnapshotStream() -> AsyncStream<UserDictionarySnapshot> {
+        snapshots.subscribe(.bufferingNewest(1))
     }
 
     public func load() async throws {
-        let entries = try await store.fetchEntries()
-        lastDeleted = nil
-        lastImported = nil
-        snapshot = makeSnapshot(entries: entries)
+        try await refreshEntries(clearingUndo: true)
+    }
+
+    // A concurrent edit can commit while the store is reading. Read again so an initial
+    // load keeps both pre-existing entries and that edit, including its Undo.
+    private func refreshEntries(clearingUndo: Bool = false) async throws {
+        let started = revision
+        while true {
+            let reading = revision
+            let entries = try await store.fetchEntries()
+            guard revision == reading else { continue }
+            if clearingUndo && started == reading {
+                lastDeleted = nil
+                lastImported = nil
+            }
+            publish(entries)
+            return
+        }
     }
 
     public func addWord(_ rawWord: String) async throws {
@@ -30,8 +48,9 @@ public final class UserDictionaryCoordinator: ObservableObject {
         lastDeleted = nil
         lastImported = nil
         var entries = snapshot.entries
+        guard !entries.contains(where: { $0.id == entry.id }) else { return }
         entries.insert(entry, at: 0)
-        snapshot = makeSnapshot(entries: entries)
+        publish(entries)
     }
 
     public func updateWord(id: Int64, rawWord: String) async throws {
@@ -40,11 +59,11 @@ public final class UserDictionaryCoordinator: ObservableObject {
         lastImported = nil
         var entries = snapshot.entries
         guard let index = entries.firstIndex(where: { $0.id == id }) else {
-            snapshot = makeSnapshot(entries: try await store.fetchEntries())
+            try await refreshEntries()
             return
         }
         entries[index] = updated
-        snapshot = makeSnapshot(entries: entries)
+        publish(entries)
     }
 
     /// Batch import: words must be the added words of the preview plan (deduplicated, valid, within capacity);
@@ -54,7 +73,7 @@ public final class UserDictionaryCoordinator: ObservableObject {
     @discardableResult
     public func importWords(
         _ words: [String],
-        onProgress: ((Int, Int) -> Void)? = nil
+        onProgress: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws -> [UserDictionaryEntry] {
         guard !words.isEmpty else { return [] }
         var imported: [UserDictionaryEntry] = []
@@ -76,20 +95,21 @@ public final class UserDictionaryCoordinator: ObservableObject {
         lastDeleted = nil
         lastImported = imported
         var entries = snapshot.entries
+        let added = Set(imported.map(\.id))
+        entries.removeAll { added.contains($0.id) }
         entries.insert(contentsOf: imported, at: 0)
-        snapshot = makeSnapshot(entries: entries)
+        publish(entries)
         return imported
     }
 
     public func undoLastImport() async throws {
         guard let imported = lastImported else { return }
-        var entries = snapshot.entries
         for entry in imported {
             _ = try await store.deleteWord(id: entry.id)
-            entries.removeAll { $0.id == entry.id }
         }
-        lastImported = nil
-        snapshot = makeSnapshot(entries: entries)
+        if lastImported == imported { lastImported = nil }
+        let removed = Set(imported.map(\.id))
+        publish(snapshot.entries.filter { !removed.contains($0.id) })
     }
 
     /// Auto-add to dictionary: learn from the user's correction to a transcription result.
@@ -133,7 +153,7 @@ public final class UserDictionaryCoordinator: ObservableObject {
             lastDeleted = nil
             lastImported = nil
             // One commit: the store is the source of truth (the user may have edited the dictionary page meanwhile); learned words are already at the head.
-            snapshot = makeSnapshot(entries: try await store.fetchEntries())
+            try await refreshEntries()
         }
         return UserDictionaryLearning(added: learned, demoted: demoted, removed: removed, evicted: evicted)
     }
@@ -179,7 +199,7 @@ public final class UserDictionaryCoordinator: ObservableObject {
         }
         lastDeleted = nil
         lastImported = nil
-        snapshot = makeSnapshot(entries: try await store.fetchEntries())
+        try await refreshEntries()
         if let failure { throw failure }
     }
 
@@ -226,14 +246,14 @@ public final class UserDictionaryCoordinator: ObservableObject {
     /// Called after a dictation's text is delivered: the dictation counter advances by one and each entry that appears in
     /// the text is counted as one use (hot words are ordered by use).
     /// Only the stored usage changes; no snapshot is published (the dictionary page does not show usage).
-    public func recordUse(in text: String) async throws {
+    public nonisolated func recordUse(in text: String) async throws {
         let entries = try await store.fetchEntries()
         try await store.recordUsage(entryIDs: UserDictionaryHotWords.usedEntryIDs(in: text, entries: entries),
                                     advancingClock: true)
     }
 
     public func deleteWord(id: Int64) async throws {
-        guard let index = snapshot.entries.firstIndex(where: { $0.id == id }) else {
+        guard let originalIndex = snapshot.entries.firstIndex(where: { $0.id == id }) else {
             throw UserDictionaryError.entryNotFound
         }
         let deleted = try await store.deleteWord(id: id)
@@ -241,31 +261,37 @@ public final class UserDictionaryCoordinator: ObservableObject {
             // Deleting an auto-added word = this word should not be learned: record it so it is not auto-added back later (manual adds are unaffected).
             try await store.rejectLearnedWord(key: UserDictionaryWord.duplicateKey(for: deleted.word))
         }
-        lastDeleted = (deleted, index)
+        // Another edit may have shifted the row, or a reload may already reflect the deletion.
+        var entries = snapshot.entries
+        let index = entries.firstIndex { $0.id == id }
+        lastDeleted = (deleted, index ?? originalIndex)
         lastImported = nil
 
-        var entries = snapshot.entries
+        guard let index else { return }
         entries.remove(at: index)
-        snapshot = makeSnapshot(entries: entries)
+        publish(entries)
     }
 
     public func undoDelete() async throws {
         guard let lastDeleted else { return }
         let index = min(lastDeleted.index, snapshot.entries.count)
         let restored = try await store.insertWord(lastDeleted.entry.word, at: index)
-        self.lastDeleted = nil
+        if self.lastDeleted?.entry.id == lastDeleted.entry.id { self.lastDeleted = nil }
 
         var entries = snapshot.entries
-        entries.insert(restored, at: index)
-        snapshot = makeSnapshot(entries: entries)
+        guard !entries.contains(where: { $0.id == restored.id }) else { return }
+        entries.insert(restored, at: min(index, entries.count))
+        publish(entries)
     }
 
-    private func makeSnapshot(entries: [UserDictionaryEntry]) -> UserDictionarySnapshot {
-        UserDictionarySnapshot(
+    private func publish(_ entries: [UserDictionaryEntry]) {
+        let next = UserDictionarySnapshot(
             entries: entries,
             maxWords: UserDictionaryLimit.maxWords,
             maxCharactersPerWord: UserDictionaryLimit.maxCharactersPerWord
         )
+        revision &+= 1
+        snapshots.yield(next)
     }
 }
 

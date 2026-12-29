@@ -67,13 +67,16 @@ public actor SlashVibeAuthSession: AuthTokenSource {
         onSessionInvalidated = handler
     }
 
-    public nonisolated var isLoggedIn: Bool {
-        (try? credentials.load()) != nil
+    public nonisolated var credentialState: LocalCredentialState {
+        do {
+            return try credentials.load() == nil ? .absent : .present
+        } catch {
+            SlashVibeLog.log("Session credentials unavailable", category: .auth, level: .error)
+            return .unavailable
+        }
     }
 
-    public nonisolated func hasLocalCredentials() async -> Bool {
-        isLoggedIn
-    }
+    public nonisolated var isLoggedIn: Bool { credentialState == .present }
 
     public nonisolated var displayUsername: String? {
         let username = defaults.string(forKey: InfrastructureStorageKeys.AuthProfile.username)?

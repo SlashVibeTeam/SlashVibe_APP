@@ -5,7 +5,7 @@ import SlashVibeDomain
 import SlashVibeApplication
 
 /// Shared liveness scanner (`SessionLivenessScanner`): evidence → `SessionLivenessEvent`
-/// passthrough and silence semantics, provider-agnostic (driven by direct stream push; the scanner only subscribes and stamps, probe cadence
+/// passthrough and silence semantics, provider-agnostic (driven by direct stream push; the scanner only subscribes and forwards, probe cadence
 /// belongs to the engine).
 ///
 /// Protocol-level invariants:
@@ -47,47 +47,32 @@ import SlashVibeApplication
 
     private struct Harness {
         let scanner: SessionLivenessScanner
-        let continuation: AsyncStream<[SessionLivenessEvidence]>.Continuation
+        let continuation: AsyncStream<SessionLivenessBatch>.Continuation
         let collector: Collector
+        let now: Date
 
-        /// Push a batch and wait for the mapping to settle (stream delivery → scanner mapping is an asynchronous continuation chain).
         func push(_ batch: [SessionLivenessEvidence]) async {
-            continuation.yield(batch)
-            await waitSettled()
-        }
-
-        /// Round with no batch (narrowing for whole-source unavailable): read the value after the quiet window.
-        func waitQuietRound() async {
-            await waitSettled(emptyTimeout: 0.3)
-        }
-
-        private func waitSettled(emptyTimeout: TimeInterval = 1.0) async {
-            let deadline = Date().addingTimeInterval(emptyTimeout)
-            var lastCount = collector.values.count
-            var lastChange = Date()
-            // wait-exempt: a quiet period: it ends once nothing arrived for 30 ms, or when the empty round times out.
-            while Date() < deadline {
-                let count = collector.values.count
-                if count != lastCount {
-                    lastCount = count
-                    lastChange = Date()
-                }
-                let quiet = Date().timeIntervalSince(lastChange)
-                if count > 0, quiet >= 0.03 { return }
-                try? await Task.sleep(for: .milliseconds(2))
+            let expected = collector.batches + 1
+            continuation.yield(SessionLivenessBatch(facts: batch, checkedAt: now, activation: AgentMonitoringActivation()))
+            if !batch.isEmpty {
+                await eventuallyHolds { collector.batches >= expected }
             }
+        }
+
+        func finish() async {
+            continuation.finish()
+            await scanner.shutdown()
         }
     }
 
     private func makeHarness(collector: Collector) async -> Harness {
-        let (stream, continuation) = AsyncStream.makeStream(of: [SessionLivenessEvidence].self)
+        let (stream, continuation) = AsyncStream.makeStream(of: SessionLivenessBatch.self)
         let scanner = SessionLivenessScanner(
             evidence: stream,
-            emit: { batch in collector.add(batch) },
-            clock: { self.now }
+            emit: { batch in collector.add(batch.events) }
         )
         await scanner.activate()
-        return Harness(scanner: scanner, continuation: continuation, collector: collector)
+        return Harness(scanner: scanner, continuation: continuation, collector: collector, now: now)
     }
 
     private func gui(_ host: AgentHostProcess) -> MergedLiveness {
@@ -110,10 +95,10 @@ import SlashVibeApplication
         case absent
     }
 
-    /// The merged verdict (identity + reliability + frozen) passes through unchanged, only the beat time is overwritten; the reliability of absence
+    /// The merged verdict (identity + reliability + frozen) passes through unchanged, including its original check time; the reliability of absence
     /// is declared by the evidence source and passes downstream unchanged.
     @Test(arguments: PassThroughVerdict.allCases)
-    func verdictPassesThroughWithStampedCheckedAt(verdictRow: PassThroughVerdict) async {
+    func verdictKeepsTheSourcesCheckedAt(verdictRow: PassThroughVerdict) async {
         let session = SessionID(product: .claudeCode, productSessionID: "pass-through")
         let verdict: MergedLiveness
         switch verdictRow {
@@ -129,6 +114,7 @@ import SlashVibeApplication
         await harness.push([SessionLivenessEvidence(
             sessionID: session,
             liveness: verdict)])
+        await harness.finish()
 
         let values = collector.values
         #expect(values.count == 1)
@@ -157,6 +143,7 @@ import SlashVibeApplication
 
         // Second batch only reports a: b gets zero new updates.
         await harness.push([SessionLivenessEvidence(sessionID: a, liveness: gui(host))])
+        await harness.finish()
         #expect(collector.values.count == 3)
         #expect(collector.batches == 2)
         #expect(collector.values.filter { $0.sessionID == b }.count == 1)
@@ -168,10 +155,12 @@ import SlashVibeApplication
         //(no admission, no eviction); same for an empty batch.
         let collector = Collector()
         let harness = await makeHarness(collector: collector)
-        await harness.waitQuietRound()
-        #expect(collector.values.isEmpty)
         await harness.push([])
-        #expect(collector.values.isEmpty)
+        let session = SessionID(product: .codex, productSessionID: "following-round")
+        await harness.push([SessionLivenessEvidence(sessionID: session, liveness: .frozen)])
+        await harness.finish()
+        #expect(collector.batches == 1)
+        #expect(collector.values.map(\.sessionID) == [session])
     }
 
     @Test
@@ -183,33 +172,56 @@ import SlashVibeApplication
         let collector = Collector()
         // A bounded buffer: a yield reports its free room, which is how the test sees the consumer come back to wait.
         let (stream, continuation) = AsyncStream.makeStream(
-            of: [SessionLivenessEvidence].self, bufferingPolicy: .bufferingNewest(Self.bufferCapacity))
+            of: SessionLivenessBatch.self, bufferingPolicy: .bufferingNewest(Self.bufferCapacity))
         let scanner = SessionLivenessScanner(
             evidence: stream,
-            emit: { batch in collector.add(batch) },
-            clock: { self.now }
+            emit: { batch in collector.add(batch.events) }
         )
+        let batch = SessionLivenessBatch(
+            facts: [SessionLivenessEvidence(sessionID: session, liveness: .absent(.authoritative))],
+            checkedAt: now, activation: AgentMonitoringActivation())
+        let empty = SessionLivenessBatch(facts: [], checkedAt: now, activation: AgentMonitoringActivation())
         await scanner.activate()
-        continuation.yield([SessionLivenessEvidence(sessionID: session, liveness: .absent(.authoritative))])
+        continuation.yield(batch)
         await eventuallyHolds { collector.values.count >= 1 }
         #expect(collector.values.count == 1)
 
         await scanner.deactivate()
-        continuation.yield([SessionLivenessEvidence(sessionID: session, liveness: .absent(.authoritative))])
+        continuation.yield(batch)
         // The consumer takes a batch on its own schedule, and a discarded batch leaves no trace: wait until it has handled this one
         // before judging the suspended window. An empty batch yielded then goes straight to the consumer, which waits for the next, so
         // the stream reports the buffer as free; an empty batch produces no update.
         await eventuallyHolds("the suspended scanner's consumer has taken every batch") {
-            if case .enqueued(let free) = continuation.yield([]), free == Self.bufferCapacity { return true }
+            if case .enqueued(let free) = continuation.yield(empty), free == Self.bufferCapacity { return true }
             return false
         }
         #expect(collector.values.count == 1, "batches within the suspend window should be discarded as a whole")
 
         await scanner.activate()
-        continuation.yield([SessionLivenessEvidence(sessionID: session, liveness: .absent(.authoritative))])
+        continuation.yield(batch)
         await eventuallyHolds { collector.values.count >= 2 }
         #expect(collector.values.count == 2, "evidence batches should continue to be received after re-activation")
         continuation.finish()
+    }
+
+    @Test
+    func queuedEvidenceFromBeforeRevocationCannotEnterTheNextActivation() async throws {
+        let stale = AgentMonitoringActivation()
+        let fact = SessionLivenessEvidence(
+            sessionID: SessionID(product: .codex, productSessionID: "queued"),
+            liveness: .absent(.authoritative))
+        let (stream, continuation) = AsyncStream.makeStream(of: SessionLivenessBatch.self)
+        let collector = Collector()
+        let scanner = SessionLivenessScanner(evidence: stream, emit: { collector.add($0.events) })
+
+        continuation.yield(SessionLivenessBatch(facts: [fact], checkedAt: now, activation: stale))
+        stale.invalidate()
+        let fresh = now.addingTimeInterval(3)
+        continuation.yield(SessionLivenessBatch(facts: [fact], checkedAt: fresh, activation: AgentMonitoringActivation()))
+        continuation.finish()
+        await scanner.activate()
+        try #require(await eventuallyHolds { collector.values.last?.checkedAt == fresh })
+        #expect(collector.values.map(\.checkedAt) == [fresh])
     }
 
     /// The room of the evidence stream's buffer in the deactivation test, whose drain is read from a yield.
@@ -229,6 +241,7 @@ import SlashVibeApplication
 
         var registry = Self.makeActiveRegistry(sessionIDs: [gui, cli])
         await harness.push([SessionLivenessEvidence(sessionID: gui, liveness: self.gui(host))])
+        await harness.finish()
         for update in collector.values {
             registry = LivenessReducer.reduce(update, in: registry).registry
         }
@@ -260,6 +273,7 @@ import SlashVibeApplication
         await harness.push([SessionLivenessEvidence(
             sessionID: session,
             liveness: gui(host))])
+        await harness.finish()
         for update in collector.values {
             registry = LivenessReducer.reduce(
                 update, in: registry, launchTimeOf: { _ in .gone }).registry

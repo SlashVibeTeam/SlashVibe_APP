@@ -44,6 +44,33 @@ import Testing
         #expect(missing.expandedSecondaryValue == -1)
     }
 
+    /// Without a 5H window the Claude row leads with 7D alone instead of a "--" 5H value.
+    @Test func claudeAccountWithOnlyTheSevenDayWindowLeadsWithIt() {
+        let resetAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let agentID = AgentQuotaCoordinator.claudeCodeAgentID
+        let snapshot = AgentQuotaSnapshot(
+            agentId: agentID,
+            observedAt: resetAt.addingTimeInterval(-3_600),
+            primary: nil,
+            secondary: AgentQuotaWindow(usedPercent: 55, windowMinutes: 10_080, resetsAt: resetAt)
+        )
+        let configuration = TokenWidgetConfiguration(
+            first: .init(provider: .claude, usageKind: .account),
+            second: .init(provider: .claude, usageKind: .api)
+        )
+
+        let metric = AgentQuotaTokenMetricsProjection.project(
+            .init([agentID: snapshot]), configuration: configuration
+        ).providers[0]
+
+        #expect(metric.windowSeconds == 604_800)
+        #expect(metric.resetAt == resetAt)
+        #expect(metric.collapsedValue == 45)
+        #expect(metric.expandedPrimaryValue == 45)
+        #expect(metric.expandedSecondaryValue == -1)
+        #expect(metric.health == .healthy)
+    }
+
     @Test func projectsClaudeStatusLineQuotaToAccountSlot() {
         let observedAt = Date(timeIntervalSince1970: 1_700_000_000)
         let resetAt = observedAt.addingTimeInterval(3_600)

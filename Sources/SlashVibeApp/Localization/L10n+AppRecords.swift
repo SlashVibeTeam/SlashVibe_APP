@@ -203,6 +203,14 @@ extension L10n {
             String(localized: LocalizedStringResource("records.toast.retryFailed", table: "AppRecords", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
+        static var recordsToastCopyFailed: String {
+            String(localized: LocalizedStringResource("records.toast.copyFailed", table: "AppRecords", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
+        static var recordsToastRetryCopyFailed: String {
+            String(localized: LocalizedStringResource("records.toast.retryCopyFailed", table: "AppRecords", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
         static var recordsToastRetrySucceeded: String {
             String(localized: LocalizedStringResource("records.toast.retrySucceeded", table: "AppRecords", locale: AppLocale.resolutionLocale, bundle: .main))
         }

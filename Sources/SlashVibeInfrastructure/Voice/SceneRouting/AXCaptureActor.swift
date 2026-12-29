@@ -2,12 +2,8 @@ import ApplicationServices
 import Foundation
 import SlashVibeDomain
 
-/// AX capture serial domain: owns all `AXUIElement` references; creation and children / attribute reads all run here,
-/// takes only pid / rules from outside and emits only Sendable plain values; the actor does not touch AppKit.
-/// AXAPI polling reads do not require the main thread — the serial actor provides the guarantee "AXUIElement is not Sendable →
-/// single isolation domain" and does not block the main thread.
-/// AX screen-context capture is geometry-first (batch attribute reads including frame →
-/// `VisualContextSelector` dual-path rendering).
+/// Compare the key-down references before collecting context. Traversal and
+/// attribute reads stay here. Only plain values leave the actor.
 actor AXCaptureActor {
     /// URL read budget (placeholder values, to be tuned later from measurements).
     private static let urlReadDeadline: TimeInterval = 0.15
@@ -21,10 +17,10 @@ actor AXCaptureActor {
     private static let aiDeadline: TimeInterval = 0.3
 
     /// Reads only the browser window and toolbar, and does not enter the web page body.
-    func readBrowserURL(pid: pid_t) -> String? {
-        guard AccessibilityPermissionManager.isTrusted() else { return nil }
-        let appElement = makeApplicationElement(pid: pid)
-        guard let window = focusedWindow(of: appElement) else { return nil }
+    func readBrowserURL(target: CapturedSourceApplication) -> String? {
+        guard !Task.isCancelled, AccessibilityPermissionManager.isTrusted(), let frozen = target.window else { return nil }
+        let appElement = makeApplicationElement(pid: target.processIdentifier)
+        guard let window = focusedWindow(of: appElement), CFEqual(window, frozen) else { return nil }
         let deadline = Date().addingTimeInterval(Self.urlReadDeadline)
 
         return AXBrowserURLReader.find(
@@ -54,6 +50,7 @@ actor AXCaptureActor {
     /// A large editor's frame cannot locate the cursor. Prefer its selection bounds
     /// and only use a compact input field as a fallback.
     func inputRegion(target: CapturedSourceApplication, focus: CapturedFocusedElement) -> HostScreenRect? {
+        guard !Task.isCancelled, AccessibilityPermissionManager.isTrusted() else { return nil }
         let app = makeApplicationElement(pid: target.processIdentifier)
         guard let frozen = target.window, let window = focusedWindow(of: app), CFEqual(window, frozen),
               let bounds = geometry(of: window) else { return nil }
@@ -108,12 +105,12 @@ actor AXCaptureActor {
     /// `focus` is the focused element captured at key-down (used for composer identity determination). Returns
     /// nil on failure / no content (best-effort, does not block the main dictation path).
     func captureScreenContext(
-        pid: pid_t,
+        target: CapturedSourceApplication,
         rules: SceneRules,
-        focus: CapturedFocusedElement?,
-        cloudTarget: CapturedSourceApplication? = nil,
         region: HostScreenRect? = nil
     ) -> HostScreenTextContext? {
+        guard !Task.isCancelled, AccessibilityPermissionManager.isTrusted(), let frozen = target.window else { return nil }
+        let pid = target.processIdentifier
         let startedAt = ContinuousClock.now
         var windowStatus = AXError.success
         let appElement = makeApplicationElement(pid: pid)
@@ -121,12 +118,18 @@ actor AXCaptureActor {
             SlashVibeLog.log("ax:capture_done pid=\(pid) reason=window_unavailable axStatus=\(windowStatus.rawValue) elapsedMs=\(Self.elapsedMs(since: startedAt))", category: .voice)
             return nil
         }
-        if let cloudTarget {
-            guard let frozen = cloudTarget.window, CFEqual(window, frozen) else { return nil }
+        guard CFEqual(window, frozen) else {
+            SlashVibeLog.log("ax:capture_skipped reason=window_changed", category: .voice)
+            return nil
+        }
+        let focusElement = target.focus?.element
+        if let regionFocus = focusElement, region != nil {
+            var current: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &current) == .success,
+                  let current, CFEqual(current, regionFocus) else { return nil }
         }
         let windowRect = readCandidateAttributes(from: window).frame
 
-        let focusElement = focus?.element
         var childrenStatus: AXError?
         var diagnostics = AXCaptureDiagnostics()
         let collector = AXTextFragmentCollector<AXUIElement>(
@@ -220,7 +223,7 @@ actor AXCaptureActor {
     }
 
     /// Take the value after discriminating the CF value by typeID: a missing attribute in the batch result is kCFNull and cannot be used as an AXValue.
-    private nonisolated static func cgValue<T>(_ storage: T, _ value: AnyObject?, _ type: AXValueType) -> T? {
+    private nonisolated static func cgValue<T: BitwiseCopyable>(_ storage: T, _ value: AnyObject?, _ type: AXValueType) -> T? {
         guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         let axValue = value as! AXValue
         var copy = storage

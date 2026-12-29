@@ -15,7 +15,10 @@ enum TerminalContextAnchor {
             return .terminal(.appleTerminalTab(tty: tty))
         }
         if context.termProgram == "iTerm.app", let sessionID = context.termSessionId {
-            return .terminal(.iTermSession(id: sessionID))
+            // `ITERM_SESSION_ID` is `w<window>t<tab>p<pane>:<GUID>`. The jump script compares it with AppleScript's
+            // `id of session`, which is the GUID alone.
+            let guid = sessionID.split(separator: ":").last.map(String.init) ?? sessionID
+            return .terminal(.iTermSession(id: guid))
         }
         if let host = terminalHost(from: context.termProgram) {
             return .terminal(.application(host))

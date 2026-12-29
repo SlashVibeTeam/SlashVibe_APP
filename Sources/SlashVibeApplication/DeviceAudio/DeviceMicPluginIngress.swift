@@ -19,6 +19,7 @@ public actor DeviceMicPluginIngress {
 
     private var tasks: [Task<Void, Never>] = []
     private var started = false
+    private var stopped = false
 
     public init(
         linkServer: any DevicePluginLinkServerPort,
@@ -38,18 +39,36 @@ public actor DeviceMicPluginIngress {
 
     /// Start consuming subscription control and connection events (once at host startup).
     public func start() async {
-        guard !started else { return }
+        guard !started, !stopped else { return }
         started = true
-        consumeMicCommands()
-        consumeTerminations()
-        await consumeConnectionEvents()
+        let connections = await linkServer.makeConnectionEventsStream()
+        let terminations = await micAccess.makeTerminationStream()
+        guard !stopped else { return }
+        let server = linkServer
+        tasks.append(Task { [weak self] in
+            for await request in server.micEvents {
+                await self?.handleMicCommand(request)
+            }
+        })
+        tasks.append(Task {
+            for await termination in terminations {
+                await server.sendMicNotice(.stopped(termination.reason), to: termination.link)
+            }
+        })
+        // A newer connection event may displace a close in the bounded stream.
+        // Check the links themselves so a delayed close cannot revoke a successor.
+        tasks.append(Task { [micAccess] in
+            for await _ in connections {
+                await micAccess.removeClosedLinks()
+            }
+        })
     }
 
     public func stop() async {
-        for task in tasks {
-            task.cancel()
-        }
+        stopped = true
+        tasks.forEach { $0.cancel() }
         tasks.removeAll()
+        await micAccess.stop()
     }
 
     /// Device unavailable: cancel plugins' subscriptions to the device microphone, and notify each plugin via the termination path.
@@ -57,50 +76,27 @@ public actor DeviceMicPluginIngress {
         await micAccess.endAll(origin: .deviceMic, reason: .deviceUnavailable)
     }
 
-    private func consumeMicCommands() {
-        let linkServer = self.linkServer
-        tasks.append(Task { [weak self] in
-            for await event in linkServer.micEvents {
-                await self?.handleMicCommand(event)
-            }
-        })
-    }
-
-    private func consumeTerminations() {
-        tasks.append(Task { [weak self] in
-            guard let self else { return }
-            let terminations = await self.micAccess.makeTerminationStream()
-            for await termination in terminations {
-                await linkServer.sendMicNotice(.stopped(termination.reason), to: termination.pluginID)
-            }
-        })
-    }
-
-    /// A connection truly disconnects (superseding an old connection does not trigger this): the subscription is removed silently along with the subscriber exiting.
-    private func consumeConnectionEvents() async {
-        let stream = await linkServer.makeConnectionEventsStream()
-        tasks.append(Task { [weak self] in
-            for await event in stream {
-                guard case .closed(let pluginID) = event else { continue }
-                await self?.micAccess.unsubscribe(pluginID)
-            }
-        })
-    }
-
-    private func handleMicCommand(_ event: DeviceMicCommandEvent) async {
-        switch event {
-        case .subscribeRequested(let pluginID, let origin):
-            if let reason = await denialReason(for: origin) {
-                logHandler(
-                    "plugin.mic denied id=\(pluginID) origin=\(origin.rawValue) reason=\(reason.rawValue)",
-                    .warning)
-                await linkServer.sendMicNotice(.denied(reason), to: pluginID)
+    private func handleMicCommand(_ request: DevicePluginInbound<DeviceMicCommandEvent>) async {
+        let link = request.link
+        guard !stopped, link.isOpen else { return }
+        switch request.event {
+        case .subscribeRequested(_, let origin):
+            let requestedAt = ContinuousClock.now
+            let denial = await denialReason(for: origin)
+            guard !stopped, link.isOpen else { return }
+            if let reason = denial {
+                logHandler("plugin.mic denied id=\(link.pluginID) origin=\(origin.rawValue) reason=\(reason.rawValue)", .warning)
+                await linkServer.sendMicNotice(.denied(reason), to: link)
                 return
             }
-            await micAccess.subscribe(pluginID, origin: origin)
-            await linkServer.sendMicNotice(.subscribed(format: .linear16Mono16k, origin: origin), to: pluginID)
-        case .unsubscribeRequested(let pluginID):
-            await micAccess.unsubscribe(pluginID)
+            let accepted = await micAccess.subscribe(link, origin: origin, requestedAt: requestedAt)
+            guard !stopped, link.isOpen else { return }
+            let notice: DeviceMicNotice = accepted
+                ? .subscribed(format: .linear16Mono16k, origin: origin)
+                : .denied(origin.unavailableReason)
+            await linkServer.sendMicNotice(notice, to: link)
+        case .unsubscribeRequested:
+            await micAccess.unsubscribe(link)
         }
     }
 

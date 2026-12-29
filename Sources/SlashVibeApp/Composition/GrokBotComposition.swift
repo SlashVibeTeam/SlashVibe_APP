@@ -25,15 +25,10 @@ enum GrokBotComposition {
             probe: DesktopAppChannelProbe(appRunning: appRunning),
             logLabel: "grok.liveness"
         )
-        let scanner = SessionLivenessScanner(
-            evidence: evidence.evidence,
-            emit: { [coordinator = context.coordinator] update in
-                await coordinator.ingest(update)
-            }
-        )
+        let scanner = context.scanner(for: evidence)
         let reads = [
             AgentResidentRead(id: "grok.cache", interval: 3) { await ingress.tick() },
-            AgentResidentRead(id: "grok.liveness", interval: 3) { await evidence.probeOnce() },
+            AgentResidentRead(liveness: evidence),
             AgentResidentRead(id: "grok.cache.stale-evict", interval: 10) {
                 await ingress.evictStaleSessions(now: Date())
             },

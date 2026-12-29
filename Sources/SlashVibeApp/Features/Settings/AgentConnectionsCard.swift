@@ -47,7 +47,7 @@ struct AgentConnectionsCard: View {
             if store.isInFlight(provider) {
                 ProgressView().controlSize(.small)
             } else if store.isEnabled(provider), store.lastFailureText(for: provider) == nil {
-                AgentSessionStatusWord(display: appServices.screenCoordinator, product: product)
+                AgentSessionStatusWord(screen: appServices.screenPresentation, product: product)
             } else if let failure = store.lastFailureText(for: provider), !store.isEnabled(provider) {
                 // One line truncated with hover to see the full text: two lines would stretch this row.
                 Text(failure).font(Typography.caption()).foregroundStyle(Theme.Colors.error)
@@ -64,7 +64,7 @@ struct AgentConnectionsCard: View {
             AgentIcon(product: .grokBot)
         } trailing: {
             if store.grokBotEnabled {
-                AgentSessionStatusWord(display: appServices.screenCoordinator, product: .grokBot)
+                AgentSessionStatusWord(screen: appServices.screenPresentation, product: .grokBot)
             }
             SVSwitch(isOn: Binding(get: { store.grokBotEnabled }, set: { store.setGrokBotEnabled($0) }),
                      label: "Grok Bot")
@@ -96,11 +96,11 @@ struct AgentConnectionsCard: View {
 /// Status word to the left of each Agent connection row's switch (final wording): the device dashboard has sessions of that Agent → "Connected · N sessions", otherwise → "Not detected".
 /// It cannot be read before the dashboard snapshot is generated; no status word is written, and "Not detected" is not used as a stand-in.
 private struct AgentSessionStatusWord: View {
-    @ObservedObject var display: ScreenCoordinator
+    @ObservedObject var screen: ScreenPresentationModel
     let product: AgentProduct
 
     var body: some View {
-        if let cards = display.lastSnapshot?.taskBoard?.cards {
+        if let cards = screen.displayState.snapshot?.taskBoard?.cards {
             let count = cards.count { $0.agentProduct == product }
             Text(count > 0 ? AppCopy.agentConnected(count) : AppCopy.agentNotDetected)
                 .font(Typography.caption()).foregroundStyle(Theme.Colors.textMuted).lineLimit(1)

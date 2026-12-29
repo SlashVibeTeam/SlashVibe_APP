@@ -78,15 +78,30 @@ struct SimulatedDeviceTests {
         renderer.intent = ScreenSemanticInteractionAction(
             kind: .openHostSession, taskID: 1007, snapshotSequence: 1, waitingID: 501, operationNumber: 7)
         device.pollRenderer()
+        // A stale success for the same task cannot grant host control to a different operation.
+        try await device.sendUserActionResult(.init(kind: .openHostSession, operationNumber: 6,
+                                                    taskID: 1007, outcome: .succeeded), expectedGeneration: generation)
+        device.sendJoystick(.down)
+        device.sendJoystick(.center)
         try await device.sendUserActionResult(.init(kind: .openHostSession, operationNumber: 7,
                                                     taskID: 1007, outcome: .succeeded), expectedGeneration: generation)
         device.sendJoystick(.down)
         device.sendJoystick(.center)
         device.sendJoystick(.left)
-        #expect(renderer.joysticks.isEmpty)
-        await eventuallyHolds { semanticInteractions(inbound.values).count == 2 }
+        try #require(await eventuallyHolds { semanticInteractions(inbound.values).count == 2 })
         let released = try #require(semanticInteractions(inbound.values).last)
         #expect(released.kind == .returnHostSession && released.operationNumber == 7)
+
+        // The return event is the stream-order barrier for all inputs emitted above.
+        let hostScrolls = inbound.values.compactMap { observation -> HostScrollDirective? in
+            guard case .hostScroll(let directive) = observation.event else { return nil }
+            return directive
+        }
+        #expect(hostScrolls == [
+            HostScrollDirective(direction: .down, target: .init(taskID: 1007, snapshotNumber: 1)),
+            HostScrollDirective(direction: .none, target: nil),
+        ])
+        #expect(renderer.joysticks.isEmpty)
         device.sendJoystick(.center)
         device.sendJoystick(.left)
         #expect(renderer.joysticks.last == .left)
@@ -106,7 +121,7 @@ struct SimulatedDeviceTests {
         let first = await device.publish(envelope(sequence: 1, board: board(ordering: .freshness), generation: generation))
         #expect(first == .submitted)
         try #require(await eventuallyHolds { commits.values.count >= 1 })
-        #expect(commits.values == [.applied(snapshotNumber: 1, snapshot: snapshot(sequence: 1, board: board(ordering: .freshness)))])
+        #expect(commits.values == [.applied(binding: generation, snapshotNumber: 1, snapshot: snapshot(sequence: 1, board: board(ordering: .freshness)))])
 
         // A firmware intent carries the transaction number it is based on.
         renderer.intent = openHostSession(taskID: 1007, snapshotSequence: 1)
@@ -233,7 +248,7 @@ struct SimulatedDeviceTests {
             sleepClock: ImmediateSleepClock(),
             snapshotRebuildMinimumInterval: 0)
         await device.activate(bindingGeneration: EndpointBindingGeneration(rawValue: 1))
-        coordinator.start()
+        await coordinator.start()
         do {
             try await exerciseTutorial(device: device, coordinator: coordinator)
         } catch {
@@ -244,16 +259,16 @@ struct SimulatedDeviceTests {
     }
 
     private func exerciseTutorial(device: SimulatedDevice, coordinator: ScreenCoordinator) async throws {
-        try #require(await eventuallyHolds { await MainActor.run { coordinator.connectionState.phase == .ready } })
+        try #require(await eventuallyHolds { await MainActor.run { coordinator.snapshot.connectionState.phase == .ready } })
 
         // Onboarding stays on the detail page of the practice task, waiting for the user to open a session on the screen.
         let tutorial = DeviceTutorialCoordinator()
-        tutorial.boardChanged = { [weak coordinator] in coordinator?.setTutorialBoard($0) }
-        tutorial.boardIsAcknowledged = { [weak coordinator] in coordinator?.tutorialBoardAcknowledged == true }
+        tutorial.setPracticeHandlers { [weak coordinator] in coordinator?.setTutorialBoard($0) }
+        tutorial.boardIsAcknowledged = { [weak coordinator] in coordinator?.practice.tutorialBoardAcknowledged == true }
         tutorial.practiceTargetIsFocused = { true }
         let focusRequests = FocusCounter()
         tutorial.focusPractice = { focusRequests.value += 1 }
-        coordinator.tutorial = tutorial
+        coordinator.practice.tutorial = tutorial
         tutorial.start()
         var saved = tutorial.snapshot
         saved.step = .openConversation
@@ -263,7 +278,7 @@ struct SimulatedDeviceTests {
             page: .detail,
             detailTaskID: TaskCardInteractionIdentifiers.taskID(for: "onboarding-A"),
             viewedSnapshotNumber: 1))
-        try #require(await eventuallyHolds { await MainActor.run { coordinator.tutorialBoardAcknowledged } })
+        try #require(await eventuallyHolds { await MainActor.run { coordinator.practice.tutorialBoardAcknowledged } })
 
         let binding = OnboardingInputDiagnosticsBinding()
         binding.start(inputDiagnostics: device.inputDiagnostics, display: coordinator)

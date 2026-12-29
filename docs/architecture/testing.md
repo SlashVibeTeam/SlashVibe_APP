@@ -105,6 +105,12 @@ A fake for something we do not control answers in the counterpart's real format.
 - A data fixture never sits in a directory covered by an Xcode synced group, such as under `Tests/SlashVibeLogicTests/`: the synced group copies non-source files into the test bundle, same-named fixtures from different agents collide, and tests resolve fixtures from the repository checkout through `#filePath` anyway.
 - Test assets are in English — JSON and JSONL under `Tests/Fixtures/`, inline protocol samples, fixture READMEs — because they are shared across ends: the firmware and the plugin SDK. Chinese stays in test code comments, `#expect` messages, and product copy that simulates user speech. No absolute development-machine paths; write `/Users/example`.
 
+### Interruption and load
+
+For a race, wait for the boundary to report entry, invalidate the old operation, start its successor and release the old result. Assert the surviving snapshot or external effect. Include queued results when delivery can lag collection.
+
+A clock test verifies scheduling policy. For latency evidence, compare the same build configuration, host, fixture and load. Separate UI stalls from machine saturation. Record sample count, missing samples, percentiles, maximum and recovery after load. Distinguish collection, commitment and display. Keep private content out of diagnostics. Report simulated and physical runs separately.
+
 ## Running
 
 `./Scripts/testing/run_tests.sh [software|device|all] [--layer unit|integration]` runs the pre-checks and then the suites. The default `software` scope skips every Device suite; `--filter <Substring>` runs one feature area; `--layer` runs one layer and combines with both. The end-to-end layer is not a scheme and has no `--layer`: `./Scripts/testing/run_e2e.sh` runs it, by harness and by scenario id ([Where tests and fixtures live](#where-tests-and-fixtures-live)). Details are in [Scripts/README.md](../../Scripts/README.md).

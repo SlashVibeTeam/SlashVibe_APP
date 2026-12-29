@@ -47,6 +47,7 @@ struct KeymapMenuSection {
 
 /// The dropdown of the prototype NextKeysMenu: a rounded overlay with a checkmark on the left and, on the right, the key where this action currently is; unselectable items are grayed out.
 /// While open, Up/Down move the highlight and Return or Space select (Esc is closed by `SVModalEscapeAnchor`), and screen-reader focus enters the overlay.
+/// A menu taller than the room the window leaves scrolls and opens at the current choice.
 struct KeymapMenuPanel: View {
     let sections: [KeymapMenuSection]
     let width: CGFloat
@@ -58,10 +59,19 @@ struct KeymapMenuPanel: View {
 
     @State private var highlighted: Int?
     @AccessibilityFocusState private var accessibilityFocus: Int?
+    /// Room the window leaves on the roomier side of the trigger; a longer menu (many running apps) scrolls inside the panel.
+    @Environment(\.svMenuMaxHeight) private var roomHeight
+    @State private var contentHeight: CGFloat = 0
 
     static let rowHeight: CGFloat = 32
     static let titleHeight: CGFloat = 24
     static let separatorHeight: CGFloat = 9
+
+    /// What `scrollTo` looks for. A type of its own: the section and row `ForEach`es below also identify their views by `Int`,
+    /// counted within the menu and within each section, so a bare index could name another view.
+    private struct RowID: Hashable {
+        let index: Int
+    }
 
     private var items: [KeymapMenuItem] { sections.flatMap(\.items) }
 
@@ -77,8 +87,52 @@ struct KeymapMenuPanel: View {
     }
 
     var body: some View {
+        let limit = roomHeight ?? .infinity
+        let overflows = contentHeight > limit
+        ScrollViewReader { reader in
+            SVScrollView(corner: .container(radius: Theme.Radius.card)) {
+                rows
+                    .padding(Theme.Spacing.xs)
+                    // With the panel's and the row's padding this adds up to the corner's `thumbClearance`.
+                    .padding(.trailing, overflows ? Theme.Spacing.md : 0)
+                    .background(GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { contentHeight = proxy.size.height }
+                            .onChange(of: proxy.size.height) { contentHeight = $0 }
+                    })
+            }
+            .frame(height: min(contentHeight, limit))
+            // The first layout has no height yet, so the current choice is brought into view once the panel has measured itself.
+            .onChange(of: overflows) { overflowing in
+                guard overflowing, let index = highlighted ?? items.firstIndex(where: \.isSelected) else { return }
+                reader.scrollTo(RowID(index: index), anchor: .center)
+            }
+            // Only the arrow keys scroll: the pointer highlights too, and scrolling then would move the rows under it.
+            // Centered, because a row at the edge would lie in the scroll view's edge fade.
+            .background(KeymapMenuKeyAnchor { key in
+                let handled = handle(key)
+                if overflows, key != .activate, let highlighted {
+                    reader.scrollTo(RowID(index: highlighted), anchor: .center)
+                }
+                return handled
+            })
+        }
+        .frame(width: width, alignment: .leading)
+        .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        .background(SVModalEscapeAnchor(onEscape: close))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+        .onAppear {
+            let start = items.firstIndex { $0.isSelected && $0.isEnabled } ?? items.firstIndex(where: \.isEnabled)
+            if startsHighlighted { highlighted = start }
+            // Move screen-reader focus only after the overlay is attached to the window, otherwise the screen reader cannot find the target.
+            DispatchQueue.main.async { accessibilityFocus = start }
+        }
+    }
+
+    private var rows: some View {
         let starts = sectionStarts
-        VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(sections.enumerated()), id: \.offset) { sectionIndex, section in
                 if sectionIndex > 0 {
                     Rectangle().fill(Theme.Colors.popoverLine).frame(height: 1)
@@ -99,21 +153,9 @@ struct KeymapMenuPanel: View {
                         if hovering { highlighted = index } else if highlighted == index { highlighted = nil }
                     }
                     .accessibilityFocused($accessibilityFocus, equals: index)
+                    .id(RowID(index: index))
                 }
             }
-        }
-        .padding(Theme.Spacing.xs)
-        .frame(width: width, alignment: .leading)
-        .floatingSurface(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-        .background(SVModalEscapeAnchor(onEscape: close))
-        .background(KeymapMenuKeyAnchor(onKey: handle))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(label)
-        .onAppear {
-            let start = items.firstIndex { $0.isSelected && $0.isEnabled } ?? items.firstIndex(where: \.isEnabled)
-            if startsHighlighted { highlighted = start }
-            // Move screen-reader focus only after the overlay is attached to the window, otherwise the screen reader cannot find the target.
-            DispatchQueue.main.async { accessibilityFocus = start }
         }
     }
 

@@ -8,7 +8,7 @@ import SlashVibeDomain
 /// delivery carries the audio, audio that is too short is discarded, failure keeps the audio (for manual retry), complete audio with no detected speech lands as "recording empty"
 /// (a 0-byte capture leaves only the header shell), and cancel / audio-less failure leaves no trace.
 @Suite("DictationRunnerAudioBypass")
-@MainActor
+@VoiceCaptureActor
 struct DictationRunnerAudioBypassTests {
     @Test
     func persistenceResultFromOldFailureCannotReplaceNewCapture() async throws {
@@ -33,15 +33,14 @@ struct DictationRunnerAudioBypassTests {
     }
 
     @Test(arguments: [PhysicalControlSourceKind.onScreenButton, .globalShortcut, .globalSpaceKey, .globalRightCommandKey,
-                      .keyboardRotaryTest, .screen], [false, true])
-    func unauthenticatedSourcesNeverStartCapture(source: PhysicalControlSourceKind, tutorial: Bool) async throws {
+                      .keyboardRotaryTest, .screen], [VoiceCaptureDelivery.focusedInput, .tutorialPreview])
+    func unauthenticatedSourcesNeverStartCapture(source: PhysicalControlSourceKind, delivery: VoiceCaptureDelivery) async throws {
         let audio = MockAudioInputSource()
         let starter = MockSpeechSessionStarter()
         let delegate = MockVoiceSessionRunnerDelegate()
         let runner = makeTestVoiceRunner(audioInputSource: audio, starter: starter,
-            authTokenProvider: MockAuthTokenSource(token: nil, localCredentialsPresent: false), delegate: delegate)
-        runner.isTutorial = tutorial
-        await runner.handleKeyDown(source: source)
+            authTokenProvider: MockAuthTokenSource(token: nil, credentialState: .absent), delegate: delegate)
+        await runner.handleKeyDown(source: source, delivery: delivery)
         #expect(audio.startCallCount == 0)
         #expect(starter.startRequests.isEmpty)
         try await eventually { delegate.snapshots.last?.state == .failed }
@@ -163,7 +162,7 @@ struct DictationRunnerAudioBypassTests {
     }
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeTestVoiceRunner(
     audioInputSource: any AudioInputSource = MockAudioInputSource(),
     starter: MockSpeechSessionStarter,
@@ -180,7 +179,7 @@ private func makeTestVoiceRunner(
     )
 }
 
-@MainActor
+@VoiceCaptureActor
 private func eventually(
     timeout: TimeInterval = 2,
     pollInterval: TimeInterval = 0.005,
@@ -196,7 +195,7 @@ private func eventually(
     Issue.record("Condition not met before timeout")
 }
 
-@MainActor
+@VoiceCaptureActor
 private final class SuspendedRecoveryDelegate: VoiceCaptureSessionRunnerDelegate {
     var snapshots: [VoiceSessionSnapshot] = []
     var continuation: CheckedContinuation<Bool, Never>?

@@ -112,6 +112,28 @@ import Testing
         }
     }
 
+    @Test(.bug(id: "approval-missed-turn", "A relay waited for a request with no turn to display it"))
+    func aBlockingRequestWithoutItsTurnImmediatelyReturnsToClaude() async throws {
+        let harness = await makeHarness()
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(claudePermissionFrame(), on: connection)
+        try #require(await eventuallyHolds { await harness.probe.closed.contains(connection) })
+        #expect(await harness.probe.responses.isEmpty)
+        #expect(pendingApproval(in: await harness.coordinator.latestSnapshot(), sessionID: claudeSessionID) == nil)
+    }
+
+    @Test(.bug(id: "hook-disconnect-order", "An immediate disconnect left the new approval actionable"))
+    func disconnectedRelayLeavesOnlyTheNativeApproval() async throws {
+        let harness = await makeHarness()
+        await seedClaudeSession(in: harness.coordinator)
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(claudePermissionFrame(), on: connection)
+        harness.probe.disconnect(connection)
+        _ = try await pollSnapshot(of: harness.coordinator) { snapshot in
+            self.pendingApproval(in: snapshot, sessionID: self.claudeSessionID)?.responseCapability == .sourceOnly
+        }
+    }
+
     @Test func claudeBypassPermissionsSessionDoesNotYield() async throws {
         // Yield scope is codex only: claude does not yield even with approvalsAutoDecided.
         let harness = await makeHarness()
@@ -345,6 +367,81 @@ import Testing
         #expect(await harness.probe.closed == [first])
     }
 
+    @Test func onlyAConnectionAcceptedDuringTheCurrentConsentCanOfferAnApproval() async throws {
+        let harness = await makeHarness()
+        let first = AgentMonitoringActivation()
+        await harness.coordinator.beginMonitoring(.codex, activation: first)
+        await seedCodexSession(in: harness.coordinator, policy: KeepsWriteBackCard.humanReview.policy)
+        let queued = HookTransportConnectionID()
+        first.invalidate()
+        let denied = HookTransportConnectionID()
+        harness.probe.emit(codexPermissionFrame(frameID: "disabled"), on: denied)
+        try #require(await eventuallyHolds { await harness.probe.closed == [denied] })
+
+        await harness.coordinator.beginMonitoring(.codex, activation: AgentMonitoringActivation())
+        harness.probe.emit(codexPermissionFrame(frameID: "queued"), on: queued)
+        try #require(await eventuallyHolds { await harness.probe.closed == [denied, queued] })
+        #expect(pendingApproval(in: await harness.coordinator.latestSnapshot()) == nil)
+        #expect(await harness.probe.responses.isEmpty)
+
+        harness.probe.emit(codexPermissionFrame(frameID: "fresh"), on: HookTransportConnectionID())
+        _ = try await pollSnapshot(of: harness.coordinator) {
+            pendingApproval(in: $0)?.id.requestKey == "unbound:fresh"
+        }
+        await harness.ingress.shutdown()
+        await harness.coordinator.shutdown()
+    }
+
+    @Test func aLateReplyCannotResolveARequestAfterMonitoringResumes() async throws {
+        let harness = await makeHarness()
+        let first = AgentMonitoringActivation()
+        await harness.coordinator.beginMonitoring(.codex, activation: first)
+        await seedCodexSession(in: harness.coordinator, policy: KeepsWriteBackCard.humanReview.policy)
+        let connection = HookTransportConnectionID()
+        harness.probe.emit(codexPermissionFrame(), on: connection)
+        let snapshot = try await pollSnapshot(of: harness.coordinator) {
+            pendingApproval(in: $0)?.responseCapability == .writeBack
+        }
+        let request = try #require(pendingApproval(in: snapshot))
+        let submission = try ApprovalSubmission(request: request, decision: .approve)
+        await harness.probe.holdResponses()
+        let sending = Task { try await harness.coordinator.submit(submission) }
+        try #require(await eventuallyHolds { await harness.probe.responses.count == 1 })
+        first.invalidate()
+        let released = await harness.ingress.deactivate()
+        await harness.coordinator.invalidateRoutes(released)
+        await harness.coordinator.beginMonitoring(.codex, activation: AgentMonitoringActivation())
+        await harness.ingress.attach(harness.probe)
+        await harness.probe.releaseResponse()
+        await #expect(throws: UserInputWritebackError.routeUnavailable) { try await sending.value }
+        let resumed = await harness.coordinator.latestSnapshot()
+        #expect(pendingApproval(in: resumed)?.responseCapability == .sourceOnly)
+        #expect(await harness.probe.closed == [connection])
+        #expect(await harness.probe.responses.count == 1)
+        await harness.ingress.shutdown()
+        await harness.coordinator.shutdown()
+    }
+
+    @Test func anOldSubmissionCannotWriteToAFreshRelayWithTheSameRequestID() async throws {
+        let probe = HookTransportProbe()
+        let runtime = AgentWritebackCoordinator(transport: probe)
+        let id = UserInputID(turnID: TurnID(sessionID: sessionID, turnKey: "turn-1"), kind: .approval, requestKey: "tool")
+        let request = ApprovalRequest(
+            id: id, requestedAt: baseTime, toolActivityKey: "tool", responseCapability: .writeBack,
+            prompt: ApprovalPrompt(operation: .shell(command: "echo hi")))
+        let submission = try ApprovalSubmission(request: request, decision: .approve)
+        let expired = AgentMonitoringActivation()
+        expired.invalidate()
+        #expect(await runtime.registerBatch([id], on: HookTransportConnectionID()))
+        await #expect(throws: UserInputWritebackError.routeUnavailable) {
+            try await runtime.submit(submission, activation: expired)
+        }
+        #expect(await probe.responses.isEmpty)
+        try await runtime.submit(submission, activation: AgentMonitoringActivation())
+        #expect(await probe.responses.count == 1)
+        await runtime.drain(requestIDs: [id])
+    }
+
     @Test func submissionAlreadyInFlightWinsOverModeChangeAndDuplicateClick() async throws {
         let probe = HookTransportProbe()
         await probe.holdResponses()
@@ -465,10 +562,12 @@ import Testing
             )
         }
         await coordinator.ingest(observations)
-        await coordinator.ingest([SessionLivenessEvent(
-            sessionID: sessionID, liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp), reliability: .authoritative),
-            checkedAt: baseTime.addingTimeInterval(3)
-        )])
+        await coordinator.ingest(SessionLivenessBatch(
+            facts: [SessionLivenessEvidence(
+                sessionID: sessionID,
+                liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp),
+                                 reliability: .authoritative))],
+            checkedAt: baseTime.addingTimeInterval(3), activation: AgentMonitoringActivation()))
     }
 
     /// claude session seed + bypassPermissions policy (presence goes first, autoDecided).
@@ -500,10 +599,12 @@ import Testing
                 )
             ),
         ])
-        await coordinator.ingest([SessionLivenessEvent(
-            sessionID: claudeSessionID, liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp), reliability: .authoritative),
-            checkedAt: baseTime.addingTimeInterval(3)
-        )])
+        await coordinator.ingest(SessionLivenessBatch(
+            facts: [SessionLivenessEvidence(
+                sessionID: claudeSessionID,
+                liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp),
+                                 reliability: .authoritative))],
+            checkedAt: baseTime.addingTimeInterval(3), activation: AgentMonitoringActivation()))
     }
 
     // MARK: - Frame builders

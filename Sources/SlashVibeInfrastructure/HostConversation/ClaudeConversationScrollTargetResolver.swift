@@ -2,15 +2,25 @@ import AppKit
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-@MainActor
-struct ClaudeConversationScrollTargetResolver {
-    private let attribute: @MainActor (AXUIElement, String) -> CFTypeRef?
-    private let frame: @MainActor (AXUIElement) -> CGRect?
-    private let valueIsSettable: @MainActor (AXUIElement) -> Bool
+/// The scroll container that holds a Claude session's history. Its messages carry editors that are not the composer and,
+/// in a long conversation, more nodes than any search limit; a walk of the session's window does not enter it.
+enum ClaudeConversationHistory {
+    /// The class of the element that holds a session's messages.
+    static let bodyClass = "epitaxy-chat-panel-body"
 
-    init(attribute: @escaping @MainActor (AXUIElement, String) -> CFTypeRef? = { Self.readAttribute($0, $1) },
-         frame: @escaping @MainActor (AXUIElement) -> CGRect? = { ConversationScrollTargetResolver.frame($0) },
-         valueIsSettable: @escaping @MainActor (AXUIElement) -> Bool = { node in
+    static func isScrollContainer(classes: [String], frame: CGRect, body: CGRect) -> Bool {
+        classes.contains("overflow-y-auto") && frame.contains(body) && body.width >= 240 && body.height >= 120
+    }
+}
+
+struct ClaudeConversationScrollTargetResolver {
+    private let attribute: (AXUIElement, String) -> CFTypeRef?
+    private let frame: (AXUIElement) -> CGRect?
+    private let valueIsSettable: (AXUIElement) -> Bool
+
+    init(attribute: @escaping (AXUIElement, String) -> CFTypeRef? = { Self.readAttribute($0, $1) },
+         frame: @escaping (AXUIElement) -> CGRect? = { ConversationScrollTargetResolver.frame($0) },
+         valueIsSettable: @escaping (AXUIElement) -> Bool = { node in
              var settable = DarwinBoolean(false)
              return AXUIElementIsAttributeSettable(node, kAXValueAttribute as CFString, &settable) == .success
                  && settable.boolValue
@@ -20,10 +30,9 @@ struct ClaudeConversationScrollTargetResolver {
         self.valueIsSettable = valueIsSettable
     }
 
-    func resolve(guiSessionID: String) throws -> ConversationScrollTarget {
-        guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
-              app.bundleIdentifier == "com.anthropic.claudefordesktop" else { throw HostConversationScrollError.targetUnavailable }
-        let root = AXUIElementCreateApplication(app.processIdentifier)
+    func resolve(pid: pid_t, guiSessionID: String) throws -> ConversationScrollTarget {
+        guard AXIsProcessTrusted() else { throw HostConversationScrollError.targetUnavailable }
+        let root = AXUIElementCreateApplication(pid)
         guard let window = element(root, kAXFocusedWindowAttribute),
               let windowFrame = frame(window) else { throw HostConversationScrollError.targetUnavailable }
         let location = try locateBody(window: window, windowFrame: windowFrame, guiSessionID: guiSessionID)
@@ -31,7 +40,7 @@ struct ClaudeConversationScrollTargetResolver {
               belongsToBody(hit, window: window, guiSessionID: guiSessionID) else {
             throw HostConversationScrollError.targetUnavailable
         }
-        return ConversationScrollTarget(pid: app.processIdentifier, window: window, windowFrame: windowFrame,
+        return ConversationScrollTarget(pid: pid, window: window, windowFrame: windowFrame,
             relativePoint: CGPoint(x: location.point.x - windowFrame.minX, y: location.point.y - windowFrame.minY),
             context: location.context)
     }
@@ -45,6 +54,7 @@ struct ClaudeConversationScrollTargetResolver {
         var areas: [CGRect] = []
         var context: AXUIElement?
         while let (node, inSession, parentBody) = queue.popLast() {
+            try Task.checkCancellation()
             guard ContinuousClock.now < deadline, visited.count < 1600 else { throw HostConversationScrollError.targetUnavailable }
             if visited.contains(where: { CFEqual($0, node) }) { continue }
             visited.append(node)
@@ -61,14 +71,13 @@ struct ClaudeConversationScrollTargetResolver {
             let classes = attribute(node, "AXDOMClassList") as? [String] ?? []
             let bounds = frame(node)
             var body = parentBody
-            if matches, classes.contains("epitaxy-chat-panel-body"), let bounds {
+            if matches, classes.contains(ClaudeConversationHistory.bodyClass), let bounds {
                 body = bounds.intersection(windowFrame)
             }
             if matches, let frame = bounds, windowFrame.intersects(frame) {
                 if role == kAXTextAreaRole {
                     if valueIsSettable(node) { composers.append(frame) }
-                } else if let body, classes.contains("overflow-y-auto"), frame.contains(body),
-                          body.width >= 240, body.height >= 120 {
+                } else if let body, ClaudeConversationHistory.isScrollContainer(classes: classes, frame: frame, body: body) {
                     areas.append(body)
                     // The body scroll container is determined; history messages and the code editors in them do not take part in target calibration.
                     continue
@@ -86,8 +95,7 @@ struct ClaudeConversationScrollTargetResolver {
     }
 
     func isCurrent(_ target: ConversationScrollTarget, guiSessionID: String) -> Bool {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
-              AXIsProcessTrusted(), let context = target.context,
+        guard AXIsProcessTrusted(), let context = target.context,
               let window = element(AXUIElementCreateApplication(target.pid), kAXFocusedWindowAttribute),
               CFEqual(window, target.window) else { return false }
         let raw = attribute(context, kAXURLAttribute)
@@ -109,10 +117,10 @@ struct ClaudeConversationScrollTargetResolver {
         var session = false
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(80))
         for _ in 0..<64 {
-            guard ContinuousClock.now < deadline, let current = node else { return false }
+            guard !Task.isCancelled, ContinuousClock.now < deadline, let current = node else { return false }
             let role = attribute(current, kAXRoleAttribute) as? String
             if role == kAXTextAreaRole || role == kAXTextFieldRole || role == kAXButtonRole { return false }
-            if (attribute(current, "AXDOMClassList") as? [String] ?? []).contains("epitaxy-chat-panel-body") { body = true }
+            if (attribute(current, "AXDOMClassList") as? [String] ?? []).contains(ClaudeConversationHistory.bodyClass) { body = true }
             if role == "AXWebArea" {
                 let raw = attribute(current, kAXURLAttribute)
                 let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:))
@@ -125,6 +133,7 @@ struct ClaudeConversationScrollTargetResolver {
     }
 
     private func hit(_ root: AXUIElement, point: CGPoint) -> AXUIElement? {
+        AXUIElementSetMessagingTimeout(root, 0.05)
         var value: AXUIElement?
         guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &value) == .success else { return nil }
         return value

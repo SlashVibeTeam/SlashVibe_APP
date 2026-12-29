@@ -15,17 +15,20 @@ public struct CloudSpeechSessionStarter: SpeechSessionStarter {
     /// handshakeTimeout (server side is slow, including connecting to the ASR upstream).
     /// docs/modules/VoiceInput/capture-settlement.md"Timeout budget".
     private let connectTimeout: Duration
+    private let allowsHotWords: @Sendable () -> Bool
 
     public init(
         endpoint: URL,
         authenticatedSession: AuthenticatedURLSession,
         urlSession: URLSession = .shared,
-        connectTimeout: Duration = .milliseconds(2500)
+        connectTimeout: Duration = .milliseconds(2500),
+        allowsHotWords: @escaping @Sendable () -> Bool = { true }
     ) {
         self.endpoint = endpoint
         self.authenticatedSession = authenticatedSession
         self.urlSession = urlSession
         self.connectTimeout = connectTimeout
+        self.allowsHotWords = allowsHotWords
     }
 
     public func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration) async throws -> any SpeechSessionClient {
@@ -46,7 +49,7 @@ public struct CloudSpeechSessionStarter: SpeechSessionStarter {
                 url: endpoint,
                 urlSession: urlSession,
                 onOpen: {
-                    if let context { Task { @MainActor in context.transportReady() } }
+                    context?.transportReady()
                 }
             ) { handshakeRequest, handshakeSession in
                 let task = handshakeSession.webSocketTask(with: handshakeRequest)
@@ -74,6 +77,7 @@ public struct CloudSpeechSessionStarter: SpeechSessionStarter {
             var first = request
             if let context { first.asrContext = try await context.resolve() }
             try Task.checkCancellation()
+            if !allowsHotWords() { first.hotWords = [] }
             let frame = try Self.startFrame(for: first)
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { try await webSocketTask.send(.string(frame)) }

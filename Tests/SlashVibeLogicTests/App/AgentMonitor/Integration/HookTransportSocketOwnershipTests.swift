@@ -98,7 +98,7 @@ import SlashVibeInfrastructure
     func deactivateKeepsFrameStreamUsableAfterRestart() async throws {
         let path = dir.appendingPathComponent("restart.sock").path
         let transport = HookTransport(sockets: [.codex: URL(fileURLWithPath: path)])
-        let frames = await transport.frames
+        let frames = await transport.events
         await transport.activate()
         defer { Task { await transport.shutdown() } }
 
@@ -137,7 +137,7 @@ import SlashVibeInfrastructure
     func closingAConnectionDoesNotLetItsReaderTakeTheNextConnectionsFrames() async throws {
         let path = dir.appendingPathComponent("handoff.sock").path
         let transport = HookTransport(sockets: [.codex: URL(fileURLWithPath: path)])
-        let frames = await transport.frames
+        let frames = await transport.events
         await transport.activate()
         defer { Task { await transport.shutdown() } }
         try await UnixSocketProbe.waitUntilTakingConnections(atPath: path, "the transport takes connections")
@@ -164,7 +164,7 @@ import SlashVibeInfrastructure
     func sendResponseWritesLargeFrameCompletely() async throws {
         let path = dir.appendingPathComponent("write.sock").path
         let transport = HookTransport(sockets: [.codex: URL(fileURLWithPath: path)])
-        let frames = await transport.frames
+        let frames = await transport.events
         await transport.activate()
         defer { Task { await transport.shutdown() } }
 
@@ -225,10 +225,10 @@ import SlashVibeInfrastructure
     }
 
     private func nextFrame(
-        from stream: AsyncStream<(HookTransportConnectionID, HookIngestFrame)>
+        from stream: AsyncStream<HookTransportEvent>
     ) async -> (HookTransportConnectionID, HookIngestFrame)? {
         await withTaskGroup(of: (HookTransportConnectionID, HookIngestFrame)?.self) { group in
-            group.addTask { for await frame in stream { return frame }; return nil }
+            group.addTask { for await case .frame(let id, let frame) in stream { return (id, frame) }; return nil }
             group.addTask { try? await Task.sleep(for: .seconds(2)); return nil }
             let result = await group.next() ?? nil
             group.cancelAll()

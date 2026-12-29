@@ -1,4 +1,5 @@
 import Foundation
+import SlashVibeDomain
 
 /// Downlink admission of host → plugin microphone audio (the "stale means dropped" of plugin-link-v1 "Audio channel · Delivery principles"):
 /// each connection has at most 1 frame in flight + 1 latest candidate. In flight ends on the connection finishing its write
@@ -6,13 +7,14 @@ import Foundation
 /// the connection; a slow connection only drops its own stale frames, and other connections are unaffected.
 struct PluginLinkMicAdmission {
     private var inFlight = false
-    private var candidate: Data?
+    private var candidate: (pcm: Data, subscription: DeviceMicSubscription)?
     /// Cumulative count of replaced candidate frames (goes into the host diagnostic log).
     private(set) var replacedCount = 0
 
     /// A new frame enters admission: with nothing in flight it is returned and written out on the spot; with something in flight it is recorded as the candidate (replacing the previous candidate)
     /// and nil is returned.
-    mutating func offer(_ frame: Data) -> Data? {
+    mutating func offer(_ frame: Data, to subscription: DeviceMicSubscription) -> Data? {
+        guard subscription.isActive else { return nil }
         guard inFlight else {
             inFlight = true
             return frame
@@ -20,17 +22,18 @@ struct PluginLinkMicAdmission {
         if candidate != nil {
             replacedCount += 1
         }
-        candidate = frame
+        candidate = (frame, subscription)
         return nil
     }
 
     /// The in-flight frame finished writing: if there is a candidate it becomes in-flight and is returned; with no candidate, in-flight returns to zero.
     mutating func writeFinished() -> Data? {
-        guard let next = candidate else {
+        guard let next = candidate, next.subscription.isActive else {
+            candidate = nil
             inFlight = false
             return nil
         }
         candidate = nil
-        return next
+        return next.pcm
     }
 }

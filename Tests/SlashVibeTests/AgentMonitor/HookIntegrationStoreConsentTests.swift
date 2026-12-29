@@ -1,4 +1,5 @@
 import Foundation
+import SlashVibeDomain
 import SlashVibeDeviceProtocols
 import SlashVibeInfrastructure
 @testable import SlashVibeApp
@@ -24,6 +25,24 @@ import Testing
             slashvibeVersion: "test"
         )
         return HookIntegrationStore(defaults: defaults, installer: installer)
+    }
+
+    @Test
+    func failedUninstallRevokesTheInspectionButKeepsPersistedConsent() async {
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set(["claude"], forKey: consentKey)
+        let store = makeStore(defaults: ephemeral.defaults)
+        let old = AgentMonitoringActivation()
+        #expect(await store.settledConsent(for: old) == ["claude"])
+        store.setEnabled(false, for: .claudeCode)
+        #expect(!old.isValid)
+        let fresh = AgentMonitoringActivation()
+        #expect(await store.settledConsent(for: fresh) == ["claude"])
+        #expect(store.lastFailureText(for: .claudeCode) != nil)
+        #expect(makeStore(defaults: ephemeral.defaults).isEnabled(.claudeCode))
+        store.setEnabled(true, for: .codex)
+        #expect(!fresh.isValid)
+        _ = await store.settledConsent(for: .init())
     }
 
     @Test

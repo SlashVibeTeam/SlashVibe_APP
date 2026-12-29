@@ -106,7 +106,8 @@ public struct ASRProviderCapability: Sendable, Equatable {
 
     /// Same rule as the server's language check at session.start: an empty `languages` accepts anything; otherwise
     /// languages are compared by BCP-47 primary subtag, ignoring case, so `it-IT` matches `it` and `zh-TW` matches
-    /// `zh`. For a language it does not accept the server answers `WS_CONFIG_INVALID` and closes the session.
+    /// `zh`. For a language it does not accept the server answers `WS_REFRESH_CAPABILITIES`
+    /// or `WS_CONFIG_INVALID` and closes the session.
     /// Source: speech-api `internal/caps/caps.go`, `AsrProvider.SupportsLanguage` with `normalizeLang` (trimmed, the part
     /// before the first `-`, lowercased), called from `internal/ws/session.go` when session.start carries a language.
     public func acceptsLanguage(_ language: String) -> Bool {

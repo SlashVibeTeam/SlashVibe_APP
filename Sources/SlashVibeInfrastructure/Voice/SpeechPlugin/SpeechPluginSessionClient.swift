@@ -1,4 +1,5 @@
 import Darwin
+import os
 import Foundation
 import SlashVibeDomain
 
@@ -34,6 +35,8 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
         let language: String?
         let hotWords: [String]
         let contextPlanned: Bool
+        let isEnabled: @Sendable () -> Bool
+        let permissions: @Sendable () -> SpeechPluginContextSwitches
         let timeouts: Timeouts
         /// Diagnostics on failure (error summary + tail of stderr), written to the plugin's own log panel.
         let diagnostics: @Sendable (String) -> Void
@@ -62,7 +65,9 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
     private var pendingAudio = Data()
     private var texts: [String] = []
     private var partialCount = 0
-    private var contextSent = false
+    // The serial writer decides what the adapter actually saw in start. A later
+    // grant cannot create a context frame when that message promised none.
+    private let pendingContext = OSAllocatedUnfairLock(initialState: false)
     private var ready = false
     private var finishSent = false
     private var finished = false
@@ -79,6 +84,9 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
 
     /// Starts the process and sends `start`. Does not wait for `ready`: recording starts immediately after the key press, and `ready` is guarded by an internal timeout.
     func launch() throws(SpeechSessionStartError) {
+        guard configuration.isEnabled() else {
+            throw .server(code: SpeechPluginErrorCode.pluginUnavailable, message: "disabled")
+        }
         process.executableURL = configuration.command.executableURL
         process.arguments = configuration.command.arguments
         var environment = ProcessInfo.processInfo.environment.merging(configuration.environment) { _, injected in injected }
@@ -100,7 +108,7 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
         } catch {
             throw SpeechSessionStartError.server(code: SpeechPluginErrorCode.commandUnavailable, message: "launch: \(error)")
         }
-        SlashVibeLog.log("speech adapter launched pid=\(process.processIdentifier) path=\(configuration.command.executableURL.path) arguments=\(configuration.command.arguments)", category: .voice)
+        SlashVibeLog.log("speech adapter launched pid=\(process.processIdentifier)", category: .voice)
 
         let backlogLimit = configuration.sampleRate * 2 * Self.maxBacklogSeconds * 4 / 3
         writer = AdapterInputWriter(
@@ -134,19 +142,24 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
             }
         }
 
-        let language: Any = configuration.language ?? NSNull()
-        write([
-            "type": "start",
-            "version": Self.protocolVersion,
-            "sampleRate": configuration.sampleRate,
-            "encoding": "pcm_s16le",
-            "channels": 1,
-            "language": language,
-            "hotwords": configuration.hotWords,
-            "model": configuration.model ?? "",
-            "endpoint": configuration.endpoint.map { $0 as Any } ?? NSNull(),
-            "contextPlanned": configuration.contextPlanned,
-        ])
+        // The first line has no queued predecessors. Only the audio backlog needs a byte budget.
+        enqueue(size: 0) { [configuration, pendingContext] in
+            let grants = configuration.permissions()
+            let planned = configuration.contextPlanned && (grants.screenContext || grants.screenOCR)
+            pendingContext.withLock { $0 = planned }
+            return Self.encode([
+                "type": "start",
+                "version": Self.protocolVersion,
+                "sampleRate": configuration.sampleRate,
+                "encoding": "pcm_s16le",
+                "channels": 1,
+                "language": configuration.language.map { $0 as Any } ?? NSNull(),
+                "hotwords": grants.hotwords ? configuration.hotWords : [String](),
+                "model": configuration.model ?? "",
+                "endpoint": configuration.endpoint.map { $0 as Any } ?? NSNull(),
+                "contextPlanned": planned,
+            ])
+        }
         startTimer(after: configuration.timeouts.ready) { client in
             await client.readyDeadlinePassed()
         }
@@ -181,9 +194,17 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
     func replaceSceneContext(with context: SceneContextPayload) async throws {}
 
     func sendASRContext(lines: [String]) async throws {
-        guard !finished, !contextSent, configuration.contextPlanned else { return }
-        contextSent = true
-        write(["type": "context", "lines": lines])
+        guard !finished, !finishSent, configuration.contextPlanned else { return }
+        let line = Self.encode(["type": "context", "lines": lines])
+        enqueue(size: line.count) { [permissions = configuration.permissions, pendingContext] in
+            let planned = pendingContext.withLock { pending in
+                defer { pending = false }
+                return pending
+            }
+            guard planned else { return nil }
+            let grants = permissions()
+            return grants.screenContext || grants.screenOCR ? line : nil
+        }
     }
 
     func close() async {
@@ -287,11 +308,11 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
         guard !finished else { return }
         finished = true
         SlashVibeLog.log(
-            "speech adapter failed code=\(code) detail=\(detail) path=\(configuration.command.executableURL.path) stderr=\(stderrTail.text)",
+            "speech adapter failed code=\(code)",
             category: .voice, level: .error
         )
         configuration.diagnostics("dictation failed code=\(code) detail=\(detail)\nstderr tail: \(stderrTail.text)")
-        continuation.yield(.error(code: code, message: detail, fatal: true))
+        continuation.yield(.error(code: code, message: code, fatal: true))
         shutdown()
     }
 
@@ -324,13 +345,29 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
         write(["type": "audio", "data": pcm.base64EncodedString()])
     }
 
-    private func write(_ message: [String: Any]) {
-        guard let writer else { return }
+    private static func encode(_ message: [String: Any]) -> Data {
         guard var line = try? JSONSerialization.data(withJSONObject: message) else {
             preconditionFailure("adapter message is not JSON-serializable: \(message["type"] ?? "?")")
         }
         line.append(0x0A)
-        if !writer.write(line), !finished {
+        return line
+    }
+
+    private func write(_ message: [String: Any]) {
+        let line = Self.encode(message)
+        enqueue(size: line.count) { line }
+    }
+
+    private func enqueue(size: Int, authorized: @escaping @Sendable () -> Data?) {
+        guard let writer else { return }
+        let accepted = writer.write(size: size) { [weak self, enabled = configuration.isEnabled] in
+            guard enabled() else {
+                Task { await self?.fail(code: SpeechPluginErrorCode.pluginUnavailable, detail: "disabled") }
+                return nil
+            }
+            return authorized()
+        }
+        if !accepted, !finished {
             fail(code: SpeechPluginErrorCode.commandFailed, detail: "adapter reads stdin slower than real time (backlog > \(Self.maxBacklogSeconds)s)")
         }
     }
@@ -345,65 +382,6 @@ actor SpeechPluginSessionClient: SpeechSessionClient {
 
     private static func milliseconds(_ duration: Duration) -> Int64 {
         duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000
-    }
-}
-
-/// Writes stdin serially. The write is a blocking call, placed on its own queue so it does not block the audio pump.
-private final class AdapterInputWriter: @unchecked Sendable {
-    private let handle: FileHandle
-    private let backlogLimit: Int
-    private let onFailure: @Sendable (String) -> Void
-    private let queue = DispatchQueue(label: "com.slashvibe.speech-adapter.stdin")
-    private let lock = NSLock()
-    private var queuedBytes = 0
-    private var closed = false
-
-    init(handle: FileHandle, backlogLimit: Int, onFailure: @escaping @Sendable (String) -> Void) {
-        self.handle = handle
-        self.backlogLimit = backlogLimit
-        self.onFailure = onFailure
-    }
-
-    /// false = the backlog exceeded the limit, and this line was not written.
-    func write(_ data: Data) -> Bool {
-        lock.lock()
-        if closed {
-            lock.unlock()
-            return true
-        }
-        guard queuedBytes + data.count <= backlogLimit else {
-            lock.unlock()
-            return false
-        }
-        queuedBytes += data.count
-        lock.unlock()
-        queue.async { [self] in
-            do {
-                try handle.write(contentsOf: data)
-            } catch {
-                if !isClosed { onFailure("\(error)") }
-            }
-            lock.lock()
-            queuedBytes -= data.count
-            lock.unlock()
-        }
-        return true
-    }
-
-    /// Closes after the queued lines are written, and the adapter reads EOF.
-    func close() {
-        lock.lock()
-        let wasClosed = closed
-        closed = true
-        lock.unlock()
-        guard !wasClosed else { return }
-        queue.async { [handle] in try? handle.close() }
-    }
-
-    private var isClosed: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return closed
     }
 }
 

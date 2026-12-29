@@ -18,12 +18,11 @@ struct SimulatedDeviceAudio {
     }
 
     /// Open one more device microphone path. Plugin dispatch and dictation each open the selected input device, which, like the real device's two UAC captures,
-    /// do not disturb each other; `outputSampleRateProvider` gives this path's output sample rate.
-    func makeMicrophone(outputSampleRateProvider: @escaping @Sendable () -> Int) -> SystemMicCaptureSource {
+    /// do not disturb each other.
+    func makeMicrophone() -> SystemMicCaptureSource {
         SystemMicCaptureSource(
             preferredDeviceUIDProvider: { Self.selectedDevice(AppPreferenceKeys.DeviceWindow.microphoneUID) },
-            requiresSelectedDevice: true,
-            targetSampleRateProvider: outputSampleRateProvider)
+            requiresSelectedDevice: true)
     }
 
     /// Whether the selected input device is still present.

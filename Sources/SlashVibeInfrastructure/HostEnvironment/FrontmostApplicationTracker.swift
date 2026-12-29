@@ -1,12 +1,15 @@
 import AppKit
 import Foundation
+import os
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
 @MainActor
 public final class FrontmostApplicationTracker: NSObject {
     private var lastExternalApplication: NSRunningApplication?
-    private var recentExternalProcessIDs: [pid_t] = []
+    // Activation owns the AppKit handles. Readers take a snapshot of the
+    // ordered PIDs before doing any workspace or accessibility queries.
+    private nonisolated let recentPIDs = OSAllocatedUnfairLock(initialState: [pid_t]())
     /// pids for which Electron AX has already been pre-activated (activation is kept and not restored; dedup avoids setting it repeatedly on switches).
     private var axPreActivationRequestedPids: Set<pid_t> = []
 
@@ -55,17 +58,16 @@ public final class FrontmostApplicationTracker: NSObject {
     func preactivateElectronAX(
         processIdentifier: pid_t,
         isTrusted: () -> Bool = { AccessibilityPermissionManager.isTrusted() },
-        request: (pid_t) -> AXError = { AccessibilityPermissionManager.setEnhancedUserInterface(processIdentifier: $0) }
+        request: (pid_t) -> Void = { AccessibilityPermissionManager.requestEnhancedUserInterface(processIdentifier: $0) }
     ) {
         guard !axPreActivationRequestedPids.contains(processIdentifier) else { return }
         guard isTrusted() else {
             SlashVibeLog.log("electron AX pre-activation pid=\(processIdentifier) reason=permission_denied", category: .voice)
             return
         }
-        let status = request(processIdentifier)
         // What is marked is "requested", not "AX tree ready"; NotImplemented may also have taken effect inside the target.
         axPreActivationRequestedPids.insert(processIdentifier)
-        SlashVibeLog.log("electron AX pre-activation pid=\(processIdentifier) status=\(status.rawValue)", category: .voice)
+        request(processIdentifier)
     }
 
     public func activateLastExternalApplication() -> Bool {
@@ -144,7 +146,7 @@ public final class FrontmostApplicationTracker: NSObject {
             return frontmost.processIdentifier
         }
 
-        for processIdentifier in recentExternalProcessIDs {
+        for processIdentifier in recentPIDs.withLock({ $0 }) {
             guard let application = NSRunningApplication(processIdentifier: processIdentifier),
                   !application.isTerminated,
                   !isExcluded(application, excludingBundleIdentifiers: excludingBundleIdentifiers) else {
@@ -181,12 +183,27 @@ public final class FrontmostApplicationTracker: NSObject {
         return NSRunningApplication(processIdentifier: processIdentifier)
     }
 
-    public func lastExternalProcessIdentifier() -> pid_t? {
-        lastExternalApplication?.processIdentifier
+    public nonisolated func lastExternalProcessIdentifier() -> pid_t? {
+        recentPIDs.withLock { $0.first }
     }
 
-    public func recentExternalApplications() -> [NSRunningApplication] {
-        recentExternalProcessIDs.compactMap { processIdentifier in
+    /// Recording can begin while AppKit is busy. A missing foreground process
+    /// does not authorize a cached target. Only our own UI uses the last app.
+    nonisolated func dictationApplication() -> NSRunningApplication? {
+        guard let frontmost = NSWorkspace.shared.frontmostApplication, !frontmost.isTerminated else { return nil }
+        let ownID = Bundle.main.bundleIdentifier
+        if frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+           ownID == nil || frontmost.bundleIdentifier != ownID {
+            return frontmost
+        }
+        guard let pid = lastExternalProcessIdentifier(), let application = NSRunningApplication(processIdentifier: pid),
+              !application.isTerminated, application.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              ownID == nil || application.bundleIdentifier != ownID else { return nil }
+        return application
+    }
+
+    public nonisolated func recentExternalApplications() -> [NSRunningApplication] {
+        recentPIDs.withLock { $0 }.compactMap { processIdentifier in
             guard let application = NSRunningApplication(processIdentifier: processIdentifier) else {
                 return nil
             }
@@ -201,10 +218,10 @@ public final class FrontmostApplicationTracker: NSObject {
     }
 
     private func markRecent(_ processIdentifier: pid_t) {
-        recentExternalProcessIDs.removeAll { $0 == processIdentifier }
-        recentExternalProcessIDs.insert(processIdentifier, at: 0)
-        if recentExternalProcessIDs.count > 24 {
-            recentExternalProcessIDs.removeLast(recentExternalProcessIDs.count - 24)
+        recentPIDs.withLock { pids in
+            pids.removeAll { $0 == processIdentifier }
+            pids.insert(processIdentifier, at: 0)
+            if pids.count > 24 { pids.removeLast() }
         }
     }
 }

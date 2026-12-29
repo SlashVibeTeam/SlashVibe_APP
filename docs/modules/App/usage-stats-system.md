@@ -10,7 +10,9 @@ Monthly totals in `slashvibe.sqlite` answer different questions from the [dictat
 | Words | Count each CJK ideograph, kana or Hangul character once. Count contiguous letters and digits as one word, including internal straight or curly apostrophes. Ignore other punctuation and symbols. Count before aggregation because totals cannot be resegmented. |
 | Agent usage | Count only [observed increments](../AgentMonitoring/design/read-layer.md#unified-tick-engine-and-read-scope). Offline gaps stay missing. Book input, output, total tokens and prompts atomically by provider and booking month. |
 
-Monthly totals use `yyyy-MM`. Home refreshes after writes independently of view recreation. Device token widgets read the same provider totals.
+Monthly totals use `yyyy-MM`. Device token widgets read the same provider totals.
+
+Home refreshes after successful voice and agent writes even when the window is closed. Reopening the dashboard shows the latest available totals without recounting usage. Until the first successful read, usage is unavailable. If a later read fails, Home keeps the last successful totals and retries on the next write.
 
 ## Migration framework
 

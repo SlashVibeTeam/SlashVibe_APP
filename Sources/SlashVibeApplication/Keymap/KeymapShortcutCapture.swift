@@ -11,6 +11,9 @@ public struct KeymapShortcutCapture: Sendable {
         case keyDown(keyCode: UInt16, modifiers: Set<KeymapShortcut.Modifier>)
         /// A modifier key changed; `held` is the set of modifiers down after the change, `fnDown` whether fn is down after it.
         case modifiersChanged(keyCode: UInt16, held: Set<KeymapShortcut.Modifier>, fnDown: Bool = false)
+        /// A key that cannot be recorded went down (a volume key, a shortcut left to macOS): the modifiers held for it are
+        /// no lone press and no unfinished chord.
+        case otherKey
     }
 
     public enum Outcome: Equatable, Sendable {
@@ -40,6 +43,11 @@ public struct KeymapShortcutCapture: Sendable {
             chordWithoutKey = false
             fnJoined = true
             return KeymapShortcut(keyCode: keyCode, modifiers: modifiers).map(Outcome.captured) ?? .unsupported
+        case .otherKey:
+            loneCandidate = nil
+            chordWithoutKey = false
+            fnJoined = true
+            return .pending
         case .modifiersChanged(let keyCode, let now, let fnDown):
             let before = held
             held = now

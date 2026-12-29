@@ -17,6 +17,14 @@ import Testing
     }
 
     @Test
+    func reEnabledProviderStartsFreshWhileOtherFailuresStillCount() {
+        var strikes = HookHealthScanStrikes()
+        strikes.recordUnhealthy(providers: ["codex", "claude"])
+        strikes.retain(["claude"])
+        #expect(strikes.recordUnhealthy(providers: ["codex", "claude"]) == ["claude"])
+    }
+
+    @Test
     func recoveredProviderResetsStreak() {
         var strikes = HookHealthScanStrikes(autoDisableThreshold: 2)
         #expect(strikes.recordUnhealthy(providers: ["claude", "codex"]).isEmpty)

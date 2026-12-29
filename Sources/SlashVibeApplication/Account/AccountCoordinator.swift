@@ -1,12 +1,10 @@
-import Combine
 import Foundation
 import SlashVibeDomain
 
 /// Runtime source of truth for the account: period credits, plan, subscription overview and the paid catalog. The
 /// UI reads only ``snapshot`` and runs paid actions through the commands here; after a successful action the
 /// summary is fetched again, so credits and plan always come from the backend.
-@MainActor
-public final class AccountCoordinator: ObservableObject {
+public actor AccountCoordinator {
     /// Read state of one piece of remote data. A failure keeps no old value; "cannot read" never poses as a number.
     public enum Load<Value: Equatable & Sendable>: Equatable, Sendable {
         case notLoaded
@@ -33,6 +31,12 @@ public final class AccountCoordinator: ObservableObject {
 
         public init() {}
 
+        public static var signedOut: Self {
+            var snapshot = Self()
+            snapshot.summary = .failed(.notSignedIn)
+            return snapshot
+        }
+
         /// Whether a feature is available: gating reads only this, never infers from the plan name. An unread
         /// summary gives `unknown`, not "no".
         public func feature(_ feature: AccountFeature) -> AccountEntitlement<Bool> {
@@ -45,11 +49,24 @@ public final class AccountCoordinator: ObservableObject {
         }
     }
 
-    @Published public private(set) var snapshot = Snapshot()
+    // The actor is the only writer. A command's caller may need the committed value
+    // before the next redraw, even when its stream consumer has not run yet.
+    private nonisolated let snapshots = AsyncStreamFanout<Snapshot>(retainsLatest: true)
+
+    public nonisolated var snapshot: Snapshot {
+        guard let latest = snapshots.retainedValue else { preconditionFailure("Missing initial account snapshot") }
+        return latest
+    }
+
+    public nonisolated func makeSnapshotStream() -> AsyncStream<Snapshot> {
+        snapshots.subscribe(.bufferingNewest(1))
+    }
 
     private let client: any AccountClient
     private let activationPollInterval: Duration
     private let activationPollTimeout: Duration
+    // A payment can span several summary refreshes, but never a sign-out.
+    private var accountGeneration = 0
     private var summaryGeneration = 0
     private var catalogGeneration = 0
     private var invoicesGeneration = 0
@@ -59,6 +76,7 @@ public final class AccountCoordinator: ObservableObject {
         self.client = client
         self.activationPollInterval = activationPollInterval
         self.activationPollTimeout = activationPollTimeout
+        snapshots.yield(Snapshot())
     }
 
     /// Fetches the summary; existing data stays on screen during the refresh and the result is committed once.
@@ -111,12 +129,11 @@ public final class AccountCoordinator: ObservableObject {
     /// Not signed in or signed out: clears all data of the previous account and records the summary as not signed
     /// in, so the UI prompts for sign-in instead of waiting forever.
     public func reset() {
+        accountGeneration += 1
         summaryGeneration += 1
+        catalogGeneration += 1
         invoicesGeneration += 1
-        commit {
-            $0 = Snapshot()
-            $0.summary = .failed(.notSignedIn)
-        }
+        commit { $0 = .signedOut }
     }
 
     public enum PurchaseStep: Sendable, Equatable {
@@ -148,18 +165,28 @@ public final class AccountCoordinator: ObservableObject {
         }
     }
 
-    public func confirmGiftPurchase(setupIntentId: String) async throws(AccountClientError) -> AccountSummary.GiftPurchase {
+    public enum GiftConfirmation: Sendable, Equatable {
+        case scheduled
+        case unconfirmed
+    }
+
+    public func confirmGiftPurchase(setupIntentId: String, sku: String, startsAt: Date)
+        async throws(AccountClientError) -> GiftConfirmation {
+        let account = accountGeneration
         let purchase = try await chargeAction { try await self.client.confirmGiftPurchase(setupIntentId: setupIntentId) }
         await refreshSummary()
-        return purchase
+        guard account == accountGeneration else { throw .resultUnknown }
+        return purchase.confirms(sku: sku, startsAt: startsAt) ? .scheduled : .unconfirmed
     }
 
     /// False means the reservation changed or the first charge is already due. No write was sent.
     public func cancelGiftPurchase(_ purchase: AccountSummary.GiftPurchase) async throws(AccountClientError) -> Bool {
+        let account = accountGeneration
         guard let summary = await reloadSummary() else { throw snapshot.summary.error ?? .unavailable }
         guard summary.giftPurchase == purchase, purchase.canCancel(at: Date()) else { return false }
         try await chargeAction { try await self.client.cancelGiftPurchase() }
         await refreshSummary()
+        guard account == accountGeneration else { throw .resultUnknown }
         return true
     }
 
@@ -173,32 +200,45 @@ public final class AccountCoordinator: ObservableObject {
     /// (account-api.md "Errors and refresh"): the money may already be taken, so this is neither success nor failure.
     /// The adapter logs both the read failure and a status other than `complete`.
     public func completeCheckout(sessionId: String) async throws(AccountClientError) -> Bool {
-        guard (try? await client.checkoutStatus(sessionId: sessionId))?.isComplete == true else {
+        let account = accountGeneration
+        let status = try? await client.checkoutStatus(sessionId: sessionId)
+        guard account == accountGeneration else { throw .resultUnknown }
+        guard status?.isComplete == true else {
             await refreshAfterCharge()
             throw AccountClientError.resultUnknown
         }
-        return await pollUntil { $0.subscription != nil && !$0.plan.isFree }
+        let activated = await pollUntil { $0.subscription != nil && !$0.plan.isFree }
+        guard account == accountGeneration else { throw .resultUnknown }
+        return activated
     }
 
     /// Cancels renewal at the end of the period. The summary, the only state shown, follows the backend's webhook,
     /// so it is read every ``activationPollInterval`` until it shows the change (account-api.md "Errors and
     /// refresh"). Returns false when the wait ran out first: the change is made but not shown yet.
     public func cancelSubscription() async throws(AccountClientError) -> Bool {
+        let account = accountGeneration
         try await action { try await self.client.cancelSubscription() }
-        return await pollUntil { $0.subscription?.cancelAtPeriodEnd == true }
+        let shown = await pollUntil { $0.subscription?.cancelAtPeriodEnd == true }
+        guard account == accountGeneration else { throw .notSignedIn }
+        return shown
     }
 
     /// Resumes renewal; waits for the summary as ``cancelSubscription()`` does.
     public func resumeSubscription() async throws(AccountClientError) -> Bool {
+        let account = accountGeneration
         try await action { try await self.client.resumeSubscription() }
-        return await pollUntil { $0.subscription?.cancelAtPeriodEnd == false }
+        let shown = await pollUntil { $0.subscription?.cancelAtPeriodEnd == false }
+        guard account == accountGeneration else { throw .notSignedIn }
+        return shown
     }
 
     /// Upgrade. With `requiresAction` the user still has to finish bank authentication in the Stripe form, then
     /// call ``completeUpgrade(sku:)``.
     public func upgradeSubscription(price: AccountCatalog.Price) async throws(AccountClientError) -> AccountUpgradeResult {
+        let account = accountGeneration
         let result = try await chargeAction { try await self.client.upgradeSubscription(price: price) }
         if result == .upgraded { await refreshSummary() }
+        guard account == accountGeneration else { throw .resultUnknown }
         return result
     }
 
@@ -217,23 +257,25 @@ public final class AccountCoordinator: ObservableObject {
     public func confirmCardSetup(setupIntentId: String, fallbackKey: String?) async throws(AccountClientError)
         -> AccountInvoiceRetryOutcome {
         let retried = try await chargeAction { try await self.client.confirmCardSetup(setupIntentId: setupIntentId) }
-        return await settled(AccountInvoiceRetryOutcome(retried, fallbackKey: fallbackKey))
+        return try await settled(AccountInvoiceRetryOutcome(retried, fallbackKey: fallbackKey))
     }
 
     /// "Retry" after a failed charge: charges the current card again
     /// (account-api.md "Purchase inside the App", row "Invoice retry"). Returns what comes next (``settled(_:)``).
     public func retryOpenInvoices() async throws(AccountClientError) -> AccountInvoiceRetryOutcome {
         let retried = try await chargeAction { try await self.client.retryOpenInvoices() }
-        return await settled(AccountInvoiceRetryOutcome(retried, fallbackKey: nil))
+        return try await settled(AccountInvoiceRetryOutcome(retried, fallbackKey: nil))
     }
 
     /// A re-charge the backend reports paid is paid for the user only once the summary shows it: until the webhook
     /// lands, the summary, and every page drawn from it, still shows the failed renewal. So `.paid` waits like a
     /// verified invoice (``settleRetriedInvoices(othersOutstanding:)``) and becomes `.unknown` when the wait runs out;
     /// any other outcome rereads summary and receipts once.
-    private func settled(_ outcome: AccountInvoiceRetryOutcome) async -> AccountInvoiceRetryOutcome {
+    private func settled(_ outcome: AccountInvoiceRetryOutcome) async throws(AccountClientError) -> AccountInvoiceRetryOutcome {
+        let account = accountGeneration
         guard outcome == .paid else {
             await refreshAfterCharge()
+            guard account == accountGeneration else { throw .resultUnknown }
             return outcome
         }
         return await settleRetriedInvoices(othersOutstanding: false) == .paid ? .paid : .unknown
@@ -242,8 +284,10 @@ public final class AccountCoordinator: ObservableObject {
     /// Saves the billing address (account-api.md "Purchase inside the App", row "Billing address update");
     /// later renewals compute tax from the new address.
     public func updateBillingAddress(_ address: AccountSummary.BillingAddress) async throws(AccountClientError) {
+        let account = accountGeneration
         _ = try await action { try await self.client.updateBillingAddress(address) }
         await refreshSummary()
+        guard account == accountGeneration else { throw .notSignedIn }
     }
 
     /// After a re-charge was paid, directly or once the bank verified it: the backend's webhook clears the failed
@@ -253,26 +297,43 @@ public final class AccountCoordinator: ObservableObject {
     /// late, so the result is unknown, not unpaid. `othersOutstanding`: the retry left another invoice declined or
     /// awaiting verification, so this verification alone cannot settle the bill.
     public func settleRetriedInvoices(othersOutstanding: Bool) async -> AccountInvoiceSettlement {
+        let account = accountGeneration
         guard !othersOutstanding else {
             await refreshAfterCharge()
-            return .stillUnpaid
+            return account == accountGeneration ? .stillUnpaid : .unknown
         }
         let settled = await pollUntil { $0.subscription?.paymentFailed != true }
+        guard account == accountGeneration else { return .unknown }
         await refreshInvoices()
-        return settled ? .paid : .unknown
+        return account == accountGeneration && settled ? .paid : .unknown
     }
 
     /// When a charge result is unknown: rereads subscription status and invoices from the backend.
     public func refreshAfterCharge() async {
-        async let summary: Void = refreshSummary()
-        async let invoices: Void = refreshInvoices()
-        _ = await (summary, invoices)
+        let account = accountGeneration
+        async let invoices: Void = refresh(.invoices, for: account)
+        await refreshSummary()
+        await invoices
+    }
+
+    private enum RelatedRead { case invoices, catalog }
+
+    /// A child read may first enter the actor after sign-out. Bind the generation
+    /// when scheduling it, before it can replace the new account's first page.
+    private func refresh(_ resource: RelatedRead, for account: Int) async {
+        guard account == accountGeneration else { return }
+        switch resource {
+        case .invoices: await refreshInvoices()
+        case .catalog: await refreshCatalog()
+        }
     }
 
     private func pollUntil(_ done: (AccountSummary) -> Bool) async -> Bool {
+        let account = accountGeneration
         let deadline = ContinuousClock.now + activationPollTimeout
-        while true {
+        while account == accountGeneration {
             await refreshSummary()
+            guard account == accountGeneration else { return false }
             if let summary = snapshot.summary.value, done(summary) { return true }
             guard ContinuousClock.now + activationPollInterval <= deadline else { return false }
             do {
@@ -281,13 +342,14 @@ public final class AccountCoordinator: ObservableObject {
                 return false
             }
         }
+        return false
     }
 
     private func commit(_ mutate: (inout Snapshot) -> Void) {
-        var next = snapshot
+        let previous = snapshot
+        var next = previous
         mutate(&next)
-        guard next != snapshot else { return }
-        snapshot = next
+        if next != previous { snapshots.yield(next) }
     }
 
     /// Loads one piece of the snapshot, showing `loading` only when nothing is shown yet. Returns nil, committing
@@ -296,7 +358,7 @@ public final class AccountCoordinator: ObservableObject {
     /// before instead of a failure (docs/architecture/layer-guidance.md §6), and returns nil. A `loading` left by a
     /// superseded load is put back as `notLoaded`, since that load never commits.
     private func reload<Value>(_ field: WritableKeyPath<Snapshot, Load<Value>>, isCurrent: () -> Bool,
-                               _ operation: @escaping () async throws -> Value) async -> Load<Value>? {
+                               _ operation: @Sendable () async throws -> Value) async -> Load<Value>? {
         let shown = snapshot[keyPath: field]
         if shown.value == nil { commit { $0[keyPath: field] = .loading } }
         let result: Load<Value>
@@ -315,18 +377,24 @@ public final class AccountCoordinator: ObservableObject {
 
     /// Paid action: when it fails with an error saying the local catalog or subscription is stale
     /// (account-api.md "Errors and refresh"), summary and catalog are refetched before the error is thrown to the UI.
-    private func action<Value>(_ operation: @escaping () async throws -> Value) async throws(AccountClientError)
+    private func action<Value: Sendable>(_ operation: @Sendable () async throws -> Value) async throws(AccountClientError)
         -> Value {
+        let account = accountGeneration
+        let result: Value
         do {
-            return try await mapped(operation)
+            result = try await mapped(operation)
         } catch {
+            guard account == accountGeneration else { throw .notSignedIn }
             if error.invalidatesAccountState {
-                async let summary: Void = refreshSummary()
-                async let catalog: Void = refreshCatalog()
-                _ = await (summary, catalog)
+                async let catalog: Void = refresh(.catalog, for: account)
+                await refreshSummary()
+                await catalog
+                guard account == accountGeneration else { throw .notSignedIn }
             }
             throw error
         }
+        guard account == accountGeneration else { throw .notSignedIn }
+        return result
     }
 
     /// An action that charges money: with no definite answer (5xx, transport failure, or a 2xx whose body cannot be
@@ -335,17 +403,20 @@ public final class AccountCoordinator: ObservableObject {
     /// refresh"). A 503 `ACCOUNT_UNAVAILABLE` is returned by the backend before it calls Stripe, so it is still a
     /// definite failure. A response that lacks the publishable key is a definite failure too, but the backend may have
     /// acted, so the summary is reread.
-    private func chargeAction<Value>(_ operation: @escaping () async throws -> Value) async throws(AccountClientError)
+    private func chargeAction<Value: Sendable>(_ operation: @Sendable () async throws -> Value) async throws(AccountClientError)
         -> Value {
+        let account = accountGeneration
         do {
             return try await action(operation)
         } catch {
+            guard account == accountGeneration else { throw .resultUnknown }
             let unknown: Bool
             switch error {
             case .server(let status, _, _): unknown = status >= 500
             case .requestFailed, .malformedResponse, .resultUnknown: unknown = true
             case .paymentFormUnavailable:
                 await refreshSummary()
+                guard account == accountGeneration else { throw .resultUnknown }
                 unknown = false
             default: unknown = false
             }
@@ -355,7 +426,7 @@ public final class AccountCoordinator: ObservableObject {
         }
     }
 
-    private func mapped<Value>(_ operation: @escaping () async throws -> Value) async throws(AccountClientError)
+    private func mapped<Value: Sendable>(_ operation: @Sendable () async throws -> Value) async throws(AccountClientError)
         -> Value {
         do {
             return try await operation()

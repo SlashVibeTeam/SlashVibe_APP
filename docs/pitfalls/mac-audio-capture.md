@@ -51,7 +51,7 @@
 
 ## Rules
 
-- **Derive capture conversion rate and `session.start` sample rate from one source.** `SystemMicCaptureSource` and `UACAudioInputSource` obtain `targetSampleRateProvider` from `SpeechSettingsSnapshot.storedSampleRate(from:)`, matching the runner's `settings.sampleRate`. Any new sample-rate option must update both the converter target and the declared rate together.
+- **Derive capture conversion rate and `session.start` sample rate from one source.** Pass the selected rate through capture startup, including a second attempt and any permitted fallback. Any new sample-rate option must update both the converter target and the declared rate together.
 - **Keep the audio pump off the main actor and drain before finalizing.** `VoiceCaptureSessionRunner.pumpAudio` stays `nonisolated` so audio chunks go directly to the client actor while the capture stream buffers handshake-window audio. Ending capture (`drainAndFinalize`) always follows the sequence: stop capture (finish stream) → wait for the pump to drain → send `session.finalize`.
 - **Decide rebinding from the IO unit's current device, never a cached UID.** Keep a single process-wide `AVAudioEngine` with idempotent start/stop. Default-input capture lets `inputNode` follow the system default without rebinding. Explicit-device capture queries the IO unit's live device on every start and calls `AudioUnitSetProperty` only when it differs from the target (`CaptureDeviceBinding`).
 - **Register an `AVAudioEngineConfigurationChange` observer before `engine.start()` whenever rebinding an IO unit.** Observing the notification prevents most post-start self-stops and lets the owner detect the remaining ones.

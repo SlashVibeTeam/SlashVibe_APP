@@ -14,7 +14,7 @@ struct SwitchableAudioInputSourceTests {
         let uac = MockAudioInputSource()
         let source = makeSource(system: system, uac: uac, prefersUAC: true, uacAvailable: true)
 
-        _ = try await source.startCapture()
+        _ = try await source.startCapture(sampleRate: 16_000)
 
         #expect(uac.startCallCount == 1)
         #expect(system.startCallCount == 0)
@@ -26,7 +26,7 @@ struct SwitchableAudioInputSourceTests {
         let uac = MockAudioInputSource()
         let source = makeSource(system: system, uac: uac, prefersUAC: true, uacAvailable: false)
 
-        _ = try await source.startCapture()
+        _ = try await source.startCapture(sampleRate: 16_000)
 
         #expect(uac.startCallCount == 0)
         #expect(system.startCallCount == 1)
@@ -44,7 +44,7 @@ struct SwitchableAudioInputSourceTests {
         await source.prepare(for: .screen)
 
         do {
-            _ = try await source.startCapture()
+            _ = try await source.startCapture(sampleRate: 16_000)
             Issue.record("Expected privacy denial to stop forced UAC routing")
         } catch {
             #expect(uac.startCallCount == 0)
@@ -59,7 +59,7 @@ struct SwitchableAudioInputSourceTests {
         uac.startError = TestAudioInputError.startFailed
         let source = makeSource(system: system, uac: uac, prefersUAC: true, uacAvailable: true)
 
-        _ = try await source.startCapture()
+        _ = try await source.startCapture(sampleRate: 16_000)
 
         #expect(uac.startCallCount == 1)
         #expect(uac.stopCallCount == 1)
@@ -78,7 +78,7 @@ struct SwitchableAudioInputSourceTests {
         let source = makeSource(system: system, uac: uac, prefersUAC: true, uacAvailable: true)
 
         do {
-            _ = try await source.startCapture()
+            _ = try await source.startCapture(sampleRate: 16_000)
             Issue.record("Expected denied UAC start to fail")
         } catch {
             #expect(uac.startCallCount == 0)
@@ -96,7 +96,7 @@ struct SwitchableAudioInputSourceTests {
         )
         await source.prepare(for: .screen)
 
-        _ = try await source.startCapture()
+        _ = try await source.startCapture(sampleRate: 16_000)
 
         #expect(uac.startCallCount == 1)
         #expect(system.startCallCount == 0)
@@ -116,7 +116,7 @@ struct SwitchableAudioInputSourceTests {
         )
         await source.prepare(for: .screen)
 
-        _ = try await source.startCapture()
+        _ = try await source.startCapture(sampleRate: 16_000)
 
         #expect(uac.startCallCount == 0)
         #expect(system.startCallCount == 1)
@@ -145,7 +145,7 @@ struct SwitchableAudioInputSourceTests {
         )
 
         await source.prepare(for: .screen)
-        _ = try await source.startCapture()
+        _ = try await source.startCapture(sampleRate: 16_000)
 
         #expect(simulatedMicrophone.startCallCount == 1)
         #expect(physicalMicrophone.startCallCount == 0)
@@ -165,7 +165,7 @@ struct SwitchableAudioInputSourceTests {
         await source.prepare(for: .screen)
 
         do {
-            _ = try await source.startCapture()
+            _ = try await source.startCapture(sampleRate: 16_000)
             Issue.record("Expected forced UAC route failure to fail the capture")
         } catch {
             #expect(uac.startCallCount == 1)
@@ -179,9 +179,9 @@ struct SwitchableAudioInputSourceTests {
         let system = TransitionTrackingAudioInputSource()
         let source = SwitchableAudioInputSource(systemAudioInputSource: system)
 
-        let first = Task { try await source.startCapture() }
+        let first = Task { try await source.startCapture(sampleRate: 16_000) }
         try await Task.sleep(for: .milliseconds(5))
-        let second = Task { try await source.startCapture() }
+        let second = Task { try await source.startCapture(sampleRate: 16_000) }
         _ = try await first.value
         _ = try await second.value
 
@@ -221,7 +221,7 @@ private final class TransitionTrackingAudioInputSource: AudioInputSource, @unche
     func currentRecordPermissionStatus() -> AudioInputPermissionStatus { .granted }
     func requestRecordPermission() async -> AudioInputPermissionStatus { .granted }
 
-    func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         beginOperation { starts += 1 }
         try await Task.sleep(for: .milliseconds(30))
         endOperation()

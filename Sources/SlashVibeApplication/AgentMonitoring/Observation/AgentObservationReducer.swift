@@ -46,6 +46,9 @@ public enum AgentObservationReducer {
         let decision = PresenceInput.contentDecision(for: observation, in: registry)
         let folded = record(observation, decision: decision, in: registry)
         var next = folded.reduction.registry
+        if case .revive = decision {
+            PresenceReducer.reopen(observation.sessionID, at: observation.observedAt, into: &next)
+        }
         clearExecutorUnverified(observation, in: &next)
         let input = folded.sourceEndAt.map {
             PresenceInput.sourceEnd(observation.sessionID, endedAt: $0, arrivedAt: observation.observedAt)
@@ -59,7 +62,7 @@ public enum AgentObservationReducer {
             effects: folded.reduction.effects
         )
         return AgentObservationReduction(
-            registry: next, disposition: folded.reduction.disposition, effects: effects)
+            registry: next, disposition: folded.reduction.disposition, gatedEffects: effects)
     }
 
     /// A persisted replay cannot know the turn's executor. Later turn/activity evidence proves the turn is
@@ -105,6 +108,8 @@ public enum AgentObservationReducer {
     ///   presence row can carry the revival contact;
     /// - Inputs that cannot reopen (persisted evidence, direct earlier than the expiry, duplicate end / policy snapshot /
     ///   session shape) are refused merging: during the end-not-flipped period old content is sealed, and neither persisted replay nor late traffic gets in.
+    /// - The session descriptor (title, working directory) outlives the reset: it names the session, not its content, and the
+    ///   sources send it again only when it changes, so a reset that dropped it would leave the card without a title.
     private static func record(
         _ observation: AgentObservation,
         decision: PresenceInput.ContentDecision,
@@ -118,8 +123,9 @@ public enum AgentObservationReducer {
         case .revive:
             var reopened = registry
             reopened.remove(observation.sessionID)
+            let rebuilt = createRecord(observation, in: reopened)
             return ContentFold(
-                reduction: createRecord(observation, in: reopened),
+                reduction: registry[observation.sessionID].map { keepingDescriptor(of: $0, in: rebuilt) } ?? rebuilt,
                 sourceEndAt: nil)
         case .merge:
             guard let existing = registry[observation.sessionID] else {

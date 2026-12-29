@@ -6,7 +6,7 @@ import SwiftUI
 struct StatusBarRootView: View {
     @AppStorage(AppLocale.preferenceKey, store: AppPreferenceStore.current) private var language = ""
     @State private var showsHelp = false
-    @ObservedObject var power: TXPowerCoordinator
+    @ObservedObject var power: TXPowerModel
     let navigate: (AppMenuNavigation.Destination) -> Void
     let quitAction: () -> Void
 

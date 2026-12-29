@@ -236,11 +236,11 @@ import Testing
         let evidenceSource = MergingEvidenceSource(
             targets: { [ingress = readLayer.ingress] in await LivenessProbeTarget.tracked(by: ingress) },
             probe: readLayer.reachability,
-            logLabel: "claude.liveness.test")
+            logLabel: "claude.liveness.test",
+            clock: { [probeClock] in Self.now.addingTimeInterval(probeClock.offset) })
         let scanner = SessionLivenessScanner(
             evidence: evidenceSource.evidence,
-            emit: { batch in await buffer.append(batch) },
-            clock: { [probeClock] in Self.now.addingTimeInterval(probeClock.offset) })
+            emit: { batch in await buffer.append(batch.events) })
         await evidenceSource.activate()
         await scanner.activate()
 

@@ -21,12 +21,13 @@ struct ReachabilityMemo<Value> {
 
     /// The value memoized for the current round: nil when nothing is memoized or the TTL has passed since it was.
     func memoized(now: Date) -> Value? {
-        guard let cached, now.timeIntervalSince(cached.at) < ttl else { return nil }
+        guard let cached, (0..<ttl).contains(now.timeIntervalSince(cached.at)) else { return nil }
         return cached.value
     }
 
     /// Serves `value` to the readers within the TTL that starts at `now`.
     mutating func memoize(_ value: Value, now: Date) {
+        guard !Task.isCancelled else { return }
         cached = (value, now)
     }
 }

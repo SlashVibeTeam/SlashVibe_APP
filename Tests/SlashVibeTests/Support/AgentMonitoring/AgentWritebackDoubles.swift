@@ -3,12 +3,9 @@ import SlashVibeDeviceProtocols
 import SlashVibeDomain
 import SlashVibeApplication
 
-/// Empty hook transport: frames/connectionLost end immediately, sendResponse always succeeds.
+/// Empty hook transport: events end immediately, sendResponse always succeeds.
 final class HookTransportSpy: HookFrameSource, @unchecked Sendable {
-    let frames: AsyncStream<(HookTransportConnectionID, HookIngestFrame)> =
-        AsyncStream { $0.finish() }
-    let connectionLost: AsyncStream<HookTransportConnectionID> =
-        AsyncStream { $0.finish() }
+    let events: AsyncStream<HookTransportEvent> = AsyncStream { $0.finish() }
 
     func sendResponse(_ data: Data, on connectionID: HookTransportConnectionID) async -> Bool {
         true

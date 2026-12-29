@@ -80,6 +80,7 @@ A tool start alone neither requests nor resolves approval. Pair a hook approval 
 - Merge a repeated request's prompt or stronger capability. Reject conflicting operations, question structures or tool references sharing a key. Only explicit route loss can downgrade an action.
 - Keep early resolutions until their request arrives or the turn ends or changes. A late request with a known answer appears resolved. Prefer explicit answers over ambiguous closure. Reject a contradictory decision and keep the first.
 - Combine nonempty asynchronous answers from receipts and source messages. Partial submissions are allowed. Resolve only after every question has an answer.
+- Log every report of a request that reaches the reduction at notice level as `userInput.requested`: shortened keys, kind, source, carried capability and disposition; for a held question also each question's shape and whether the Screen can answer it. Never log question or option text.
 
 ### Plan approval
 
@@ -101,7 +102,7 @@ Yield means releasing the blocking connection without a decision. Immediate yiel
 | Manual window | Keep only for a human reviewer with a known manual policy while Screen can take input, until the deadline | Yield |
 | Never or unspecified | Keep request | Keep request |
 
-Apply this only to approvals. On switching to auto, release eligible pending hooks unless submission has already begun. Switching back or losing the native channel cannot recreate them. An unreadable frame or missing answer route also returns no decision.
+Apply this only to approvals. On switching to auto, release eligible pending hooks unless submission has already begun. Switching back or losing the native channel cannot recreate them. An unreadable frame or missing answer route also returns no decision. Retain a blocking connection only for an accepted, pending request with write-back capability. If its turn is missing or already ended, hand control back immediately. Process disconnect after earlier frames from that connection.
 
 ### Dual-source lifecycle (hook + persisted)
 

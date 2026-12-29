@@ -1,11 +1,12 @@
 import Foundation
+import os
 import Testing
 @testable import SlashVibeApplication
 import SlashVibeDomain
 @testable import SlashVibeInfrastructure
 
 @Suite
-@MainActor
+@VoiceCaptureActor
 struct CloudContextCaptureTests {
     @Test
     func cloudKeepsUniqueNearbyTermsWithinTheProviderBudget() {
@@ -45,13 +46,42 @@ struct CloudContextCaptureTests {
             await capture.collect(source: source, ocr: source, useAX: false,
                                   deadline: .now.advanced(by: .seconds(3)))
         }
+        try #require(await eventuallyHolds { await source.ocrRead })
         let deadline = ContinuousClock.now.advanced(by: .seconds(1))
-        while !(await source.attempted) && ContinuousClock.now < deadline { await Task.yield() }
-        try #require(await source.attempted)
         capture.finish(transportReady: transportReady)
+        #expect(source.cancellation.snapshot() == ["OCR"])
         #expect(await result.value?.merged(limit: 240) == nil)
         let ended = ContinuousClock.now
         #expect(ended < deadline)
+    }
+
+    @Test(.bug(id: "speech-consent-at-focus", "A delayed target capture started reading the window after revocation"),
+          arguments: [SpeechEngine.slashVibeCloud, .plugin(id: "speech")])
+    func revokingContextWhileWaitingForFocusPreventsWindowReads(engine: SpeechEngine) async throws {
+        let source = WindowFixture(mode: .both)
+        let consent = OSAllocatedUnfairLock(initialState: true)
+        let target = MockTranscriptTargetCapturer { consent.withLock { $0 = false } }
+        let starter = MockSpeechSessionStarter()
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let runner = VoiceCaptureSessionRunner(
+            audioInputSource: MockAudioInputSource(),
+            router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
+            transcriptPublisher: MockTranscriptPublisher(), transcriptTargetCapturer: target,
+            settingsProvider: {
+                let allowed = consent.withLock { $0 }
+                let plugin = engine != .slashVibeCloud
+                var settings = VoiceInputSettings(polishEnabled: false, language: "en", sampleRate: 16_000,
+                    useAXApplicationContext: plugin && allowed, useScreenOCRContext: plugin && allowed, speechEngine: engine)
+                settings.cloudAXEnabled = !plugin && allowed
+                return settings
+            }, sceneEnvironmentCapturer: source, screenLineCapturer: source,
+            sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),
+            sleepClock: ManualSleepClock(), delegate: delegate)
+        await runner.handleKeyDown(source: .onScreenButton)
+        try #require(await eventuallyHolds { await delegate.lastSnapshot?.state == .recording })
+        #expect(await !source.attempted)
+        #expect(starter.startRequests.first?.asrContextPlanned == false)
+        await runner.cancel()
     }
 
     @Test(.bug(id: "cloud-context-mic-start", "Microphone startup used up the window capture budget"))
@@ -85,17 +115,17 @@ struct CloudContextCaptureTests {
 
     private final class GatedMicrophone: MockAudioInputSource, @unchecked Sendable {
         let gate = AsyncStream<Void>.makeStream()
-        override func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        override func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
             for await _ in gate.stream {}
-            return try await super.startCapture()
+            return try await super.startCapture(sampleRate: sampleRate)
         }
     }
 
-    @Test
-    func aStopBeforeFocusIsReadyPreventsAnyWindowRead() async {
+    @Test(arguments: [false, true])
+    func aStopBeforeFocusIsReadyPreventsAnyWindowRead(transportReady: Bool) async {
         let source = WindowFixture(mode: .both)
         let capture = CloudContextCapture()
-        capture.finish()
+        capture.finish(transportReady: transportReady)
         let snapshot = await capture.collect(
             source: source, ocr: source, useAX: true, deadline: .now.advanced(by: .seconds(1))
         )
@@ -169,6 +199,7 @@ struct CloudContextCaptureTests {
         let mode: Mode
         var attempted = false
         var axRead = false
+        nonisolated let cancellation = MockInvocationRecorder()
         var ocrRead = false
         var bothRead: Bool { axRead && ocrRead }
         init(mode: Mode) { self.mode = mode }
@@ -188,10 +219,17 @@ struct CloudContextCaptureTests {
             return HostScreenTextContext(lines: ["林宇彤"])
         }
         func captureLines(in region: HostScreenRect) async -> HostScreenLinesCaptureResult {
-            ocrRead = true
+            if mode != .slowOCR { ocrRead = true }
             if mode == .ocrDenied { return .unavailable(.permissionDenied) }
             if mode == .delayedOCR { try? await Task.sleep(for: .milliseconds(400)) }
-            if mode == .slowOCR { try? await Task.sleep(for: .seconds(5)) }
+            if mode == .slowOCR {
+                await withTaskCancellationHandler {
+                    ocrRead = true
+                    try? await Task.sleep(for: .seconds(5))
+                } onCancel: {
+                    self.cancellation.append("OCR")
+                }
+            }
             return .captured(HostScreenLineSnapshot(lines: ["林宇彤", "陆铭"], capturedAt: Date()))
         }
     }

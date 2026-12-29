@@ -81,20 +81,13 @@ enum ClaudeComposition {
         // Division of labor: the probe supplies the per-session channel results (registry holding / GUI list membership); channel
         // merging (alive / absent / frozen) happens at the evidence source's outlet `ProbeMerge`; lifecycle bookkeeping and zombie-turn
         // death judgment are in the shared `SessionLivenessScanner` + `LivenessReducer`.
-        // The evidence stream is driven by the engine's `claude.liveness` 3s beat calling `probeOnce()` to produce batches (the immediate
-        // probe uses the same entry); the scanner only subscribes to the mapping.
         let evidence = MergingEvidenceSource(
             targets: { [ingress] in await LivenessProbeTarget.tracked(by: ingress) },
             probe: reachability,
             logLabel: "claude.liveness"
         )
-        let scanner = SessionLivenessScanner(
-            evidence: evidence.evidence,
-            emit: { [coordinator = context.coordinator] updates in
-                await coordinator.ingest(updates)
-            }
-        )
-        reads.append(AgentResidentRead(id: "claude.liveness", interval: 3) { await evidence.probeOnce() })
+        let scanner = context.scanner(for: evidence)
+        reads.append(AgentResidentRead(liveness: evidence))
         reads.append(AgentResidentRead(id: "claude.transcript.stale-evict", interval: 10) {
             await ingress.evictStaleSessions(now: Date())
         })

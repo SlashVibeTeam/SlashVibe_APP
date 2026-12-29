@@ -22,8 +22,9 @@ final class SVScrollMetrics: ObservableObject {
     /// True until the second snapshot: the first measurement takes effect without animation.
     private(set) var isFirstMeasurement = true
 
-    /// True while `scroll(toOffset:)` moves the clip view: the marker reads that bounds change at once.
-    private(set) var isScrollingFromThumb = false
+    /// True while `scroll(toOffset:)` moves the clip view (a thumb drag, or a pin to the end): the marker reads that bounds
+    /// change at once.
+    private(set) var isMovingClipView = false
 
     private weak var scrollView: NSScrollView?
 
@@ -40,6 +41,16 @@ final class SVScrollMetrics: ObservableObject {
         snapshot = next
     }
 
+    /// Whether a scroll view that pins to its end moves to the end for `next`: it has not been measured yet, or it was
+    /// showing its end and the content or the viewport changed length. A change of offset alone is the user scrolling,
+    /// which never moves it.
+    func shouldMoveToEnd(_ next: Snapshot) -> Bool {
+        guard !next.isAtEnd else { return false }
+        guard let previous = snapshot else { return true }
+        return previous.isAtEnd
+            && (previous.contentLength != next.contentLength || previous.viewportLength != next.viewportLength)
+    }
+
     func pointerEntered() {
         activity += 1
     }
@@ -50,9 +61,15 @@ final class SVScrollMetrics: ObservableObject {
         let clip = scrollView.contentView
         let viewport = clip.bounds.height
         let y = document.isFlipped ? offset : document.frame.height - viewport - offset
-        isScrollingFromThumb = true
-        defer { isScrollingFromThumb = false }
+        isMovingClipView = true
+        defer { isMovingClipView = false }
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
         scrollView.reflectScrolledClipView(clip)
     }
+}
+
+extension SVScrollMetrics.Snapshot {
+    /// The offset that shows the end of the content.
+    var endOffset: CGFloat { max(0, contentLength - viewportLength) }
+    var isAtEnd: Bool { offset >= endOffset - SVScrollThumbGeometry.tolerance }
 }

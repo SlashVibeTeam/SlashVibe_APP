@@ -53,7 +53,7 @@ struct AppShellView: View {
         .overlay {
             ShellOverlayLayer(account: appServices.account, router: router, accountName: accountName,
                 accountEmail: appServices.credentials.accountEmail,
-                isSignedIn: appServices.credentials.isLoggedIn,
+                credentialState: appServices.credentials.credentialState,
                 signIn: appServices.credentials.signIn,
                 signInActions: BrowserSignInActions(appServices.credentials),
                 onSettings: { router.dismiss(); openSettings(SettingsChapter.landing) },
@@ -123,7 +123,7 @@ struct AppShellView: View {
             DashboardPageView(
                 coordinator: appServices.dictationHistory,
                 dictionary: appServices.userDictionary,
-                device: appServices.screenCoordinator,
+                device: appServices.screenPresentation,
                 homeStats: appServices.homeStats,
                 contentWidth: contentWidth,
                 onNavigate: { selectedNavItem = $0 },
@@ -136,7 +136,6 @@ struct AppShellView: View {
             )
         case .records:
             RecordsPageView(
-                coordinator: appServices.dictationHistory,
                 model: appServices.recordsPageModel,
                 contentWidth: contentWidth,
                 requestedRecordID: requestedRecordID
@@ -205,7 +204,7 @@ struct AppShellView: View {
         case .firmware:
             FirmwarePageView(coordinator: appServices.deviceFirmwareWorkflowCoordinator,
                 remoteFlow: appServices.deviceFirmwareRemoteUpdateFlow,
-                device: appServices.screenCoordinator,
+                device: appServices.screenPresentation,
                 isServiceActive: { appServices.credentials.isLoggedIn },
                 onBack: { presentedUpdateDialog = nil },
                 onUpdateApp: { presentedUpdateDialog = .app })
@@ -222,9 +221,11 @@ struct AppShellView: View {
     /// When not signed in, the account row shows the product name, not "Sign in" or "Not signed in".
     private func syncAccountName() {
         let credentials = appServices.credentials
-        accountName = credentials.isLoggedIn
-            ? credentials.accountDisplayName ?? L10n.AppMain.hostAccountFallback
-            : Self.productName
+        switch credentials.credentialState {
+        case .present: accountName = credentials.accountDisplayName ?? L10n.AppMain.hostAccountFallback
+        case .absent: accountName = Self.productName
+        case .unavailable: accountName = CreatorCopy.notRetrieved
+        }
     }
 
     private static let productName = "SlashVibe"
@@ -271,7 +272,7 @@ private struct PluginPageRoute: View {
 /// Only the sidebar refreshes with the avatar menu toggle and membership state; the rest of the shell does not redraw.
 private struct ShellSidebar: View {
     @ObservedObject var router: ShellRouter
-    @ObservedObject var account: AccountCoordinator
+    @ObservedObject var account: AccountStore
     let plugins: DevicePluginStore
     let accountDisplayName: String
     let isSigningIn: Bool

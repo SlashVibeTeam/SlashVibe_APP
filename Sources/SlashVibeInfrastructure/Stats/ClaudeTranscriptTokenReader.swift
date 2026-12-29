@@ -72,8 +72,9 @@ public enum ClaudeTranscriptTokenReader {
         )
     }
 
-    /// Determination of a user-sent prompt line, mirroring `ClaudeTranscriptParser.parseUser`:
-    /// non-sidechain, non-tool_result, has promptId, origin absent or human, non-interrupted line.
+    /// Determination of a user-sent prompt line: non-sidechain, non-tool_result, has promptId, origin absent or human,
+    /// non-interrupted line. Unlike a turn start (`ClaudeTranscriptParser.parseUser`), a prompt copied into a rewound
+    /// transcript counts.
     private static func isHumanPromptLine(_ object: [String: Any]) -> Bool {
         guard object["isSidechain"] as? Bool != true else { return false }
         if hasToolResultBlock(object["message"]) { return false }

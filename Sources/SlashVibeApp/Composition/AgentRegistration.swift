@@ -36,12 +36,21 @@ struct AgentRegistration {
 struct AgentResidentRead: Sendable {
     let id: String
     let interval: TimeInterval
-    let operation: @Sendable () async -> Void
+    let cadence: AgentReadTickEngine.Cadence
+    let operation: AgentReadTickEngine.Read
 
     init(id: String, interval: TimeInterval, operation: @escaping @Sendable () async -> Void) {
         self.id = id
         self.interval = interval
-        self.operation = operation
+        self.cadence = .fixedDelay
+        self.operation = { _ in await operation() }
+    }
+
+    init(liveness owner: MergingEvidenceSource) {
+        self.id = owner.logLabel
+        self.interval = AgentMonitorConstants.probeInterval
+        self.cadence = .fixedRate
+        self.operation = { deadline in await owner.probeOnTick(deadline: deadline) }
     }
 }
 
@@ -64,6 +73,13 @@ struct AgentRegistrationContext {
     let routeRuntime: AgentWritebackCoordinator
     let codexApprovals: CodexDaemonApprovals
     let codexDaemonReplyClient: CodexDaemonReplyClient
+
+    func scanner(for source: MergingEvidenceSource) -> SessionLivenessScanner {
+        SessionLivenessScanner(
+            evidence: source.evidence,
+            emit: { [coordinator] in await coordinator.ingest($0) },
+            diagnostic: { SlashVibeLog.log($0, category: .agent, level: .debug) })
+    }
 }
 
 extension AgentProduct {

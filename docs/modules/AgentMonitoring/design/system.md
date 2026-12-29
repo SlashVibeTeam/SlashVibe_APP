@@ -29,7 +29,7 @@ Keep the newest observation per account provider. A failed read leaves observati
 | Source | On missing windows |
 |---|---|
 | [Codex](agents/codex.md#side-channels) | Show unavailable on Mac. The device retains the previous value marked stale until recovery. |
-| [Claude](agents/claude.md#side-channels) | Keep unexpired cached windows. A windowless result means unavailable on the device too. |
+| [Claude](agents/claude.md#side-channels) | Keep unexpired cached windows. A windowless result means unavailable on the device too. Without a five-hour window, or after it resets and before it is used again, the device shows the seven-day window alone. |
 
 ### The two top slots
 

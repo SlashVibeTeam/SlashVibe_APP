@@ -203,6 +203,38 @@ struct SessionListOrderingMemoryTests {
         #expect(settled.cards.map(\.title) == ["second", "new", "first"])
     }
 
+    @Test(arguments: AgentSessionOrdering.allCases)
+    func aBusyBoardRetainsTiedRowsAndShowsNewSessionsBeforeTheCutoff(ordering: AgentSessionOrdering) {
+        let earlier = launch.addingTimeInterval(-60)
+        let previous = (0..<20).map { presence("old-\($0)", startedAt: earlier) }
+        let newcomers = (0..<100).map { presence("new-\($0)", startedAt: earlier) }
+        let first = presence("latest", startedAt: launch.addingTimeInterval(-1))
+        let sessions = newcomers + previous.reversed() + [first]
+        var memory = SessionListOrderingMemory(startedAt: launch)
+        memory.observe(sessions, now: launch)
+        let board = board(ordering, memory, sessions, now: launch, previous: previous.map(card))
+        #expect(board.cards.map(\.id) == [card(first)] + previous.prefix(19).map(card))
+        #expect(board.hiddenCount == 101)
+    }
+
+    @Test
+    func deviceInputRestartsTheListBrowsingQuietPeriodAndDetailRemainsFrozen() {
+        var memory = SessionListOrderingMemory(startedAt: launch)
+        #expect(memory.nextChange(after: launch) == nil)
+
+        memory.noteDeviceInput(at: launch)
+        #expect(memory.nextChange(after: launch) == launch.addingTimeInterval(5))
+        memory.noteDeviceInput(at: launch.addingTimeInterval(3))
+        // A buffered joystick edge from before the navigation may reach the next rebuild later.
+        memory.noteDeviceInput(at: launch.addingTimeInterval(1))
+        #expect(memory.nextChange(after: launch.addingTimeInterval(3)) == launch.addingTimeInterval(8))
+
+        #expect(memory.isBrowsing(detailVisible: false, now: launch.addingTimeInterval(7)))
+        #expect(!memory.isBrowsing(detailVisible: false, now: launch.addingTimeInterval(8)))
+        #expect(memory.isBrowsing(detailVisible: true, now: launch.addingTimeInterval(20)))
+        #expect(memory.nextChange(after: launch.addingTimeInterval(8)) == nil)
+    }
+
     // MARK: Helpers
 
     private func titles(_ ordering: AgentSessionOrdering, _ memory: SessionListOrderingMemory,

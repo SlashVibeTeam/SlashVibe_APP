@@ -11,7 +11,7 @@ public actor DeviceInitializationCoordinator {
     private let pollInterval: Duration
     private var busy = false
     private var current = DeviceInitializationSnapshot()
-    private var subscribers: [UUID: AsyncStream<DeviceInitializationSnapshot>.Continuation] = [:]
+    private let snapshots = AsyncStreamFanout<DeviceInitializationSnapshot>(retainsLatest: true)
 
     public init(screen: ScreenFirmwareUpdateCoordinator, provider: any DeviceInitializationSessionStarter,
                 validateActivation: @escaping @Sendable () async throws -> Void,
@@ -20,17 +20,13 @@ public actor DeviceInitializationCoordinator {
         self.screen = screen; self.provider = provider
         self.validateActivation = validateActivation; self.isVoiceBusy = isVoiceBusy
         self.timeout = timeout; self.pollInterval = pollInterval
+        snapshots.yield(current)
     }
 
     public func snapshot() -> DeviceInitializationSnapshot { current }
 
     public func makeSnapshotStream() -> AsyncStream<DeviceInitializationSnapshot> {
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            subscribers[id] = continuation
-            continuation.yield(current)
-            continuation.onTermination = { [weak self] _ in Task { await self?.removeSubscriber(id) } }
-        }
+        snapshots.subscribe(.bufferingNewest(1))
     }
 
     public func checkDevice() async throws { try await execute(checkOnly: true) }
@@ -156,7 +152,6 @@ public actor DeviceInitializationCoordinator {
     private func commit(_ value: DeviceInitializationSnapshot) {
         guard value != current else { return }
         current = value
-        for subscriber in subscribers.values { subscriber.yield(value) }
+        snapshots.yield(value)
     }
-    private func removeSubscriber(_ id: UUID) { subscribers[id] = nil }
 }

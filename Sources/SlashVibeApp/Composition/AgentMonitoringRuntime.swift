@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeApplication
@@ -53,23 +52,28 @@ final class AgentMonitoringRuntime {
     private let sessionTokenUsageTracker: SessionTokenUsageTracker
     private let agentQuotaCoordinator: AgentQuotaCoordinator
     private let completionAdapter: CompletionNotificationAdapter
+    private let diagnosticSetup: Task<[Task<Void, Never>], Never>
 
-    private var screenSubscription: AnyCancellable?
+    private var screenInputTask: Task<Void, Never>?
 
     func observeScreen(_ screen: ScreenCoordinator) {
-        screenSubscription = screen.$connectionState
-            .map { $0.phase == .ready && $0.deviceInfo?.supportsInputReturn == true }
-            .removeDuplicates()
-            .sink { [monitorIngress] available in
-                Task { @MainActor in await monitorIngress.setScreenInputAvailable(available) }
-            }
+        precondition(screenInputTask == nil && !isTerminated)
+        screenInputTask = Self.consume(screen.inputAvailability) { [monitorIngress] available in
+            await monitorIngress.setScreenInputAvailable(available)
+        }
     }
+
+    deinit { screenInputTask?.cancel() }
 
     private var isStarted = false
     private var isTerminated = false
     private var lifecycleGeneration: UInt64 = 0
-    /// Currently activated planes (set of provider ids): suspend clears them all, applyConsent maintains them incrementally.
-    private var activePlaneIDs: Set<String> = []
+    /// The same activation guards the worker, its queued evidence and the registry commit.
+    private var activePlanes: [String: AgentMonitoringActivation] = [:]
+    private var consumersReady = false
+    private var consentTask: Task<Void, Never>?
+    private var pendingRevocations: Set<String> = []
+    private var consentPending = false
     /// Activation self-heal cooldown: didBecomeActive can fire frequently, and the healthy path probes
     /// `codex --version` every time (spawning a process), so it must not run unthrottled.
     private var lastActivationHookReconcileAt = Date.distantPast
@@ -77,7 +81,7 @@ final class AgentMonitoringRuntime {
     /// Failure count for hook health patrol self-heal: accumulated within a threshold, and the switch is turned off automatically on reaching it (pure decision in
     /// `HookHealthScanStrikes`; the threshold is 2 — a single failed beat may be transient jitter, and two consecutive failures establish the verdict).
     private var hookHealthStrikes = HookHealthScanStrikes()
-    private var isHookHealthPassInFlight = false
+    private var hookHealthPass: AgentMonitoringActivation?
 
     init(
         monitorCoordinator: AgentMonitorCoordinator,
@@ -112,7 +116,11 @@ final class AgentMonitoringRuntime {
         self.agentQuotaCoordinator = agentQuotaCoordinator
         self.completionAdapter = completionAdapter
 
-        startDiagnosticConsumers()
+        diagnosticSetup = Task {
+            await Self.startDiagnosticConsumers(
+                completions: completionAdapter, ingress: monitorIngress, coordinator: monitorCoordinator
+            )
+        }
     }
 
     func start() async {
@@ -121,24 +129,16 @@ final class AgentMonitoringRuntime {
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
 
+        // The completion feed has no replay. Register before activating producers, including on a fast launch.
+        _ = await diagnosticSetup.value
         guard await continueOrSuspend(generation) else { return }
 
-        // Consent-driven hook repair (health check → reconcile): covers only providers
-        // whose switch the user turned on; if none are on, nothing is installed or repaired (no consent = do not touch user config).
-        let consented = hookIntegration.enabledProviders
-        await tokenWidgetRuntime.applyConsent(Self.widgetProviders(consented))
-        await tokenWidgetRuntime.refresh(forceRefresh: true)
-        if !consented.isEmpty {
-            let report = await hookInstaller.startupHealthCheck(consentedProviders: consented)
-            guard await continueOrSuspend(generation) else { return }
-            await reconcileReportLoggingFailures(report)
-        }
-
+        await runHookHealthPass(startup: true)
         guard await continueOrSuspend(generation) else { return }
 
         // Consent lands on the tracker before activate: deviations from switches changed during suspend are
         // aligned here, and later manifest consumption filters by the new set.
-        await sessionTokenUsageTracker.applyConsent(consented)
+        await sessionTokenUsageTracker.applyConsent(hookIntegration.enabledProviders)
         await sessionTokenUsageTracker.activate()
         await agentQuotaCoordinator.activate()
 
@@ -147,10 +147,11 @@ final class AgentMonitoringRuntime {
         for plane in planes {
             guard await continueOrSuspend(generation) else { return }
             await plane.attachConsumers()
-            if plane.isEnabled(consented: consented) {
-                await activatePlane(plane)
-            }
         }
+        guard await continueOrSuspend(generation) else { return }
+        consumersReady = true
+        consentChanged()
+        await consentTask?.value
 
         // The tick engine starts after all owners and drives tail reads and TTL reconciliation.
         guard await continueOrSuspend(generation) else { return }
@@ -170,7 +171,12 @@ final class AgentMonitoringRuntime {
     func suspend() async {
         guard isStarted else { return }
         isStarted = false
+        hookHealthPass?.invalidate()
+        hookHealthPass = nil
         lifecycleGeneration &+= 1
+        consumersReady = false
+        for activation in activePlanes.values { activation.invalidate() }
+        await consentTask?.value
 
         // Reverse shutdown: the per-provider data planes stop as a whole (producer → manifest source → ingress consumption,
         // mirroring startup; planes that were not activated are skipped), then stop the shared engine and transport.
@@ -190,6 +196,9 @@ final class AgentMonitoringRuntime {
     func shutdown() async {
         await suspend()
         isTerminated = true
+        screenInputTask?.cancel()
+        await screenInputTask?.value
+        screenInputTask = nil
         // First finish all producer streams, then reclaim their long-lived consumers. Otherwise
         // an AsyncStream consumer may wait on a stream that never ends during terminal stop.
         for plane in planes {
@@ -201,69 +210,107 @@ final class AgentMonitoringRuntime {
         await agentQuotaCoordinator.shutdown()
         await monitorIngress.shutdown()
         await monitorCoordinator.shutdown()
+        await completionAdapter.shutdown()
+        for consumer in await diagnosticSetup.value { await consumer.value }
         await sessionTokenUsageTracker.shutdown()
     }
 
     // MARK: - provider data plane (consent-driven)
 
-    /// A consent change lands on the data plane (the settings switch / patrol auto-off both go through here): on = full-chain
-    /// activation of that provider, off = stop the source and collect existing session cards (synthesized ended takes the reducer's same
-    /// exit — remove Presence, drain pending routes). The token accounting plane stops first through the same funnel
-    /// (follow-read release + manifest admission filter), then the plane. Idempotent: unchanged planes are skipped.
-    func applyConsent() async {
+    /// Invalidate synchronously in the settings callback. A rapid off/on must still close old routes and
+    /// drain the old plane before restarting. Only one task reconciles the latest requested switches.
+    func consentChanged() {
+        guard !isTerminated else { return }
         let consented = hookIntegration.enabledProviders
-        await tokenWidgetRuntime.applyConsent(Self.widgetProviders(consented))
-        guard isStarted, !isTerminated else { return }
-        await sessionTokenUsageTracker.applyConsent(consented)
-        for plane in planes {
-            if plane.isEnabled(consented: consented) {
-                await activatePlane(plane)
-            } else {
-                await deactivatePlane(plane)
-                await endTrackedSessions(product: plane.product)
+        hookHealthStrikes.retain(consented)
+        for plane in planes where !plane.isEnabled(consented: consented) {
+            activePlanes[plane.provider]?.invalidate()
+            pendingRevocations.insert(plane.provider)
+        }
+        consentPending = true
+        guard consumersReady, consentTask == nil else { return }
+        consentTask = Task {
+            defer { consentTask = nil }
+            while consumersReady, consentPending {
+                consentPending = false
+                await applyConsent()
             }
         }
+    }
+
+    private func applyConsent() async {
+        let revoked = pendingRevocations
+        pendingRevocations.removeAll()
+        let consented = hookIntegration.enabledProviders.subtracting(revoked)
+        await tokenWidgetRuntime.applyConsent(Self.widgetProviders(consented))
+        await sessionTokenUsageTracker.applyConsent(consented)
+        for plane in planes where revoked.contains(plane.provider) {
+            await deactivatePlane(plane)
+            await monitorCoordinator.revokeMonitoring(for: plane.product)
+        }
+        guard consumersReady else { return }
+        if !revoked.isDisjoint(with: hookIntegration.enabledProviders) {
+            consentPending = true
+        }
+        guard !consentPending else { return }
+        for plane in planes {
+            guard consumersReady, !consentPending else { return }
+            if plane.isEnabled(consented: consented) {
+                await activatePlane(plane)
+            }
+        }
+        guard consumersReady, !consentPending else { return }
         await tokenWidgetRuntime.refresh(forceRefresh: true)
+    }
+
+    /// One persisted line per reported user input request (`AgentUserInputIntakeEvent`); a hook and a transcript can both
+    /// report the same one.
+    nonisolated static func intakeLine(_ event: AgentUserInputIntakeEvent) -> String {
+        let outcome: String = switch event.disposition {
+        case .applied: "applied"
+        case .ignored(let reason): "ignored(\(reason))"
+        // The case name only: the payload repeats the untruncated identifiers.
+        case .rejected(let reason): "rejected(\(String(describing: reason).prefix { $0 != "(" }))"
+        }
+        var line = "userInput.requested session=\(event.sessionID.product)/\(String(event.sessionID.productSessionID.prefix(12)))"
+            + " turn=\(String(event.turnKey.prefix(12))) request=\(String(event.requestKey.prefix(24)))"
+            + " kind=\(event.kind) source=\(event.source) capability=\(event.requestedCapability) outcome=\(outcome)"
+        if let question = event.question {
+            line += " held=\(question.capability) shape=[\(question.shape.joined(separator: ","))]"
+                + " screen=\(question.screenHandoffReason.map { "openOnMac(\($0))" } ?? "answerable")"
+        }
+        return line
     }
 
     private static func widgetProviders(_ consented: Set<String>) -> Set<TokenWidgetProvider> {
         Set(consented.compactMap(TokenWidgetProvider.init(rawValue:)))
     }
 
-    /// Collect cards when a provider is turned off: send ended to all present sessions of that product. directEvent
-    /// evidence makes the end take effect definitively (remove Presence, record source-side end, drain routes).
-    private func endTrackedSessions(product: AgentProduct) async {
-        guard let snapshot = await monitorCoordinator.latestSnapshot() else { return }
-        let now = Date()
-        let endings = snapshot.presences
-            .filter { $0.key.product == product }
-            .map { key, _ in
-                AgentObservation(
-                    sessionID: key, occurredAt: now, observedAt: now,
-                    evidence: .directEvent, payload: .session(.ended)
-                )
-            }
-        guard !endings.isEmpty else { return }
-        await monitorCoordinator.ingest(endings)
-    }
-
     /// Activation order mirrors suspend: ingress (producer) → scanner → manifest source → evidence
     /// owner → provider-specific extras (IPC lane, quota source).
     private func activatePlane(_ plane: ProviderDataPlane) async {
-        guard !activePlaneIDs.contains(plane.provider) else { return }
-        activePlaneIDs.insert(plane.provider)
+        guard activePlanes[plane.provider] == nil else { return }
+        let activation = AgentMonitoringActivation()
+        activePlanes[plane.provider] = activation
+        await monitorCoordinator.beginMonitoring(plane.product, activation: activation)
+        guard activation.isValid else { return }
         await plane.persistedIngress.activate()
+        guard activation.isValid else { return }
         await plane.scanner.activate()
         for source in plane.manifestSources {
+            guard activation.isValid else { return }
             await source.activate()
         }
-        await plane.evidenceOwner.activate()
+        guard activation.isValid else { return }
+        await plane.evidenceOwner.activate(activation)
+        guard activation.isValid else { return }
         await plane.activateExtras()
     }
 
     private func deactivatePlane(_ plane: ProviderDataPlane) async {
-        guard activePlaneIDs.contains(plane.provider) else { return }
-        activePlaneIDs.remove(plane.provider)
+        guard let activation = activePlanes.removeValue(forKey: plane.provider) else { return }
+        activation.invalidate()
+        await monitorIngress.resetPairing(for: plane.product)
         await plane.deactivateExtras()
         await plane.evidenceOwner.deactivate()
         for source in plane.manifestSources {
@@ -276,23 +323,17 @@ final class AgentMonitoringRuntime {
     private func shutdownPlane(_ plane: ProviderDataPlane) async {
         await plane.shutdownExtras()
         await plane.evidenceOwner.shutdown()
+        await plane.scanner.shutdown()
         for source in plane.manifestSources {
             await source.shutdown()
         }
         await plane.persistedIngress.shutdown()
     }
 
-    /// Immediate liveness probe on app activation (without waiting for the engine beat): directly drives the **activated** planes' evidence
-    /// owner `probeOnce()` (actor-serialized, mutually exclusive with beat ticks; repeated rounds are backstopped by the reducer's
-    /// monotonic checkedAt guard; a disabled provider's owner idles itself via its internal isStarted guard).
+    /// A request only reserves work on the source. No external read can delay another provider or hook reconciliation.
     func probeLivenessNow() async {
-        let activePlanes = planes.filter { activePlaneIDs.contains($0.provider) }
-        SlashVibeLog.log(
-            "liveness.probe immediate source=appActivation active=\(activePlanes.count)",
-            category: .agent,
-            level: .debug
-        )
-        for plane in activePlanes {
+        guard isStarted, !isTerminated else { return }
+        for plane in planes where activePlanes[plane.provider]?.isValid == true {
             await plane.evidenceOwner.probeOnce()
         }
     }
@@ -314,73 +355,34 @@ final class AgentMonitoringRuntime {
         await runHookHealthPass()
     }
 
-    /// Hook health patrol (the idempotent chain shared by tick / activation): healthy changes nothing (no relay redeploy;
-    /// binary version sync belongs to the startup path); CLI not installed (providerNotPresent) is likewise a steady state —
-    /// no self-heal, no failure count, and the bootstrap branch installs automatically once the config directory appears; drift is self-healed first
-    /// then rechecked, and two consecutive unfixable beats automatically turn off the switch per the user's ruling — the switch state is the user-visible signal,
-    /// with no separate reminder. The healthy beat is a pure file read (manifest + provider config + trust comparison);
-    /// `codex --version` appears only during drift repair, so it can be mounted at high frequency with low overhead.
-    func runHookHealthPass() async {
-        guard isStarted, !isTerminated, !isHookHealthPassInFlight else { return }
-        isHookHealthPassInFlight = true
-        defer { isHookHealthPassInFlight = false }
-
-        let consented = hookIntegration.enabledProviders
-        guard !consented.isEmpty else {
-            hookHealthStrikes.removeAll()
+    /// A switch invalidates the whole manifest. Coalesce ticks during the change and
+    /// retry once with settled consent, including when an uninstall rolls back.
+    func runHookHealthPass(startup: Bool = false) async {
+        guard isStarted, !isTerminated, startup || consumersReady, hookHealthPass == nil else { return }
+        let generation = lifecycleGeneration
+        defer { if lifecycleGeneration == generation { hookHealthPass = nil } }
+        while canContinue(generation) {
+            let pass = AgentMonitoringActivation()
+            hookHealthPass = pass
+            let consented = await hookIntegration.settledConsent(for: pass)
+            guard canContinue(generation) else { return }
+            guard pass.isValid else { continue }
+            guard !consented.isEmpty else {
+                hookHealthStrikes.removeAll()
+                return
+            }
+            let unhealthy = await hookInstaller.maintainHooks(
+                consentedProviders: consented, startup: startup, during: pass
+            )
+            guard canContinue(generation) else { return }
+            guard pass.isValid, let unhealthy else { continue }
+            if !startup {
+                for provider in hookHealthStrikes.recordUnhealthy(providers: unhealthy) {
+                    hookIntegration.autoDisable(providerNamed: provider)
+                    SlashVibeLog.log("hook health requested auto-disable provider=\(provider)", category: .agent, level: .warning)
+                }
+            }
             return
-        }
-
-        let initial = await hookInstaller.startupHealthCheck(consentedProviders: consented)
-        if initial.entries.allSatisfy({ isSteadyHookStatus($0.status) }) {
-            hookHealthStrikes.removeAll()
-            return
-        }
-
-        do {
-            try await hookInstaller.reconcileHealthReport(initial)
-        } catch {
-            // A self-heal failure does not interrupt: the recheck result is the basis for the strike count (reconcile may partially succeed).
-            SlashVibeLog.log(
-                "hook health self-heal failed: \(error)",
-                category: .agent,
-                level: .warning
-            )
-        }
-
-        let after = await hookInstaller.startupHealthCheck(consentedProviders: consented)
-        let stillUnhealthy = after.entries
-            .filter { !isSteadyHookStatus($0.status) }
-            .map(\.provider)
-        for provider in hookHealthStrikes.recordUnhealthy(providers: stillUnhealthy) {
-            hookIntegration.autoDisable(providerNamed: provider)
-            SlashVibeLog.log(
-                "hook health auto-disabled provider=\(provider)",
-                category: .agent,
-                level: .warning
-            )
-        }
-    }
-
-    /// Patrol steady state: healthy and "CLI not installed" both need no self-heal and no failure count; only drift and
-    /// providerNotInstalled (config wiped) enter the self-heal chain.
-    private func isSteadyHookStatus(_ status: HookHealthInspector.Report.Status) -> Bool {
-        switch status {
-        case .healthy, .providerNotPresent: return true
-        case .drift, .providerNotInstalled: return false
-        }
-    }
-
-    private func reconcileReportLoggingFailures(_ report: HookHealthInspector.Report) async {
-        do {
-            try await hookInstaller.reconcileHealthReport(report)
-        } catch {
-            // An install failure (e.g. config directory not writable) must not be silent: monitoring will not work at all, so the field needs a log to check.
-            SlashVibeLog.log(
-                "hook install/reconcile failed: \(error)",
-                category: .agent,
-                level: .error
-            )
         }
     }
 
@@ -392,74 +394,71 @@ final class AgentMonitoringRuntime {
     /// attach/activate do not linger into the next activation.
     private func continueOrSuspend(_ generation: UInt64) async -> Bool {
         guard canContinue(generation) else {
-            await suspend()
+            if lifecycleGeneration == generation { await suspend() }
             return false
         }
         return true
     }
 
-    /// Pure log diagnostics stream: mounted once at construction, not removed by stop (when the event source stops the stream goes quiet by itself), and repeated start does not mount again.
-    private func startDiagnosticConsumers() {
-        // completion stream: debug-level logging to verify the end-to-end data flow.
-        // Do not subscribe to the full snapshot stream — each snapshot publishes a ~10KB summary, and the summary embeds the whole transcription text.
-        Task { @MainActor [completionAdapter] in
-            let events = await completionAdapter.makeEventsStream()
-            for await event in events {
-                switch event {
-                case .upsert(let presence):
-                    let turnID = presence.currentMainTurn?.id.turnKey ?? "nil"
-                    SlashVibeLog.log(
-                        "completion.upsert session=\(presence.id.product) turn=\(String(turnID.prefix(12)))",
-                        category: .agent,
-                        level: .debug
-                    )
-                case .remove(let turnID):
-                    SlashVibeLog.log(
-                        "completion.remove turn=\(String(turnID.turnKey.prefix(12)))",
-                        category: .agent,
-                        level: .debug
-                    )
-                }
-            }
-        }
-
-        // Rejected-frame diagnostics stream: when the adapter rejects a whole frame it carries only frameID + reason (no raw payload),
-        // written to the agent log. Without this consumer rejected frames are completely silent and field troubleshooting has nowhere to start.
-        Task { @MainActor [monitorIngress] in
-            let rejections = await monitorIngress.rejections
-            for await rejection in rejections {
+    /// One reader per stream for the runtime's lifetime, including time spent suspended.
+    private nonisolated static func startDiagnosticConsumers(
+        completions: CompletionNotificationAdapter,
+        ingress: AgentMonitorBridgeIngress,
+        coordinator: AgentMonitorCoordinator
+    ) async -> [Task<Void, Never>] {
+        // Consume completion deltas only. Full snapshots can contain the entire transcript.
+        let completion = consume(await completions.makeEventsStream()) { event in
+            switch event {
+            case .upsert(let presence):
+                let turnID = presence.currentMainTurn?.id.turnKey ?? "nil"
                 SlashVibeLog.log(
-                    "ingress.rejected frame=\(String(rejection.frameID.prefix(8))) reason=\(rejection.reason)",
+                    "completion.upsert session=\(presence.id.product) turn=\(String(turnID.prefix(12)))",
                     category: .agent,
-                    level: .warning
+                    level: .debug
+                )
+            case .remove(let turnID):
+                SlashVibeLog.log(
+                    "completion.remove turn=\(String(turnID.turnKey.prefix(12)))",
+                    category: .agent,
+                    level: .debug
                 )
             }
         }
-
-        // Hook lane yield diagnostics stream: field evidence for codex-yielded sessions' blocking approvals
-        // (surface=gui / cli(auto) / unknown=pre-registration race window), an observation point for real-device verification
-        // and verification monitoring; the unknown share is the race-window hit rate.
-        Task { @MainActor [monitorIngress] in
-            let events = await monitorIngress.yieldEvents
-            for await event in events {
-                SlashVibeLog.log(
-                    "hookLane.yielded session=\(event.sessionID.product)/\(String(event.sessionID.productSessionID.prefix(12))) surface=\(event.surface) requests=\(event.requestKeys.map { String($0.prefix(20)) })",
-                    category: .agent,
-                    level: .info
-                )
-            }
+        // Only the frame identity and reason may reach the log.
+        let rejection = consume(await ingress.rejections) { rejection in
+            SlashVibeLog.log(
+                "ingress.rejected frame=\(String(rejection.frameID.prefix(8))) reason=\(rejection.reason)",
+                category: .agent,
+                level: .warning
+            )
         }
+        let yields = consume(await ingress.yieldEvents) { event in
+            SlashVibeLog.log(
+                "hookLane.yielded session=\(event.sessionID.product)/\(String(event.sessionID.productSessionID.prefix(12))) surface=\(event.surface) requests=\(event.requestKeys.map { String($0.prefix(20)) })",
+                category: .agent,
+                level: .info
+            )
+        }
+        // Persist request shape and identity without question or option text.
+        let intake = consume(await coordinator.intakeEvents) { event in
+            SlashVibeLog.log(Self.intakeLine(event), category: .agent, level: .notice)
+        }
+        let writeback = consume(await coordinator.writebackEvents) { event in
+            let level: LogLevel = (event.stage == .submitted) ? .debug : .warning
+            SlashVibeLog.log(
+                "writeback.\(event.stage) kind=\(event.kind) request=\(String(event.requestKey.prefix(20)))",
+                category: .agent,
+                level: level
+            )
+        }
+        return [completion, rejection, yields, intake, writeback]
+    }
 
-        Task { @MainActor [monitorCoordinator] in
-            let events = await monitorCoordinator.writebackEvents
-            for await event in events {
-                let level: LogLevel = (event.stage == .submitted) ? .debug : .warning
-                SlashVibeLog.log(
-                    "writeback.\(event.stage) kind=\(event.kind) request=\(String(event.requestKey.prefix(20)))",
-                    category: .agent,
-                    level: level
-                )
-            }
+    private nonisolated static func consume<Event: Sendable>(
+        _ stream: AsyncStream<Event>, record: @escaping @Sendable (Event) async -> Void
+    ) -> Task<Void, Never> {
+        Task {
+            for await event in stream { await record(event) }
         }
     }
 }

@@ -78,7 +78,7 @@ struct SystemMicCaptureSourceTests {
         )
 
         await #expect(throws: AudioInputResolutionError.self) {
-            _ = try await source.startCapture()
+            _ = try await source.startCapture(sampleRate: 16_000)
         }
     }
 
@@ -122,6 +122,17 @@ struct CaptureDeviceBindingTests {
         try probe.binding.align(audioUnit: nil, to: 90, uid: "device")
 
         #expect(probe.bound == [90])
+    }
+
+    @Test(.bug(id: "uac-opened-default", "The engine opened a different microphone during startup"))
+    func aDeviceChangeDuringStartupRejectsTheCapture() throws {
+        let probe = EngineProbe(current: 90)
+        try probe.binding.align(audioUnit: nil, to: 90, uid: "device")
+        probe.move(to: 146)
+        #expect(throws: AudioInputResolutionError.self) {
+            try probe.binding.verify(audioUnit: nil, expected: 90)
+        }
+        try probe.binding.verify(audioUnit: nil, expected: nil)
     }
 
     @Test

@@ -56,8 +56,13 @@ final class BrowserSignInStore: ObservableObject {
         objectWillChange.send()
     }
 
-    var isLoggedIn: Bool {
-        authSession.isLoggedIn
+    var credentialState: LocalCredentialState { authSession.credentialState }
+
+    var isLoggedIn: Bool { credentialState == .present }
+
+    func retryCredentials() {
+        objectWillChange.send()
+        Task { await syncAccountProfile() }
     }
 
     /// Whether software updates can be checked: the open-source build (`build_app.sh --oss`) does not check; the official build's update manifest endpoint requires sign-in.

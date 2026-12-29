@@ -476,7 +476,7 @@ actor CountingTokenProvider: AuthTokenSource {
     private(set) var calls = 0
     func currentToken() async throws -> String { calls += 1; return "t" }
     func refresh() async throws -> String { calls += 1; return "t" }
-    func hasLocalCredentials() async -> Bool { true }
+    let credentialState = LocalCredentialState.present
 }
 
 private func makeExchangeClient(base: String, policy: TokenRecipientPolicy) -> SlashVibeAuthClient {

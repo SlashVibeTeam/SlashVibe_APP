@@ -33,6 +33,87 @@ public struct DeviceRuntimeIPCLEDPort: ScreenLEDPort, Sendable {
 
 // MARK: - OTA session
 
+extension DeviceRuntimeIPCConnection {
+    /// The helper has one exclusive maintenance slot. Until a late grant or
+    /// release is settled, another acquisition could make recovery ambiguous.
+    enum Maintenance {
+        case acquiring(UUID, TimeInterval)
+        case abandoned(UUID, TimeInterval, Task<Void, Never>)
+        case held(String)
+        case releasing(String, Task<Void, Never>)
+    }
+
+    func acquireMaintenance(budgets: DeviceRuntimeIPCRequestBudgets) async throws -> String {
+        try Task.checkCancellation()
+        let original = try maintenanceConnection()
+        // Cancelling the TX wait immediately requests another session to hide
+        // the OTA page. The abandoned request can still turn into a release.
+        if case .abandoned(_, _, let expiry) = maintenance { await expiry.value }
+        if case .releasing(_, let release) = maintenance { await release.value }
+        try Task.checkCancellation()
+        guard try maintenanceConnection() == original else { throw DeviceRuntimeIPCConnectionError.connClosed }
+        guard maintenance == nil else {
+            throw DeviceRuntimeIPCConnectionError(DeviceRuntimeIPCError(
+                code: .domainError, domainTag: "maintenanceSessionBusy", detail: "maintenanceSessionBusy"))
+        }
+        let id = UUID()
+        maintenance = .acquiring(id, budgets.general)
+        defer {
+            if case .acquiring(id, _) = maintenance { maintenance = nil }
+        }
+        let result = try await request(
+            DeviceRuntimeIPCOp.maintenanceAcquireSession.rawValue, args: nil, timeout: budgets.acquireSession, id: id)
+        guard case .acquiring(id, _) = maintenance else { throw DeviceRuntimeIPCConnectionError.connClosed }
+        guard let token = acceptGrant(result) else { throw DeviceRuntimeIPCConnectionError.connClosed }
+        if Task.isCancelled {
+            await releaseMaintenance(token, timeout: budgets.general)
+            throw CancellationError()
+        }
+        return token
+    }
+
+    func reclaimLateGrant(_ response: DeviceRuntimeIPCResponse) {
+        guard case .abandoned(response.id, let timeout, let expiry) = maintenance else { return }
+        expiry.cancel()
+        maintenance = nil
+        guard response.ok, let token = acceptGrant(response.result) else { return }
+        beginRelease(token, timeout: timeout)
+    }
+
+    private func acceptGrant(_ result: Data?) -> String? {
+        do {
+            let token = try DeviceRuntimeIPCJSON.decode(String.self, from: result)
+            maintenance = .held(token)
+            return token
+        } catch {
+            maintenanceUnconfirmed("maintenance grant has no usable session ID error=\(error)")
+            return nil
+        }
+    }
+
+    func releaseMaintenance(_ token: String, timeout: TimeInterval) async {
+        if case .held(token) = maintenance { beginRelease(token, timeout: timeout) }
+        if case .releasing(token, let release) = maintenance { await release.value }
+    }
+
+    /// Cleanup owns its own cancellation status. A failed release leaves the
+    /// helper's teardown as the only way to guarantee the Screen is returned.
+    private func beginRelease(_ token: String, timeout: TimeInterval) {
+        let release = Task {
+            guard case .releasing(token, _) = maintenance else { return }
+            do {
+                _ = try await request(DeviceRuntimeIPCOp.otaSessionRelease.rawValue,
+                                      args: DeviceRuntimeIPCJSON.encode(token), timeout: timeout)
+                if case .releasing(token, _) = maintenance { maintenance = nil }
+            } catch {
+                guard case .releasing(token, _) = maintenance else { return }
+                maintenanceUnconfirmed("maintenance release unconfirmed error=\(error)")
+            }
+        }
+        maintenance = .releasing(token, release)
+    }
+}
+
 public struct DeviceRuntimeIPCFirmwareMaintenanceSession: FirmwareMaintenanceSession, Sendable {
     public let events: AsyncStream<FirmwareMaintenanceSessionEvent>
     private let connection: DeviceRuntimeIPCConnection
@@ -74,9 +155,6 @@ public struct DeviceRuntimeIPCFirmwareMaintenanceSession: FirmwareMaintenanceSes
     }
 
     public func release() async {
-        _ = try? await connection.request(
-            DeviceRuntimeIPCOp.otaSessionRelease.rawValue,
-            args: DeviceRuntimeIPCJSON.encode(sessionId),
-            timeout: budgets.general)
+        await connection.releaseMaintenance(sessionId, timeout: budgets.general)
     }
 }

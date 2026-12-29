@@ -4,7 +4,7 @@ import Foundation
 
 /// The execution side of "step strings" in the mapping file: simulate shortcuts, type text, open apps or URLs.
 /// Simulating keys needs Accessibility permission; the caller checks it before the step by `KeymapStep.needsAccessibility`
-/// (Application `KeymapStepRunner`). This type does not check: without the permission the system drops the events silently.
+/// (Application `KeymapStepRunner`). Text also rechecks after preparation because the system silently drops events without permission.
 public enum KeymapStepPerformer {
     public enum Outcome: Equatable, Sendable {
         case done
@@ -20,6 +20,9 @@ public enum KeymapStepPerformer {
         public static let control = Modifiers(rawValue: 1 << 3)
     }
 
+    /// Owns synchronous application-directory scans so they do not block the main actor.
+    private static let applicationLookupQueue = DispatchQueue(label: "com.slashvibe.keymap.application-lookup", qos: .utility)
+
     /// Posted at the HID tap like the keyboard's own keys, so a macOS shortcut or another app's global hotkey takes them first
     /// (the recorder warns about both: `KeymapShortcutConflicts`).
     @MainActor
@@ -34,20 +37,12 @@ public enum KeymapStepPerformer {
 
     /// The key down and key up of a shortcut, flags only (no separate modifier key events), carrying `SyntheticInputMarker`.
     static func shortcutEvents(keyCode: UInt16, modifiers: Modifiers, source: CGEventSource?) -> [CGEvent]? {
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
-            return nil
-        }
         var flags: CGEventFlags = []
         if modifiers.contains(.command) { flags.insert(.maskCommand) }
         if modifiers.contains(.shift) { flags.insert(.maskShift) }
         if modifiers.contains(.option) { flags.insert(.maskAlternate) }
         if modifiers.contains(.control) { flags.insert(.maskControl) }
-        for event in [down, up] {
-            event.flags = flags
-            event.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
-        }
-        return [down, up]
+        return CGEventInputAdapter.shortcutEvents(keyCode: keyCode, flags: flags, source: source)
     }
 
     /// A synthetic keyboard event as it will be posted.
@@ -98,43 +93,81 @@ public enum KeymapStepPerformer {
         return .done
     }
 
-    /// Send Unicode characters in segments, not through the clipboard and without changing the user's clipboard content.
+    /// Each keyboard event carries at most 20 UTF-16 units. Prepare the chunks before entering
+    /// the host action so the permission and cancellation checks apply to the whole sequence.
+    struct PreparedText: Sendable {
+        let chunks: [[UInt16]]
+
+        init(_ text: String) {
+            let units = Array(text.utf16)
+            var chunks: [[UInt16]] = []
+            var index = 0
+            while index < units.count {
+                var end = min(index + 20, units.count)
+                if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
+                chunks.append(Array(units[index..<end]))
+                index = end
+            }
+            self.chunks = chunks
+        }
+
+        // Revocation applies between pairs, never between a down and its up.
+        func send(to pid: pid_t, foreground: () -> pid_t?, pair: ([UInt16]) -> Bool) -> Outcome {
+            for chunk in chunks {
+                guard !Task.isCancelled else { return .failed("cancelled") }
+                guard foreground() == pid else { return .failed("text target changed") }
+                guard pair(chunk) else { return .failed("cannot create key events") }
+            }
+            return .done
+        }
+    }
+
+    @concurrent
+    public static func typeText(_ text: String) async -> Outcome {
+        guard !Task.isCancelled else { return .failed("cancelled") }
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            return .failed("no foreground application")
+        }
+        return await postText(PreparedText(text), to: pid)
+    }
+
+    // Keep this synchronous with other shortcuts and paste. A queued text
+    // step may lose its target while the host is processing a window change.
     @MainActor
-    public static func typeText(_ text: String) -> Outcome {
+    private static func postText(_ text: PreparedText, to pid: pid_t) -> Outcome {
+        guard !Task.isCancelled else { return .failed("cancelled") }
+        guard AccessibilityPermissionManager.isTrusted() else { return .failed("needs accessibility") }
         guard let source = CGEventSource(stateID: .combinedSessionState) ?? CGEventSource(stateID: .hidSystemState) else {
             return .failed("cannot create event source")
         }
-        let units = Array(text.utf16)
-        var index = 0
-        // A single CGEventKeyboardSetUnicodeString event carries at most 20 UTF-16 units.
-        while index < units.count {
-            var end = min(index + 20, units.count)
-            if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
-            var chunk = Array(units[index..<end])
+        return text.send(to: pid, foreground: { NSWorkspace.shared.frontmostApplication?.processIdentifier }) { chunk in
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
-                return .failed("cannot create key events")
+                return false
             }
-            down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
-            up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
+            down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+            up.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
             down.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
             up.setIntegerValueField(.eventSourceUserData, value: SyntheticInputMarker.value)
             down.post(tap: .cghidEventTap)
             up.post(tap: .cghidEventTap)
-            index = end
+            return true
         }
-        return .done
     }
 
-    /// `app` can be a bundle id or an app name (looks for `<name>.app` in the system and the user's "Applications" directories).
-    @MainActor
+    /// Launch Services looks up a bundle ID before trying an application name.
     public static func openApp(_ app: String) async -> Outcome {
-        let workspace = NSWorkspace.shared
-        guard let url = workspace.urlForApplication(withBundleIdentifier: app) ?? applicationNamed(app) else {
-            return .failed("app not found: \(app)")
+        guard !Task.isCancelled else { return .failed("cancelled") }
+        let url: URL? = await withCheckedContinuation { continuation in
+            applicationLookupQueue.async {
+                let match = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) ?? applicationNamed(app)
+                continuation.resume(returning: match)
+            }
         }
+        guard !Task.isCancelled else { return .failed("cancelled") }
+        guard let url else { return .failed("app not found: \(app)") }
         do {
-            _ = try await workspace.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
             return .done
         } catch {
             return .failed(error.localizedDescription)
@@ -145,16 +178,18 @@ public enum KeymapStepPerformer {
         let fileManager = FileManager.default
         let folders = [FileManager.SearchPathDomainMask.localDomainMask, .userDomainMask, .systemDomainMask]
             .flatMap { fileManager.urls(for: .applicationDirectory, in: $0) }
-        let bundleName = name.hasSuffix(".app") ? name : name + ".app"
-        return folders.map { $0.appendingPathComponent(bundleName) }.first { fileManager.fileExists(atPath: $0.path) }
+        return firstApplicationURL(name: name, folders: folders) { fileManager.fileExists(atPath: $0) }
     }
 
-    @MainActor
+    static func firstApplicationURL(name: String, folders: [URL], fileExists: (String) -> Bool) -> URL? {
+        let bundleName = name.hasSuffix(".app") ? name : name + ".app"
+        return folders.map { $0.appendingPathComponent(bundleName) }.first { fileExists($0.path) }
+    }
+
     public static func openURL(_ url: URL) -> Outcome {
         NSWorkspace.shared.open(url) ? .done : .failed("cannot open \(url.absoluteString)")
     }
 
-    @MainActor
     public static func frontmostBundleIdentifier() -> String? {
         NSWorkspace.shared.frontmostApplication?.bundleIdentifier
     }

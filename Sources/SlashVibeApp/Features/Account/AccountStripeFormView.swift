@@ -1,5 +1,6 @@
 import AppKit
 import SlashVibeDomain
+import SlashVibeInfrastructure
 import SwiftUI
 import WebKit
 
@@ -165,6 +166,12 @@ struct AccountStripeFormView: NSViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
+            // WebKit exposes the handler to every frame, and subframes load card issuers' pages: only the main frame
+            // may report form events.
+            guard message.frameInfo.isMainFrame else {
+                SlashVibeLog.log("account.form message dropped reason=subframe", category: .ui, level: .warning)
+                return
+            }
             guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
             switch type {
             case "ready": onEvent(.ready)

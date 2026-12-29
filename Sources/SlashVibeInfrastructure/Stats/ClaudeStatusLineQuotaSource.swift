@@ -9,7 +9,6 @@ public actor ClaudeStatusLineQuotaSource: AgentQuotaSource {
     private let continuation: AsyncStream<AgentQuotaSnapshot>.Continuation
     private let transport: HookTransport
     private var consumer: Task<Void, Never>?
-    private var disconnectConsumer: Task<Void, Never>?
     private var isActive = false
     private var isStopped = false
     private let cache: ClaudeQuotaCache?
@@ -42,16 +41,11 @@ public actor ClaudeStatusLineQuotaSource: AgentQuotaSource {
         restoreCache()
         // Keep the single iterator; after deactivate the same AsyncStream cannot be canceled and resubscribed.
         if consumer == nil {
-            let frames = transport.frames
+            let events = transport.events
             consumer = Task { [weak self] in
-                for await (_, frame) in frames {
+                for await case .frame(_, let frame) in events {
                     await self?.ingest(frame)
                 }
-            }
-            let disconnects = transport.connectionLost
-            disconnectConsumer = Task {
-                // Every statusLine is a short-lived connection; EOF does not mean usage is invalid.
-                for await _ in disconnects {}
             }
         }
         await transport.activate()
@@ -81,9 +75,7 @@ public actor ClaudeStatusLineQuotaSource: AgentQuotaSource {
         expirationTask?.cancel()
         await transport.shutdown()
         await consumer?.value
-        await disconnectConsumer?.value
         consumer = nil
-        disconnectConsumer = nil
         continuation.finish()
     }
 

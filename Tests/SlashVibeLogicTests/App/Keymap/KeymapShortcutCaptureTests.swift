@@ -91,6 +91,17 @@ struct KeymapShortcutCaptureTests {
         #expect(shown == [.captured(KeymapShortcut(expected)!)], "\(name)")
     }
 
+    @Test(.bug(id: "keymap-modifier-held-for-system-key", "Control with a volume key, or Command-F5, was recorded as a lone modifier key"),
+          arguments: [
+        ("Control for a volume key", [Input.modifiersChanged(keyCode: 59, held: [.control]), .otherKey, .modifiersChanged(keyCode: 59, held: [])]),
+        ("Option and Command for zoom", [.modifiersChanged(keyCode: 58, held: [.option]), .modifiersChanged(keyCode: 55, held: [.option, .command]), .otherKey,
+                                         .modifiersChanged(keyCode: 58, held: [.command]), .modifiersChanged(keyCode: 55, held: [])]),
+        ("fn for a brightness key", [.modifiersChanged(keyCode: 63, held: [], fnDown: true), .otherKey, .modifiersChanged(keyCode: 63, held: [], fnDown: false)]),
+    ])
+    func modifiersHeldForAKeyLeftToMacOSRecordNothing(_ name: String, inputs: [Input]) {
+        #expect(record(inputs) == .pending, "\(name)")
+    }
+
     @Test
     func aModifierStillHeldShowsNothingYet() {
         #expect(record([.modifiersChanged(keyCode: 55, held: [.command])]) == .pending)

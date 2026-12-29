@@ -336,11 +336,11 @@ public enum CodexHookTrustWriter {
         guard let text = String(data: data, encoding: .utf8) else { return [:] }
         var hashes: [String: String] = [:]
         for (key, range) in trustSectionRanges(in: text) {
-            for line in text[range].split(separator: "\n") {
+            for line in text[range].split(whereSeparator: \.isNewline) {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 guard trimmed.hasPrefix("trusted_hash"),
                       let equalsIndex = trimmed.firstIndex(of: "=") else { continue }
-                hashes[key] = trimmed[trimmed.index(after: equalsIndex)...]
+                hashes[key] = trimmed[trimmed.index(after: equalsIndex)...].prefix { $0 != "#" }
                     .trimmingCharacters(in: .whitespaces)
                     .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
             }
@@ -356,14 +356,16 @@ public enum CodexHookTrustWriter {
         _ entries: [TrustEntry],
         intoConfigTomlData configTomlData: Data
     ) -> Data {
-        var text = String(data: configTomlData, encoding: .utf8) ?? ""
+        guard var text = String(data: configTomlData, encoding: .utf8) else { return configTomlData }
 
+        let newline = text.contains("\r\n") ? "\r\n" : "\n"
         for entry in entries {
             if let range = trustSectionRanges(in: text).first(where: { $0.0 == entry.key })?.1 {
                 text = replacingTrustedHash(of: range, in: text, with: entry.trustedHash)
             } else {
-                if !text.hasSuffix("\n"), !text.isEmpty { text += "\n" }
-                text += "\n[hooks.state.\"\(entry.key)\"]\ntrusted_hash = \"\(entry.trustedHash)\"\n"
+                if !text.hasSuffix(newline), !text.isEmpty { text += newline }
+                text += [ "", "[hooks.state.\"\(entry.key)\"]", "trusted_hash = \"\(entry.trustedHash)\"", "" ]
+                    .joined(separator: newline)
             }
         }
         return Data(text.utf8)
@@ -375,10 +377,13 @@ public enum CodexHookTrustWriter {
         fromConfigTomlData configTomlData: Data
     ) -> Data {
         guard !keys.isEmpty else { return configTomlData }
-        var text = String(data: configTomlData, encoding: .utf8) ?? ""
+        guard var text = String(data: configTomlData, encoding: .utf8) else { return configTomlData }
         for (key, range) in trustSectionRanges(in: text).reversed() {
             if keys.contains(key) {
-                text.removeSubrange(range)
+                let comments = text[range].split(whereSeparator: \.isNewline)
+                    .filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
+                let newline = text[range].contains("\r\n") ? "\r\n" : "\n"
+                text.replaceSubrange(range, with: comments.map { String($0) + newline }.joined())
             }
         }
         return Data(text.utf8)
@@ -386,14 +391,14 @@ public enum CodexHookTrustWriter {
 
     /// Parse the full section of each `[hooks.state."<key>"]` sub-table in config.toml (from the header line to before the next table header).
     private static func trustSectionRanges(in text: String) -> [(String, Range<String.Index>)] {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
 
         // First collect trust sub-table sections by line number [startLine, endLine)
         var blocks: [(key: String, startLine: Int, endLine: Int)] = []
         var currentKey: String?
         var currentStart = 0
         for (index, raw) in lines.enumerated() {
-            let line = String(raw)
+            let line = String(raw).trimmingCharacters(in: .whitespaces)
             guard line.hasPrefix("[") else { continue }
             if let key = currentKey {
                 blocks.append((key, currentStart, index))
@@ -420,8 +425,8 @@ public enum CodexHookTrustWriter {
     }
 
     private static func trustSectionKey(of line: String) -> String? {
-        guard line.hasPrefix("[hooks.state.\""), line.hasSuffix("\"]") else { return nil }
-        return String(line.dropFirst("[hooks.state.\"".count).dropLast("\"]".count))
+        guard line.hasPrefix("[hooks.state.\""), let end = line.range(of: "\"]") else { return nil }
+        return String(line[..<end.lowerBound].dropFirst("[hooks.state.\"".count))
     }
 
     private static func replacingTrustedHash(
@@ -430,12 +435,14 @@ public enum CodexHookTrustWriter {
         with hash: String
     ) -> String {
         let section = String(text[range])
-        var lines = section.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let newline = section.contains("\r\n") ? "\r\n" : "\n"
+        var lines = section.components(separatedBy: newline)
         if let index = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("trusted_hash") }) {
-            lines[index] = "trusted_hash = \"\(hash)\""
-        } else if let headerIndex = lines.firstIndex(where: { $0.hasPrefix("[hooks.state.") }) {
+            let comment = lines[index].firstIndex(of: "#").map { " " + lines[index][$0...] } ?? ""
+            lines[index] = "trusted_hash = \"\(hash)\"" + comment
+        } else if let headerIndex = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("[hooks.state.") }) {
             lines.insert("trusted_hash = \"\(hash)\"", at: headerIndex + 1)
         }
-        return text[..<range.lowerBound] + lines.joined(separator: "\n") + text[range.upperBound...]
+        return text[..<range.lowerBound] + lines.joined(separator: newline) + text[range.upperBound...]
     }
 }

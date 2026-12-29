@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import SlashVibeDomain
 import SlashVibeDeviceProtocols
 import SlashVibeInfrastructure
 
@@ -17,7 +18,8 @@ final class HookIntegrationStore: ObservableObject {
     }
 
     @Published private(set) var enabledProviders: Set<String>
-    @Published private(set) var providersInFlight: Set<String> = []
+    @Published private var changes: [String: Task<Void, Never>] = [:]
+    private weak var healthPass: AgentMonitoringActivation?
     /// Codex trust pending (installation already succeeded); nil = trust has no anomaly.
     @Published private(set) var codexTrustPendingReason: CodexTrustPendingReason?
     /// User-readable reason for the most recent operation failure, attributed per provider (the inline red text appears only on
@@ -81,7 +83,7 @@ final class HookIntegrationStore: ObservableObject {
     }
 
     func isInFlight(_ provider: Provider) -> Bool {
-        providersInFlight.contains(provider.rawValue)
+        changes[provider.rawValue] != nil
     }
 
     func lastFailureText(for provider: Provider) -> String? {
@@ -104,13 +106,27 @@ final class HookIntegrationStore: ObservableObject {
         cliAbsentProviders = absent
     }
 
+    /// The installer persists one manifest for all providers. Even a different provider's
+    /// pending change invalidates the entire scan before any file operation is scheduled.
+    private func change(_ provider: Provider, _ operation: @escaping @MainActor () async -> Void) {
+        healthPass?.invalidate()
+        changes[provider.rawValue] = Task {
+            await operation()
+            changes[provider.rawValue] = nil
+        }
+    }
+
+    func settledConsent(for pass: AgentMonitoringActivation) async -> Set<String> {
+        while pass.isValid, let change = changes.values.first { await change.value }
+        if pass.isValid { healthPass = pass }
+        return enabledProviders
+    }
+
     func setEnabled(_ enabled: Bool, for provider: Provider) {
-        guard !providersInFlight.contains(provider.rawValue) else { return }
+        guard !isInFlight(provider) else { return }
         guard enabled != isEnabled(provider) else { return }
-        providersInFlight.insert(provider.rawValue)
         lastFailureTexts[provider.rawValue] = nil
-        Task { [weak self] in
-            guard let self else { return }
+        change(provider) {
             do {
                 if enabled {
                     let outcome = try await self.installer.installProvider(named: provider.rawValue)
@@ -133,7 +149,6 @@ final class HookIntegrationStore: ObservableObject {
                 self.postNotice(provider, level: .error, title: L10n.Notices.Agent.connectFailed(provider.displayName),
                                 body: text, detail: String(describing: error))
             }
-            self.providersInFlight.remove(provider.rawValue)
         }
     }
 
@@ -142,10 +157,8 @@ final class HookIntegrationStore: ObservableObject {
     /// in place, and the check retries the automatic shutoff on the next tick.
     func autoDisable(providerNamed name: String) {
         guard let provider = Provider(rawValue: name) else { return }
-        guard !providersInFlight.contains(provider.rawValue), isEnabled(provider) else { return }
-        providersInFlight.insert(provider.rawValue)
-        Task { [weak self] in
-            guard let self else { return }
+        guard !isInFlight(provider), isEnabled(provider) else { return }
+        change(provider) {
             do {
                 try await self.installer.uninstallProvider(named: provider.rawValue)
                 if provider == .codex {
@@ -162,17 +175,14 @@ final class HookIntegrationStore: ObservableObject {
                     level: .warning
                 )
             }
-            self.providersInFlight.remove(provider.rawValue)
         }
     }
 
     /// Retry when Codex trust is pending: rerun the install path (idempotent) and refresh the amber row with the new trust result.
     func retryCodexTrust() {
         let provider = Provider.codex
-        guard !providersInFlight.contains(provider.rawValue) else { return }
-        providersInFlight.insert(provider.rawValue)
-        Task { [weak self] in
-            guard let self else { return }
+        guard !isInFlight(provider) else { return }
+        change(provider) {
             do {
                 let outcome = try await self.installer.installProvider(named: provider.rawValue)
                 self.codexTrustPendingReason = outcome.trustPendingReason
@@ -192,7 +202,6 @@ final class HookIntegrationStore: ObservableObject {
                     level: .warning
                 )
             }
-            self.providersInFlight.remove(provider.rawValue)
         }
     }
 
@@ -250,6 +259,10 @@ final class HookIntegrationStore: ObservableObject {
     private static func failureText(for error: Error) -> String {
         if let installError = error as? HookInstaller.InstallError {
             switch installError {
+            case .unsupportedConfiguration, .concurrentEdit:
+                return L10n.AppOnboarding.onboardingAgentConfigConflict
+            case .restoreFailed:
+                return L10n.AppOnboarding.onboardingAgentRecovery
             case .userDisabledCodexHooks:
                 return L10n.AppOnboarding.onboardingAgentCodexHooksDisabled
             case .pluginFileConflict:

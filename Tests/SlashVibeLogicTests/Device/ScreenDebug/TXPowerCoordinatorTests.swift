@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import os
 import SlashVibeDomain
 @testable import SlashVibeApplication
 @testable import SlashVibeInfrastructure
@@ -12,16 +12,16 @@ struct TXPowerCoordinatorTests {
     @Test
     func controllerCommunicationRequiresFreshSampleAndCurrentScreenBinding() {
         let clock = PowerClock()
-        let endpoints = PowerEndpoints()
+        let endpoints = powerEndpoints()
         let coordinator = TXPowerCoordinator(reader: PowerPort(), endpoints: endpoints, now: { clock.instant })
         coordinator.receive(battery(age: 14_000), bindingGeneration: .init(rawValue: 1))
         #expect(coordinator.hasVerifiedDeviceCommunication)
         // Do not wait for the deferred endpoint publication to clear the battery.
-        endpoints.endpointRegistry = .init(endpoints: [DeviceEndpointStore.primaryScreenEndpointID: endpoint(generation: 2)])
+        endpoints.connectPowerDevice(generation: 2)
         #expect(!coordinator.hasVerifiedDeviceCommunication)
         coordinator.receive(battery(age: 14_000), bindingGeneration: .init(rawValue: 2))
         #expect(coordinator.hasVerifiedDeviceCommunication)
-        endpoints.endpointRegistry = .init(endpoints: [DeviceEndpointStore.primaryScreenEndpointID: endpoint(status: .disconnected, generation: 2)])
+        endpoints.connectPowerDevice(status: .disconnected, generation: 2)
         #expect(!coordinator.hasVerifiedDeviceCommunication)
 
         let expiryClock = PowerClock()
@@ -30,7 +30,6 @@ struct TXPowerCoordinatorTests {
         #expect(expiring.hasVerifiedDeviceCommunication)
         expiryClock.advance(.seconds(1))
         #expect(!expiring.hasVerifiedDeviceCommunication)
-        expiring.expireIfNeeded()
         expiring.receive(battery(), bindingGeneration: .init(rawValue: 1))
         #expect(expiring.hasVerifiedDeviceCommunication)
     }
@@ -64,7 +63,6 @@ struct TXPowerCoordinatorTests {
         coordinator.receive(battery(percent: 90, age: 14_000), bindingGeneration: .init(rawValue: 2))
         #expect(coordinator.snapshot.power?.percent == 42)
         clock.advance(.seconds(1))
-        coordinator.expireIfNeeded()
         #expect(coordinator.snapshot.state == .stale)
     }
 
@@ -73,12 +71,8 @@ struct TXPowerCoordinatorTests {
         let clock = PowerClock()
         let port = PowerPort { reading(percent: 77) }
         let coordinator = makeCoordinator(clock: clock, port: port)
-
-        coordinator.connectionChanged(endpoint())
-
-        for _ in 0..<500 where coordinator.snapshot.state != .available { await Task.yield() }
+        _ = await eventuallyHolds { coordinator.snapshot.state == .available }
         #expect(coordinator.snapshot.power?.percent == 77)
-        coordinator.connectionChanged(endpoint())
         #expect(port.readCount == 1)
     }
 
@@ -88,23 +82,32 @@ struct TXPowerCoordinatorTests {
         let clock = PowerClock()
         let port = PowerPort { reading(percent: 77) }
         let coordinator = TXPowerCoordinator(
-            reader: port, endpoints: PowerEndpoints(), isSimulatedEndpoint: { true }, now: { clock.instant })
+            reader: port, endpoints: powerEndpoints(loopback: true), now: { clock.instant })
 
-        coordinator.connectionChanged(endpoint())
-        await coordinator.refresh()
+        await coordinator.load()
 
         #expect(port.readCount == 0)
         #expect(coordinator.snapshot.state == .unavailable)
     }
 
-    @Test
-    func aLateReadCannotOverwriteANewerAnnouncement() async {
-        let clock = PowerClock()
+    private func heldRefresh() async throws -> (TXPowerCoordinator, PowerQueryGate, Task<Void, Never>) {
         let gate = PowerQueryGate()
-        let coordinator = makeCoordinator(
-            clock: clock, port: PowerPort { await gate.wait(); return reading(percent: 10) })
+        let first = OSAllocatedUnfairLock(initialState: true)
+        let port = PowerPort {
+            if first.withLock({ let initial = $0; $0 = false; return initial }) { return reading(percent: 45) }
+            await gate.wait()
+            return reading(percent: 10)
+        }
+        let coordinator = makeCoordinator(clock: PowerClock(), port: port)
+        try #require(await eventuallyHolds { coordinator.snapshot.power?.percent == 45 })
         let task = Task { await coordinator.load() }
-        while !(await gate.started) { await Task.yield() }
+        try #require(await eventuallyHolds { await gate.started })
+        return (coordinator, gate, task)
+    }
+
+    @Test
+    func aLateReadCannotOverwriteANewerAnnouncement() async throws {
+        let (coordinator, gate, task) = try await heldRefresh()
         coordinator.receive(battery(percent: 90), bindingGeneration: .init(rawValue: 1))
         await gate.release()
         await task.value
@@ -113,17 +116,39 @@ struct TXPowerCoordinatorTests {
 
     @Test
     func disconnectAndRebindClearCachedSamples() {
-        let clock = PowerClock()
-        let coordinator = makeCoordinator(clock: clock, port: PowerPort { reading(generation: 9) })
-        coordinator.connectionChanged(endpoint())
-        coordinator.ingest(battery(), receivedAt: clock.instant)
-        coordinator.connectionChanged(endpoint(status: .disconnected))
+        let endpoints = powerEndpoints()
+        let coordinator = TXPowerCoordinator(reader: PowerPort(), endpoints: endpoints)
+        coordinator.receive(battery(), bindingGeneration: .init(rawValue: 1))
+        endpoints.connectPowerDevice(status: .disconnected)
         #expect(coordinator.snapshot.state == .disconnected)
         #expect(coordinator.snapshot.power == nil)
-        coordinator.ingest(battery(), receivedAt: clock.instant)
-        coordinator.connectionChanged(endpoint(generation: 2))
-        #expect(coordinator.snapshot.state == .unknown)
+        endpoints.connectPowerDevice(generation: 2)
+        #expect(!coordinator.hasVerifiedDeviceCommunication)
         #expect(coordinator.snapshot.power == nil)
+    }
+
+    @Test(.bug(id: "tx-first-read-on-rebind", "A pending battery request must not suppress the first read on a replacement Screen"))
+    func aNewBindingGetsItsFirstReadWhileThePreviousDeviceIsStillAnswering() async throws {
+        let endpoints = DeviceEndpointStore()
+        let gate = PowerQueryGate()
+        let requests = OSAllocatedUnfairLock(initialState: 0)
+        let port = PowerPort {
+            let number = requests.withLock { $0 += 1; return $0 }
+            if number == 1 {
+                await gate.wait()
+                return reading(percent: 10)
+            }
+            return reading(percent: 88, generation: 2)
+        }
+        let coordinator = TXPowerCoordinator(reader: port, endpoints: endpoints)
+        endpoints.connectPowerDevice()
+        try #require(await eventuallyHolds { await gate.started })
+        endpoints.connectPowerDevice(generation: 2)
+        let updated = await eventuallyHolds { coordinator.snapshot.power?.percent == 88 }
+        await gate.release()
+        #expect(updated)
+        #expect(port.readCount == 2)
+        #expect(coordinator.hasVerifiedDeviceCommunication)
     }
 
     @Test(arguments: [
@@ -135,31 +160,26 @@ struct TXPowerCoordinatorTests {
     func failedReadsClearPreviousSamples(error: ScreenDebugCommandError, state: TXPowerSnapshot.State) async {
         let clock = PowerClock()
         let coordinator = makeCoordinator(clock: clock, port: PowerPort { throw error })
-        coordinator.ingest(battery(), receivedAt: clock.instant)
-        await coordinator.refresh()
+        coordinator.receive(battery(), bindingGeneration: .init(rawValue: 1))
+        await coordinator.load()
         #expect(coordinator.snapshot.power == nil)
         #expect(coordinator.snapshot.state == state)
     }
 
     @Test
-    func aCancelledReadCannotPublishLateData() async {
-        let clock = PowerClock()
-        let gate = PowerQueryGate()
-        let coordinator = makeCoordinator(
-            clock: clock, port: PowerPort { await gate.wait(); return reading() })
-        let task = Task { await coordinator.refresh() }
-        while !(await gate.started) { await Task.yield() }
+    func aCancelledReadCannotPublishLateData() async throws {
+        let (coordinator, gate, task) = try await heldRefresh()
         task.cancel()
         await gate.release()
         await task.value
-        #expect(coordinator.snapshot.state == .unknown)
+        #expect(coordinator.snapshot.power?.percent == 45)
     }
 
     @Test
     func aReadFromThePreviousBindingIsRejected() async {
         let clock = PowerClock()
         let coordinator = makeCoordinator(clock: clock, port: PowerPort { reading(generation: 2) })
-        await coordinator.refresh()
+        await coordinator.load()
         #expect(coordinator.snapshot.power == nil)
     }
 }
@@ -185,22 +205,23 @@ private func reading(percent: UInt8 = 42, generation: UInt64 = 1) -> TXBatteryOb
     .init(battery: battery(percent: percent), bindingGeneration: .init(rawValue: generation))
 }
 
-@MainActor
-private func endpoint(status: DeviceEndpointStatus = .ready, generation: UInt64 = 1) -> DeviceEndpointSnapshot {
-    .init(descriptor: .init(logicalEndpointID: DeviceEndpointStore.primaryScreenEndpointID, role: .screen),
-          bindingGeneration: .init(rawValue: generation), status: status)
+private func powerEndpoints(loopback: Bool = false) -> DeviceEndpointStore {
+    let endpoints = DeviceEndpointStore()
+    endpoints.connectPowerDevice(loopback: loopback)
+    return endpoints
 }
 
-@MainActor
-private final class PowerEndpoints: DeviceEndpointSource {
-    @Published var endpointRegistry = DeviceEndpointRegistry(endpoints: [DeviceEndpointStore.primaryScreenEndpointID: endpoint()])
-    var endpointRegistryPublisher: AnyPublisher<DeviceEndpointRegistry, Never> { $endpointRegistry.eraseToAnyPublisher() }
+private extension DeviceEndpointStore {
+    func connectPowerDevice(status: ScreenConnectionPhase = .ready, generation: UInt64 = 1, loopback: Bool = false) {
+        let info = ScreenDeviceInfo(firmwareVersion: "test", transportKind: loopback ? .loopback : .cdc)
+        ingestScreenConnectionState(.init(phase: status, deviceInfo: info, bindingGeneration: .init(rawValue: generation)))
+    }
 }
 
-@MainActor
-private final class PowerClock {
-    var instant = ContinuousClock.now
-    func advance(_ duration: Duration) { instant = instant.advanced(by: duration) }
+private final class PowerClock: Sendable {
+    private let time = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+    var instant: ContinuousClock.Instant { time.withLock { $0 } }
+    func advance(_ duration: Duration) { time.withLock { $0 = $0.advanced(by: duration) } }
 }
 
 private final class PowerPort: TXBatterySource, @unchecked Sendable {
@@ -219,8 +240,8 @@ private final class PowerPort: TXBatterySource, @unchecked Sendable {
 }
 
 @MainActor
-private func makeCoordinator(clock: PowerClock, port: PowerPort = PowerPort()) -> TXPowerCoordinator {
-    TXPowerCoordinator(reader: port, endpoints: PowerEndpoints(), now: { clock.instant })
+private func makeCoordinator(clock: PowerClock, port: PowerPort = PowerPort { reading(generation: 99) }) -> TXPowerCoordinator {
+    TXPowerCoordinator(reader: port, endpoints: powerEndpoints(), now: { clock.instant })
 }
 
 actor PowerQueryGate {

@@ -44,6 +44,11 @@ public struct DevicePluginLaunchCommand: Sendable, Equatable {
 public protocol DevicePluginEngineResolverPort: Sendable {
     /// Resolves and probes the version per declaration; returns a structured issue when not found or the version is not satisfied.
     func resolve(_ requirement: DevicePluginEngineRequirement) async -> DevicePluginEngineResolution
+    /// The user turned a plugin on or restarted it. Unless its engine was found when last looked for, the cached PATH is dropped
+    /// and harvested again at once: an engine installed since may sit in a directory its installer just added to the shell's rc
+    /// file. Launches and dictations never repeat the harvest themselves; the PATH is shared, so after such a retry all of them use
+    /// the new one, and one that begins before the harvest ends waits for it.
+    func discardPathIfUnresolved(_ requirement: DevicePluginEngineRequirement) async
     /// PATH value for plugin process injection (shell harvest result; on failure falls back to the host PATH).
     func pathEnvironment() async -> String
 }

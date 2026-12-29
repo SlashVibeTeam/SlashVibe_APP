@@ -24,6 +24,8 @@ Consider a user answering an agent's question on the Screen.
 2. The Screen reports the action. The host checks the current binding, task and pending question before [accepting the answer](links/controller-input-interface.md#p4-semantic-action-reporting-interface). An old button press cannot answer a newer question.
 3. The agent determines whether the answer was accepted. [Supported actions](../AgentMonitoring/support-status.md#display-surfaces) determine when the user must continue on the Mac.
 
+While an app window is busy drawing, a connected Screen can still receive the next question and send an answer. Windows catch up to the latest connection and board when drawing resumes. Only the device's acknowledgement authorizes actions on a new board.
+
 Tutorial practice intercepts its own input. A [plugin](../Plugins/overview.md) can take the picture and controls. [USB audio](links/controller-input-interface.md#audio) runs independently of the serial connection.
 
 ### Device bridge

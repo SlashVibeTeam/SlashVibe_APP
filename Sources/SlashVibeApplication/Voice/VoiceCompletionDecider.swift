@@ -1,9 +1,7 @@
 import Foundation
 import SlashVibeDomain
 
-/// closed delivery decision (capture-settlement.md "Settlement rules"): recording duration < 500ms discarded →
-/// no deliverable text discarded → paste per delivery destination or return to the Other row of the Screen.
-/// polish is embedded in the WS session (`polishDone`); this type only decides "whether to deliver and how".
+/// The same duration and content gates apply before any external delivery, practice preview or Screen answer.
 struct VoiceCompletionDecider {
     let minimumRecordingDuration: Duration   // very-short discard threshold (500ms)
     let transcriptPublisher: any TranscriptPublishPort
@@ -13,6 +11,7 @@ struct VoiceCompletionDecider {
         case discardTooShort   // < 500ms: discard the whole segment, do not deliver
         case discardEmpty      // no deliverable text: do not publish; the runner prompts to check the microphone and records "recording empty"
         case deliver(text: String, outcome: TranscriptDeliveryOutcome)  // auto paste
+        case deliverToTutorial
         case deliverToScreen   // fill back to the Other row: no paste, fill back the original text
     }
 
@@ -29,6 +28,8 @@ struct VoiceCompletionDecider {
             return .discardEmpty
         }
         switch delivery {
+        case .tutorialPreview:
+            return .deliverToTutorial
         case .focusedInput:
             let outcome = await transcriptPublisher.publish(result.polished)
             return .deliver(text: result.polished, outcome: outcome)

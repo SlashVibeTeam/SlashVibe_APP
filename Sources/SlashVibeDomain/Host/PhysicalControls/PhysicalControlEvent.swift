@@ -13,6 +13,8 @@ public enum PhysicalControlSourceKind: String, Sendable, Equatable {
 
 /// What the physical control did.
 public enum PhysicalControlEventKind: String, Sendable, Equatable {
+    /// A shortcut activation. Only the recording owner knows whether it starts or stops a take.
+    case toggleDictation
     case pushToTalkPressed
     case pushToTalkReleased
     case rotaryClockwise

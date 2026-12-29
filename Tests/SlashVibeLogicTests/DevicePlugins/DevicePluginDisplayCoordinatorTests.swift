@@ -56,6 +56,22 @@ private struct StubViewRenderer: DevicePluginViewRenderer {
     }
 }
 
+private actor SuspendedCardRenderer: DevicePluginViewRenderer {
+    private var completion: CheckedContinuation<Data?, Never>?
+    var isRendering: Bool { completion != nil }
+
+    func renderFrame(
+        _ view: DevicePluginView, packageRoot: URL, parameters: DevicePluginDisplayParameters
+    ) async -> Data? {
+        await withCheckedContinuation { completion = $0 }
+    }
+
+    func finish() {
+        completion?.resume(returning: Data([0xFF, 0xD8, 0xFF, 0xD9]))
+        completion = nil
+    }
+}
+
 private func waitUntil(
     timeout: TimeInterval = 5,
     sourceLocation: SourceLocation = #_sourceLocation,
@@ -363,6 +379,48 @@ struct DevicePluginDisplayCoordinatorTests {
         #expect(await linkServer.violations.isEmpty)
     }
 
+    private func whilePresentationIsBusy(
+        _ send: @Sendable () -> Void,
+        until delivered: @escaping @Sendable () async -> Bool
+    ) async throws {
+        let done = DispatchSemaphore(value: 0)
+        let witness = Task {
+            try await waitUntil(delivered)
+            done.signal()
+        }
+        let received = await MainActor.run {
+            send()
+            return done.wait(timeout: .now() + 2) == .success
+        }
+        try await witness.value
+        #expect(received)
+    }
+
+    @Test
+    func key4AdvancesOnlyOnceWhilePresentationIsBusyAndSleepReleasesTheSlot() async throws {
+        let (display, server, _, states) = await makeSelectedEnvironment(
+            configuration: .init(nameCardDelay: 10, nameCardMinimumDuration: 0), nap: Self.sleepingNap)
+        let inbound = AsyncStream.makeStream(of: ScreenInboundObservation.self)
+        let power = AsyncStream.makeStream(of: HostDisplayPowerState.self)
+        let channels = AsyncStream.makeStream(of: DisplayChannel.self)
+        await display.followDevice(input: .init { $0.finish() }, inbound: inbound.stream,
+                                   channels: channels.stream, power: power.stream)
+        try await whilePresentationIsBusy({
+            inbound.continuation.yield(.init(event: .inputStateInvalidated, bindingGeneration: .init(rawValue: 1)))
+            inbound.continuation.yield(.init(event: .sourceSwitchRequested(sampledMilliseconds: 22),
+                                             bindingGeneration: .init(rawValue: 1)))
+        }, until: { await server.displayAvailableSent == ["a.alpha"] })
+        await server.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: 30))
+        try await waitUntil { await states.latest()?.holder == "a.alpha" }
+        channels.continuation.yield(.plugin)
+        try await waitUntil { await states.latest()?.channel == .plugin }
+        power.continuation.yield(.asleep)
+        try await waitUntil { await server.notices(to: "a.alpha").contains(.stopped(.deviceUnavailable)) }
+        power.continuation.yield(.awake)
+        try await waitUntil { await server.displayAvailableSent == ["a.alpha", "a.alpha"] }
+        await display.stop()
+    }
+
     @Test
     func keyEventsRouteToDisplaySessionHolderAsKeyState() async throws {
         let (display, linkServer, displaySink) = makeEnvironment()
@@ -373,13 +431,16 @@ struct DevicePluginDisplayCoordinatorTests {
             await linkServer.notices(to: "a.alpha").contains(.started(parameters: .current, fps: 30))
         }
 
-        // KEY2 down (0x42 element 2 / value 1) and release (value 0) pass through one by one.
-        await display.deliverDeviceInput(
-            makeDisplayInput(kind: .key, value: 1, element: 2, eventID: 21))
-        await display.deliverDeviceInput(
-            makeDisplayInput(kind: .key, value: 0, element: 2, eventID: 22))
-
-        try await waitUntil { await linkServer.keyEvents(to: "a.alpha").count == 2 }
+        let input = AsyncStream.makeStream(of: DevicePluginDisplayInputEvent.self)
+        await display.followDevice(input: input.stream, inbound: .init { $0.finish() },
+                                   channels: .init { $0.finish() }, power: .init { $0.finish() })
+        let down = makeDisplayInput(kind: .key, value: 1, element: 2, eventID: 21)
+        let up = makeDisplayInput(kind: .key, value: 0, element: 2, eventID: 22)
+        try await whilePresentationIsBusy({
+            input.continuation.yield(down)
+            input.continuation.yield(up)
+        }, until: { await linkServer.keyEvents(to: "a.alpha").count == 2 })
+        await display.stop()
         let events = await linkServer.keyEvents(to: "a.alpha")
         #expect(events.map(\.key) == [.key2, .key2])
         #expect(events.map(\.pressed) == [true, false])
@@ -661,6 +722,26 @@ struct DevicePluginDisplayCoordinatorTests {
         await linkServer.emitFrame(
             DevicePluginFrameEvent(pluginID: "b.beta", jpeg: DevicePluginDisplayFrameFixture.baselineJPEG()))
         try await waitUntil { await displaySink.submitted.count == 1 }
+    }
+
+    @Test(.bug(id: "plugin-preview-probe-left-streaming", "Ignoring a display invitation must not leave the device in streaming mode"))
+    func unclaimedPreviewInvitationLeavesTheDeviceOnItsDashboard() async throws {
+        let logicalSink = StubDisplaySink()
+        let (display, linkServer, sink) = makeEnvironment(logicalDisplaySink: logicalSink)
+        await display.start()
+        await logicalSink.setActivation(.active(fps: 30, parameters: .current))
+        await display.setPreviewedPlugin("a.alpha")
+        await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: nil))
+        try await waitUntil {
+            await linkServer.notices(to: "a.alpha").contains(.started(parameters: .current, fps: 30))
+        }
+
+        await sink.setActivation(.active(fps: 30, parameters: .current))
+        await display.handleDeviceAvailable()
+        #expect(await linkServer.notices(to: "a.alpha").last == .stopped(.deviceUnavailable))
+        #expect(await sink.deactivateCount == 1)
+        await display.stop()
+        #expect(await sink.deactivateCount == 1)
     }
 
     @Test
@@ -1054,7 +1135,9 @@ struct DevicePluginDisplayCoordinatorTests {
         configuration: DevicePluginDisplayCoordinator.Configuration = .init(
             nameCardDelay: 0, nameCardMinimumDuration: 0),
         nap: @escaping @Sendable (TimeInterval) async throws -> Void = immediateNap,
-        logicalDisplaySink: StubDisplaySink? = nil
+        logicalDisplaySink: StubDisplaySink? = nil,
+        renderer: any DevicePluginViewRenderer = StubViewRenderer(jpeg: Self.nameCardJPEG),
+        speaker: StubSpeakerSink = StubSpeakerSink()
     ) async -> (
         display: DevicePluginDisplayCoordinator,
         linkServer: StubLinkServer,
@@ -1066,9 +1149,9 @@ struct DevicePluginDisplayCoordinatorTests {
         let display = DevicePluginDisplayCoordinator(
             linkServer: linkServer,
             displaySink: displaySink,
-            speakerSink: StubSpeakerSink(),
+            speakerSink: speaker,
             logicalDisplaySink: logicalDisplaySink,
-            viewRenderer: StubViewRenderer(jpeg: Self.nameCardJPEG),
+            viewRenderer: renderer,
             packageRoot: { _ in URL(fileURLWithPath: "/tmp", isDirectory: true) },
             nameCardCaption: { "no screen" },
             configuration: configuration,
@@ -1331,6 +1414,62 @@ struct DevicePluginDisplayCoordinatorTests {
         #expect(await states.latest()?.holder == nil)
         #expect(await linkServer.notices(to: "a.alpha").contains(.stopped(.pluginRequested)))
         #expect(await displaySink.deactivateCount == 0)
+        await display.stop()
+    }
+
+    @Test(.bug(id: "display-stop-blocked-by-name-card", "Stopping a selected plugin must silence it while the Mac renderer is stalled"))
+    func selectedPluginStopsBeforeItsNameCardCanRender() async throws {
+        let renderer = SuspendedCardRenderer()
+        let speaker = StubSpeakerSink()
+        let (display, server, sink, states) = await makeSelectedEnvironment(
+            configuration: .init(nameCardDelay: 10, nameCardMinimumDuration: 0),
+            nap: Self.sleepingNap, renderer: renderer, speaker: speaker)
+        await display.selectNextSource()
+        await server.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: 30))
+        try #require(await eventuallyHolds { await states.latest()?.holder == "a.alpha" })
+        await server.emitControl(.displayStopRequested(pluginID: "a.alpha"))
+        try #require(await eventuallyHolds { await renderer.isRendering })
+
+        #expect(await speaker.stopCount == 1)
+        #expect(await server.notices(to: "a.alpha").last == .stopped(.pluginRequested))
+        await server.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: 30))
+        await eventuallyHolds("the plugin can start again while the old name card is rendering") {
+            await server.notices(to: "a.alpha").filter { $0 == .started(parameters: .current, fps: 30) }.count == 2
+        }
+        await renderer.finish()
+        await display.stop()
+        #expect(await sink.submitted.isEmpty)
+    }
+
+    @Test(.bug(id: "display-sleep-during-name-card", "Sleep must release a display opened for a pending name card"))
+    func sleepReleasesTheSurfaceWhileTheFirstNameCardIsRendering() async throws {
+        let renderer = SuspendedCardRenderer()
+        let (display, _, sink, _) = await makeSelectedEnvironment(renderer: renderer)
+        await display.selectNextSource()
+        try #require(await eventuallyHolds { await renderer.isRendering })
+        await display.setHostDisplayPower(.asleep)
+        #expect(await sink.deactivateCount == 1)
+        await renderer.finish()
+        await display.stop()
+        #expect(await sink.submitted.isEmpty)
+        #expect(await sink.deactivateCount == 1)
+    }
+
+    @Test(.bug(id: "display-cancelled-card-activation", "An activation reply must still release the previous endpoint after takeover"))
+    func lateNameCardActivationReleasesOnlyTheOldEndpoint() async throws {
+        let (display, _, physical, _) = await makeSelectedEnvironment()
+        await physical.holdActivation()
+        await display.selectNextSource()
+        try #require(await eventuallyHolds { await physical.activationHeldCount == 1 })
+        await display.handleDeviceUnavailable()
+        let simulator = StubDisplaySink()
+        await simulator.setActivation(.active(fps: 30, parameters: .current))
+        await display.handleDeviceAvailable(sink: simulator, reportsDisplayChannel: false)
+        try #require(await eventuallyHolds { await !simulator.submitted.isEmpty })
+        await physical.releaseActivation()
+        await eventuallyHolds { await physical.deactivateCount == 1 }
+        #expect(await physical.submitted.isEmpty)
+        #expect(await simulator.deactivateCount == 0)
         await display.stop()
     }
 
@@ -1601,6 +1740,24 @@ struct DevicePluginDisplayCoordinatorTests {
             await linkServer.notices(to: "a.alpha").contains(.started(parameters: .current, fps: 30))
         }
         #expect(await linkServer.sentKeyEvents.isEmpty)
+        await display.stop()
+    }
+
+    @Test(.bug(id: "display-reopen-after-real-disconnect", "A disconnected plugin's pending activation must not reach its next connection"))
+    func disconnectDuringActivationReleasesTheScreenForAnotherPlugin() async throws {
+        let (display, server, sink) = makeEnvironment()
+        await display.start()
+        await sink.setActivation(.active(fps: 30, parameters: .current))
+        await sink.holdActivation()
+        await server.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: 30))
+        try #require(await eventuallyHolds { await sink.activationHeldCount == 1 })
+        await server.emit(.closed(pluginID: "a.alpha"))
+        await server.emit(.connected(pluginID: "a.alpha"))
+        await sink.releaseActivation()
+        await server.emitControl(.displayStartRequested(pluginID: "b.beta", fps: 30))
+        await eventuallyHolds { await server.notices(to: "b.beta") == [.started(parameters: .current, fps: 30)] }
+        #expect(await server.notices(to: "a.alpha").isEmpty)
+        #expect(await sink.deactivateCount == 1)
         await display.stop()
     }
 

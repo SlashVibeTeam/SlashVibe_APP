@@ -20,6 +20,12 @@ struct CaptureDeviceBinding: Sendable {
         try bind(audioUnit, deviceID, uid)
     }
 
+    func verify(audioUnit: AudioUnit?, expected: AudioDeviceID?) throws {
+        if let expected, currentDeviceID(audioUnit) != expected {
+            throw AudioInputResolutionError.deviceBindingFailed
+        }
+    }
+
     static let live = CaptureDeviceBinding(
         currentDeviceID: readCurrentDeviceID,
         bind: bindDevice

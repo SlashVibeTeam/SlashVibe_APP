@@ -22,10 +22,10 @@ struct CDCInputState {
     mutating func consume(_ report: USBInputReport) -> [ScreenInboundEvent] {
         switch report.kind {
         case .sourceLost:
-            return reestablish(keys: [], direction: .center, report: report)
+            return reestablish(keys: [], direction: .center)
         case .baseline:
             // When the device gives a baseline it also cancelled scrolling.
-            return reestablish(keys: report.keys, direction: report.direction, report: report)
+            return reestablish(keys: report.keys, direction: report.direction)
         case .change:
             break
         }
@@ -69,20 +69,19 @@ struct CDCInputState {
         return events
     }
 
-    /// Baseline and source invalidation void the previous state. If there was a held key, a deflected direction, or an in-progress scroll, notify the upper layer to clean up: that is not the user letting go.
+    /// A latched recording can still belong to the previous source with all keys up.
+    /// Only the first baseline has no previous gestures to interrupt.
     private mutating func reestablish(
         keys: USBInputReport.Keys,
-        direction: ScreenJoystickDirection,
-        report: USBInputReport
+        direction: ScreenJoystickDirection
     ) -> [ScreenInboundEvent] {
-        let hadSustainedInput = isEstablished
-            && (!self.keys.isEmpty || self.direction != .center || hostScroll != .none)
+        let replacingSource = isEstablished
         self.keys = keys
         locallyHandled = []
         self.direction = direction
         hostScroll = .none
         isEstablished = true
-        return hadSustainedInput ? [.inputStateInvalidated] : []
+        return replacingSource ? [.inputStateInvalidated] : []
     }
 
     private static func kind(_ key: USBInputReport.Keys, isDown: Bool) -> ScreenPhysicalInputKind {

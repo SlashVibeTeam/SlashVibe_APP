@@ -9,6 +9,15 @@ import Testing
 private actor StubManifestSource: UpdateManifestSource {
     var result: Result<UpdateManifest, any Error>
     private(set) var fetchCalls = 0
+    private var hold = false
+    private var pending: CheckedContinuation<Void, Never>?
+
+    func holdFetch() { hold = true }
+    func releaseFetch() {
+        hold = false
+        pending?.resume()
+        pending = nil
+    }
 
     init(result: Result<UpdateManifest, any Error> = .success(UpdateManifest(app: nil, deviceSets: []))) {
         self.result = result
@@ -20,6 +29,7 @@ private actor StubManifestSource: UpdateManifestSource {
 
     func fetchManifest(appVersion: String, channel: UpdateChannel) async throws -> UpdateManifest {
         fetchCalls += 1
+        if hold { await withCheckedContinuation { pending = $0 } }
         switch result {
         case .success(let manifest): return manifest
         case .failure(let error): throw error
@@ -142,6 +152,30 @@ struct SoftwareUpdateCoordinatorTests {
     }
 
     // MARK: Check
+
+    @Test(.bug(id: "update-start-after-stop", "A late launch check published an update after sign-out"))
+    func stoppedStartupCannotReplaceTheNextCheck() async throws {
+        let made = await make(manifestResult: .success(manifest(app: appEntry(version: "0.4.0"))))
+        await made.source.holdFetch()
+        let launch = Task { await made.coordinator.start() }
+        try #require(await eventuallyHolds { await made.source.fetchCalls == 1 })
+        await made.coordinator.stop()
+        await made.source.releaseFetch()
+        await launch.value
+        #expect(await made.coordinator.latestManifest() == nil)
+        #expect(await made.coordinator.snapshot().phase == .idle)
+        #expect(await made.coordinator.check(manual: true).phase == .available)
+    }
+
+    @Test(.bug(id: "update-check-cancelled", "A cancelled check blocked all subsequent checks"))
+    func cancellingACheckRestoresThePreviousOfferAndAllowsRetry() async {
+        let made = await make(manifestResult: .success(manifest(app: appEntry(version: "0.4.0"))))
+        let offer = await made.coordinator.check(manual: true)
+        await made.source.setResult(.failure(CancellationError()))
+        #expect(await made.coordinator.check(manual: true) == offer)
+        await made.source.setResult(.success(manifest(app: nil)))
+        #expect(await made.coordinator.check(manual: true).phase == .upToDate)
+    }
 
     @Test
     func newerEntryBecomesAvailable() async throws {

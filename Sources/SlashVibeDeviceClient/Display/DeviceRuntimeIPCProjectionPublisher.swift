@@ -118,6 +118,7 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
     private var resultPump: SnapshotResultPump?
 
     private var bindingGeneration: EndpointBindingGeneration?
+    private var connectionID: UUID?
     private var inFlight: InFlight?
     private var pending: DisplayProjectionEnvelope?
     /// After the same content is rejected by the device as illegal data, retry with just one more new attempt.
@@ -142,12 +143,18 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
                 await self?.settle($0)
             }
         }
-        if bindingGeneration != envelope.bindingGeneration {
-            // When the binding changes, everything the device side remembered before is void, and the next one starts from a full snapshot.
+        if bindingGeneration != envelope.bindingGeneration || connectionID != envelope.connectionID {
+            // Within one wire generation an old ACK can still arrive. Give the
+            // recovered board a fresh transaction number even for identical content.
+            if bindingGeneration == envelope.bindingGeneration {
+                chain.dropBaseline()
+            } else {
+                chain.restart()
+            }
             bindingGeneration = envelope.bindingGeneration
+            connectionID = envelope.connectionID
             inFlight = nil
             pending = nil
-            chain.restart()
             invalidPayloadRetriesLeft = 1
             givenUpContent = nil
         }
@@ -276,7 +283,7 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
                 "Display snapshot rejected by device sequence=\(sequence) snapshot=\(flight.transaction.snapshotNumber) reason=\(reasonText, privacy: .public)")
             // Handle first, then notify: publishes arriving after the notification see the handled state, and are queued after the re-registered one.
             let followUp = recover(flight, reason: reason)
-            commitContinuation.yield(.rejected(sequence: sequence, reason: reason))
+            commitContinuation.yield(.rejected(binding: flight.generation, sequence: sequence, reason: reason))
             if let next = followUp { _ = await send(next) }
         }
     }
@@ -297,7 +304,7 @@ public actor DeviceRuntimeIPCProjectionPublisher: DisplayProjectionPort {
         // Register the pending one first, then notify: publishes arriving after the notification are queued behind it and do not jump ahead of it.
         let followUp = takePending()
         commitContinuation.yield(
-            .applied(snapshotNumber: flight.transaction.snapshotNumber, snapshot: flight.envelope.snapshot))
+            .applied(binding: flight.generation, snapshotNumber: flight.transaction.snapshotNumber, snapshot: flight.envelope.snapshot))
         if let next = followUp { _ = await send(next) }
     }
 

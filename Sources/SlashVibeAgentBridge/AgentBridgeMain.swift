@@ -177,12 +177,31 @@ private func connectSocket(_ socketPath: String, nonBlocking: Bool = false) -> I
     return sock
 }
 
-private func sendLine(_ data: Data, on sock: Int32) -> Bool {
+/// One monotonic budget for the entire envelope. The status line is best effort
+/// and must never delay the user's original command.
+private func sendLine(_ data: Data, on sock: Int32, waitForSpace: Bool = true) -> Bool {
+    let flags = fcntl(sock, F_GETFL, 0)
+    guard flags >= 0, fcntl(sock, F_SETFL, flags | O_NONBLOCK) == 0 else { return false }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
     var bytes = data
     bytes.append(0x0A)
     return bytes.withUnsafeBytes { buffer in
         guard let base = buffer.baseAddress else { return false }
-        return send(sock, base, buffer.count, 0) == buffer.count
+        var offset = 0
+        while offset < buffer.count {
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else { return false }
+            let sent = send(sock, base.advanced(by: offset), buffer.count - offset, 0)
+            if sent > 0 { offset += sent; continue }
+            if sent < 0, errno == EINTR { continue }
+            guard sent < 0, waitForSpace, errno == EAGAIN || errno == EWOULDBLOCK else { return false }
+            var descriptor = pollfd(fd: sock, events: Int16(POLLOUT), revents: 0)
+            let timeout = max(1, Int32(remaining / .milliseconds(1)))
+            let ready = poll(&descriptor, 1, timeout)
+            if ready < 0, errno == EINTR { continue }
+            guard ready > 0, descriptor.revents & Int16(POLLOUT) != 0 else { return false }
+        }
+        return true
     }
 }
 
@@ -198,6 +217,7 @@ private func readResponseLine(on sock: Int32, timeout: TimeInterval) -> String? 
 
         var chunk = [UInt8](repeating: 0, count: 4_096)
         let bytesRead = recv(sock, &chunk, chunk.count, 0)
+        if bytesRead < 0, errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
         if bytesRead <= 0 { return nil }
         buffer.append(contentsOf: chunk.prefix(bytesRead))
         if let newlineIndex = buffer.firstIndex(of: 0x0A) {
@@ -238,7 +258,7 @@ private func relayStatusLine(_ raw: Data, args: RelayArgs) {
         ]
         if let envelope = buildEnvelope(payload: payload, context: context, deliveryMode: "fireAndForget"),
            let sock = connectSocket(args.socketPath, nonBlocking: true) {
-            _ = sendLine(envelope, on: sock)
+            _ = sendLine(envelope, on: sock, waitForSpace: false)
             _ = shutdown(sock, Int32(SHUT_WR))
             close(sock)
         }

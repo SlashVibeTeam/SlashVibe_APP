@@ -37,21 +37,14 @@ enum PhysicalControlComposition {
         ])
         let audioInputSettingsStore = AudioInputSettingsStore(defaults: AppPreferenceStore.current)
         let audioInputRoutingDiagnosticsStore = AudioInputRoutingDiagnosticsStore()
-        let uacAudioInputSource = UACAudioInputSource(
-            targetSampleRateProvider: {
-                SpeechSettingsSnapshot.storedSampleRate(from: AppPreferenceStore.current)
-            }
-        )
+        let uacAudioInputSource = UACAudioInputSource()
         // The simulated device mirror's beam amplitude follows the device microphone: every block captured by dictation is copied on a side path, and the dictation chain is unchanged.
         // The real device and simulated device each have their own device microphone hooked up, and whichever is capturing is followed.
         let voiceLevelObserver: @Sendable (AudioChunk) -> Void = { chunk in
             DeviceWindowVoiceLevel.shared.ingest(chunk.data, sampleRate: UInt32(chunk.format.sampleRate))
         }
         uacAudioInputSource.setPCMObserver(voiceLevelObserver)
-        let simulatedDeviceMicrophone = simulatedAudio?.makeMicrophone(
-            outputSampleRateProvider: {
-                SpeechSettingsSnapshot.storedSampleRate(from: AppPreferenceStore.current)
-            })
+        let simulatedDeviceMicrophone = simulatedAudio?.makeMicrophone()
         simulatedDeviceMicrophone?.setPCMObserver(voiceLevelObserver)
         let systemAudioInputSource = SystemMicCaptureSource(
             preferredDeviceUIDProvider: {
@@ -65,10 +58,6 @@ enum PhysicalControlComposition {
                     return nil
                 }
                 return selectedUID
-            },
-            targetSampleRateProvider: {
-                // Synced with voice settings: session.start declares the same source, avoiding a mismatch between byte rate and declared rate
-                SpeechSettingsSnapshot.storedSampleRate(from: AppPreferenceStore.current)
             }
         )
         // The dictation device microphone follows the endpoint: for the real device it is its UAC microphone, for the simulated device the selected input device.
@@ -103,9 +92,6 @@ enum PhysicalControlComposition {
             systemDeviceUIDProvider: {
                 AudioInputSettingsStore.preferredDeviceUID(from: AppPreferenceStore.current)
             },
-            outputSampleRateProvider: {
-                SpeechSettingsSnapshot.storedSampleRate(from: AppPreferenceStore.current)
-            },
             diagnosticsSink: { [audioInputRoutingDiagnosticsStore] snapshot in
                 Task { @MainActor in
                     audioInputRoutingDiagnosticsStore.ingest(snapshot)
@@ -114,9 +100,9 @@ enum PhysicalControlComposition {
         )
         // Plugin microphone dispatch capture and dictation capture each open the device microphone, and the system audio service reuses the same device;
         // the output sample rate is fixed to the subscription format and does not change with voice settings.
-        let pluginDeviceMicAudioInputSource = UACAudioInputSource(targetSampleRateProvider: { 16_000 })
+        let pluginDeviceMicAudioInputSource = UACAudioInputSource()
         // Without specifying a device it follows the macOS default input and is not bound; the dictation "audio source" setting governs dictation only.
-        let pluginSystemMicAudioInputSource = SystemMicCaptureSource(targetSampleRateProvider: { 16_000 })
+        let pluginSystemMicAudioInputSource = SystemMicCaptureSource()
 
         return Result(
             pushToTalkSource: pushToTalkSource,

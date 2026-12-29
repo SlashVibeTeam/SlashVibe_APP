@@ -9,6 +9,80 @@ import SlashVibeApplication
 @MainActor
 @Suite
 struct AccountPurchaseDisplayTests {
+    private let form = AccountStripeForm(clientSecret: "test", publishableKey: "test")
+
+    @Test
+    func checkoutFollowsPriceAndTaxUpdatesWithoutInventingMissingAmounts() {
+        let request = AccountPaymentPageRequest.checkout(sku: "pro_yearly", sessionId: "session", form: form)
+        var snapshot = AccountCoordinator.Snapshot()
+        let missing = AccountCheckoutDisplay(request, snapshot: snapshot)
+        #expect(missing.bigValue == AppCopy.accountUnavailable)
+        #expect(missing.bigSuffix == nil)
+        #expect(missing.formCopy.footnote == AppCopy.checkoutFootnoteNoInterval)
+        #expect(missing.rows.first?.title == AppCopy.checkoutPlanMissing)
+
+        snapshot.catalog = .loaded(PreviewAccountClient.catalog)
+        let offer = AccountCheckoutDisplay(request, snapshot: snapshot)
+        #expect(request.stripe.mode == .checkout)
+        #expect(offer.bigSuffix == AppCopy.checkoutPerYear)
+        #expect(offer.formCopy.footnote == AppCopy.checkoutFootnoteYearly)
+        #expect(offer.rows.last?.value == AppCopy.checkoutTaxPending)
+
+        var totals = AccountStripeFormView.Totals(currency: "usd", subtotal: 21_000, taxReady: true)
+        let incomplete = AccountCheckoutDisplay(request, snapshot: snapshot, totals: totals)
+        #expect(incomplete.rows.map(\.value) == [AppFormat.money(21_000, currency: "usd"),
+                                                AppCopy.accountUnavailable, AppCopy.accountUnavailable])
+        totals.tax = 1_050
+        totals.total = 22_050
+        totals.taxName = "VAT"
+        totals.taxPercentage = 5
+        let priced = AccountCheckoutDisplay(request, snapshot: snapshot, totals: totals)
+        #expect(priced.rows.map(\.value) == [AppFormat.money(21_000, currency: "usd"),
+                                            AppFormat.money(1_050, currency: "usd"),
+                                            AppFormat.money(22_050, currency: "usd")])
+        #expect(priced.rows.contains { $0.title == AppCopy.checkoutTaxNamed("VAT " + AccountDisplay.percent(5)) })
+    }
+
+    @Test
+    func aReservationKeepsTheSelectedOfferAndPromisesNoChargeToday() throws {
+        let price = try #require(PreviewAccountClient.catalog.price(sku: "lite_monthly")?.price)
+        let date = Date(timeIntervalSince1970: 1_900_000_000)
+        let request = AccountPaymentPageRequest.gift(name: "Lite", price: price, startsAt: date,
+                                                     setup: .init(setupIntentId: "gift", form: form))
+        let display = AccountCheckoutDisplay(request, snapshot: .init())
+        #expect(request.stripe.mode == .setup)
+        #expect(display.backTitle == AppCopy.checkoutBackToPlans)
+        #expect(display.formCopy.submitLabel == AppCopy.giftAuthorize)
+        #expect(display.bigValue == AccountDisplay.listPrice(price))
+        #expect(display.rows.first?.value == AppFormat.shortDateTime(date))
+        #expect(display.rows.last?.value == AppFormat.money(0, currency: price.currency))
+    }
+
+    @Test
+    func onlyRenewalRecoveryOffersToPayOnCardSaveAndLeavesTheAmountToTheServer() async throws {
+        let (defaults, cleanup) = makeEphemeralDefaults()
+        defer { cleanup() }
+        var snapshot = AccountCoordinator.Snapshot()
+        snapshot.catalog = .loaded(PreviewAccountClient.catalog)
+        snapshot.summary = .loaded(try await PreviewAccountClient(defaults: defaults).fetchSummary())
+        let changeRequest = AccountPaymentPageRequest.cardSetup(setupIntentId: "change", form: form, recovering: false)
+        let change = AccountCheckoutDisplay(changeRequest, snapshot: snapshot)
+        #expect(changeRequest.stripe.mode == .setup)
+        #expect(change.backTitle == AppCopy.checkoutBackToBilling)
+        #expect(change.formCopy.submitLabel == AppCopy.cardSave)
+        #expect(change.rows.last?.value == AppFormat.money(0, currency: "usd"))
+        #expect(change.finishingMessage == AppCopy.cardSaving)
+
+        let retryRequest = AccountPaymentPageRequest.cardSetup(setupIntentId: "retry", form: form, recovering: true)
+        let recovery = AccountCheckoutDisplay(retryRequest, snapshot: snapshot)
+        #expect(retryRequest.stripe.mode == .setup)
+        #expect(recovery.formCopy.submitLabel == AppCopy.cardSaveAndPay)
+        #expect(recovery.bigValue == "Pro")
+        #expect(recovery.rows.first?.valueIsError == true)
+        #expect(recovery.rows.last?.title == AppCopy.cardRecoverOnSave)
+        #expect(recovery.finishingMessage == AppCopy.paymentConfirming)
+    }
+
     private func invoice(status: String, reason: String?, planKey: String?) -> AccountInvoice {
         AccountInvoice(id: "in_1", status: status, billingReason: reason, currency: "usd",
                        amountDue: 2_613, amountPaid: status == "paid" ? 2_613 : 0,
@@ -62,8 +136,14 @@ struct AccountPurchaseDisplayTests {
         let sameYear = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 7, day: 15, hour: 12)))
         // Read in December, the next credits reset falls in January of the next year and still shows no year.
         let januaryReset = try #require(Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 2, hour: 12, minute: 52)))
+        let request = AccountPaymentPageRequest.checkout(sku: "pro_monthly", sessionId: "session", form: form)
+        var snapshot = AccountCoordinator.Snapshot()
+        snapshot.catalog = .loaded(PreviewAccountClient.catalog)
         for language in ["zh-Hans", "en"] {
             UserDefaults.standard.set(language, forKey: AppLocale.preferenceKey)
+            let display = AccountCheckoutDisplay(request, snapshot: snapshot)
+            #expect(display.formCopy.footnote == AppCopy.checkoutFootnoteMonthly)
+            #expect(display.bigSuffix == AppCopy.checkoutPerMonth)
             #expect(AppFormat.money(2_400, currency: "usd") == "$24")
             #expect(AppFormat.money(2_613, currency: "usd") == "$26.13")
             #expect(AppFormat.shortDateTime(nextYear, now: now).contains("2027"))

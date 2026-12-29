@@ -8,16 +8,22 @@ import Testing
 struct PluginDetailBodyTests {
     /// The marker color filling the preview: outer frame black background, content black background, so what is measured is the visible extent of the device screen's outer frame.
     private static let marker = NSColor(srgbRed: 1, green: 0, blue: 1, alpha: 1)
+    /// Stand-in for the tab bar: fixed height, drawn black like the rest of the canvas.
+    private static let tabsHeight: CGFloat = 30
 
     @Test("When detail content is scrolled to the bottom, the device screen preview is still fully shown and keeps the device screen aspect ratio",
           .bug(id: "plugin-preview-cropped-by-detail-scroll", "The preview is inside the scroll area; after the content scrolls its top is cropped and it looks flatter than the device screen"),
           arguments: [CGSize(width: 460, height: 600), CGSize(width: 460, height: 300)])
     func previewStaysWholeAtDeviceAspect(canvas: CGSize) throws {
-        let host = NSHostingView(rootView: PluginDetailBody(scrollCorner: .container(radius: Theme.Radius.card)) {
+        let host = NSHostingView(rootView: PluginDetailBody {
             DeviceScreenFrame { Color(nsColor: Self.marker) }
+        } tabs: {
+            Color.black.frame(height: Self.tabsHeight)
         } content: {
-            VStack(spacing: 0) {
-                ForEach(0..<40, id: \.self) { _ in Color.black.frame(height: 40) }
+            SVScrollView {
+                VStack(spacing: 0) {
+                    ForEach(0..<40, id: \.self) { _ in Color.black.frame(height: 40) }
+                }
             }
         }
         .frame(width: canvas.width, height: canvas.height, alignment: .top)
@@ -43,8 +49,9 @@ struct PluginDetailBodyTests {
         let aspect = logical.width / logical.height
         #expect(abs(visible.width / visible.height - aspect) < 0.03)
         #expect(visible.minY <= 1.5)
-        // If it fits it fills the panel width; if not, it yields the scroll area's minimum height, scaling down proportionally and centered.
-        let roomForPreview = canvas.height - Theme.Spacing.lg - PluginDetailBody<EmptyView, EmptyView>.scrollMinHeight
+        // If it fits it fills the panel width; if not, it yields the tab bar and the content's minimum height, scaling down proportionally and centered.
+        let roomForPreview = canvas.height - 2 * Theme.Spacing.lg - Self.tabsHeight
+            - PluginDetailBody<EmptyView, EmptyView, EmptyView>.contentMinHeight
         #expect(abs(visible.width - min(canvas.width, roomForPreview * aspect)) <= 3)
         #expect(abs(visible.midX - canvas.width / 2) <= 1.5)
     }

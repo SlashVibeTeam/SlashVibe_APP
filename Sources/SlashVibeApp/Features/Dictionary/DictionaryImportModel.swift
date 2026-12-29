@@ -89,20 +89,22 @@ final class DictionaryImportModel: ObservableObject {
     var onFailure: (() -> Void)?
 
     private let coordinator: UserDictionaryCoordinator
-    private var snapshotSubscription: AnyCancellable?
+    private var snapshotSubscription: Task<Void, Never>?
 
     init(coordinator: UserDictionaryCoordinator) {
         self.coordinator = coordinator
-        snapshotSubscription = coordinator.$snapshot
-            .dropFirst()
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let self, self.step == .review else { return }
+        snapshotSubscription = Task { [weak self] in
+            for await _ in coordinator.makeSnapshotStream() {
+                guard let self, !Task.isCancelled else { return }
+                guard self.step == .review else { continue }
                 var next = self.uiState
                 self.refreshSelectionValidation(&next)
                 if next != self.uiState { self.uiState = next }
             }
+        }
     }
+
+    deinit { snapshotSubscription?.cancel() }
 
     var canDismiss: Bool { step != .importing }
 
@@ -181,10 +183,17 @@ final class DictionaryImportModel: ObservableObject {
                 return
             }
             do {
-                let entries = try await coordinator.importWords(words) { imported, _ in
-                    self.uiState.importedCount = imported
+                let (progress, reporter) = AsyncStream.makeStream(of: Int.self, bufferingPolicy: .bufferingNewest(1))
+                let updates = Task {
+                    for await count in progress {
+                        guard !Task.isCancelled else { return }
+                        uiState.importedCount = count
+                    }
                 }
+                defer { reporter.finish(); updates.cancel() }
+                let entries = try await coordinator.importWords(words) { imported, _ in reporter.yield(imported) }
                 var finished = uiState
+                finished.importedCount = entries.count
                 finished.result = Result(
                     importedCount: entries.count,
                     duplicateCount: plan.duplicateCount,

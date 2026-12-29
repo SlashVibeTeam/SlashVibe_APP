@@ -9,11 +9,16 @@ public enum HostDisplayPowerMonitorError: Error, Equatable, Sendable {
     case noOnlineDisplays
 }
 
-@MainActor
-public final class HostDisplayPowerMonitor {
-    public private(set) var state: HostDisplayPowerState?
+/// Notifications and sample commits are synchronous, ordered turns on this
+/// monitor's queue. Sampling and sleeping run outside it and recheck the operation
+/// on return. A receiver may read the committed state or stop monitoring inline.
+public final class HostDisplayPowerMonitor: @unchecked Sendable {
+    private let events = DispatchQueue(label: "com.slashvibe.host-display-power")
+    private let onEvents = DispatchSpecificKey<Void>()
+    private var committed: HostDisplayPowerState?
+    public var state: HostDisplayPowerState? { ordered { committed } }
 
-    private struct Observation: @unchecked Sendable {
+    private struct Observation {
         let center: NotificationCenter
         let token: any NSObjectProtocol
     }
@@ -21,22 +26,22 @@ public final class HostDisplayPowerMonitor {
     private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "displayPower")
     private let workspaceNotifications: NotificationCenter
     private let applicationNotifications: NotificationCenter
-    private let readState: @MainActor () throws -> HostDisplayPowerState
-    private let readDisplayIDs: @MainActor () throws -> Set<CGDirectDisplayID>?
+    private let readState: @Sendable () throws -> HostDisplayPowerState
+    private let readDisplayIDs: @Sendable () throws -> Set<CGDirectDisplayID>?
     private let reconciliationInterval: Duration
     private let reconciliationSamples: Int
-    private let onChange: @MainActor (HostDisplayPowerState) -> Void
+    private let onChange: @Sendable (HostDisplayPowerState) -> Void
     private var observations: [Observation] = []
     private var workspacePowerState: HostDisplayPowerState?
     private var displayIDs: Set<CGDirectDisplayID>?
-    private var topologyReconciliation: Task<Void, Never>?
-    private var reconciliationID: UUID?
+    private var reconciliation: (id: UUID, task: Task<Void, Never>)?
+    private var session = UUID()
 
-    public convenience init(onChange: @escaping @MainActor (HostDisplayPowerState) -> Void) {
+    public convenience init(onChange: @escaping @Sendable (HostDisplayPowerState) -> Void) {
         self.init(
             workspaceNotifications: NSWorkspace.shared.notificationCenter,
             applicationNotifications: .default,
-            readState: Self.readSystemState,
+            readState: { try Self.readSystemState() },
             readDisplayIDs: { try Self.readOnlineDisplayIDs() },
             onChange: onChange
         )
@@ -45,11 +50,11 @@ public final class HostDisplayPowerMonitor {
     init(
         workspaceNotifications: NotificationCenter,
         applicationNotifications: NotificationCenter,
-        readState: @escaping @MainActor () throws -> HostDisplayPowerState,
-        readDisplayIDs: @escaping @MainActor () throws -> Set<CGDirectDisplayID>? = { nil },
+        readState: @escaping @Sendable () throws -> HostDisplayPowerState,
+        readDisplayIDs: @escaping @Sendable () throws -> Set<CGDirectDisplayID>? = { nil },
         reconciliationInterval: Duration = .milliseconds(250),
         reconciliationSamples: Int = 12,
-        onChange: @escaping @MainActor (HostDisplayPowerState) -> Void
+        onChange: @escaping @Sendable (HostDisplayPowerState) -> Void
     ) {
         self.workspaceNotifications = workspaceNotifications
         self.applicationNotifications = applicationNotifications
@@ -58,35 +63,48 @@ public final class HostDisplayPowerMonitor {
         self.reconciliationInterval = reconciliationInterval
         self.reconciliationSamples = reconciliationSamples
         self.onChange = onChange
+        events.setSpecific(key: onEvents, value: ())
+    }
+
+    private func ordered<T>(_ action: () -> T) -> T {
+        if DispatchQueue.getSpecific(key: onEvents) != nil { return action() }
+        return events.sync(execute: action)
     }
 
     public func start() {
-        guard observations.isEmpty else { return }
-        workspacePowerState = nil
-        displayIDs = try? readDisplayIDs()
-        observe(NSWorkspace.screensDidSleepNotification, center: workspaceNotifications, powerState: .asleep)
-        observe(NSWorkspace.screensDidWakeNotification, center: workspaceNotifications, powerState: .awake)
-        observe(NSApplication.didChangeScreenParametersNotification, center: applicationNotifications)
-        refresh(source: "start")
+        ordered {
+            guard observations.isEmpty else { return }
+            do { displayIDs = try readDisplayIDs() }
+            catch { Self.logger.error("Cannot read initial display topology: \(String(describing: error), privacy: .public)") }
+            observe(NSWorkspace.screensDidSleepNotification, center: workspaceNotifications, powerState: .asleep)
+            observe(NSWorkspace.screensDidWakeNotification, center: workspaceNotifications, powerState: .awake)
+            observe(NSApplication.didChangeScreenParametersNotification, center: applicationNotifications)
+            refresh(source: "start")
+        }
     }
 
     public func stop() {
-        for observation in observations { observation.center.removeObserver(observation.token) }
-        observations.removeAll()
-        cancelReconciliation()
-        workspacePowerState = nil
-        displayIDs = nil
+        ordered {
+            session = UUID()
+            for observation in observations { observation.center.removeObserver(observation.token) }
+            observations.removeAll()
+            cancelReconciliation()
+            workspacePowerState = nil
+            displayIDs = nil
+        }
     }
 
     deinit {
+        reconciliation?.task.cancel()
         for observation in observations { observation.center.removeObserver(observation.token) }
     }
 
     private func observe(_ name: Notification.Name, center: NotificationCenter,
                          powerState: HostDisplayPowerState? = nil) {
-        let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !self.observations.isEmpty else { return }
+        let token = center.addObserver(forName: name, object: nil, queue: nil) { [weak self, session] _ in
+            guard let self else { return }
+            self.ordered {
+                guard self.session == session else { return }
                 Self.logger.notice("Host display notification name=\(name.rawValue, privacy: .public)")
                 if let powerState {
                     self.handlePowerNotification(powerState, source: name.rawValue)
@@ -99,9 +117,8 @@ public final class HostDisplayPowerMonitor {
     }
 
     private func cancelReconciliation() {
-        topologyReconciliation?.cancel()
-        topologyReconciliation = nil
-        reconciliationID = nil
+        reconciliation?.task.cancel()
+        reconciliation = nil
     }
 
     private func handlePowerNotification(_ powerState: HostDisplayPowerState, source: String) {
@@ -135,16 +152,17 @@ public final class HostDisplayPowerMonitor {
                 return
             }
             let previous = displayIDs
-            if previous == nil && workspacePowerState == nil { refresh(source: source) }
-            if current == previous { refresh(source: source) }
-            if topologyReconciliation == nil {
+            // A workspace transition takes precedence until topology settles.
+            // A synchronous power query cannot change that decision.
+            if workspacePowerState == nil, previous == nil || current == previous { refresh(source: source) }
+            if reconciliation == nil {
                 displayIDs = current
                 scheduleReconciliation(source: source, expectedIDs: current,
                     waitForTopologyChange: current == previous && workspacePowerState != nil && current.count == 1)
             }
         } catch {
             Self.logger.error("Cannot read host display topology: \(String(describing: error), privacy: .public)")
-            if topologyReconciliation == nil {
+            if reconciliation == nil {
                 scheduleReconciliation(source: source, expectedIDs: displayIDs,
                     waitForTopologyChange: workspacePowerState != nil && displayIDs?.count == 1)
             }
@@ -153,60 +171,76 @@ public final class HostDisplayPowerMonitor {
 
     private func scheduleReconciliation(source: String, expectedIDs: Set<CGDirectDisplayID>?,
                                         waitForTopologyChange: Bool = false) {
+        guard !observations.isEmpty else { return }
         cancelReconciliation()
+        let operationID = UUID()
+        let task = sampleTopology(
+            source: source, expectedIDs: expectedIDs, waitForTopologyChange: waitForTopologyChange,
+            operationID: operationID
+        )
+        reconciliation = (operationID, task)
+    }
+
+    /// Only the topology at the notification edge must be read synchronously. Repeated CoreGraphics
+    /// queries and the stability window can progress while AppKit is busy.
+    private func sampleTopology(
+        source: String, expectedIDs: Set<CGDirectDisplayID>?, waitForTopologyChange: Bool,
+        operationID: UUID
+    ) -> Task<Void, Never> {
         let interval = reconciliationInterval
         let sampleLimit = reconciliationSamples
-        let operationID = UUID()
-        reconciliationID = operationID
-        // Stable samples prevent transient display enumeration from overriding the power event.
-        topologyReconciliation = Task { @MainActor [weak self] in
-            defer {
-                if self?.reconciliationID == operationID {
-                    self?.topologyReconciliation = nil
-                    self?.reconciliationID = nil
-                }
-            }
+        return Task { [weak self, readDisplayIDs, readState] in
             var ids = expectedIDs
             var changed = !waitForTopologyChange
             var previousSample: HostDisplayPowerState?
-            var stableSample: HostDisplayPowerState?
             var sampleCount = 0
             while true {
                 let delay = sampleCount < sampleLimit ? interval : interval * 4
                 do { try await Task.sleep(for: delay) } catch { return }
-                guard let self, !self.observations.isEmpty, !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return }
                 do {
-                    guard let before = try self.readDisplayIDs() else { return }
+                    guard let before = try readDisplayIDs() else {
+                        self?.commitSample(operationID) { $0.reconciliation = nil }
+                        return
+                    }
                     if before != ids {
                         ids = before
-                        self.displayIDs = before
+                        self?.commitSample(operationID) { $0.displayIDs = before }
                         changed = true
                         previousSample = nil
-                        stableSample = nil
                         sampleCount = 0
                     }
                     guard changed else {
                         sampleCount = min(sampleCount + 1, sampleLimit)
                         continue
                     }
-                    let sampled = try self.readState()
-                    guard try self.readDisplayIDs() == before else {
+                    guard !Task.isCancelled else { return }
+                    let sampled = try readState()
+                    guard !Task.isCancelled else { return }
+                    guard try readDisplayIDs() == before else {
                         previousSample = nil
-                        stableSample = nil
                         continue
                     }
-                    stableSample = sampled == previousSample ? sampled : nil
+                    let stable = sampled == previousSample
                     previousSample = sampled
                     sampleCount = min(sampleCount + 1, sampleLimit)
-                    guard sampleCount >= sampleLimit, let stableSample else { continue }
-                    self.workspacePowerState = nil
-                    self.publish(stableSample, source: source)
+                    guard sampleCount >= sampleLimit, stable else { continue }
+                    self?.commitSample(operationID) { monitor in
+                        monitor.workspacePowerState = nil
+                        monitor.publish(sampled, source: source)
+                    }
                 } catch {
                     previousSample = nil
-                    stableSample = nil
                     Self.logger.error("Cannot reconcile host display topology: \(String(describing: error), privacy: .public)")
                 }
             }
+        }
+    }
+
+    private func commitSample(_ id: UUID, _ apply: (HostDisplayPowerMonitor) -> Void) {
+        ordered {
+            guard reconciliation?.id == id else { return }
+            apply(self)
         }
     }
 
@@ -228,8 +262,8 @@ public final class HostDisplayPowerMonitor {
     }
 
     private func publish(_ current: HostDisplayPowerState, source: String) {
-        guard current != state else { return }
-        state = current
+        guard committed != current else { return }
+        committed = current
         Self.logger.notice("Host display power state=\(current.rawValue, privacy: .public) source=\(source, privacy: .public)")
         onChange(current)
     }

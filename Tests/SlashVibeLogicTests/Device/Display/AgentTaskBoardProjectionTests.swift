@@ -431,6 +431,43 @@ struct AgentTaskBoardProjectionTests {
         #expect(ordinaryCard.interaction == nil)
     }
 
+    @Test(arguments: [true, false])
+    func pendingFormShowsItsReminderAndOffersTheMacOnlyWithASessionToOpen(hasJumpTarget: Bool) throws {
+        let sessionID = SessionID(product: .claudeCode, productSessionID: "user-action")
+        let turnID = TurnID(sessionID: sessionID, turnKey: "turn-user-action")
+        let presence = AgentPresence(
+            session: SessionDescriptor(id: sessionID, title: "Form"),
+            turns: [turnID: Turn(
+                id: turnID,
+                startedAt: now.addingTimeInterval(-10),
+                taskPrompt: "Form",
+                activityLog: TurnActivityLog(
+                    turnID: turnID,
+                    activities: [.userInput(UserInputActivity(request: .userAction(UserActionRequest(
+                        id: UserInputID(turnID: turnID, kind: .userAction, requestKey: "elicitation"),
+                        requestedAt: now,
+                        server: "docs",
+                        responseCapability: .sourceOnly,
+                        prompt: UserActionPrompt(message: "MCP needs your attention.", destination: .mainWindow)
+                    ))))]
+                ),
+                state: .working(lastActivityAt: now)
+            )],
+            jumpAnchor: hasJumpTarget ? .application(.claudeDesktopSession(sessionID: "user-action")) : nil
+        )
+
+        let card = try #require(AgentTaskBoardProjection(ordering: .needsYouFirst).makeTaskBoard(
+            from: AgentMonitorSnapshot(presences: [sessionID: presence]),
+            generatedAt: now
+        ).cards.first)
+
+        #expect(card.boardState == .approve)
+        #expect(card.progressText == "MCP needs your attention.")
+        #expect(card.interaction?.kind == .hostHandoff)
+        #expect(card.interaction?.question == "MCP needs your attention.")
+        #expect(card.interaction?.waiting?.metadata?.canOpen == hasJumpTarget)
+    }
+
     @Test
     func planApprovalExplainsThatThePlanIsCompleteAndContinuesOnMac() throws {
         let plan = presence(

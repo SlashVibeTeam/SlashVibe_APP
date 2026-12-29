@@ -89,6 +89,35 @@ struct AgentMonitoringRuntimeTests {
         }
     }
 
+    @Test
+    func revokingClaudeReleasesThePendingRelayAndAFreshHolderCannotRestoreItsAnswerControl() async throws {
+        let scenario = try await ClaudeDataPlaneScenario.start()
+        let lane = scenario.lane
+        let coordinator = lane.lane.coordinator
+        let store = lane.lane.hookIntegration
+        let id = HookLaneScenario.sessionID
+        try await withTeardown({ await scenario.stop() }) {
+            try await lane.openTurnAndStartTool(promptLine: 30, toolLine: 31)
+            let relay = try await lane.blockingRelay(line: 32, event: "PermissionRequest")
+            try #require(await eventuallyHolds("the question has a live relay") {
+                await Self.question(on: coordinator, sessionID: id)?.responseCapability == .writeBack
+            })
+
+            store.setEnabled(false, for: .claudeCode)
+            try #require(await eventuallyHolds("revoking consent hides the card") {
+                await coordinator.latestSnapshot()?.presences[id] == nil
+            })
+            let result = try await relay.finish()
+            #expect(result.exitStatus == 0)
+            #expect(result.stdout.isEmpty)
+
+            store.setEnabled(true, for: .claudeCode)
+            try #require(await eventuallyHolds("the held session returns without the old relay", timeout: .seconds(20)) {
+                await Self.question(on: coordinator, sessionID: id)?.responseCapability == .sourceOnly
+            })
+        }
+    }
+
     // MARK: - Helpers
 
     /// The question waiting on the session's card.

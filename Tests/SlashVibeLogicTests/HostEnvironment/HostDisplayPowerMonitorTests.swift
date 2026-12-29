@@ -1,5 +1,6 @@
 import SlashVibeDeviceProtocols
 import AppKit
+import os
 import Testing
 @testable import SlashVibeInfrastructure
 @testable import SlashVibeDomain
@@ -22,21 +23,46 @@ struct HostDisplayPowerMonitorTests {
     func powerNotificationsCannotBeLostToAStaleCoreGraphicsRead() async {
         let workspace = NotificationCenter()
         let application = NotificationCenter()
-        let input = DisplayPowerTestInput()
+        let current = OSAllocatedUnfairLock(initialState: HostDisplayPowerState.awake)
+        let input = DisplayTopologyTestInput(displays: [:])
         let monitor = HostDisplayPowerMonitor(workspaceNotifications: workspace,
-            applicationNotifications: application, readState: { input.current },
-            onChange: { input.delivered.append($0) })
+            applicationNotifications: application, readState: { current.withLock { $0 } },
+            onChange: { input.receive($0) })
         monitor.start()
         defer { monitor.stop() }
         workspace.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
         await drainNotifications()
         #expect(monitor.state == .asleep)
         #expect(input.delivered == [.awake, .asleep])
-        input.current = .asleep
+        current.withLock { $0 = .asleep }
         workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
         await drainNotifications()
         #expect(monitor.state == .awake)
         #expect(input.delivered == [.awake, .asleep, .awake])
+    }
+
+    @Test
+    func aBackgroundNotificationCommitsSleepBeforeTheNextRedraw() async throws {
+        let workspace = NotificationCenter()
+        let input = DisplayTopologyTestInput(displays: [:])
+        let monitor = HostDisplayPowerMonitor(workspaceNotifications: workspace,
+            applicationNotifications: NotificationCenter(), readState: { .awake }, onChange: { input.receive($0) })
+        monitor.start()
+        let sleepNotification = NSWorkspace.screensDidSleepNotification
+        let completed = DispatchSemaphore(value: 0)
+        let result = Task.detached {
+            defer { completed.signal() }
+            workspace.post(name: sleepNotification, object: nil)
+            return monitor.state
+        }
+        try #require(receivedWhileBusy(completed))
+        #expect(await result.value == .asleep)
+        #expect(input.delivered == [.awake, .asleep])
+
+        monitor.stop()
+        workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        #expect(input.delivered == [.awake, .asleep])
+        #expect(monitor.state == .asleep)
     }
 
     @Test
@@ -46,7 +72,7 @@ struct HostDisplayPowerMonitorTests {
         let monitor = HostDisplayPowerMonitor(workspaceNotifications: workspace,
             applicationNotifications: application,
             readState: { try HostDisplayPowerMonitor.aggregate(Array(input.displays.values)) },
-            readDisplayIDs: { Set(input.displays.keys) }, reconciliationInterval: .milliseconds(10), onChange: { input.delivered.append($0) })
+            readDisplayIDs: { Set(input.displays.keys) }, reconciliationInterval: .milliseconds(10), onChange: { input.receive($0) })
         monitor.start()
         defer { monitor.stop() }
         input.displays[1] = true
@@ -64,7 +90,7 @@ struct HostDisplayPowerMonitorTests {
         let monitor = HostDisplayPowerMonitor(workspaceNotifications: workspace,
             applicationNotifications: application,
             readState: { try HostDisplayPowerMonitor.aggregate(Array(input.displays.values)) },
-            readDisplayIDs: { Set(input.displays.keys) }, reconciliationInterval: .milliseconds(10), onChange: { input.delivered.append($0) })
+            readDisplayIDs: { Set(input.displays.keys) }, reconciliationInterval: .milliseconds(10), onChange: { input.receive($0) })
         monitor.start()
         defer { monitor.stop() }
         workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
@@ -84,7 +110,7 @@ struct HostDisplayPowerMonitorTests {
             readDisplayIDs: {
                 guard input.topologyAvailable else { throw HostDisplayPowerMonitorError.noOnlineDisplays }
                 return Set(input.displays.keys)
-            }, reconciliationInterval: .milliseconds(10), onChange: { input.delivered.append($0) })
+            }, reconciliationInterval: .milliseconds(10), onChange: { input.receive($0) })
         monitor.start()
         defer { monitor.stop() }
         workspace.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
@@ -99,23 +125,68 @@ struct HostDisplayPowerMonitorTests {
         #expect(input.delivered == [.awake, .asleep, .awake])
     }
 
+    @Test
+    func samplingContinuesWhilePresentationIsBusyAndWakeRevokesAnOlderRead() async throws {
+        let workspace = NotificationCenter()
+        let input = DisplayTopologyTestInput(displays: [1: false, 2: false])
+        let sampling = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let probe = OSAllocatedUnfairLock(initialState: false)
+        let monitor = HostDisplayPowerMonitor(workspaceNotifications: workspace,
+            applicationNotifications: NotificationCenter(),
+            readState: {
+                if probe.withLock({ $0 }) {
+                    sampling.signal()
+                    _ = release.wait(timeout: .now() + 3)
+                    return .asleep
+                }
+                return .awake
+            },
+            readDisplayIDs: { Set(input.displays.keys) },
+            reconciliationInterval: .milliseconds(10), reconciliationSamples: 2,
+            onChange: { input.receive($0) })
+        monitor.start()
+        defer { monitor.stop() }
+        workspace.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        // The first sample alone cannot commit sleep. Revoke the second while it is still in flight.
+        probe.withLock { $0 = true }
+        let first = receivedWhileBusy(sampling)
+        release.signal()
+        let second = receivedWhileBusy(sampling)
+        probe.withLock { $0 = false }
+        workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        release.signal()
+        #expect(first && second)
+        await drainNotifications()
+        #expect(input.delivered == [.awake])
+    }
+
+    private func receivedWhileBusy(_ signal: DispatchSemaphore) -> Bool {
+        signal.wait(timeout: .now() + 2) == .success
+    }
+
     private func drainNotifications() async {
         for _ in 0..<10 { await Task.yield() }
     }
 }
 
-@MainActor
-private final class DisplayPowerTestInput {
-    var current: HostDisplayPowerState = .awake
-    var shouldFail = false
-    var delivered: [HostDisplayPowerState] = []
-}
+private final class DisplayTopologyTestInput: Sendable {
+    private let topology: OSAllocatedUnfairLock<[UInt32: Bool]>
+    private let available = OSAllocatedUnfairLock(initialState: true)
+    private let values = OSAllocatedUnfairLock(initialState: [HostDisplayPowerState]())
 
-@MainActor
-private final class DisplayTopologyTestInput {
-    var displays: [UInt32: Bool]
-    var delivered: [HostDisplayPowerState] = []
-    var topologyAvailable = true
-    var swapDuringPowerRead = false
-    init(displays: [UInt32: Bool]) { self.displays = displays }
+    init(displays: [UInt32: Bool]) { topology = OSAllocatedUnfairLock(initialState: displays) }
+
+    var displays: [UInt32: Bool] {
+        get { topology.withLock { $0 } }
+        set { topology.withLock { $0 = newValue } }
+    }
+
+    var topologyAvailable: Bool {
+        get { available.withLock { $0 } }
+        set { available.withLock { $0 = newValue } }
+    }
+
+    var delivered: [HostDisplayPowerState] { values.withLock { $0 } }
+    func receive(_ value: HostDisplayPowerState) { values.withLock { $0.append(value) } }
 }

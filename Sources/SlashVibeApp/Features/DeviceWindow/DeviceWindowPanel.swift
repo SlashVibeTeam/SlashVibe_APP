@@ -126,7 +126,7 @@ final class DeviceWindowPanel {
         if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
     }
 
-    func bind(display: ScreenCoordinator, availability: DeviceServiceAvailabilityObserver,
+    func bind(display: ScreenPresentationModel, availability: DeviceServiceAvailabilityObserver,
               device: SimulatedDevice, defaults: UserDefaults,
               plugins: DevicePluginStore) {
         self.defaults = defaults

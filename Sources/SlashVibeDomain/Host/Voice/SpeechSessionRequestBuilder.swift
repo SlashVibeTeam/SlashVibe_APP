@@ -5,8 +5,8 @@ import Foundation
 /// share the same logic, ensuring a retry behaves the same as the live chain at the time.
 public enum SpeechSessionRequestBuilder {
     /// - Throws: `SpeechFailure.languageUnsupported` when the recognition language in Settings is not offered by the
-    ///   provider that would take the session (`SpeechCapabilities.acceptsLanguage`). The server would answer only an
-    ///   unclassified `WS_CONFIG_INVALID`; failing here lets the user see that the language must change.
+    ///   provider that would take the session (`SpeechCapabilities.acceptsLanguage`). The server would answer only a
+    ///   code that does not name the language; failing here lets the user see that the language must change.
     public static func makeRequest(
         caps: SpeechCapabilities,
         settings: VoiceInputSettings,
@@ -34,7 +34,7 @@ public enum SpeechSessionRequestBuilder {
         // The sample rate is clamped by the same caps as the model (zero presets): the uploaded value must come from caps sampleRates,
         // and a locally persisted old value (such as the converged-and-retired 44100/48000) falls back to the first caps item —
         // otherwise the server's WS_CONFIG_INVALID fatally rejects the whole connection.
-        let knownSampleRates = caps.asrProviders.flatMap(\.sampleRates)
+        let knownSampleRates = resolvedProvider?.sampleRates ?? []
         let resolvedSampleRate = knownSampleRates.contains(settings.sampleRate)
             ? settings.sampleRate
             : (knownSampleRates.first ?? settings.sampleRate)
@@ -83,7 +83,7 @@ public enum SpeechSessionRequestBuilder {
             model: resolvedModel,
             sampleRate: resolvedSampleRate,
             language: language,
-            hotWords: settings.speechEngine == .slashVibeCloud && language == nil ? [] : resolvedHotWords,
+            hotWords: !settings.sendsHotWords || (settings.speechEngine == .slashVibeCloud && language == nil) ? [] : resolvedHotWords,
             smartCleanup: settings.polishEnabled,
             polish: resolvedPolish,
             sceneContext: sceneEligible ? sceneContext : nil,

@@ -8,7 +8,7 @@ struct SettingsDeviceSection: View {
     @StateObject private var wirelessHall: WirelessHallCalibrationModel
     @StateObject private var initialization: DeviceInitializationModel
     @StateObject private var screenSettings: ScreenSettingsModel
-    private let txPowerCoordinator: TXPowerCoordinator
+    private let txPowerCoordinator: TXPowerModel
     private let screenBoardLEDCoordinator: ScreenLEDCoordinator
     private let showsEngineering: Bool
 
@@ -18,7 +18,7 @@ struct SettingsDeviceSection: View {
         screenSettingsCoordinator: ScreenSettingsCoordinator,
         wirelessHallCoordinator: WirelessHallCalibrationCoordinator,
         initializationCoordinator: DeviceInitializationCoordinator,
-        txPowerCoordinator: TXPowerCoordinator,
+        txPowerCoordinator: TXPowerModel,
         screenBoardLEDCoordinator: ScreenLEDCoordinator,
         showsEngineering: Bool = true
     ) {

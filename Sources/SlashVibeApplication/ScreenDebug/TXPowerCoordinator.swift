@@ -1,128 +1,146 @@
-import Combine
 import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-/// Owns the TX battery sample read from and announced by the P4 runtime, and the local
-/// expiry of that sample. Settings request one initial read.
-@MainActor
-public final class TXPowerCoordinator: ObservableObject {
-    @Published public private(set) var snapshot = TXPowerSnapshot(state: .unknown)
-
-    /// A fresh TX percentage reply travels TX → RX → P4 → Mac. P4 HostLink
-    /// readiness alone cannot prove that the controller communication is alive.
-    public var hasVerifiedDeviceCommunication: Bool {
-        guard let endpoint = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID],
-              endpoint.status == .ready,
-              endpoint.bindingGeneration == observedBinding,
-              snapshot.state == .available,
-              let expiresAt else { return false }
-        return now() < expiresAt
-    }
-
+/// Pushes arrive synchronously in device order. The lock protects sample, deadline and
+/// read identity together. No I/O or presentation callback runs in the critical section.
+public final class TXPowerCoordinator: @unchecked Sendable {
+    private let lock = NSLock()
     private let reader: any TXBatterySource
     private let endpoints: any DeviceEndpointSource
-    /// Whether the current Screen endpoint is a loopback endpoint (simulated device): it has no controller, so battery level cannot be read.
-    private let isSimulatedEndpoint: @MainActor () -> Bool
-    private let now: () -> ContinuousClock.Instant
-    private var observationRevision: UInt64 = 0
-    private var connectionSubscription: AnyCancellable?
-    private var queryInFlight = false
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private let snapshots = AsyncStreamFanout<TXPowerSnapshot>(retainsLatest: true)
+    private var observed: ScreenEndpointState?
+    private var query: UUID?
     private var expirationTask: Task<Void, Never>?
+    private var connectionTask: Task<Void, Never>?
+    private var initialRead: Task<Void, Never>?
     private var expiresAt: ContinuousClock.Instant?
-    private var observedBinding: EndpointBindingGeneration?
 
     public init(reader: any TXBatterySource, endpoints: any DeviceEndpointSource,
-                isSimulatedEndpoint: @escaping @MainActor () -> Bool = { false },
-                now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }) {
+                now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }) {
         self.reader = reader
         self.endpoints = endpoints
-        self.isSimulatedEndpoint = isSimulatedEndpoint
         self.now = now
-        connectionSubscription = endpoints.endpointRegistryPublisher.sink { [weak self] _ in
-            // Keep publication outside the endpoint store's synchronous commit.
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.connectionChanged(self.endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID])
+        snapshots.yield(.init(state: .unknown))
+        let changes = endpoints.makeEndpointStream()
+        connectionTask = Task { [weak self] in
+            for await state in changes {
+                guard let self, !Task.isCancelled else { return }
+                self.lock.withLock {
+                    guard state == self.endpoints.endpointState else { return }
+                    self.observe(state, readOnReady: true)
+                }
             }
         }
     }
 
-    /// A single bounded read on opening settings; normal updates are the device's change events.
-    public func load() async { await refresh() }
+    deinit {
+        connectionTask?.cancel()
+        initialRead?.cancel()
+        expirationTask?.cancel()
+    }
+
+    public func makeSnapshotStream() -> AsyncStream<TXPowerSnapshot> {
+        snapshots.subscribe(.bufferingNewest(1))
+    }
+
+    /// A stale sample cannot certify a physical controller while a disconnect or timer
+    /// is still waiting for delivery. Settings and onboarding use the same evidence.
+    public var snapshot: TXPowerSnapshot {
+        lock.withLock {
+            let current = endpoints.endpointState
+            if current.isLoopback { return .init(state: .unavailable) }
+            guard let value = snapshots.retainedValue else { preconditionFailure("Missing TX power state") }
+            guard value.state == .available else { return value }
+            guard current.screen?.status == .ready,
+                  current.screen?.bindingGeneration == observed?.screen?.bindingGeneration else {
+                return .init(state: .disconnected)
+            }
+            guard let expiresAt, now() < expiresAt else { return .init(state: .stale) }
+            return value
+        }
+    }
+
+    public var hasVerifiedDeviceCommunication: Bool { snapshot.state == .available }
 
     public func receive(_ battery: USBTXBattery, bindingGeneration: EndpointBindingGeneration) {
-        guard let endpoint = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID],
-              endpoint.status == .ready, endpoint.bindingGeneration == bindingGeneration else { return }
-        observedBinding = bindingGeneration
-        observationRevision &+= 1
-        ingest(battery, receivedAt: now())
+        lock.withLock {
+            let state = endpoints.endpointState
+            guard !state.isLoopback, state.screen?.status == .ready,
+                  state.screen?.bindingGeneration == bindingGeneration else { return }
+            observe(state, readOnReady: false)
+            query = nil
+            ingest(battery, receivedAt: now())
+        }
     }
 
-    func connectionChanged(_ endpoint: DeviceEndpointSnapshot?) {
-        if isSimulatedEndpoint() {
+    private func observe(_ state: ScreenEndpointState, readOnReady: Bool) {
+        guard observed != state else { return }
+        let previous = observed
+        observed = state
+        guard previous?.screen?.bindingGeneration != state.screen?.bindingGeneration
+            || previous?.screen?.status != state.screen?.status || previous?.isLoopback != state.isLoopback else { return }
+        query = nil
+        initialRead?.cancel()
+        initialRead = nil
+        if state.isLoopback {
             clear(.unavailable)
-            return
-        }
-        let changed = observedBinding != endpoint?.bindingGeneration
-        observedBinding = endpoint?.bindingGeneration
-        if endpoint?.status == .disconnected || endpoint?.status == .connecting || endpoint?.status == .failed {
-            clear(.disconnected)
-        } else if endpoint?.status != .ready {
-            clear(.unavailable)
-        } else if changed {
+        } else if state.screen?.status == .ready {
             clear(.unknown)
-            // The device announces only changes. A binding that just became ready has seen no
-            // announcement yet, so read the current sample once.
-            Task { await refresh() }
+            if readOnReady {
+                initialRead = Task { [weak self] in await self?.refresh(initial: state) }
+            }
+        } else {
+            clear(state.screen?.status == .degraded ? .unavailable : .disconnected)
         }
     }
 
-    func refresh() async {
-        guard !queryInFlight, !Task.isCancelled else { return }
-        let endpoint = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
-        guard let endpoint, endpoint.status == .ready || endpoint.status == .degraded else {
-            clear(.disconnected)
-            return
+    public func load() async { await refresh(initial: nil) }
+
+    private func refresh(initial: ScreenEndpointState?) async {
+        let id = UUID()
+        let request = lock.withLock { () -> DeviceEndpointSnapshot? in
+            guard !Task.isCancelled else { return nil }
+            let state = endpoints.endpointState
+            if let initial {
+                guard initial == state, snapshots.retainedValue?.state == .unknown else { return nil }
+            }
+            observe(state, readOnReady: false)
+            guard !state.isLoopback, query == nil, let screen = state.screen,
+                  screen.status == .ready || screen.status == .degraded else { return nil }
+            query = id
+            return screen
         }
-        guard !isSimulatedEndpoint() else {
-            clear(.unavailable)
-            return
-        }
-        let revision = observationRevision
-        // The sample's age starts when the device produced the reply. Counting from the moment
-        // the read was sent charges the round trip to the sample, so it never outlives its window.
+        guard let request else { return }
+        // Charge the full round trip to the device's freshness window.
         let requestedAt = now()
-        queryInFlight = true
-        defer { queryInFlight = false }
-        do {
-            let observation = try await reader.readTXBattery()
-            guard !Task.isCancelled, observationRevision == revision else { return }
-            let current = endpoints.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
-            guard current?.status == .ready,
-                  current?.bindingGeneration == endpoint.bindingGeneration,
-                  observation.bindingGeneration == endpoint.bindingGeneration else {
-                connectionChanged(current)
-                return
-            }
-            observedBinding = endpoint.bindingGeneration
-            ingest(observation.battery, receivedAt: requestedAt)
-        } catch {
-            guard !Task.isCancelled, observationRevision == revision else { return }
-            switch error {
-            case ScreenDebugCommandError.runtimeSuspended:
-                clear(.paused)
-            case ScreenDebugCommandError.unavailable:
-                clear(.disconnected)
-            case ScreenDebugCommandError.unsupportedCapability:
-                clear(.unavailable)
-            default:
-                clear(.queryFailed)
+        let result: Result<TXBatteryObservation, Error>
+        do { result = .success(try await reader.readTXBattery()) }
+        catch { result = .failure(error) }
+
+        lock.withLock {
+            guard query == id else { return }
+            query = nil
+            let state = endpoints.endpointState
+            guard !Task.isCancelled, !state.isLoopback, state.screen?.status == request.status,
+                  state.screen?.bindingGeneration == request.bindingGeneration else { return }
+            switch result {
+            case .success(let observation):
+                guard state.screen?.status == .ready, observation.bindingGeneration == request.bindingGeneration else { return }
+                ingest(observation.battery, receivedAt: requestedAt)
+            case .failure(let error):
+                switch error {
+                case ScreenDebugCommandError.runtimeSuspended: clear(.paused)
+                case ScreenDebugCommandError.unavailable: clear(.disconnected)
+                case ScreenDebugCommandError.unsupportedCapability: clear(.unavailable)
+                default: clear(.queryFailed)
+                }
             }
         }
     }
 
-    func ingest(_ battery: USBTXBattery, receivedAt: ContinuousClock.Instant) {
+    private func ingest(_ battery: USBTXBattery, receivedAt: ContinuousClock.Instant) {
         guard battery.freshness == .fresh else {
             clear(battery.freshness == .stale ? .stale : .unavailable)
             return
@@ -145,8 +163,10 @@ public final class TXPowerCoordinator: ObservableObject {
         }
     }
 
-    func expireIfNeeded() {
-        if let expiresAt, now() >= expiresAt { clear(.stale) }
+    private func expireIfNeeded() {
+        lock.withLock {
+            if let expiresAt, now() >= expiresAt { clear(.stale) }
+        }
     }
 
     private func clear(_ state: TXPowerSnapshot.State) {
@@ -157,6 +177,6 @@ public final class TXPowerCoordinator: ObservableObject {
     }
 
     private func commit(_ value: TXPowerSnapshot) {
-        if snapshot != value { snapshot = value }
+        if snapshots.retainedValue != value { snapshots.yield(value) }
     }
 }

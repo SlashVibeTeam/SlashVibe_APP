@@ -30,7 +30,7 @@ public struct SessionLivenessEvidence: Sendable, Equatable {
 /// concrete-type method and does not enter the port. Lifecycle verdicts (validity, wrap-up, revival, zombie-turn death)
 /// belong to the shared layer (`SessionLivenessScanner` + `LivenessReducer`), and provider-side differences
 /// all converge into channel order and channel declarations. Production rules:
-/// - the array within a batch is keyed by `sessionID`, and each entry carries only that session's own verdict;
+/// - the facts array within a batch is keyed by `sessionID`, and each entry carries only that session's own verdict;
 /// - **channel weakening = that channel is `.silent`, and the merged output is `.frozen`** (the narrowing when the Claude registry is
 ///   is unavailable is expressed this way). A channel weakens when the files it reads are not readable or not read yet; a source the
 ///   agent program has not written holds nothing (design/mechanisms.md "Liveness evidence source protocol");
@@ -41,7 +41,6 @@ public struct SessionLivenessEvidence: Sendable, Equatable {
 /// The stream carries no error and does not terminate because a round could not be produced: both cases above are said with the
 /// stream's own vocabulary, and the cause is recorded at the adapter's boundary.
 public protocol SessionLivenessEvidenceSource: Sendable {
-    /// One batch of per-session evidence per probe round (entries within a batch share the same round's probe time, with
-    /// `checkedAt` stamped uniformly by the consumer).
-    var evidence: AsyncStream<[SessionLivenessEvidence]> { get }
+    /// One resident consumer keeps draining across pauses. A suspended or revoked round has no evidentiary value.
+    var evidence: AsyncStream<SessionLivenessBatch> { get }
 }

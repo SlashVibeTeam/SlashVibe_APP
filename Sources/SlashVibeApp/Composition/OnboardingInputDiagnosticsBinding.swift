@@ -17,7 +17,7 @@ final class OnboardingInputDiagnosticsBinding {
         task = Task { [weak display] in
             for await observation in inputDiagnostics {
                 guard !Task.isCancelled else { return }
-                display?.applyTutorialInputDiagnostics(
+                display?.practice.applyTutorialInputDiagnostics(
                     observation.diagnostics,
                     transportBindingGeneration: observation.bindingGeneration
                 )

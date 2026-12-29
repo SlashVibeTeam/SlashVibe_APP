@@ -32,6 +32,7 @@ struct DictationTranscriptionRetryEngineTests {
         #expect((starter.startRequests.first?.polish != nil) == polishEnabled)
         #expect(starter.client.sentPCM.reduce(0) { $0 + $1.count } == byteCount)
         #expect(starter.client.finalizeCallCount == 1)
+        #expect(starter.client.closeCallCount == 1)
         if polishEnabled {
             #expect(result.original == "Original")
             #expect(result.polished == "Polished")
@@ -96,8 +97,7 @@ private func makeEngine(
     settings: VoiceInputSettings = VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000)
 ) -> DictationTranscriptionRetryEngine {
     DictationTranscriptionRetryEngine(
-        speechSessionStarter: starter,
-        capabilitiesProvider: MockCapabilitiesProvider(capabilities: capabilities, error: capabilitiesError),
+        router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: capabilities, error: capabilitiesError)),
         settingsProvider: { settings },
         hotWordsProvider: { [] },
         sleepClock: ManualSleepClock(),

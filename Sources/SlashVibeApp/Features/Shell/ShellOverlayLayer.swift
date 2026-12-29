@@ -7,11 +7,11 @@ import SwiftUI
 /// dimming; dialogs dim the window and close on Esc.
 struct ShellOverlayLayer: View {
     @EnvironmentObject private var appServices: AppServices
-    @ObservedObject var account: AccountCoordinator
+    @ObservedObject var account: AccountStore
     @ObservedObject var router: ShellRouter
     let accountName: String
     let accountEmail: String?
-    var isSignedIn = true
+    var credentialState = LocalCredentialState.present
     var signIn = BrowserSignInSnapshot()
     var signInActions = BrowserSignInActions()
     let onSettings: () -> Void
@@ -32,7 +32,7 @@ struct ShellOverlayLayer: View {
                     onClose: router.dismiss, onSettings: onSettings,
                     onContact: { router.present(.contact) }, onHelp: onHelp,
                     onGettingStarted: { router.present(.rerunGuide) },
-                    isSignedIn: isSignedIn, signIn: signIn, signInActions: signInActions,
+                    credentialState: credentialState, signIn: signIn, signInActions: signInActions,
                     onSignOut: { router.present(.signOut) })
                     // The menu header must overlap the sidebar account row pixel for pixel, so this row does not jump on expansion:
                     // the sidebar row's top-left is at (xxl + xs, 48), and the menu header is at (outer margin + overlay inner padding + xs, outer margin + overlay inner padding + xxs).
@@ -49,7 +49,7 @@ struct ShellOverlayLayer: View {
                         account: AccountDisplay(account.snapshot),
                         updateBadge: appServices.updateBadgeStore.badge,
                         appVersion: appServices.updateBadgeStore.softwareSummary.availableVersionText,
-                        device: appServices.screenCoordinator,
+                        device: appServices.screenPresentation,
                         onUpdate: onUpdate, onOpenPlans: { router.present(.plans) }, onClose: router.dismiss)
                 }
                 // The panel's bottom status row must match the sidebar's to the pixel so it does not jump on expanding:
@@ -72,7 +72,7 @@ struct ShellOverlayLayer: View {
                                     onBack: { request.returnsToPlans ? router.present(.plans) : router.dismiss() },
                                     onVerify: { router.present(.paymentVerification($0)) },
                                     onFinished: finishPayment(from: .paymentPage(request)))
-                    .id(request.form.clientSecret.hashValue)
+                    .id(request.stripe.form.clientSecret.hashValue)
                     .transition(.opacity)
             case .paymentVerification(let request):
                 AccountPaymentDialog(request: request, account: account, onClose: router.dismiss,

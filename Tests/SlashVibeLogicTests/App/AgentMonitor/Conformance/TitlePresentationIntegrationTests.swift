@@ -75,10 +75,12 @@ import Testing
         // polling re-emits one alive beat (production = the scanner beat), and the next beat after the claim lands
         // promotes it, independent of delivery order.
         let delivered = await eventuallyHolds("the claim reaches the snapshot with its title") {
-            await coordinator.ingest([SessionLivenessEvent(
-                sessionID: Self.sessionID,
-                liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp), reliability: .authoritative),
-                checkedAt: Self.now)])
+            await coordinator.ingest(SessionLivenessBatch(
+                facts: [SessionLivenessEvidence(
+                    sessionID: Self.sessionID,
+                    liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp),
+                                     reliability: .authoritative))],
+                checkedAt: Self.now, activation: AgentMonitoringActivation()))
             return await coordinator.latestSnapshot()?.presences[Self.sessionID]?.session.title
                 == "Session 4"
         }
@@ -118,10 +120,12 @@ import Testing
         // Both the direct event and the claim are delivered through the stream, and their moments are unobservable; alive is idempotent and leaves no trace
         // for sessions without a candidate — re-emit by polling until the candidate is promoted and the title filled in, independent of delivery order.
         let titled = await eventuallyHolds("the late-arriving title reaches the snapshot") {
-            await coordinator.ingest([SessionLivenessEvent(
-                sessionID: Self.sessionID,
-                liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp), reliability: .authoritative),
-                checkedAt: Self.now)])
+            await coordinator.ingest(SessionLivenessBatch(
+                facts: [SessionLivenessEvidence(
+                    sessionID: Self.sessionID,
+                    liveness: .alive(AgentProcessIdentity(pid: 7001, launchTime: nil, kind: .guiApp),
+                                     reliability: .authoritative))],
+                checkedAt: Self.now, activation: AgentMonitoringActivation()))
             return await coordinator.latestSnapshot()?.presences[Self.sessionID]?.session.title
                 == "Late-arriving title"
         }

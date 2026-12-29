@@ -6,7 +6,7 @@ import SwiftUI
 /// The address holds no card data, so it uses the app's own fields and is saved to the backend
 /// (docs/modules/Account/account-api.md "Purchase inside the App", row "Billing address update").
 struct BillingAddressDialog: View {
-    @ObservedObject var account: AccountCoordinator
+    @ObservedObject var account: AccountStore
     let onClose: () -> Void
     let onFinished: (String) -> Void
 

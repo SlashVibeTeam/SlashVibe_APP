@@ -17,6 +17,7 @@ public struct SessionListOrderingMemory: Sendable {
     public static let moveDebounce: TimeInterval = 10
 
     private let startedAt: Date
+    private var quietUntil: Date?
     private var activity: [String: Date] = [:]
     private var seenTurns: [String: TurnID] = [:]
     private var freshTriggers: [String: Date] = [:]
@@ -31,6 +32,16 @@ public struct SessionListOrderingMemory: Sendable {
     /// A round started before `startedAt` does not trigger freshness: sessions already present at startup all start in the regular group.
     public init(startedAt: Date = Date()) {
         self.startedAt = startedAt
+    }
+
+    /// Device input freezes ordering for five seconds. Detail stays frozen
+    /// until navigation leaves it, even if the quiet period has elapsed.
+    mutating func noteDeviceInput(at date: Date) {
+        quietUntil = max(quietUntil ?? .distantPast, date.addingTimeInterval(5))
+    }
+
+    func isBrowsing(detailVisible: Bool, now: Date) -> Bool {
+        detailVisible || quietUntil.map { now < $0 } == true
     }
 
     /// Called before each list rebuild: updates effective activity time, freshness, and debounce ordering time.
@@ -100,9 +111,10 @@ public struct SessionListOrderingMemory: Sendable {
         return now.timeIntervalSince(viewed) >= Self.readHold
     }
 
-    /// The next time a "reorder is due": read-retention expiry, debounce expiry, freshness expiry. nil if none.
+    /// Wake on the earliest expiry of browsing, read retention, debounce or freshness.
     public func nextChange(after now: Date) -> Date? {
         var candidates: [Date] = []
+        if let quietUntil { candidates.append(quietUntil) }
         for date in viewedAt.values where date.addingTimeInterval(Self.readHold) > now {
             candidates.append(date.addingTimeInterval(Self.readHold))
         }

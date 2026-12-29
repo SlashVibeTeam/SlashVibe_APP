@@ -154,6 +154,40 @@
         }
       }
     },
+    "onboarding.agent.configConflict" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check the agent configuration. SlashVibe could not safely edit it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法安全修改配置，请检查 Agent 的配置文件。"
+          }
+        }
+      }
+    },
+    "onboarding.agent.recovery" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic recovery failed. Compare the agent configuration with its .slashvibe-backup file."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动恢复失败，请对照 .slashvibe-backup 备份检查 Agent 配置。"
+          }
+        }
+      }
+    },
     "onboarding.agent.error.generic" : {
       "extractionState" : "manual",
       "localizations" : {

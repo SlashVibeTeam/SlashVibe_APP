@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SlashVibeDomain
 import Testing
 @testable import SlashVibeApp
@@ -12,6 +13,7 @@ struct AutoLearningTranscriptPublisherTests {
         let publisher = AutoLearningTranscriptPublisher(
             base: RecordingPublisher(log: log), observer: SettlingObserver(log: log),
             isEnabled: { true },
+            isDeliverySuppressed: { false },
             recordUse: { text in log.append("use:\(text)") },
             learn: { correction in log.append("learn:\(correction.corrected)") }
         )
@@ -32,12 +34,31 @@ struct AutoLearningTranscriptPublisherTests {
         let publisher = AutoLearningTranscriptPublisher(
             base: RecordingPublisher(log: log, outcome: .copiedToClipboard), observer: SettlingObserver(log: log),
             isEnabled: { true },
+            isDeliverySuppressed: { false },
             recordUse: { text in log.append("use:\(text)") },
             learn: { _ in log.append("learn") }
         )
         _ = await publisher.publish("only")
         #expect(await eventuallyHolds { log.events.contains("use:only") })
         #expect(!log.events.contains("observe:only"))
+    }
+
+    @Test(.bug(id: "auto-learn-onboarding-practice", "Practice sentences spoken during onboarding counted as dictionary uses"))
+    func practiceTextThatIsNotDeliveredIsNeitherCountedNorWatched() async throws {
+        let log = Log()
+        let practicing = OSAllocatedUnfairLock(initialState: true)
+        let publisher = AutoLearningTranscriptPublisher(
+            base: RecordingPublisher(log: log), observer: SettlingObserver(log: log),
+            isEnabled: { true },
+            isDeliverySuppressed: { practicing.withLock { $0 } },
+            recordUse: { text in log.append("use:\(text)") },
+            learn: { _ in log.append("learn") }
+        )
+        #expect(await publisher.publish("practice") == .pasted)
+        practicing.withLock { $0 = false }
+        _ = await publisher.publish("real")
+        #expect(await eventuallyHolds { log.events.contains("use:real") && log.events.contains("observe:real") })
+        #expect(!log.events.contains("use:practice") && !log.events.contains("observe:practice"))
     }
 }
 

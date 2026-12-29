@@ -8,7 +8,7 @@ import SwiftUI
 /// Plan names, highlights, prices and per-tier credits come from `/app/v1/account/catalog`
 /// (docs/modules/Account/account-api.md "Catalog"); the summary decides whether a plan can be bought or upgraded to.
 struct PlansDialog: View {
-    @ObservedObject var account: AccountCoordinator
+    @ObservedObject var account: AccountStore
     let router: ShellRouter
     let onClose: () -> Void
 

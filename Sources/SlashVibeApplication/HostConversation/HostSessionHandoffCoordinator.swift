@@ -2,130 +2,116 @@ import Foundation
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
-@MainActor
-final class HostSessionHandoffCoordinator {
-    private struct PendingReturn {
+/// The operation number matches a device return. The local ID also distinguishes
+/// overlapping simulated jumps, which do not carry an operation number.
+struct HostSessionHandoffCoordinator: Sendable {
+    enum Outcome: Equatable {
+        case opened, failed, stale(opened: Bool)
+    }
+
+    enum Effect: Equatable {
+        case idle, restore(pid_t?), calibrate(JumpAnchor)
+    }
+
+    private struct PendingReturn: Sendable {
         let id: UUID
         let action: ScreenSemanticInteractionAction
-        let bindingGeneration: EndpointBindingGeneration?
         let anchor: JumpAnchor
         let processIdentifier: pid_t?
         let openedFromWaiting: Bool
         var taskID: UInt64 { action.taskID }
-        var jumpCompleted: Bool
-        var jumpFailed: Bool
-        var returnRequested: Bool
-        var navigationCurrent: Bool
+        enum Phase: Sendable { case opening, taken, returning, failed }
+        var phase = Phase.opening
+        var navigationCurrent = true
+
+        func scrollAnchor(taskID: UInt64, requireCompleted: Bool) -> JumpAnchor? {
+            guard navigationCurrent, self.taskID == taskID,
+                  phase == .taken || (!requireCompleted && phase == .opening) else { return nil }
+            return anchor
+        }
+
+        var voiceTarget: VoiceTarget? {
+            guard navigationCurrent else { return nil }
+            return phase == .taken ? .focusedInput : .unresolvedDetail
+        }
     }
 
-    /// An open from the device has a result: `taken` being true means the host has taken over this session.
-    typealias OpenSettledHandler = @MainActor (
-        _ action: ScreenSemanticInteractionAction, _ bindingGeneration: EndpointBindingGeneration, _ taken: Bool
-    ) -> Void
-
-    private let onJumpCompleted: @MainActor (JumpAnchor) -> Void
-    private let onOpenSettled: OpenSettledHandler
-    private let externalAppFocus: (any HostApplicationFocusPort)?
-    private let jumpPort: (any JumpAnchorExecutionPort)?
-    private let log: @Sendable (String, LogLevel) -> Void
     private var pendingReturn: PendingReturn?
-    private var jumpTask: Task<Void, Never>?
 
-    init(
-        externalAppFocus: (any HostApplicationFocusPort)?,
-        jumpPort: (any JumpAnchorExecutionPort)?,
-        log: @escaping @Sendable (String, LogLevel) -> Void,
-        onJumpCompleted: @escaping @MainActor (JumpAnchor) -> Void = { _ in },
-        onOpenSettled: @escaping OpenSettledHandler = { _, _, _ in }
-    ) {
-        self.externalAppFocus = externalAppFocus
-        self.jumpPort = jumpPort
-        self.log = log
-        self.onJumpCompleted = onJumpCompleted
-        self.onOpenSettled = onOpenSettled
+    var blockedTask: UInt64? {
+        pendingReturn?.voiceTarget == .unresolvedDetail ? pendingReturn?.taskID : nil
     }
 
-    var canOpen: Bool { jumpPort != nil }
+    func owns(_ id: UUID) -> Bool { pendingReturn?.id == id }
 
-    func open(
-        action: ScreenSemanticInteractionAction,
-        anchor: JumpAnchor,
-        bindingGeneration: EndpointBindingGeneration?,
-        openedFromWaiting: Bool = false,
-        stillCurrent: @escaping @MainActor () -> Bool = { true }
+    mutating func begin(
+        id: UUID, action: ScreenSemanticInteractionAction, anchor: JumpAnchor,
+        openedFromWaiting: Bool, captureOrigin: () -> pid_t?
     ) {
-        guard let jumpPort else { return }
+        // Consecutive jumps return to the first app, even when that app was unknown.
         let origin: pid_t?
-        if let pendingReturn, !pendingReturn.jumpFailed {
+        if let pendingReturn, pendingReturn.phase != .failed {
             origin = pendingReturn.processIdentifier
         } else {
-            do {
-                origin = try externalAppFocus?.captureExternalProcessIdentifier(beforeOpening: anchor)
-            } catch {
-                origin = nil
-                log("could not capture Screen return app: \(error)", .warning)
-            }
+            origin = captureOrigin()
         }
-        let id = UUID()
-        pendingReturn = PendingReturn(
-            id: id,
-            action: action,
-            bindingGeneration: bindingGeneration,
-            anchor: anchor,
-            processIdentifier: origin,
-            openedFromWaiting: openedFromWaiting,
-            jumpCompleted: false,
-            jumpFailed: false,
-            returnRequested: false,
-            navigationCurrent: true
-        )
-        let previousJump = jumpTask
-        jumpTask = Task { [weak self] in
-            // OS navigation can finish after a newer Screen command arrives.
-            // Serialize jumps so returning cannot be followed by an older jump.
-            await previousJump?.value
-            guard let self, self.pendingReturn?.id == id else { return }
-            guard stillCurrent() else {
-                self.discardStaleOpen(id, opened: false)
-                return
+        pendingReturn = PendingReturn(id: id, action: action, anchor: anchor,
+                                      processIdentifier: origin, openedFromWaiting: openedFromWaiting)
+    }
+
+    mutating func finish(_ id: UUID, outcome: Outcome) -> Effect? {
+        guard var pending = pendingReturn, pending.id == id else { return nil }
+        switch outcome {
+        case .failed:
+            if pending.phase == .returning {
+                pendingReturn = nil
+            } else {
+                pending.phase = .failed
+                pendingReturn = pending
             }
-            do {
-                try await jumpPort.open(anchor)
-                guard stillCurrent() else {
-                    self.discardStaleOpen(id, opened: true)
-                    return
-                }
-                if let opened = self.completeJump(id) {
-                    self.settleOpen(opened, taken: true)
-                    self.log("opened host session from Screen detail", .info)
-                }
-            } catch {
-                if let opened = self.cancel(id) {
-                    self.settleOpen(opened, taken: false)
-                }
-                self.log("failed to open host session from Screen detail: \(error)", .warning)
+            return .idle
+        case .stale(let opened):
+            pendingReturn = nil
+            return opened ? .restore(pending.processIdentifier) : .idle
+        case .opened:
+            if pending.phase == .returning {
+                pendingReturn = nil
+                return .restore(pending.processIdentifier)
             }
+            pending.phase = .taken
+            pendingReturn = pending
+            return pending.navigationCurrent ? .calibrate(pending.anchor) : .idle
         }
     }
 
     func scrollAnchor(taskID: UInt64, requireCompleted: Bool) -> JumpAnchor? {
-        guard let pending = pendingReturn, pending.navigationCurrent,
-              !pending.returnRequested, !pending.jumpFailed,
-              pending.taskID == taskID,
-              !requireCompleted || pending.jumpCompleted else { return nil }
-        return pending.anchor
+        pendingReturn?.scrollAnchor(taskID: taskID, requireCompleted: requireCompleted)
     }
 
     func controlsWaitingScroll(taskID: UInt64) -> Bool {
         pendingReturn?.openedFromWaiting == true && scrollAnchor(taskID: taskID, requireCompleted: true) != nil
     }
 
+    /// A new question ends the previous handoff permanently, even if the
+    /// original detail later comes back. Return still names the original open.
+    mutating func observeBoard(_ bindings: PublishedInteractionBindings) -> Bool {
+        // LIST revokes input before Return arrives. An unfinished jump still
+        // needs cancellation when the question it was opening is superseded.
+        guard let pending = pendingReturn,
+              pending.navigationCurrent || pending.phase == .opening || pending.phase == .returning else { return false }
+        let superseded = pending.openedFromWaiting
+            ? bindings.binding(forTaskID: pending.taskID)?.waitingID != pending.action.waitingID
+            : bindings.hasSelectableWaitingOptions(forTaskID: pending.taskID)
+        guard superseded else { return false }
+        pendingReturn?.navigationCurrent = false
+        return true
+    }
+
     /// Screen keeps the detail card visible after opening its host conversation.
     /// That successful handoff uses ordinary paste + explicit confirmation, not direct IPC.
     func voiceInputTarget(for taskID: UInt64) -> VoiceTarget? {
-        guard let pending = pendingReturn, pending.navigationCurrent, pending.taskID == taskID else { return nil }
-        guard pending.jumpCompleted, !pending.jumpFailed, !pending.returnRequested else { return .unresolvedDetail }
-        return .focusedInput
+        guard let pending = pendingReturn, pending.taskID == taskID else { return nil }
+        return pending.voiceTarget
     }
 
     func shouldBlockVoiceStart(taskID: UInt64?, activity: DisplayVoiceActivity) -> Bool {
@@ -136,7 +122,7 @@ final class HostSessionHandoffCoordinator {
     /// Returns true when navigation revokes host input ownership. Keep the
     /// return identity until ReturnHostSession arrives, even if navigation wins the race.
     @discardableResult
-    func observeNavigation(_ state: DisplayNavigationState) -> Bool {
+    mutating func observeNavigation(_ state: DisplayNavigationState) -> Bool {
         guard var pending = pendingReturn, pending.navigationCurrent else { return false }
         if state.page != .detail || state.detailTaskID != pending.taskID {
             pending.navigationCurrent = false
@@ -150,79 +136,22 @@ final class HostSessionHandoffCoordinator {
     /// may already have revoked input before the explicit return reaches Mac.
     /// A return only ends the open it names: same task, same operation number.
     /// The return may arrive with any snapshot sequence the device applied since the handoff.
-    @discardableResult
-    func requestReturn(_ action: ScreenSemanticInteractionAction) -> Bool {
-        guard var pending = pendingReturn,
-              pending.taskID == action.taskID,
-              pending.action.operationNumber == action.operationNumber else {
-            log("ignored Screen host-session return: no matching successful handoff", .debug)
-            return false
-        }
-        if pending.jumpFailed {
+    mutating func requestReturn(_ action: ScreenSemanticInteractionAction) -> Effect? {
+        guard var pending = pendingReturn, pending.taskID == action.taskID,
+              pending.action.operationNumber == action.operationNumber else { return nil }
+        switch pending.phase {
+        case .failed:
             pendingReturn = nil
-            return true
-        }
-        if !pending.jumpCompleted {
-            pending.returnRequested = true
+            return .idle
+        case .opening, .returning:
+            pending.phase = .returning
             pendingReturn = pending
-            return true
-        }
-        pendingReturn = nil
-        restore(processIdentifier: pending.processIdentifier)
-        return true
-    }
-
-    func reset() {
-        pendingReturn = nil
-    }
-
-    /// Only an open sent by the device has a result to reply with; actions from the simulated screen have no operation number.
-    private func settleOpen(_ pending: PendingReturn, taken: Bool) {
-        guard pending.action.kind == .openHostSession, pending.action.operationNumber != 0,
-              let bindingGeneration = pending.bindingGeneration else { return }
-        onOpenSettled(pending.action, bindingGeneration, taken)
-    }
-
-    private func completeJump(_ id: UUID) -> PendingReturn? {
-        guard var pending = pendingReturn, pending.id == id else { return nil }
-        jumpTask = nil
-        if pending.returnRequested {
+            return .idle
+        case .taken:
             pendingReturn = nil
-            restore(processIdentifier: pending.processIdentifier)
-        } else {
-            pending.jumpCompleted = true
-            pendingReturn = pending
-            if pending.navigationCurrent {
-                onJumpCompleted(pending.anchor)
-            }
-        }
-        return pending
-    }
-
-    private func discardStaleOpen(_ id: UUID, opened: Bool) {
-        guard let pending = pendingReturn, pending.id == id else { return }
-        pendingReturn = nil
-        jumpTask = nil
-        if opened { restore(processIdentifier: pending.processIdentifier) }
-        settleOpen(pending, taken: false)
-    }
-
-    private func cancel(_ id: UUID) -> PendingReturn? {
-        guard var pending = pendingReturn, pending.id == id else { return nil }
-        pending.jumpFailed = true
-        pendingReturn = pending
-        jumpTask = nil
-        return pending
-    }
-
-    private func restore(processIdentifier: pid_t?) {
-        guard let processIdentifier else { return }
-        guard let externalAppFocus else { return }
-        do {
-            try externalAppFocus.activate(processIdentifier: processIdentifier)
-            log("restored application after Screen ended host control", .info)
-        } catch {
-            log("failed to restore application after Screen ended host control: \(error)", .warning)
+            return .restore(pending.processIdentifier)
         }
     }
+
+    mutating func reset() { pendingReturn = nil }
 }

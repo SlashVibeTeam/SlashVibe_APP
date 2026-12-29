@@ -45,15 +45,21 @@ final class DictionaryPageModel: ObservableObject {
     private let coordinator: UserDictionaryCoordinator
     private var lastDeletedWord: String?
 
-    private var snapshotObservation: AnyCancellable?
+    private var snapshotObservation: Task<Void, Never>?
 
     init(coordinator: UserDictionaryCoordinator) {
         self.coordinator = coordinator
         // Auto-add to dictionary adds words to the dictionary in the background: refresh along with it while the page is open.
-        snapshotObservation = coordinator.$snapshot.dropFirst().sink { [weak self] snapshot in
-            self?.uiState.entries = snapshot.entries
+        snapshotObservation = Task { [weak self] in
+            for await _ in coordinator.makeSnapshotStream() {
+                guard let self, !Task.isCancelled else { return }
+                // A page command may have already presented a later edit.
+                self.refreshEntries()
+            }
         }
     }
+
+    deinit { snapshotObservation?.cancel() }
 
     func presentDuplicateSkippedToast() { presentToast(.duplicateSkipped, canUndo: false) }
 

@@ -9,10 +9,19 @@ import SwiftUI
 struct SettingsAccountChapter: View {
     @EnvironmentObject private var appServices: AppServices
     @EnvironmentObject private var router: ShellRouter
-    @EnvironmentObject private var account: AccountCoordinator
+    @EnvironmentObject private var account: AccountStore
 
     var body: some View {
-        if appServices.credentials.isLoggedIn { signedIn } else { signedOut }
+        switch appServices.credentials.credentialState {
+        case .present: signedIn
+        case .absent: signedOut
+        case .unavailable:
+            SVSettingsCard {
+                SVSettingsRow(title: L10n.AppMain.credentialsUnavailable) {
+                    SVSmallButton(title: AppCopy.tryAgain, action: appServices.credentials.retryCredentials)
+                }
+            }
+        }
     }
 
     /// The Settings page has no avatar menu, so the sign-in process is in this row: the title and description are replaced by the process, and the right side is replaced by the matching button.

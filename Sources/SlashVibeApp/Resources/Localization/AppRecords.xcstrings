@@ -783,6 +783,40 @@
         }
       }
     },
+    "records.toast.copyFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not copy to the clipboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法复制到剪贴板"
+          }
+        }
+      }
+    },
+    "records.toast.retryCopyFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcript saved, but copying failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "识别结果已保存，复制到剪贴板失败"
+          }
+        }
+      }
+    },
     "records.toast.retrySucceeded": {
       "extractionState": "manual",
       "localizations": {

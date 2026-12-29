@@ -15,9 +15,10 @@ struct AccountMenuAlignmentTests {
         let row = try render(sidebarRow)
         let router = ShellRouter()
         router.present(.accountMenu)
+        let client = PreviewAccountClient(defaults: UserDefaults(suiteName: "account-menu-alignment")!)
+        let account = AccountStore(coordinator: AccountCoordinator(client: client), signedIn: true)
         let menu = try render(
-            ShellOverlayLayer(account: AccountCoordinator(client: PreviewAccountClient(
-                                  defaults: UserDefaults(suiteName: "account-menu-alignment")!)),
+            ShellOverlayLayer(account: account,
                               router: router, accountName: "SlashVibe", accountEmail: "someone@example.com",
                               onSettings: {}, onHelp: {}, onUpdate: { _ in })
         )

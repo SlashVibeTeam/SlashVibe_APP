@@ -13,7 +13,7 @@ struct DeviceTutorialCoordinatorTests {
     @Test func mockBoardWaitsForPackingCompletionIncludingContentUpdates() {
         let subject = DeviceTutorialCoordinator()
         var deliveries: [TaskBoardSnapshot?] = []
-        subject.boardChanged = { deliveries.append($0) }
+        subject.setPracticeHandlers { deliveries.append($0) }
         subject.start()
         defer { subject.stop() }
         subject.continueAfterPermissions(granted: true, deviceReady: true)
@@ -36,7 +36,7 @@ struct DeviceTutorialCoordinatorTests {
         var saved = subject.snapshot
         saved.step = .voice
         var delivered: TaskBoardSnapshot?
-        subject.boardChanged = { delivered = $0 }
+        subject.setPracticeHandlers { delivered = $0 }
         subject.restore(saved)
         #expect(delivered != nil)
         saved.step = .split // Early checkpoints replay packing.
@@ -118,7 +118,6 @@ struct DeviceTutorialCoordinatorTests {
         var saved = subject.snapshot; saved.step = step
         subject.restore(saved)
         subject.practiceTargetIsFocused = { true }
-        subject.voiceIsRecording = { true }
         subject.boardIsAcknowledged = { true }
         subject.setReady(true)
         return subject
@@ -127,18 +126,20 @@ struct DeviceTutorialCoordinatorTests {
         .init(page: .detail, detailTaskID: task, viewedSnapshotNumber: 1)
     }
     private func record(_ subject: DeviceTutorialCoordinator, hold: Bool, text: String = "My actual words.") {
-        let start = Date()
-        _ = subject.consume(event(.pushToTalkPressed, at: start))
-        _ = subject.consume(event(.pushToTalkReleased, at: start.addingTimeInterval(hold ? 1 : 0.1)))
-        if !hold { _ = subject.consume(event(.pushToTalkPressed, at: start.addingTimeInterval(1))) }
-        subject.receive(.init(kind: .delivered(result: .init(original: "my actual words", polished: text), outcome: .pasted), startedAt: start, sessionDuration: 1, audio: nil))
+        preview(subject, gesture: hold ? .hold : .tap, text: text)
         subject.presentedDraft(text)
     }
+    private func preview(_ subject: DeviceTutorialCoordinator, gesture: TutorialVoiceCapture, text: String) {
+        let id = UUID()
+        #expect(subject.admitVoice { id } == id)
+        subject.receive(.init(kind: .tutorialPreview(result: .init(original: "my actual words", polished: text)),
+                              startedAt: Date(), sessionDuration: 1, audio: nil), id: id, gesture: gesture)
+    }
     private func cancelRecording(_ subject: DeviceTutorialCoordinator) {
-        let start = Date()
-        _ = subject.consume(event(.pushToTalkPressed, at: start))
-        _ = subject.consume(event(.dismissSelected))
-        subject.receive(.init(kind: .cancelled, startedAt: start, sessionDuration: 1, audio: nil))
+        let id = UUID()
+        #expect(subject.admitVoice { id } == id)
+        subject.receive(.init(kind: .cancelled, startedAt: Date(), sessionDuration: 1, audio: nil),
+                        id: id, gesture: .cancelled)
     }
     @Test func setupRequiresBothPermissionsAndVerifiedDeviceCommunication() {
         let subject = DeviceTutorialCoordinator(); subject.start()
@@ -303,7 +304,7 @@ struct DeviceTutorialCoordinatorTests {
         defer { subject.stop() }
         subject.guidanceHold = .zero
         // Like ScreenCoordinator, every new board invalidates the device navigation.
-        subject.boardChanged = { [weak subject] _ in subject?.invalidateDeviceNavigation() }
+        subject.setPracticeHandlers { [weak subject] _ in subject?.invalidateDeviceNavigation() }
         subject.navigation(.init(page: .list)) // Priority explanation: the waiting card turns WAITING.
         subject.navigation(detail(Self.otherB)) // Opening the waiting card starts the answer.
         #expect(subject.clarificationPhase == .answer)
@@ -403,13 +404,27 @@ struct DeviceTutorialCoordinatorTests {
         #expect(selecting.isFindingSession)
     }
 
+    @Test func onlyAStableWrongCardShowsTheReturnGesture() async throws {
+        let subject = subject(.select)
+        defer { subject.stop() }
+        subject.guidanceHold = .milliseconds(30)
+        subject.navigation(.init(page: .list))
+        subject.navigation(detail(Self.otherB))
+        #expect(subject.displayedMotion == "scroll")
+        subject.navigation(.init(page: .list))
+        #expect(subject.displayedMotion == "scroll")
+        subject.navigation(detail(Self.otherB))
+        try #require(await eventuallyHolds { await subject.isRecoveringPath })
+        #expect(subject.displayedMotion == "left")
+    }
+
     // The device shows a card as WAITING only once a board saying so reaches it.
     @Test(.bug(id: "onboarding-waiting-card-not-republished", "The waiting lesson began without sending the device a board that shows the card as WAITING"))
     func theDeviceSeesTheWaitingCardAsWaitingOnceTheListIsReached() {
         let subject = subject(.request)
         defer { subject.stop() }
         var boards: [TaskBoardSnapshot?] = []
-        subject.boardChanged = { boards.append($0) }
+        subject.setPracticeHandlers { boards.append($0) }
         subject.navigation(.init(page: .list))
         #expect(subject.clarificationPhase == .priority)
         let waiting = boards.last??.cards.first { $0.id == "onboarding-B" }
@@ -453,11 +468,7 @@ struct DeviceTutorialCoordinatorTests {
     }
     @Test func asrMustReachFocusedEditorBeforeTapIsAccepted() {
         let subject = subject(.voice)
-        let start = Date()
-        _ = subject.consume(event(.pushToTalkPressed, at: start))
-        _ = subject.consume(event(.pushToTalkReleased, at: start.addingTimeInterval(0.1)))
-        _ = subject.consume(event(.pushToTalkPressed, at: start.addingTimeInterval(1)))
-        subject.receive(.init(kind: .delivered(result: .init(original: "real", polished: "Real."), outcome: .pasted), startedAt: start, sessionDuration: 1, audio: nil))
+        preview(subject, gesture: .tap, text: "Real.")
         #expect(!subject.evidence.tapped)
         subject.presentedDraft("Different text")
         #expect(!subject.evidence.tapped)
@@ -472,7 +483,7 @@ struct DeviceTutorialCoordinatorTests {
         let content = OnboardingPracticeContent(title: "Same session", prompt: "Same request",
             context: "Same context", suggestedPrompt: "Suggested prompt", received: "Received", confirmed: "Confirmed")
         var delivered: TaskBoardSnapshot?
-        subject.boardChanged = { delivered = $0 }
+        subject.setPracticeHandlers { delivered = $0 }
         subject.setPracticeContent(content)
         #expect(subject.practiceContent == content)
         #expect(delivered?.cards[1].title == content.title)
@@ -521,13 +532,27 @@ struct DeviceTutorialCoordinatorTests {
         _ = subject.consume(event(.pressSecondary))
         #expect(finishRequests == 1)
     }
+    @Test func staleCancellationDoesNotEraseCurrentVoicePractice() {
+        let subject = subject(.voice)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let previous = UUID()
+        #expect(subject.admitVoice { previous } == previous)
+        subject.practiceFocusLost()
+        let current = UUID()
+        #expect(subject.admitVoice { current } == current)
+        subject.receive(.init(kind: .cancelled, startedAt: start, sessionDuration: 1, audio: nil),
+                        id: previous, gesture: .cancelled)
+        subject.receive(.init(
+            kind: .tutorialPreview(result: .init(original: "current words", polished: "Current words.")),
+            startedAt: start, sessionDuration: 1, audio: nil), id: current, gesture: .hold)
+        subject.presentedDraft("Current words.")
+        #expect(subject.evidence.held)
+        #expect(!subject.evidence.cancelled)
+        #expect(subject.snapshot.draft == "Current words.")
+    }
     @Test func cancellationMustBeObservedNotJustRequested() {
         let subject = subject(.voice)
-        let start = Date()
-        _ = subject.consume(event(.pushToTalkPressed, at: start))
-        _ = subject.consume(event(.dismissSelected))
-        #expect(!subject.evidence.cancelled)
-        subject.receive(.init(kind: .delivered(result: .init(original: "late", polished: "Late."), outcome: .pasted), startedAt: start, sessionDuration: 1, audio: nil))
+        preview(subject, gesture: .cancelled, text: "Late.")
         #expect(!subject.evidence.cancelled)
         #expect(subject.snapshot.draft.isEmpty)
         #expect(subject.snapshot.failure)
@@ -631,7 +656,7 @@ struct DeviceTutorialCoordinatorTests {
     @Test func visualPreviewSuppliesGuidanceWithoutStartingTheTutorial() {
         let subject = DeviceTutorialCoordinator()
         var boardPublishes = 0
-        subject.boardChanged = { _ in boardPublishes += 1 }
+        subject.setPracticeHandlers { _ in boardPublishes += 1 }
         for (step, motion) in [(DeviceTutorialCoordinator.Step.detail, "scroll"), (.scroll, "scroll"), (.voice, "button1")] {
             subject.prepareVisualPreview(step: step)
             #expect(subject.snapshot.step == step)

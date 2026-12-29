@@ -12,7 +12,7 @@ enum AgentComposition {
         let screenCoordinator: ScreenCoordinator
         let deviceEndpoint: ActiveDeviceEndpoint
         let screenSettingsCoordinator: ScreenSettingsCoordinator
-        let txPowerCoordinator: TXPowerCoordinator
+        let txPowerCoordinator: TXPowerModel
         let wirelessHallCoordinator: WirelessHallCalibrationCoordinator
         let deviceInitializationCoordinator: DeviceInitializationCoordinator
         let deviceFirmwareWorkflowCoordinator: DeviceFirmwareWorkflowCoordinator
@@ -51,21 +51,17 @@ enum AgentComposition {
         let deviceVoice = ScreenVoiceInputCoordinator(
             capture: voiceCoordinator,
             voiceState: voiceCoordinator,
-            focusedInputHandler: { kind in
-                voiceCoordinator.routePhysicalControlEvent(PhysicalControlEvent(source: .screen, kind: kind))
-            },
+            foregroundPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
             log: { SlashVibeLog.log($0, category: .voice, level: $1) }
         )
         weak var screenCoordinator: ScreenCoordinator?
-        let txPowerCoordinator = TXPowerCoordinator(
+        let powerCoordinator = TXPowerCoordinator(
             reader: DeviceRuntimeIPCDebugAdapter(transport: debugPort),
-            endpoints: deviceEndpointStore,
-            // The loopback endpoint (simulated device) has no controller to read: do not send reads to the real device's debug port.
-            isSimulatedEndpoint: {
-                screenCoordinator?.connectionState.isLoopback == true
-            }
+            endpoints: deviceEndpointStore
         )
+        let txPowerCoordinator = TXPowerModel(coordinator: powerCoordinator)
         let keymapCoordinator = KeymapComposition.makeCoordinator()
+        let claudeScroll = ClaudeConversationScrollAdapter()
         let screen = ScreenComposition.make(
             monitor: monitor.coordinator,
             deviceEndpointStore: deviceEndpointStore,
@@ -75,34 +71,28 @@ enum AgentComposition {
             projectionPort: projectionPort,
             simulatedDevice: simulatedDevice,
             voiceCoordinator: deviceVoice,
-            voiceInputHandler: { kind, target, otherCandidate in
-                if let otherCandidate, kind == .pushToTalkPressed {
-                    // Dictation inside the Screen's Other row is started by the Screen coordinator, which reports to the device.
-                    if screenCoordinator?.beginScreenOtherDictation(otherCandidate) == false {
-                        deviceVoice.repeatActiveCapture()
-                    }
-                    return
-                }
+            voiceInputHandler: { kind, target in
                 // Tutorial owns its capture target. The physical-control branch's contextual
                 // voice path must not bypass its interceptor into a real host session.
-                if screenCoordinator?.tutorial != nil {
+                if screenCoordinator?.practice.tutorial != nil {
                     voiceCoordinator.routePhysicalControlEvent(PhysicalControlEvent(source: .screen, kind: kind))
                     return
                 }
-                deviceVoice.handle(kind, target: target)
+                voiceCoordinator.routeScreenInput(kind, target: target, from: deviceVoice)
             },
             screenOtherDictation: deviceVoice,
             undoCurrentInputHandler: { voiceCoordinator.undoCurrentInput() },
-            voiceInputResetHandler: { deviceVoice.reset() },
+            deviceVoice: deviceVoice,
             txBatteryHandler: { battery, generation in
-                txPowerCoordinator.receive(battery, bindingGeneration: generation)
+                powerCoordinator.receive(battery, bindingGeneration: generation)
             },
             tokenMetricsObservation: monitor.tokenMetrics,
             externalAppFocus: DeviceHostApplicationFocusAdapter(),
-            jumpPort: DeviceHostSessionJumpAdapter(
-                otherHosts: monitor.jumpExecutor, claudeGuiSessionID: monitor.claudeGuiSessionID),
-            hostScrollPort: HostConversationScrollRouter(
-                codex: CodexConversationScrollAdapter(), claude: monitor.claudeScroll),
+            jumpPort: DeviceHostSessionJumpAdapter(executor: monitor.jumpExecutor) { cli, gui in
+                await claudeScroll.bind(cliSessionID: cli, guiSessionID: gui)
+            },
+            hostScrollRouter: HostConversationScrollRouter(
+                codex: CodexConversationScrollAdapter(), claude: claudeScroll),
             logHandler: { message, level in
                 SlashVibeLog.log(message, category: .display, level: level)
             },
@@ -110,9 +100,10 @@ enum AgentComposition {
                 AppPreferenceStore.current.string(forKey: AppPreferenceKeys.AgentSessions.ordering)
                     .flatMap(AgentSessionOrdering.init(rawValue:)) ?? .default
             },
-            keymap: { keymapCoordinator.snapshot.keymap },
+            keymap: { keymapCoordinator.inputMapping },
             frontmostApplication: { KeymapComposition.frontmostApplication() },
-            keymapActionHandler: KeymapComposition.actionHandler(voiceCoordinator: voiceCoordinator)
+            keymapStepRunner: KeymapComposition.stepRunner,
+            keymapBuiltinHandler: KeymapComposition.builtinHandler(voiceCoordinator: voiceCoordinator)
         )
         screenCoordinator = screen.screenCoordinator
         monitorRuntime.observeScreen(screen.screenCoordinator)
@@ -141,11 +132,11 @@ enum AgentComposition {
             deviceInspector: maintenancePort,
             deviceRestarter: maintenancePort,
             currentScreenEndpoint: { [deviceEndpointStore] in
-                await deviceEndpointStore.endpointRegistry[
+                deviceEndpointStore.endpointRegistry[
                     DeviceEndpointStore.primaryScreenEndpointID
                 ]
             },
-            isVoiceBusy: { await voiceCoordinator.isBusyForDeviceMaintenance }
+            isVoiceBusy: { voiceCoordinator.isBusyForDeviceMaintenance }
         )
         let screenDebugControlHandler = ScreenDebugComposition.make(
             transport: debugPort,

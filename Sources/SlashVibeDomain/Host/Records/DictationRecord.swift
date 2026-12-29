@@ -158,12 +158,16 @@ public protocol DictationRecordStore: Sendable {
     func append(_ record: DictationRecord) async throws
     /// Most recent records, sorted new -> old, at most `DictationRecordLimit.maxRecords`.
     func latestRecords() async throws -> [DictationRecord]
+    /// Read back one persisted take even when the history list has not refreshed.
+    func record(forID id: UUID) async throws -> DictationRecord
     /// Delete a single record and its audio file; throws `recordNotFound` if the record does not exist.
     func deleteRecord(id: UUID) async throws
     /// Delete all records and all audio files.
     func deleteAllRecords() async throws
     /// Absolute path of the audio file; returns nil if the file does not exist.
     func audioFileURL(forFileName fileName: String) async -> URL?
+    /// Resolve the persisted recording after destination selection. Leave an existing file intact on failure.
+    func exportAudio(id: UUID, to destination: URL) async throws
     /// Retry transition: updates text, polish execution status, attempt count and server session id (status is derived from content); the audio file is left untouched.
     /// `interrupted` is the marker's value after the transition, passed explicitly by the caller. A successful retry passes false: the retry session's outcome replaces the original one (delivered).
     /// A failed retry passes the record's current value: an interrupted record stays interrupted instead of being derived as delivered from its first-half text.

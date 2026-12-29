@@ -24,14 +24,15 @@ final class AppServices: ObservableObject {
     let capabilitiesProvider: any SpeechCapabilitiesSource
     let userDictionary: UserDictionaryCoordinator
     let usageStatsStore: any UsageStatsStore
-    let homeStats: HomeStatsCoordinator
+    let homeStats: HomeStatsStore
     let dictationHistory: DictationHistoryCoordinator
     let recordsPageModel: RecordsPageModel
     let audioInputSettings: AudioInputSettingsStore
     let audioInputRoutingDiagnostics: AudioInputRoutingDiagnosticsStore
     let screenCoordinator: ScreenCoordinator
+    let screenPresentation: ScreenPresentationModel
     let screenSettingsCoordinator: ScreenSettingsCoordinator
-    let txPowerCoordinator: TXPowerCoordinator
+    let txPowerCoordinator: TXPowerModel
     let screenBoardLEDCoordinator: ScreenLEDCoordinator
     let wirelessHallCoordinator: WirelessHallCalibrationCoordinator
     let deviceInitializationCoordinator: DeviceInitializationCoordinator
@@ -68,7 +69,7 @@ final class AppServices: ObservableObject {
     let keymapRecordingShield: KeymapRecordingShield
     /// Account, quota and payment (`/app/v1/account/*`). The sidebar, overlays and settings chapters each observe it,
     /// not forwarded by AppServices.
-    let account: AccountCoordinator
+    let account: AccountStore
     /// Error floating window (global errors and event notices other than the recording capsule). The main window and the menu bar each observe it, not forwarded by AppServices.
     let notices = NoticeCenter()
     /// Subscription for plugin errors into the floating window; lives as long as AppServices.
@@ -85,14 +86,15 @@ final class AppServices: ObservableObject {
         capabilitiesProvider: any SpeechCapabilitiesSource,
         userDictionary: UserDictionaryCoordinator,
         usageStatsStore: any UsageStatsStore,
-        homeStats: HomeStatsCoordinator,
+        homeStats: HomeStatsStore,
         dictationHistory: DictationHistoryCoordinator,
         recordsPageModel: RecordsPageModel,
         audioInputSettings: AudioInputSettingsStore,
         audioInputRoutingDiagnostics: AudioInputRoutingDiagnosticsStore,
         screenCoordinator: ScreenCoordinator,
+        screenPresentation: ScreenPresentationModel,
         screenSettingsCoordinator: ScreenSettingsCoordinator,
-        txPowerCoordinator: TXPowerCoordinator,
+        txPowerCoordinator: TXPowerModel,
         screenBoardLEDCoordinator: ScreenLEDCoordinator,
         wirelessHallCoordinator: WirelessHallCalibrationCoordinator,
         deviceInitializationCoordinator: DeviceInitializationCoordinator,
@@ -128,6 +130,7 @@ final class AppServices: ObservableObject {
         self.audioInputSettings = audioInputSettings
         self.audioInputRoutingDiagnostics = audioInputRoutingDiagnostics
         self.screenCoordinator = screenCoordinator
+        self.screenPresentation = screenPresentation
         self.screenSettingsCoordinator = screenSettingsCoordinator
         self.txPowerCoordinator = txPowerCoordinator
         self.screenBoardLEDCoordinator = screenBoardLEDCoordinator
@@ -151,9 +154,9 @@ final class AppServices: ObservableObject {
         self.keymap = keymap
         self.loginItem = loginItem
         self.keymapRecordingShield = keymapRecordingShield
-        self.account = account
+        self.account = AccountStore(coordinator: account, signedIn: credentials.isLoggedIn)
         self.pluginNoticeFeed = PluginNoticeFeed(center: notices, coordinator: devicePlugins)
-        self.accountActivity = AccountActivityBinding(account: account, credentials: credentials, recording: recording)
+        self.accountActivity = AccountActivityBinding(account: self.account, credentials: credentials, recording: recording)
         hookIntegration.notices = notices
 
         forwardChanges(from: recording)

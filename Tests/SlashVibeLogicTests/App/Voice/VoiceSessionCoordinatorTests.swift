@@ -1,7 +1,8 @@
 import Combine
 import Foundation
+import os
 import Testing
-import SlashVibeApplication
+@testable import SlashVibeApplication
 import SlashVibeDomain
 import SlashVibeInfrastructure
 
@@ -32,7 +33,8 @@ struct VoiceSessionCoordinatorTests {
         try await eventually { coordinator.snapshot.state == .recording }
 
         physicalControls.send(PhysicalControlEvent(source: .onScreenButton, kind: .pushToTalkReleased))
-        try await eventually { coordinator.snapshot.state == .finalizing }
+        try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
+        #expect(coordinator.snapshot.state == .finalizing)
 
         starter.client.emit(.final(text: "hello world", secondPass: nil))
         starter.client.emit(.closed)
@@ -66,6 +68,85 @@ struct VoiceSessionCoordinatorTests {
 
         #expect(starter.startRequests.count == 1)
         #expect(coordinator.snapshot.state == .recording)
+    }
+
+    @Test(.bug(id: "voice-pending-press-dismiss", "Cancelling a queued microphone start sent Stop to the focused app and left the recording open"))
+    func dismissBeforeStartupCancelsOnlyThePendingRecording() async throws {
+        let audio = MockAudioInputSource()
+        let stop = MockReturnKeyPressCounter()
+        let coordinator = makeTestVoiceCoordinator(audioInputSource: audio, stopSessionHandler: { stop.press() })
+        coordinator.start()
+        var completions: [VoiceSessionCompletion.Kind] = []
+        let subscription = coordinator.completionPublisher.sink { completions.append($0.kind) }
+        defer { subscription.cancel() }
+        coordinator.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .pushToTalkPressed))
+        coordinator.routePhysicalControlEvent(.init(source: .globalShortcut, kind: .dismissSelected))
+        // The microphone is released before its completion reaches the UI queue.
+        try await eventually { !completions.isEmpty }
+        #expect(!coordinator.isBusyForDeviceMaintenance)
+        #expect(completions == [.cancelled])
+        #expect(stop.snapshot() == 0)
+        #expect(audio.startCallCount == 0)
+    }
+
+    @Test
+    func queuedScreenAnswerSurvivesAnExpiredReleaseAndReturnsOnlyToItsOwner() async throws {
+        let audio = MockAudioInputSource()
+        let starter = MockSpeechSessionStarter()
+        let publisher = MockTranscriptPublisher()
+        let usage = TestUsageStatsStore()
+        let recorder = MockDictationAudioRecorder()
+        let coordinator = VoiceSessionCoordinator(
+            physicalControlSource: MockPhysicalControlEventSource(), audioInputSource: audio,
+            router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
+            transcriptPublisher: publisher,
+            settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
+            sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),
+            usageStatsStore: usage, audioRecorder: recorder, sleepClock: ManualSleepClock(),
+            minimumRecordingDuration: .zero
+        )
+        coordinator.start()
+        let device = ScreenVoiceInputCoordinator(capture: coordinator, voiceState: coordinator)
+        var publicCompletions: [VoiceSessionCompletion] = []
+        let subscription = coordinator.completionPublisher.sink { publicCompletions.append($0) }
+        defer { subscription.cancel() }
+        coordinator.routeScreenInput(.pushToTalkPressed, target: .focusedInput, from: device)
+        let first = try #require(device.activeCaptureID)
+        coordinator.cancelCapture(id: first)
+        await coordinator.cancelCaptureAndWait()
+        #expect(publicCompletions.map(\.kind) == [.cancelled])
+        #expect(audio.startCallCount == 0)
+        publicCompletions.removeAll()
+
+        let replies = OSAllocatedUnfairLock(initialState: [VoiceSessionCompletion]())
+        let start = try device.beginScreenOtherDictation { completion in
+            replies.withLock { $0.append(completion) }
+        }
+        guard case .started(let second) = start else {
+            Issue.record("Expected a new Other answer")
+            return
+        }
+        coordinator.cancelCapture(id: first)
+        coordinator.endCapture(id: first)
+        coordinator.control.send(.release, id: second)
+        try #require(await eventuallyHolds { await coordinator.snapshot.state == .recording })
+        try #require(await eventuallyHolds { await coordinator.snapshot.pushToTalkMode == .tap })
+        #expect(starter.startRequests.count == 1)
+        #expect(starter.startRequests.first?.polish == nil)
+        coordinator.control.send(.press, id: second)
+        try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
+        starter.client.emit(.final(text: "my answer", secondPass: nil))
+        starter.client.emit(.closed)
+        try #require(await eventuallyHolds { !coordinator.isBusyForDeviceMaintenance })
+        try #require(await eventuallyHolds { replies.withLock { !$0.isEmpty } })
+        let replySnapshot = replies.withLock { $0 }
+        #expect(replySnapshot.count == 1)
+        #expect(replySnapshot.first?.result?.original == "my answer")
+        #expect(replySnapshot.first?.audio == nil)
+        #expect(publicCompletions.isEmpty)
+        #expect(await publisher.snapshot().isEmpty)
+        #expect(await usage.voiceSessions.isEmpty)
+        #expect(recorder.lastSession == nil)
     }
 
     // MARK: - Cancel / undo
@@ -145,15 +226,102 @@ struct VoiceSessionCoordinatorTests {
 
         physicalControls.send(PhysicalControlEvent(source: .screen, kind: .pressSecondary))
 
-        try await eventually { coordinator.snapshot.state == .finalizing }
-        #expect(starter.client.finalizeCallCount == 1)
+        try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
+        #expect(coordinator.snapshot.state == .finalizing)
     }
 
-    // MARK: - board tap/hold via coordinator
+    @Test
+    func receivedMacShortcutControlsItsMicrophoneWhilePresentationIsBusy() async throws {
+        let controls = MockPhysicalControlEventSource()
+        let audio = StopWitness()
+        let switcher = MockWindowSwitcher()
+        let voice = makeTestVoiceCoordinator(physicalControlSource: controls, audioInputSource: audio,
+                                             windowSwitcher: switcher)
+        voice.start()
+        controls.send(.init(source: .globalShortcut, kind: .toggleDictation))
+        #expect(audio.startedWhilePresentationWasBusy())
+        try #require(await eventuallyHolds { await voice.snapshot.state == .recording })
+        controls.send(.init(source: .keyboardRotaryTest, kind: .rotaryClockwise))
+        controls.send(.init(source: .globalRightCommandKey, kind: .toggleDictation))
+        controls.send(.init(source: .globalShortcut, kind: .toggleDictation))
+        #expect(audio.stoppedWhilePresentationWasBusy())
+        try #require(await eventuallyHolds { await voice.snapshot.state == .finalizing })
+        #expect(audio.stopCallCount == 1)
+        try #require(await eventuallyHolds { await switcher.snapshot() == [.next] })
+        await voice.cancelCaptureAndWait()
+    }
 
-    // MARK: - Audio level
+    @Test
+    func aFinishRequestStopsTheActiveMicrophoneBeforeTheNextRedraw() async throws {
+        let controls = MockPhysicalControlEventSource()
+        let audio = StopWitness()
+        let voice = makeTestVoiceCoordinator(physicalControlSource: controls, audioInputSource: audio)
+        voice.start()
+        controls.send(.init(source: .globalShortcut, kind: .toggleDictation))
+        try #require(audio.startedWhilePresentationWasBusy())
+        let finish = Task.detached { voice.finalizeCaptureFromOverlay() }
+        #expect(audio.stoppedWhilePresentationWasBusy())
+        await finish.value
+        #expect(audio.stopCallCount == 1)
+        await voice.cancelCaptureAndWait()
+    }
+
+    @Test
+    func updateIsRefusedDuringCaptureEvenBeforeTheRecordingUIResponds() async throws {
+        let controls = MockPhysicalControlEventSource()
+        let audio = StopWitness()
+        let voice = makeTestVoiceCoordinator(physicalControlSource: controls, audioInputSource: audio)
+        let updates = UpdateActivityRegistry { voice.isBusyForDeviceMaintenance }
+        voice.start()
+        controls.send(.init(source: .globalShortcut, kind: .toggleDictation))
+        try #require(audio.startedWhilePresentationWasBusy())
+        let done = DispatchSemaphore(value: 0)
+        let check = Task.detached {
+            defer { done.signal() }
+            try await updates.begin(.deviceFirmware)
+        }
+        #expect(answeredBeforeRedraw(done))
+        await #expect(throws: UpdateActivityConflictError.voiceBusy) { try await check.value }
+        await voice.cancelCaptureAndWait()
+        try await updates.begin(.deviceFirmware)
+        await updates.end(.deviceFirmware)
+    }
+
+    private func answeredBeforeRedraw(_ signal: DispatchSemaphore) -> Bool {
+        signal.wait(timeout: .now() + 2) == .success
+    }
+
+    @Test
+    func tutorialCanConsumeBothEdgesBeforeTheMicrophoneOpens() async throws {
+        let controls = MockPhysicalControlEventSource()
+        let audio = MockAudioInputSource()
+        let voice = makeTestVoiceCoordinator(physicalControlSource: controls, audioInputSource: audio)
+        let counter = MockReturnKeyPressCounter()
+        voice.setPhysicalControlEventInterceptor { _ in counter.press(); return true }
+        voice.start()
+        controls.send(.init(source: .globalShortcut, kind: .pushToTalkPressed))
+        controls.send(.init(source: .globalShortcut, kind: .pushToTalkReleased))
+        try #require(await eventuallyHolds { counter.snapshot() == 2 })
+        #expect(audio.startCallCount == 0)
+    }
 
     // MARK: - Gate start/stop
+
+    @Test
+    func disposingTheOwnerEndsTheResidentListenersEvenWhenInputStaysOpen() async throws {
+        let controls = MockPhysicalControlEventSource()
+        let counter = MockReturnKeyPressCounter()
+        weak var released: VoiceSessionCoordinator?
+        do {
+            let owner = makeTestVoiceCoordinator(physicalControlSource: controls, returnKeyHandler: { counter.press() })
+            released = owner
+            owner.start()
+            controls.send(PhysicalControlEvent(source: .onScreenButton, kind: .pressPrimary))
+            try await eventually { counter.snapshot() == 1 }
+            owner.stop()
+        }
+        #expect(released == nil)
+    }
 
     /// Regression: stop() cancelling the consumer task makes the underlying AsyncStream terminate permanently (guided trial dictation endVoicePreview →
     /// after formal activation the hotkey stops working, and after logout/login all physical-control events stop working). Start/stop may only touch the routing gate.

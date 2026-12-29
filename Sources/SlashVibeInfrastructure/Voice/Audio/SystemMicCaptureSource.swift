@@ -30,16 +30,16 @@ enum AudioInputResolutionError: LocalizedError {
 /// - **Binding is decided by the IO unit's current device**: the inputNode naturally follows the system default input, and `AudioUnitSetProperty` binding happens only when the expected device differs from the IO
 ///   unit's current device (device selection capability is kept; see `CaptureDeviceBinding` for the decision). Under Bluetooth HFP the HAL input occasionally goes all-zero silent, and a cold rebind hits exactly that — avoiding
 ///   unnecessary rebinds avoids it.
-/// - **Lifecycle**: start/stop are idempotent with synchronous teardown; audio buffering during the handshake is carried by the runner's pendingAudio,
-///   and the capture layer holds no pre-roll.
+/// - Start and stop tear down the tap synchronously. The session owns the upload backlog.
 /// - **Observable**: start logs the device and format; stop logs block count / byte count / peak level — all-zero capture can be
 ///   seen directly in the logs.
 public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecked Sendable {
+    /// At 1,024 input frames per tap this holds over ten seconds at 48 kHz.
+    static let chunkLimit = 512
     public let audioLevels: AsyncStream<AudioLevelSample>
 
     private let preferredDeviceUIDProvider: @Sendable () -> String?
     private let requiresSelectedDevice: Bool
-    private let targetSampleRateProvider: @Sendable () -> Int
     private let processingQueue = DispatchQueue(
         label: "com.slashvibe.mic-capture",
         qos: .userInitiated
@@ -69,14 +69,12 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
     ///   and the system default input is not followed.
     public init(
         preferredDeviceUIDProvider: @escaping @Sendable () -> String? = { nil },
-        requiresSelectedDevice: Bool = false,
-        targetSampleRateProvider: @escaping @Sendable () -> Int = { 16_000 }
+        requiresSelectedDevice: Bool = false
     ) {
         self.preferredDeviceUIDProvider = preferredDeviceUIDProvider
         self.requiresSelectedDevice = requiresSelectedDevice
-        self.targetSampleRateProvider = targetSampleRateProvider
         var capturedLevelsContinuation: AsyncStream<AudioLevelSample>.Continuation?
-        self.audioLevels = AsyncStream { continuation in
+        self.audioLevels = AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             capturedLevelsContinuation = continuation
         }
         self.levelsContinuation = capturedLevelsContinuation!
@@ -137,20 +135,19 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
 
     // MARK: - Capture lifecycle
 
-    public func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    public func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        try await startCapture(sampleRate: sampleRate, deviceUID: preferredDeviceUIDProvider())
+    }
+
+    func startCapture(sampleRate: Int, deviceUID: String?) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         stopActiveCapture()
 
         let started = ContinuousClock.now
-        let device = try resolveDesiredDevice()
+        let device = try resolveDesiredDevice(deviceUID)
         let resolved = ContinuousClock.now
 
-        var capturedContinuation: AsyncThrowingStream<AudioChunk, Error>.Continuation?
-        let stream = AsyncThrowingStream<AudioChunk, Error> { continuation in
-            capturedContinuation = continuation
-        }
-        guard let continuation = capturedContinuation else {
-            throw AudioInputResolutionError.nativeFormatUnavailable
-        }
+        let (stream, continuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream(
+            bufferingPolicy: .bufferingOldest(Self.chunkLimit))
 
         let inputNode = engine.inputNode
         let nodeReady = ContinuousClock.now
@@ -164,7 +161,7 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
             throw AudioInputResolutionError.nativeFormatUnavailable
         }
         // Conversion target = the user-configured sample rate (the same source as the session.start declaration, ensuring the server interprets bytes at the correct rate)
-        let targetSampleRate = targetSampleRateProvider()
+        let targetSampleRate = sampleRate
         guard let monoFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: tapFormat.sampleRate,
@@ -209,7 +206,13 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
         let installed = ContinuousClock.now
         engine.prepare()
         let prepared = ContinuousClock.now
-        try startEngineWithRetry()
+        do {
+            try startEngineWithRetry()
+            try deviceBinding.verify(audioUnit: inputNode.audioUnit, expected: device.deviceID)
+        } catch {
+            stopActiveCapture(failure: error)
+            throw error
+        }
         let running = ContinuousClock.now
         stateLock.withLock { isEngineStarted = true }
 
@@ -324,11 +327,14 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
             maxPeak = max(maxPeak, Double(level.peak))
             let chunk = AudioChunk(
                 data: data,
-                format: .deepgramLinear16,
+                format: AudioEncodingDescriptor(sampleRate: Int(targetFormat.sampleRate), channelCount: 1, encoding: "linear16"),
                 sequenceNumber: sequence
             )
             sequenceNumber += 1
-            continuation.yield(chunk)
+            if case .dropped = continuation.yield(chunk) {
+                SlashVibeLog.log("Microphone capture buffer exhausted", category: .voice, level: .error)
+                continuation.finish(throwing: AudioInputCaptureError.bufferOverflow)
+            }
             pcmObserver?(chunk)
         }
     }
@@ -342,8 +348,8 @@ public final class SystemMicCaptureSource: NSObject, AudioInputSource, @unchecke
         let deviceID: AudioDeviceID?
     }
 
-    private func resolveDesiredDevice() throws -> DesiredDevice {
-        let preferredUID = preferredDeviceUIDProvider()?
+    private func resolveDesiredDevice(_ uid: String?) throws -> DesiredDevice {
+        let preferredUID = uid?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         if let preferredUID, !preferredUID.isEmpty {

@@ -239,22 +239,21 @@ public struct AgentQuotaTokenMetricsProjection: TokenMetricsStreamSource {
                     : quotaDataSource(for: provider)
             )
         }
-        let primary = snapshot.primary
+        // Claude can report 7D without 5H: the account has no 5H window, or that window reset and has not been used again.
+        // The 7D window then leads alone, so the Screen labels the row by its own duration and draws no "--" 5H value
+        // (it draws the 7D support row only under a 5H lead window).
+        let sevenDayLeads = provider == .claude && snapshot.primary == nil
+        let primary = sevenDayLeads ? snapshot.secondary : snapshot.primary
+        let secondary = sevenDayLeads ? nil : snapshot.secondary
         let primaryUsedPercent = primary.map { normalizedPercent($0.usedPercent) }
-        let secondaryUsedPercent = snapshot.secondary.map { normalizedPercent($0.usedPercent) }
+        let secondaryUsedPercent = secondary.map { normalizedPercent($0.usedPercent) }
         // The source field usedPercent means percentage used; the 5H / 7D values on the screen
         // are defined as remaining balance, so the projection boundary does the 100-used semantic conversion exactly once, here.
         let primaryRemainingPercent = primaryUsedPercent.map { 100 - $0 } ?? -1
         // A missing secondary window follows the Screen's negative-value "--" contract and cannot be encoded as a real 0% balance.
         let secondaryRemainingPercent = secondaryUsedPercent.map { 100 - $0 } ?? -1
         let availableRemainingPercent = primaryUsedPercent.map { 100 - $0 } ?? secondaryRemainingPercent
-        let windowSeconds: Int?
-        if let primary {
-            windowSeconds = primary.windowMinutes.map { max(0, $0) * 60 }
-        } else {
-            // Claude's 5H / 7D labels are chosen by structure fields; a missing 5H reading still keeps the two-window layout.
-            windowSeconds = provider == .claude ? 5 * 60 * 60 : nil
-        }
+        let windowSeconds = primary?.windowMinutes.map { max(0, $0) * 60 }
         return TokenProviderMetricSnapshot(
             tokenID: tokenID,
             provider: provider.agentProvider,

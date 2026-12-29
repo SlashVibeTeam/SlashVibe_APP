@@ -37,7 +37,7 @@ extension SimulatedDevice {
     /// A click of a physical key: release edge 80 ms after the press edge.
     func tapKey(_ down: ScreenPhysicalInputKind) {
         sendKey(down)
-        Task { @MainActor in
+        Task {
             try? await Task.sleep(for: .milliseconds(80))
             sendKey(down.released)
         }
@@ -46,7 +46,7 @@ extension SimulatedDevice {
     /// Joystick click: one direction change, return-to-center after 80 ms.
     func tapJoystick(_ direction: ScreenJoystickDirection) {
         sendJoystick(direction)
-        Task { @MainActor in
+        Task {
             try? await Task.sleep(for: .milliseconds(80))
             sendJoystick(.center)
         }

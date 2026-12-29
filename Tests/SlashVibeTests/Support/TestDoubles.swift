@@ -46,7 +46,7 @@ class MockAudioInputSource: AudioInputSource, @unchecked Sendable {
         permissionStatus
     }
 
-    func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         startCallCount += 1
         if let startError {
             throw startError
@@ -300,12 +300,12 @@ final class MockNetworkInterfaceStatusSource: NetworkInterfaceStatusSource, @unc
 actor MockAuthTokenSource: AuthTokenSource {
     var token: String?
     var refreshError: Error?
-    var localCredentialsPresent: Bool
+    let credentialState: LocalCredentialState
     private(set) var refreshCallCount = 0
 
-    init(token: String? = "mock-token", localCredentialsPresent: Bool = true) {
+    init(token: String? = "mock-token", credentialState: LocalCredentialState = .present) {
         self.token = token
-        self.localCredentialsPresent = localCredentialsPresent
+        self.credentialState = credentialState
     }
 
     func currentToken() async throws -> String {
@@ -313,10 +313,6 @@ actor MockAuthTokenSource: AuthTokenSource {
             throw NSError(domain: "MockAuthTokenProvider", code: 1)
         }
         return token
-    }
-
-    func hasLocalCredentials() async -> Bool {
-        localCredentialsPresent
     }
 
     func refresh() async throws -> String {
@@ -484,7 +480,7 @@ actor TestUsageStatsStore: UsageStatsStore {
 
 // MARK: - Voice chain harness
 
-@MainActor
+@VoiceCaptureActor
 final class MockVoiceSessionRunnerDelegate: VoiceCaptureSessionRunnerDelegate {
     private(set) var snapshots: [VoiceSessionSnapshot] = []
     private(set) var completions: [VoiceSessionCompletion] = []
@@ -599,7 +595,7 @@ final class LogCapture: @unchecked Sendable {
     }
 }
 
-@MainActor
+@VoiceCaptureActor
 func makeTestVoiceRunner(
     audioInputSource: any AudioInputSource = MockAudioInputSource(),
     starter: MockSpeechSessionStarter = MockSpeechSessionStarter(),
@@ -622,8 +618,7 @@ func makeTestVoiceRunner(
 ) -> VoiceCaptureSessionRunner {
     VoiceCaptureSessionRunner(
         audioInputSource: audioInputSource,
-        speechSessionStarter: starter,
-        capabilitiesProvider: MockCapabilitiesProvider(capabilities: capabilities, error: capabilitiesError),
+        router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: capabilities, error: capabilitiesError)),
         transcriptPublisher: publisher,
         transcriptTargetCapturer: MockTranscriptTargetCapturer(),
         settingsProvider: { settings },
@@ -653,6 +648,7 @@ func makeTestVoiceCoordinator(
     settings: VoiceInputSettings = VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000),
     sceneClassifier: (any SceneClassifier)? = nil,
     windowSwitcher: (any WindowSwitchPort)? = nil,
+    logHandler: (@Sendable (String, LogLevel) -> Void)? = nil,
     returnKeyHandler: (@Sendable () -> Void)? = nil,
     undoTextInputHandler: (@Sendable () -> Void)? = nil,
     stopSessionHandler: @escaping @Sendable () -> Void = {},
@@ -663,8 +659,7 @@ func makeTestVoiceCoordinator(
     VoiceSessionCoordinator(
         physicalControlSource: physicalControlSource,
         audioInputSource: audioInputSource,
-        speechSessionStarter: starter,
-        capabilitiesProvider: MockCapabilitiesProvider(capabilities: capabilities, error: capabilitiesError),
+        router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: capabilities, error: capabilitiesError)),
         transcriptPublisher: publisher,
         transcriptTargetCapturer: MockTranscriptTargetCapturer(),
         settingsProvider: { settings },
@@ -673,6 +668,7 @@ func makeTestVoiceCoordinator(
         returnKeyHandler: returnKeyHandler,
         undoTextInputHandler: undoTextInputHandler,
         stopSessionHandler: stopSessionHandler,
+        logHandler: logHandler,
         usageStatsStore: usageStats,
         sleepClock: sleepClock,
         minimumRecordingDuration: minimumRecordingDuration
@@ -697,5 +693,38 @@ struct MockSpeechPluginLaunchSource: SpeechPluginLaunchSource {
 
     func launch(pluginID: String) async throws(SpeechPluginLaunchError) -> SpeechPluginLaunch {
         try result.get()
+    }
+}
+
+/// Sleeping the main actor deliberately holds the UI until the source acknowledges stop.
+/// The timeout only prevents a regression from hanging the test process.
+final class StopWitness: MockAudioInputSource, @unchecked Sendable {
+    private let opened = DispatchSemaphore(value: 0)
+    private let stopped = DispatchSemaphore(value: 0)
+
+    override func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        let stream = try await super.startCapture(sampleRate: sampleRate)
+        opened.signal()
+        return stream
+    }
+
+    func startedWhilePresentationWasBusy() -> Bool {
+        opened.wait(timeout: .now() + 1) == .success
+    }
+
+    override func stopCapture() async {
+        await super.stopCapture()
+        stopped.signal()
+    }
+
+    func stoppedWhilePresentationWasBusy() -> Bool {
+        stopped.wait(timeout: .now() + 1) == .success
+    }
+}
+
+extension SpeechEngineRouter {
+    init(starter: any SpeechSessionStarter, capabilities: any SpeechCapabilitiesSource) {
+        let route = SpeechEngineRoute(starter: starter, capabilities: capabilities)
+        self.init(cloud: route, plugin: { _, _ in route })
     }
 }

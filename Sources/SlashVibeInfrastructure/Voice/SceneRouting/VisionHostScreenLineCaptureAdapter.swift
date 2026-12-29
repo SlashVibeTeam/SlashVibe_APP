@@ -1,8 +1,7 @@
-import AppKit
-import Carbon.HIToolbox
 import CoreGraphics
 import CoreMedia
 import Foundation
+import os
 import SlashVibeDeviceProtocols
 import ScreenCaptureKit
 import SlashVibeDomain
@@ -10,18 +9,18 @@ import Vision
 
 /// Frozen-window visual line capture adapter (scene-routing.md "Window freezing and OCR").
 ///
-/// Data flow: the `FrozenWindow` frozen at key-down (via `FrozenWindowSource`) → single-frame capture →
+/// Data flow: the `FrozenWindow` frozen at key-down → single-frame capture →
 /// Vision OCR → block assembly (row/column clustering into blocks, per-block crop re-read, filter funnel; see `HostScreenLineBlockAssembly`).
 /// Images live only in memory, are not written to disk and are not uploaded; only OCR text blocks leave this type.
 /// All failures are mapped to `HostScreenLinesUnavailableReason` (explicitly no context), without throwing or silently retrying the window.
 public final class VisionHostScreenLineCaptureAdapter: CloudWindowOCRSource {
     /// Overall budget for single-frame capture + OCR (no product semantics, merely a hang guard: the key-up deadline is expressed by the caller's cancellation).
     private let captureTimeout: Duration
-    @MainActor private static var cloudOCRBusy = false
-    private let windowProvider: any FrozenWindowSource
+    private static let cloudOCRBusy = OSAllocatedUnfairLock(initialState: false)
+    private let windowProvider: any CapturedFocusedElementSource
 
     public init(
-        windowProvider: any FrozenWindowSource,
+        windowProvider: any CapturedFocusedElementSource,
         captureTimeout: Duration = .seconds(8)
     ) {
         self.windowProvider = windowProvider
@@ -32,43 +31,39 @@ public final class VisionHostScreenLineCaptureAdapter: CloudWindowOCRSource {
         await capture(region: nil)
     }
 
-    @MainActor
     public func captureLines(in region: HostScreenRect) async -> HostScreenLinesCaptureResult {
         // Vision may still be returning from a cancelled session's synchronous perform().
-        guard !Self.cloudOCRBusy else {
+        guard !Task.isCancelled else { return .unavailable(.deadlineExceeded) }
+        let admitted = Self.cloudOCRBusy.withLock { busy in
+            guard !busy else { return false }
+            busy = true
+            return true
+        }
+        guard admitted else {
             SlashVibeLog.log("cloud OCR skipped: previous capture in flight", category: .voice, level: .debug)
             return .unavailable(.deadlineExceeded)
         }
-        Self.cloudOCRBusy = true
-        defer { Self.cloudOCRBusy = false }
+        defer { Self.cloudOCRBusy.withLock { $0 = false } }
         return await capture(region: region)
     }
 
     private func capture(region: HostScreenRect?) async -> HostScreenLinesCaptureResult {
-        guard ScreenRecordingPermissionManager.preflight() else {
-            return .unavailable(.permissionDenied)
-        }
-        guard let frozen = await windowProvider.frozenWindow() else {
-            // A binding failure has already been logged on the anchor-capture side (FocusedTextTranscriptPublisher); only the reason is reported here.
-            SlashVibeLog.log(
-                "screen line capture unavailable reason=windowBindingFailed",
-                category: .voice,
-                level: .debug
-            )
-            return .unavailable(.windowBindingFailed)
-        }
-        if region != nil {
-            let eligible = await MainActor.run {
-                !IsSecureEventInputEnabled() && AccessibilityPermissionManager.isTrusted()
-                    && frozen.owningPID == NSWorkspace.shared.frontmostApplication?.processIdentifier
-            }
-            guard eligible else { return .unavailable(.permissionDenied) }
+        guard !Task.isCancelled else { return .unavailable(.deadlineExceeded) }
+        guard ScreenRecordingPermissionManager.preflight() else { return .unavailable(.permissionDenied) }
+        guard let target = windowProvider.capturedSourceApplication(), let binding = target.windowBinding else {
+            return bindingFailed()
         }
         do {
-            let captured = try await withTimeout(self.captureTimeout) {
-                try await Self.captureSingleFrame(of: frozen)
+            try checkAccess(to: target, cloud: region != nil)
+            let resolved = await binding.bind()
+            try checkAccess(to: target, cloud: region != nil)
+            guard let frozen = resolved, target.stillMatches(frozen, checkField: region != nil) else {
+                return bindingFailed()
             }
-            try Task.checkCancellation()
+            let captured = try await withTimeout(self.captureTimeout) { [self] in
+                try await captureSingleFrame(of: frozen, target: target, cloud: region != nil)
+            }
+            guard windowProvider.isCurrent(target) else { return .unavailable(.deadlineExceeded) }
             let image: CGImage
             let frame: CGRect
             if let region {
@@ -85,6 +80,7 @@ public final class VisionHostScreenLineCaptureAdapter: CloudWindowOCRSource {
             let outputs = try await withTimeout(self.captureTimeout) {
                 try await Self.performRecognition(in: image, detectLanguage: region != nil)
             }
+            try checkAccess(to: target, cloud: region != nil)
             SlashVibeLog.log(
                 "screen line capture ok blocks=\(outputs.count) chars=\(outputs.map(\.text.count).reduce(0, +)) px=\(image.width)x\(image.height)",
                 category: .voice,
@@ -101,6 +97,8 @@ public final class VisionHostScreenLineCaptureAdapter: CloudWindowOCRSource {
             ))
         } catch is CancellationError {
             return .unavailable(.deadlineExceeded)
+        } catch is PermissionDenied {
+            return .unavailable(.permissionDenied)
         } catch {
             // A single-frame failure (protected window / minimized / SCShareableContent missing) is reported separately from an OCR failure.
             if error is CaptureFailure {
@@ -137,6 +135,18 @@ public final class VisionHostScreenLineCaptureAdapter: CloudWindowOCRSource {
     }
 
     private struct CaptureFailure: Error {}
+    private struct PermissionDenied: Error {}
+
+    private func bindingFailed() -> HostScreenLinesCaptureResult {
+        SlashVibeLog.log("screen line capture unavailable reason=windowBindingFailed", category: .voice, level: .debug)
+        return .unavailable(.windowBindingFailed)
+    }
+
+    private func checkAccess(to target: CapturedSourceApplication, cloud: Bool) throws {
+        guard windowProvider.isCurrent(target) else { throw CancellationError() }
+        guard ScreenRecordingPermissionManager.preflight(), AccessibilityPermissionManager.isTrusted(),
+              !cloud || windowProvider.canReadCloudText(target) else { throw PermissionDenied() }
+    }
 
     /// Capture only the frozen window. macOS 14+ goes through ScreenCaptureKit (SCScreenshotManager single frame,
     /// SCContentFilter(desktopIndependentWindow:)); macOS 13 uses CGWindowListCreateImage by windowID
@@ -144,10 +154,14 @@ public final class VisionHostScreenLineCaptureAdapter: CloudWindowOCRSource {
     /// Returns the screenshot and the window's global frame (top-left origin, points, in the same domain as AX coordinates) — the frame is used by
     /// `globalLineRects` to convert OCR pixel rects → the global domain. 14+ takes the SCWindow.frame at the same instant as the screenshot
     /// (strictly paired with the image); macOS 13 has no SC query and falls back to the AX frame at freeze time.
-    private static func captureSingleFrame(of frozen: FrozenWindow) async throws -> (image: CGImage, windowFrame: CGRect) {
+    private func captureSingleFrame(
+        of frozen: FrozenWindow, target: CapturedSourceApplication, cloud: Bool
+    ) async throws -> (image: CGImage, windowFrame: CGRect) {
         if #available(macOS 14.0, *) {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let window = content.windows.first(where: { $0.windowID == frozen.windowID }) else {
+            guard let window = content.windows.first(where: { $0.windowID == frozen.windowID }),
+                  window.owningApplication?.processID == frozen.owningPID,
+                  FocusedWindowBinder.framesMatch(window.frame, frozen.frame) else {
                 throw CaptureFailure()
             }
             let filter = SCContentFilter(desktopIndependentWindow: window)
@@ -159,6 +173,9 @@ public final class VisionHostScreenLineCaptureAdapter: CloudWindowOCRSource {
                 configuration.width = Int(pixelSize.width)
                 configuration.height = Int(pixelSize.height)
             }
+            // Enumerating windows may have outlived this recording or its permission.
+            try checkAccess(to: target, cloud: cloud)
+            guard target.stillMatches(frozen, checkField: cloud) else { throw CaptureFailure() }
             do {
                 let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
                 return (image, window.frame)
@@ -166,6 +183,7 @@ public final class VisionHostScreenLineCaptureAdapter: CloudWindowOCRSource {
                 throw CaptureFailure()
             }
         }
+        try checkAccess(to: target, cloud: cloud)
         guard let image = legacyWindowImage(windowID: frozen.windowID) else {
             throw CaptureFailure()
         }

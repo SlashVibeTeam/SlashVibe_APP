@@ -143,7 +143,7 @@ public enum ClaudeObservationAdapter: HookObservationAdapter {
         guard let turnKey = sanitized(payload.promptID) else {
             return .failure(HookAdapterRejection(frameID: frameID, reason: "UserPromptSubmit missing prompt_id"))
         }
-        let start = TurnStartObservation(taskPrompt: sanitized(payload.prompt))
+        let start = TurnStartObservation(taskPrompt: sanitized(ClaudeUserPromptText.userText(from: payload.prompt)))
         return .success([
             makeObservation(id: id, occurredAt: occurredAt, observedAt: observedAt, evidence: evidence, payload: .turn(turnKey: turnKey, parentTurnKey: nil, observation: .started(start)))
         ])

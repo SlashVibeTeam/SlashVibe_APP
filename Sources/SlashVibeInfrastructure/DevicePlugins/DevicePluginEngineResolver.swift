@@ -8,14 +8,14 @@ import SlashVibeDomain
 /// same way VS Code does: an interactive login shell (`-i -l`) first, because nvm, fnm, volta, conda and the Node tarball's
 /// `~/.local/bin` are usually added in `~/.zshrc`, which a non-interactive zsh never reads; then a plain login shell (`-l`)
 /// when the interactive one fails, then the host PATH. Version probing runs `<engine> --version`, with a timeout.
-/// The PATH is harvested once per host run and cached (including the fallback -- a bad rc file should not make every
-/// launch wait out the full timeout).
+/// The PATH is harvested once and cached for the host run (including the fallback -- a bad rc file should not make every
+/// launch wait out the full timeout); only `discardPathIfUnresolved` harvests again.
 public actor DevicePluginEngineResolver: DevicePluginEngineResolverPort {
     /// Hard timeout for the login-shell harvest and for version probes: hang scenarios such as a bad rc file or the Rosetta
     /// first-launch dialog are closed out by it.
     private static let subprocessTimeoutSeconds: TimeInterval = 3
     /// The interactive rc file runs version-manager and framework init (nvm, oh-my-zsh) that routinely takes over a second on a
-    /// cold start; 10 s matches VS Code's shell-environment timeout. Paid at most once per host run, and only when the rc hangs.
+    /// cold start; 10 s matches VS Code's shell-environment timeout. Paid at most once per harvest, and only when the rc hangs.
     private static let interactiveHarvestTimeoutSeconds: TimeInterval = 10
     /// Common install directories added after PATH: Apple Silicon and Intel Homebrew prefixes, and `~/.local/bin`, where the
     /// official Node tarball and pipx-style installers put binaries -- reached even when the shell harvest fails.
@@ -35,6 +35,8 @@ public actor DevicePluginEngineResolver: DevicePluginEngineResolverPort {
     private let shellPath: String
     /// Shared by concurrent callers so plugins starting together at launch spawn one harvest, not one each.
     private var searchPathTask: Task<String, Never>?
+    /// Engines found when they were last looked for. Any other engine may have been installed after the PATH was harvested.
+    private var resolved: Set<DevicePluginEngineRequirement> = []
 
     public init(
         fileManager: FileManager = .default,
@@ -49,6 +51,23 @@ public actor DevicePluginEngineResolver: DevicePluginEngineResolverPort {
     }
 
     public func resolve(_ requirement: DevicePluginEngineRequirement) async -> DevicePluginEngineResolution {
+        let resolution = await search(for: requirement)
+        if case .failed = resolution {
+            resolved.remove(requirement)
+        } else {
+            resolved.insert(requirement)
+        }
+        return resolution
+    }
+
+    public func discardPathIfUnresolved(_ requirement: DevicePluginEngineRequirement) {
+        guard !resolved.contains(requirement) else { return }
+        // Harvested now, not at the next use: a recognition plugin launches nothing when it is turned on, and its next dictation
+        // would wait for the user's rc files.
+        if searchPathOverride == nil { searchPathTask = harvestTask() }
+    }
+
+    private func search(for requirement: DevicePluginEngineRequirement) async -> DevicePluginEngineResolution {
         let executableNames: [String]
         switch requirement.kind {
         case .node:
@@ -89,10 +108,13 @@ public actor DevicePluginEngineResolver: DevicePluginEngineResolverPort {
         if let searchPathTask {
             return await searchPathTask.value
         }
-        let shellPath = shellPath
-        let task = Task { await Self.harvestSearchPath(shellPath: shellPath) }
+        let task = harvestTask()
         searchPathTask = task
         return await task.value
+    }
+
+    private func harvestTask() -> Task<String, Never> {
+        Task { [shellPath] in await Self.harvestSearchPath(shellPath: shellPath) }
     }
 
     private func searchDirectories() async -> [URL] {

@@ -1,0 +1,26 @@
+# Reviewed source anchors outside SlashVibeApp. Repeated markers represent separate uses.
+# Remove retired markers. New platform exceptions need a reason and a narrow declaration.
+
+SlashVibeApplication/DeviceEndpoint/DeviceMirrorRenderer.swift | MainActor/DeviceMirrorRenderer
+SlashVibeApplication/DeviceEndpoint/SimulatedDevice.swift | MainActor/SimulatedDevice
+SlashVibeApplication/Onboarding/DeviceTutorialCoordinator.swift | MainActor/DeviceTutorialCoordinator
+SlashVibeApplication/Screen/Interaction/ScreenInputPipeline.swift | MainActor/present DispatchQueue.main/enqueue
+SlashVibeApplication/Screen/Interaction/ScreenTutorial.swift | MainActor/ScreenTutorial
+SlashVibeApplication/Screen/ScreenCoordinator.swift | MainActor/ControlHandler MainActor/VoiceInputHandler MainActor/ChordHandler MainActor/UndoHandler MainActor/KeymapHandler MainActor/setTutorialBoard MainActor/presentInput
+SlashVibeApplication/ScreenDebug/ScreenLEDCoordinator.swift | MainActor/ScreenLEDCoordinator
+SlashVibeApplication/Voice/VoiceCaptureControl.swift | MainActor/TutorialCompletion
+SlashVibeApplication/Voice/VoiceSessionCoordinator.swift | MainActor/VoiceSessionCoordinator DispatchQueue.main/init
+SlashVibeInfrastructure/HostConversation/ConversationScrollWindowObserver.swift | CFRunLoopGetMain/init DispatchQueue.main/removeSource CFRunLoopGetMain/removeSource
+SlashVibeInfrastructure/HostConversation/DeviceHostApplicationFocusAdapter.swift | MainActor/activate
+SlashVibeInfrastructure/HostEnvironment/FrontmostApplicationTracker.swift | MainActor/FrontmostApplicationTracker
+SlashVibeInfrastructure/Keymap/KeymapRecordingShield.swift | MainActor/KeymapRecordingShield MainActor/System MainActor/installTap MainActor/reenable MainActor/remove MainActor/onInput MainActor/onInput CFRunLoopGetMain/installHIDHeadTap CFRunLoopGetMain/installHIDHeadTap MainActor.assumeIsolated/installHIDHeadTap
+SlashVibeInfrastructure/Keymap/KeymapShortcutConflicts.swift | MainActor/find MainActor/isRegistered
+SlashVibeInfrastructure/Keymap/KeymapStepPerformer.swift | MainActor/pressShortcut MainActor/pressModifierKey MainActor/postText
+SlashVibeInfrastructure/PhysicalControls/CGEventInputAdapter.swift | MainActor/postEscape
+SlashVibeInfrastructure/PhysicalControls/GlobalRightCommandPushToTalkSource.swift | MainActor/GlobalRightCommandPushToTalkSource
+SlashVibeInfrastructure/PhysicalControls/GlobalRotaryKeyTestSource.swift | MainActor/GlobalRotaryKeyTestSource
+SlashVibeInfrastructure/PhysicalControls/GlobalShortcutToggleSource.swift | MainActor/GlobalShortcutToggleSource
+SlashVibeInfrastructure/PhysicalControls/PassiveKeyEventTap.swift | MainActor/PassiveKeyEventTap MainActor.assumeIsolated/activate CFRunLoopGetMain/listen
+SlashVibeInfrastructure/Voice/FocusedTextTranscriptPublisher.swift | MainActor/pasteboard MainActor/clipboardWriter MainActor/pasteboard MainActor/clipboardWriter MainActor/PasteTransaction
+SlashVibeInfrastructure/Voice/SceneRouting/FrozenWindow.swift | MainActor.run/bind
+SlashVibeInfrastructure/WindowSwitch/SystemWindowSwitcher.swift | MainActor.run/switchWindow MainActor/activate MainActor/activate

@@ -2,61 +2,6 @@ import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 
-/// External projection of the display service: the device's current display channel, the holders of the two display slots, the name screen, and the user-selected
-/// display source with the candidates in the KEY4 cycle. On a real device the channel changes as the device slot's display session opens and ends; the inspection surface
-/// holder can exist while the device slot is empty.
-public struct DevicePluginDisplayState: Sendable, Equatable {
-    public var channel: DisplayChannel?
-    /// Device slot holder (the plugin shown on the device endpoint's screen); nil when there is no live session. The name screen does not count as a holder.
-    public var holder: String?
-    /// Inspection surface holder (the plugin previewed inside the host); nil when there is no live session.
-    public var logicalHolder: String?
-    /// The plugin whose name screen is currently shown on the Screen slot; nil when none.
-    public var nameCard: String?
-    /// The source shown on the device screen. When the endpoint's display surface reports a channel, this is the device-confirmed value, nil if unreadable; when it does not report a channel,
-    /// it is the source the host decided to show (the host draws that screen itself); nil when there is no ready device endpoint.
-    public var shown: DisplayOrigin?
-    /// The user-selected display source; `.automatic` if KEY4 has never been pressed (first come, first served).
-    public var selection: DisplaySourceSelection
-    /// Plugins in the KEY4 cycle, sorted by display name.
-    public var candidates: [DisplayCandidate]
-    /// Mac display state; nil = unknown.
-    public var hostDisplayAsleep: Bool?
-
-    public init(
-        channel: DisplayChannel? = nil,
-        holder: String? = nil,
-        logicalHolder: String? = nil,
-        nameCard: String? = nil,
-        shown: DisplayOrigin? = nil,
-        selection: DisplaySourceSelection = .automatic,
-        candidates: [DisplayCandidate] = [],
-        hostDisplayAsleep: Bool? = nil
-    ) {
-        self.channel = channel
-        self.holder = holder
-        self.logicalHolder = logicalHolder
-        self.nameCard = nameCard
-        self.shown = shown
-        self.selection = selection
-        self.candidates = candidates
-        self.hostDisplayAsleep = hostDisplayAsleep
-    }
-}
-
-/// Read-only copy of every frame handed to the device link (for in-host preview): both pixel frames and component-tree render results pass through the same validation point.
-public struct DevicePluginPreviewFrame: Sendable, Equatable {
-    public let pluginID: String
-    public let jpeg: Data
-    public let parameters: DevicePluginDisplayParameters
-
-    public init(pluginID: String, jpeg: Data, parameters: DevicePluginDisplayParameters) {
-        self.pluginID = pluginID
-        self.jpeg = jpeg
-        self.parameters = parameters
-    }
-}
-
 /// Display service: who gets the device's screen and input (ADR 0008 decisions 1/2), and the display source
 /// the user selects with KEY4. The device has only one plugin display slot, and only the selected source's image can be sent into the slot: the holder is unique, and
 /// displayStart arbitration, frame admission and input routing are all consolidated here; switching between plugins happens only here.
@@ -151,13 +96,19 @@ public actor DevicePluginDisplayCoordinator {
     /// Who is shown on the slot. When a plugin is drawing it is `.plugin`; when the plugin has no on-screen display the host draws the name screen,
     /// recorded as `.nameCard`. The name screen is not a plugin protocol session and produces no input or PCM.
     private enum DisplayContent: Equatable {
-        case plugin(String)
+        case plugin(DevicePluginLink)
         case nameCard(String)
 
         var pluginID: String {
             switch self {
-            case .plugin(let pluginID), .nameCard(let pluginID): pluginID
+            case .plugin(let link): link.pluginID
+            case .nameCard(let pluginID): pluginID
             }
+        }
+
+        var link: DevicePluginLink? {
+            guard case .plugin(let link) = self else { return nil }
+            return link
         }
     }
 
@@ -165,10 +116,12 @@ public actor DevicePluginDisplayCoordinator {
     /// one `.plugin` session (plugin-link-v1: one connection, one display session); the name screen
     /// reuses the same display but is not a protocol session.
     private struct DisplaySlot {
+        let id = UUID()
         let parameters: DevicePluginDisplayParameters
         let fps: Int
         let sink: any DevicePluginDisplaySinkPort
-        var content: DisplayContent
+        let content: DisplayContent
+        var cardVisible = false
     }
 
     /// State of the device display source: the device screen has a single origin, the built-in source or a plugin (the name screen stands for the selected
@@ -209,6 +162,7 @@ public actor DevicePluginDisplayCoordinator {
 
     /// Latest frame held back during the name screen dwell: when the selected plugin starts displaying early, its image waits until the dwell ends before replacing.
     private struct HeldFrame {
+        let slotID: UUID
         let pluginID: String
         var jpeg: Data
     }
@@ -270,6 +224,8 @@ public actor DevicePluginDisplayCoordinator {
 
     private var stateContinuations: [UUID: AsyncStream<DevicePluginDisplayState>.Continuation] = [:]
     private var tasks: [Task<Void, Never>] = []
+    private var followsDevice = false
+    private var followsCandidates = false
     private var started = false
     private var stopped = false
 
@@ -321,7 +277,7 @@ public actor DevicePluginDisplayCoordinator {
     }
 
     private func state() -> DevicePluginDisplayState {
-        let nameCard = nameCardPluginID(in: .device)
+        let nameCard = visibleNameCardID
         let holder = livePluginID(in: .device)
         let logicalHolder = livePluginID(in: .preview)
         return DevicePluginDisplayState(
@@ -350,7 +306,7 @@ public actor DevicePluginDisplayCoordinator {
         case .monitor:
             return .builtin
         case .plugin:
-            if let nameCard = nameCardPluginID(in: .device) { return .nameCard(nameCard) }
+            if let nameCard = visibleNameCardID { return .nameCard(nameCard) }
             if let holder = livePluginID(in: .device) { return .plugin(holder) }
             return nil
         case nil:
@@ -362,11 +318,11 @@ public actor DevicePluginDisplayCoordinator {
     private var decidedSource: DisplayOrigin? {
         switch selection {
         case .plugin(let selected):
-            if nameCardPluginID(in: .device) == selected { return .nameCard(selected) }
+            if visibleNameCardID == selected { return .nameCard(selected) }
             if livePluginID(in: .device) == selected { return .plugin(selected) }
             return nil
         case .automatic:
-            if let nameCard = nameCardPluginID(in: .device) { return .nameCard(nameCard) }
+            if let nameCard = visibleNameCardID { return .nameCard(nameCard) }
             if let holder = livePluginID(in: .device) { return .plugin(holder) }
             return .builtin
         case .builtin:
@@ -386,13 +342,15 @@ public actor DevicePluginDisplayCoordinator {
     /// Start consuming the device's display surface events (once, at host startup): control messages, pixel frames, component trees,
     /// speaker PCM and connection events each subscribe to their own stream.
     public func start() async {
-        guard !started else { return }
+        guard !started, !stopped else { return }
         started = true
-        await consumeConnectionEvents()
-        consumeControlEvents()
-        consumeFrameEvents()
-        consumeViewEvents()
-        consumeSpeakerPCMEvents()
+        let connections = await linkServer.makeConnectionEventsStream()
+        guard !stopped else { return }
+        consume(connections) { display, _ in await display.releaseClosedLinks() }
+        consume(linkServer.controlEvents) { await $0.handleControl($1) }
+        consume(linkServer.frameEvents) { await $0.handleFrame($1) }
+        consume(linkServer.viewEvents) { await $0.handleView($1) }
+        consume(linkServer.speakerPCMEvents) { await $0.handleSpeakerPCM($1) }
     }
 
     /// Host exit: deliver the authoritative terminal state to holders (plugin-link-v1: hostStopping) and then release sessions.
@@ -406,7 +364,7 @@ public actor DevicePluginDisplayCoordinator {
             await releaseDeviceSlot(notice: .stopped(.hostStopping))
         }
         if previewSlot != nil {
-            if let holder = livePluginID(in: .preview) {
+            if let holder = previewSlot?.content.link {
                 await linkServer.sendDisplayNotice(.stopped(.hostStopping), to: holder)
             }
             await endPreviewSession()
@@ -424,47 +382,43 @@ public actor DevicePluginDisplayCoordinator {
 
     // MARK: - Event consumption
 
-    private func consumeConnectionEvents() async {
-        let stream = await linkServer.makeConnectionEventsStream()
+    /// Each input has one reader across availability changes. Await the current action before
+    /// accepting another from that stream. KEY4 belongs to the host, not to the selected plugin.
+    public func followDevice(
+        input: AsyncStream<DevicePluginDisplayInputEvent>,
+        inbound: AsyncStream<ScreenInboundObservation>,
+        channels: AsyncStream<DisplayChannel>,
+        power: AsyncStream<HostDisplayPowerState>
+    ) {
+        guard !stopped, !followsDevice else { return }
+        followsDevice = true
+        consume(input) { await $0.deliverDeviceInput($1) }
+        consume(inbound) { display, observation in
+            guard case .sourceSwitchRequested = observation.event else { return }
+            await display.selectNextSource()
+        }
+        consume(channels) { await $0.handleDisplayChannel($1) }
+        consume(power) { await $0.setHostDisplayPower($1) }
+    }
+
+    public func followCandidates(from coordinator: DevicePluginCoordinator) async {
+        guard !stopped, !followsCandidates else { return }
+        followsCandidates = true
+        let stream = await coordinator.makeSnapshotStream()
+        guard !stopped else { return }
+        consume(stream) { display, _ in
+            let candidates = await coordinator.displayCandidates()
+            guard !Task.isCancelled else { return }
+            await display.updateCandidates(candidates)
+        }
+    }
+
+    private func consume<Event: Sendable>(_ stream: AsyncStream<Event>,
+        handle: @escaping @Sendable (isolated DevicePluginDisplayCoordinator, Event) async -> Void) {
         tasks.append(Task { [weak self] in
             for await event in stream {
-                await self?.handleConnection(event)
-            }
-        })
-    }
-
-    private func consumeControlEvents() {
-        let linkServer = self.linkServer
-        tasks.append(Task { [weak self] in
-            for await event in linkServer.controlEvents {
-                await self?.handleControl(event)
-            }
-        })
-    }
-
-    private func consumeFrameEvents() {
-        let linkServer = self.linkServer
-        tasks.append(Task { [weak self] in
-            for await event in linkServer.frameEvents {
-                await self?.handleFrame(event)
-            }
-        })
-    }
-
-    private func consumeViewEvents() {
-        let linkServer = self.linkServer
-        tasks.append(Task { [weak self] in
-            for await event in linkServer.viewEvents {
-                await self?.handleView(event)
-            }
-        })
-    }
-
-    private func consumeSpeakerPCMEvents() {
-        let linkServer = self.linkServer
-        tasks.append(Task { [weak self] in
-            for await event in linkServer.speakerPCMEvents {
-                await self?.handleSpeakerPCM(event)
+                guard let self, !Task.isCancelled else { return }
+                await handle(self, event)
             }
         })
     }
@@ -472,30 +426,21 @@ public actor DevicePluginDisplayCoordinator {
     /// PCM from a non-device-slot holder is silently dropped (plugin-link-v1 "speaker channel"): the speaker is a
     /// best-effort stream, sending PCM is not a state transition, and it is treated differently from the timing-violation disconnect of pixel frames. The inspection surface has no device
     /// to play on, so the inspection holder's PCM is likewise not forwarded; the name screen has no protocol session.
-    private func handleSpeakerPCM(_ event: DevicePluginSpeakerPCMEvent) async {
-        guard !stopped, livePluginID(in: .device) == event.pluginID else { return }
-        await speakerSink.submitSpeakerPCM(event.pcm)
+    private func handleSpeakerPCM(_ message: DevicePluginInbound<DevicePluginSpeakerPCMEvent>) async {
+        guard !stopped, message.link.isOpen, deviceSlot?.content.link === message.link else { return }
+        await speakerSink.submitSpeakerPCM(message.event.pcm)
     }
 
-    /// Connection termination releases that plugin's session: the plugin is gone, so there is no terminal state to deliver (if a superseding new connection
-    /// wants to display it must displayStart again; closing the old connection emits no event, and the session persists across connections).
-    /// When the selected plugin disconnects and is still a candidate, it is replaced in place by its name screen and the device session is kept.
-    private func handleConnection(_ event: DevicePluginConnectionEvent) async {
-        guard !stopped, case .closed(let pluginID) = event else { return }
-        guard let target = slot(of: pluginID) else { return }
-        if target == .device, selectionSelects(pluginID), canHostScreenSlot, isCandidate(pluginID),
-           await placeNameCard(for: pluginID, hostEnded: true, replacingLive: true) {
-            logHandler("plugin.display released id=\(pluginID) reason=connectionClosed target=nameCard", .info)
-            return
-        }
-        if target == .device {
-            await releaseDeviceSlot(notice: nil)
-        } else {
+    /// A close and a subsequent reconnect can reach the control and connection
+    /// streams in either order. Only the ended link may give up its display.
+    private func releaseClosedLinks() async {
+        guard !stopped else { return }
+        if previewSlot?.content.link?.isOpen == false {
             await endPreviewSession()
         }
-        logHandler("plugin.display released id=\(pluginID) reason=connectionClosed", .info)
-        // Device slot vacated: the inspection holder moves up (when the device is not in the loop it cannot move up, and the inspection session stays in place).
-        if target == .device {
+        if let link = deviceSlot?.content.link, !link.isOpen {
+            if await replaceSelectedHolder(link, hostEnded: true) { return }
+            await releaseDeviceSlot(notice: nil)
             await promotePreviewSession()
         }
     }
@@ -594,7 +539,7 @@ public actor DevicePluginDisplayCoordinator {
         }
         await relinquishInspectionSession(of: pluginID)
         await linkServer.sendDisplayAvailable(to: pluginID)
-        if nameCardPluginID(in: .device) != pluginID {
+        if deviceSlot?.content != .nameCard(pluginID) || nameCardTask == nil {
             scheduleNameCard(for: pluginID)
         }
     }
@@ -603,14 +548,14 @@ public actor DevicePluginDisplayCoordinator {
     /// — a plugin does not respond to displayAvailable while a session is active and re-requests only after receiving the terminal state; sending only the invitation
     /// cannot move it (plugin-link-v1 "display source switching"). After the terminal state the caller sends displayAvailable.
     private func relinquishInspectionSession(of pluginID: String) async {
-        guard livePluginID(in: .preview) == pluginID else { return }
+        guard let link = previewSlot?.content.link, link.pluginID == pluginID else { return }
         await endPreviewSession()
-        await linkServer.sendDisplayNotice(.stopped(.deviceUnavailable), to: pluginID)
+        await linkServer.sendDisplayNotice(.stopped(.deviceUnavailable), to: link)
     }
 
     /// Whether the Screen slot can accept a display session right now: requires the device endpoint ready, not leaving, and the Mac not screen-off.
     private var canHostScreenSlot: Bool {
-        isDeviceAvailable && !isDeviceLeaving && hostDisplayAsleep != true
+        !stopped && isDeviceAvailable && !isDeviceLeaving && hostDisplayAsleep != true
     }
 
     /// Restore the display invitation per the selected source. In transitional states only note "restore after settling", executed when the state machine closes out;
@@ -661,98 +606,78 @@ public actor DevicePluginDisplayCoordinator {
         }
     }
 
-    private func showNameCardIfStillSelected(_ pluginID: String) async {
-        guard !stopped, selectionSelects(pluginID), canHostScreenSlot else { return }
-        if livePluginID(in: .device) == pluginID {
-            return
-        }
-        // The plugin is still displaying on the inspection surface: it has an image, so the name screen does not conclude "no device image". Moving the
-        // session belongs to the invitation and the throttled probe of inspection promotion (promotePreviewSession); once the name screen occupies the
-        // device slot, the probe is blocked.
-        if livePluginID(in: .preview) == pluginID {
-            return
-        }
-        await placeNameCard(for: pluginID, hostEnded: true)
+    /// Revoke input, PCM and frame admission before waiting on the AppKit
+    /// renderer. The open surface stays owned by the slot and can be released
+    /// immediately on sleep, shutdown or device loss.
+    private func replaceSelectedHolder(_ link: DevicePluginLink, hostEnded: Bool) async -> Bool {
+        let id = link.pluginID
+        guard let existing = deviceSlot, existing.content.link === link,
+              selectionSelects(id), canHostScreenSlot, isCandidate(id) else { return false }
+        cancelNameCardTasks()
+        let card = DisplaySlot(parameters: existing.parameters, fps: existing.fps,
+                               sink: existing.sink, content: .nameCard(id))
+        await transferScreenSlot(to: card, reason: .pluginRequested, hostEnded: hostEnded)
+        guard deviceSlot?.id == card.id, selectionSelects(id), canHostScreenSlot else { return true }
+        nameCardTask = Task { [weak self] in await self?.drawNameCard(card) }
+        return true
     }
 
-    /// Put the plugin's name screen on the Screen slot: reuse the already-open display (open it first if the slot is empty);
-    /// when the old occupant is a live session, the replacement outlet delivers the terminal state. Returns false on render failure, leaving the screen as it was.
-    /// `replacingLive` = the caller intends to replace its own live session (voluntary yield, disconnect);
-    /// otherwise, if a live image from the same plugin appears during rendering it has already gone on screen, and the name screen yields; a live image from another
-    /// plugin is exactly what the name screen is meant to replace.
-    @discardableResult
-    private func placeNameCard(
-        for pluginID: String,
-        hostEnded: Bool,
-        reason: DevicePluginDisplayStoppedReason = .switched,
-        replacingLive: Bool = false
-    ) async -> Bool {
-        var sink: any DevicePluginDisplaySinkPort
-        var parameters: DevicePluginDisplayParameters
-        var fps: Int
-        var entrySequence: UInt64?
+    private func showNameCardIfStillSelected(_ pluginID: String) async {
+        guard !Task.isCancelled, selectionSelects(pluginID), canHostScreenSlot,
+              slot(of: pluginID) == nil else { return }
+        let card: DisplaySlot
         if let existing = deviceSlot {
-            sink = existing.sink
-            parameters = existing.parameters
-            fps = existing.fps
+            guard case .showing = sourceState else { return }
+            card = DisplaySlot(parameters: existing.parameters, fps: existing.fps,
+                               sink: existing.sink, content: .nameCard(pluginID))
+            await transferScreenSlot(to: card)
         } else {
-            // The name screen also needs the device surface opened (the device enters streaming), which is likewise an entry round: during this there is no
-            // protocol session, and input is neither forwarded to anyone nor replayed.
-            guard sourceState == .builtin else {
-                logHandler("plugin.display nameCard deferred id=\(pluginID) reason=sourceTransition", .debug)
-                return false
-            }
-            // The endpoint may change while activation is in flight: the later release and image both land on the display surface of this activation.
-            sink = deviceSink
+            guard sourceState == .builtin else { return }
+            let sink = deviceSink
             let sequence = beginEntry(.nameCard(pluginID), replay: false)
-            guard case .active(let actualFps, let reported) = await activateDeviceSurface(
+            guard case .active(let fps, let parameters) = await activateDeviceSurface(
                 sink, fps: DevicePluginDisplayParameters.defaultFps) else {
-                cancelEntry()
+                if isActiveEntry(sequence) {
+                    cancelEntry()
+                    await runDeferredRestore()
+                }
                 logHandler("plugin.display nameCard unavailable id=\(pluginID)", .warning)
-                return false
+                return
             }
-            parameters = reported
-            fps = actualFps
-            guard selectionSelects(pluginID), canHostScreenSlot, deviceSlot == nil,
-                  isActiveEntry(sequence) else {
-                // During activation the plugin may have gone on screen itself or the selected source may have changed: yield, and do not release someone else's session.
-                await abandonNameCardEntry(sequence, sink: sink)
-                return false
+            guard isActiveEntry(sequence), !Task.isCancelled, selectionSelects(pluginID),
+                  canHostScreenSlot, deviceSlot == nil else {
+                if isActiveEntry(sequence) { cancelEntry() }
+                await releaseUnclaimedSurface(sink)
+                return
             }
-            entrySequence = sequence
+            card = DisplaySlot(parameters: parameters, fps: fps, sink: sink, content: .nameCard(pluginID))
+            deviceSlot = card
+            await completeEntry(sequence, content: card.content, replayTo: nil)
         }
-        guard let jpeg = await renderNameCard(for: pluginID, parameters: parameters) else {
+        await drawNameCard(card)
+    }
+
+    private func drawNameCard(_ card: DisplaySlot) async {
+        let pluginID = card.content.pluginID
+        guard !Task.isCancelled, deviceSlot?.id == card.id, selectionSelects(pluginID), canHostScreenSlot else { return }
+        let rendered = await renderNameCard(for: pluginID, parameters: card.parameters)
+        guard !Task.isCancelled, deviceSlot?.id == card.id, selectionSelects(pluginID), canHostScreenSlot else { return }
+        guard let jpeg = rendered else {
             logHandler("plugin.display nameCard render failed id=\(pluginID)", .error)
-            if let entrySequence {
-                await abandonNameCardEntry(entrySequence, sink: sink)
-            }
-            return false
+            await releaseDeviceSlot(notice: nil)
+            return
         }
-        // During rendering the session may have changed hands: if the same plugin already has a live image, do not put the name screen (except when the caller explicitly
-        // intends to replace); another plugin's live image is taken over normally by the replacement outlet.
-        guard selectionSelects(pluginID), canHostScreenSlot,
-              replacingLive || livePluginID(in: .device) != pluginID else {
-            if let entrySequence {
-                await abandonNameCardEntry(entrySequence, sink: sink)
-            }
-            return false
-        }
-        let shownAt = ContinuousClock().now
-        let card = DisplaySlot(parameters: parameters, fps: fps, sink: sink,
-                               content: .nameCard(pluginID))
-        await transferScreenSlot(to: card, reason: reason, hostEnded: hostEnded)
-        previewContinuation.yield(DevicePluginPreviewFrame(
-            pluginID: pluginID, jpeg: jpeg, parameters: parameters))
-        await sink.submitFrame(jpeg: jpeg, from: pluginID)
-        let until = shownAt.advanced(by: .seconds(configuration.nameCardMinimumDuration))
+        let until = ContinuousClock.now.advanced(by: .seconds(configuration.nameCardMinimumDuration))
         nameCardUntil = until
         nameCardHolder = pluginID
         scheduleFrameFlush(for: until)
-        if let entrySequence {
-            await completeEntry(entrySequence, content: .nameCard(pluginID), replayTo: nil)
-        }
+        previewContinuation.yield(DevicePluginPreviewFrame(
+            pluginID: pluginID, jpeg: jpeg, parameters: card.parameters))
+        await card.sink.submitFrame(jpeg: jpeg, from: pluginID)
+        guard deviceSlot?.id == card.id else { return }
+        deviceSlot?.cardVisible = true
+        publish()
         logHandler("plugin.display nameCard id=\(pluginID)", .info)
-        return true
     }
 
     /// Full-screen image of the name screen: reuses the component-tree render port to draw a tree containing only the name and the caption.
@@ -774,7 +699,8 @@ public actor DevicePluginDisplayCoordinator {
     private func holdFrameIfResident(pluginID: String, jpeg: Data) -> Bool {
         guard let until = nameCardUntil, ContinuousClock().now < until,
               nameCardHolder == pluginID else { return false }
-        heldFrame = HeldFrame(pluginID: pluginID, jpeg: jpeg)
+        guard let slot = deviceSlot, slot.content.link?.pluginID == pluginID else { return false }
+        heldFrame = HeldFrame(slotID: slot.id, pluginID: pluginID, jpeg: jpeg)
         return true
     }
 
@@ -801,7 +727,7 @@ public actor DevicePluginDisplayCoordinator {
         nameCardHolder = nil
         guard let held = heldFrame else { return }
         heldFrame = nil
-        guard let display = display(of: held.pluginID) else { return }
+        guard let display = deviceSlot, display.id == held.slotID, display.content.link?.isOpen == true else { return }
         previewContinuation.yield(DevicePluginPreviewFrame(
             pluginID: held.pluginID, jpeg: held.jpeg, parameters: display.parameters))
         await display.sink.submitFrame(jpeg: held.jpeg, from: held.pluginID)
@@ -819,20 +745,22 @@ public actor DevicePluginDisplayCoordinator {
 
     // MARK: - Display surface
 
-    private func handleControl(_ event: DevicePluginControlEvent) async {
-        guard !stopped else { return }
-        switch event {
-        case .displayStartRequested(let id, let fps):
-            await handleDisplayStart(pluginID: id, fps: fps)
-        case .displayStopRequested(let id):
-            await handleDisplayStop(pluginID: id)
+    private func handleControl(_ message: DevicePluginInbound<DevicePluginControlEvent>) async {
+        await releaseClosedLinks()
+        guard !stopped, message.link.isOpen else { return }
+        switch message.event {
+        case .displayStartRequested(_, let fps):
+            await handleDisplayStart(message.link, fps: fps)
+        case .displayStopRequested:
+            await handleDisplayStop(message.link)
         }
     }
 
-    private func handleDisplayStart(pluginID: String, fps: Int?) async {
+    private func handleDisplayStart(_ link: DevicePluginLink, fps: Int?) async {
+        let pluginID = link.pluginID
         if let fps, !DevicePluginDisplayParameters.fpsClosedSet.contains(fps) {
             logHandler("plugin.display violation id=\(pluginID) reason=fps \(fps) outside closed set", .warning)
-            await linkServer.closeForProtocolViolation(pluginID: pluginID, message: "fps must be one of 15/30/45/60")
+            await linkServer.closeForProtocolViolation(link: link, message: "fps must be one of 15/30/45/60")
             return
         }
         let requestedFps = fps ?? DevicePluginDisplayParameters.defaultFps
@@ -844,18 +772,18 @@ public actor DevicePluginDisplayCoordinator {
                 await releaseDeviceSlot(notice: nil)
             }
             if await beginPreviewSessionIfAdmitted(
-                pluginID, requestedFps: requestedFps, requestedFpsForLog: fps) {
+                link, requestedFps: requestedFps, requestedFpsForLog: fps) {
                 return
             }
             logHandler("plugin.display denied id=\(pluginID) reason=busy holder=\(screenHolderDescription)", .warning)
-            await linkServer.sendDisplayNotice(.startDenied(.busy), to: pluginID)
+            await linkServer.sendDisplayNotice(.startDenied(.busy), to: link)
             return
         }
 
         // While the Mac screen is off the device slot opens no session and does not touch the device.
         if hostDisplayAsleep == true {
             logHandler("plugin.display denied id=\(pluginID) reason=hostAsleep", .warning)
-            await linkServer.sendDisplayNotice(.startDenied(.deviceUnavailable), to: pluginID)
+            await linkServer.sendDisplayNotice(.startDenied(.deviceUnavailable), to: link)
             return
         }
 
@@ -863,7 +791,7 @@ public actor DevicePluginDisplayCoordinator {
         if sourceState.isLeaving {
             deferredRestore = true
             logHandler("plugin.display denied id=\(pluginID) reason=sourceLeaving", .warning)
-            await linkServer.sendDisplayNotice(.startDenied(.deviceUnavailable), to: pluginID)
+            await linkServer.sendDisplayNotice(.startDenied(.deviceUnavailable), to: link)
             return
         }
         // Entering window: duplicate requests from the same plugin are answered uniformly by the in-flight activation; when the name screen blocks the selected plugin's
@@ -871,14 +799,14 @@ public actor DevicePluginDisplayCoordinator {
         if case .entering(let content, _) = sourceState {
             if content.pluginID != pluginID {
                 if await beginPreviewSessionIfAdmitted(
-                    pluginID, requestedFps: requestedFps, requestedFpsForLog: fps) {
+                    link, requestedFps: requestedFps, requestedFpsForLog: fps) {
                     return
                 }
                 logHandler("plugin.display denied id=\(pluginID) reason=busy holder=\(content.pluginID)", .warning)
-                await linkServer.sendDisplayNotice(.startDenied(.busy), to: pluginID)
+                await linkServer.sendDisplayNotice(.startDenied(.busy), to: link)
             } else if case .nameCard = content {
                 deferredRestore = true
-                await linkServer.sendDisplayNotice(.startDenied(.busy), to: pluginID)
+                await linkServer.sendDisplayNotice(.startDenied(.busy), to: link)
             } else {
                 logHandler("plugin.display start ignored id=\(pluginID) reason=entryInFlight", .debug)
             }
@@ -888,10 +816,10 @@ public actor DevicePluginDisplayCoordinator {
         // The selected source takes over the device slot: handoff, the device session is kept, and the display mode is not switched. The name screen's
         // minimum dwell window is not cleared: after the handoff its frames are still held back first and sent at the deadline.
         if selectionSelects(pluginID), let current = deviceSlot,
-           current.content != .plugin(pluginID) {
+           current.content != .plugin(link) {
             nameCardTask?.cancel()
             nameCardTask = nil
-            await handOverScreenSlot(to: pluginID, fps: fps)
+            await handOverScreenSlot(to: link, fps: fps)
             return
         }
 
@@ -899,7 +827,7 @@ public actor DevicePluginDisplayCoordinator {
         if livePluginID(in: .device) == pluginID {
             if isDeviceLeaving {
                 await handleDisplayStartWithoutDevice(
-                    pluginID: pluginID, requestedFps: requestedFps, requestedFpsForLog: fps)
+                    link, requestedFps: requestedFps, requestedFpsForLog: fps)
                 return
             }
             let sink = deviceSink
@@ -907,25 +835,23 @@ public actor DevicePluginDisplayCoordinator {
             case .active(let actualFps, let parameters):
                 // During activation the session may have been terminated concurrently (device drop, source switch, surface change): the old session is no longer
                 // re-authorized. When the device surface now belongs to a new entry/handoff it must not be touched.
-                guard case .showing(.plugin(pluginID)) = sourceState else {
-                    if sourceState == .builtin {
-                        await deactivateDeviceSurface(sink)
-                    }
+                guard link.isOpen, case .showing(.plugin(link)) = sourceState else {
+                    await releaseUnclaimedSurface(sink)
                     await linkServer.sendDisplayNotice(
                         .startDenied(selectionBlocks(pluginID) ? .busy : .deviceUnavailable),
-                        to: pluginID)
+                        to: link)
                     return
                 }
                 await beginSession(
                     .device,
-                    holder: pluginID,
+                    holder: link,
                     parameters: parameters,
                     fps: actualFps,
                     requestedFps: fps,
                     sink: sink)
             case .deviceUnavailable:
                 await handleDisplayStartWithoutDevice(
-                    pluginID: pluginID, requestedFps: requestedFps, requestedFpsForLog: fps)
+                    link, requestedFps: requestedFps, requestedFpsForLog: fps)
             }
             return
         }
@@ -934,34 +860,32 @@ public actor DevicePluginDisplayCoordinator {
         if sourceState == .builtin {
             if isDeviceLeaving {
                 await handleDisplayStartWithoutDevice(
-                    pluginID: pluginID, requestedFps: requestedFps, requestedFpsForLog: fps)
+                    link, requestedFps: requestedFps, requestedFpsForLog: fps)
                 return
             }
             // The endpoint may change while activation is in flight: the later release and session building both land on the display surface of this activation.
             let sink = deviceSink
-            let sequence = beginEntry(.plugin(pluginID), replay: true)
+            let sequence = beginEntry(.plugin(link), replay: true)
             switch await activateDeviceSurface(sink, fps: requestedFps) {
             case .active(let actualFps, let parameters):
                 guard isActiveEntry(sequence) else {
                     // This entry round has been cancelled (device lost, leaving, host exit). When no newer entry
                     // takes over, release the device surface just activated; when a newer entry exists the surface belongs to it and must not be touched.
-                    if sourceState == .builtin {
-                        await deactivateDeviceSurface(sink)
-                    }
+                    await releaseUnclaimedSurface(sink)
                     return
                 }
                 // During activation the selected source may have changed or the Mac may have gone screen-off: without the precondition no session is established.
-                guard entryAdmissionHolds, !selectionBlocks(pluginID) else {
+                guard link.isOpen, entryAdmissionHolds, !selectionBlocks(pluginID) else {
                     await abandonEntry(
                         sequence,
-                        pluginID: pluginID,
+                        link: link,
                         sink: sink,
                         reason: entryAdmissionHolds ? .busy : .deviceUnavailable)
                     return
                 }
                 await beginSession(
                     .device,
-                    holder: pluginID,
+                    holder: link,
                     parameters: parameters,
                     fps: actualFps,
                     requestedFps: fps,
@@ -971,24 +895,26 @@ public actor DevicePluginDisplayCoordinator {
                 guard isActiveEntry(sequence) else { return }
                 cancelEntry()
                 await handleDisplayStartWithoutDevice(
-                    pluginID: pluginID, requestedFps: requestedFps, requestedFpsForLog: fps)
+                    link, requestedFps: requestedFps, requestedFpsForLog: fps)
             }
             return
         }
         if await beginPreviewSessionIfAdmitted(
-            pluginID, requestedFps: requestedFps, requestedFpsForLog: fps) {
+            link, requestedFps: requestedFps, requestedFpsForLog: fps) {
             return
         }
         logHandler("plugin.display denied id=\(pluginID) reason=busy holder=\(screenHolderDescription)", .warning)
-        await linkServer.sendDisplayNotice(.startDenied(.busy), to: pluginID)
+        await linkServer.sendDisplayNotice(.startDenied(.busy), to: link)
     }
 
     /// Where displayStart goes when the device surface is unavailable: an inspectable plugin continues on the inspection surface. The holder is unchanged, so no gap —
     /// establish the new session first and then release the old slot, with in-flight frames routed to the new slot in between; deactivate is idempotent on a non-activated state.
     private func handleDisplayStartWithoutDevice(
-        pluginID: String, requestedFps: Int, requestedFpsForLog: Int?
+        _ link: DevicePluginLink, requestedFps: Int, requestedFpsForLog: Int?
     ) async {
-        if await beginPreviewSessionIfAdmitted(pluginID, requestedFps: requestedFps, requestedFpsForLog: requestedFpsForLog) {
+        guard !stopped, link.isOpen else { return }
+        let pluginID = link.pluginID
+        if await beginPreviewSessionIfAdmitted(link, requestedFps: requestedFps, requestedFpsForLog: requestedFpsForLog) {
             return
         }
         // Re-authorization collides with device unavailability: the session loses device backing and is terminated together with the rejection.
@@ -996,29 +922,35 @@ public actor DevicePluginDisplayCoordinator {
             await releaseDeviceSlot(notice: nil)
         }
         logHandler("plugin.display denied id=\(pluginID) reason=deviceUnavailable", .warning)
-        await linkServer.sendDisplayNotice(.startDenied(.deviceUnavailable), to: pluginID)
+        await linkServer.sendDisplayNotice(.startDenied(.deviceUnavailable), to: link)
     }
 
     /// displayStart within inspection-surface admission: when the inspection slot is idle, activate the logical surface and establish the session. When the inspection slot is held by another
     /// plugin, reject as busy (slot is unique, first come, first served). Returns false when no inspection surface is provided or not within admission,
     /// leaving the caller to finish with device slot semantics; returns true when rejected or authorized under inspection-surface semantics.
     private func beginPreviewSessionIfAdmitted(
-        _ pluginID: String, requestedFps: Int, requestedFpsForLog: Int?
+        _ link: DevicePluginLink, requestedFps: Int, requestedFpsForLog: Int?
     ) async -> Bool {
+        guard !stopped, link.isOpen else { return true }
+        let pluginID = link.pluginID
         guard let logicalDisplaySink, allowsPreview(pluginID) else { return false }
         if let held = previewSlot, held.content.pluginID != pluginID {
             logHandler("plugin.display denied id=\(pluginID) reason=busy holder=\(held.content.pluginID) surface=preview", .warning)
-            await linkServer.sendDisplayNotice(.startDenied(.busy), to: pluginID)
+            await linkServer.sendDisplayNotice(.startDenied(.busy), to: link)
             return true
         }
         guard case .active(let actualFps, let parameters) = await logicalDisplaySink.activate(fps: requestedFps) else {
             logHandler("plugin.display denied id=\(pluginID) reason=deviceUnavailable surface=preview", .warning)
-            await linkServer.sendDisplayNotice(.startDenied(.deviceUnavailable), to: pluginID)
+            await linkServer.sendDisplayNotice(.startDenied(.deviceUnavailable), to: link)
+            return true
+        }
+        guard !stopped, link.isOpen, allowsPreview(pluginID) else {
+            await logicalDisplaySink.deactivate()
             return true
         }
         await beginSession(
             .preview,
-            holder: pluginID,
+            holder: link,
             parameters: parameters,
             fps: actualFps,
             requestedFps: requestedFpsForLog,
@@ -1035,7 +967,7 @@ public actor DevicePluginDisplayCoordinator {
     /// replaying (`entrySequence`); re-authorization does not touch the display source state, and the session was never interrupted.
     private func beginSession(
         _ slot: DisplayTarget,
-        holder: String,
+        holder: DevicePluginLink,
         parameters: DevicePluginDisplayParameters,
         fps: Int,
         requestedFps: Int?,
@@ -1045,7 +977,7 @@ public actor DevicePluginDisplayCoordinator {
         let other: DisplayTarget = slot == .device ? .preview : .device
         var released: (any DevicePluginDisplaySinkPort)?
         var releasedDevice = false
-        if let previous = display(in: other), previous.content.pluginID == holder {
+        if let previous = display(in: other), previous.content.pluginID == holder.pluginID {
             setDisplay(nil, in: other)
             lateSessions[other] = nil
             released = previous.sink
@@ -1058,9 +990,8 @@ public actor DevicePluginDisplayCoordinator {
                 sourceState = .leaving(content: previous.content)
             }
         }
-        setDisplay(DisplaySlot(
-            parameters: parameters, fps: fps, sink: sink,
-            content: .plugin(holder)), in: slot)
+        let current = DisplaySlot(parameters: parameters, fps: fps, sink: sink, content: .plugin(holder))
+        setDisplay(current, in: slot)
         lateSessions[slot] = nil
         if slot == .device, entrySequence == nil {
             // Re-authorization: the session was not interrupted, and what is on the device is still this plugin.
@@ -1080,35 +1011,42 @@ public actor DevicePluginDisplayCoordinator {
                 await released.deactivate()
             }
         }
+        guard !stopped, holder.isOpen, display(in: slot)?.id == current.id else { return }
         await linkServer.sendDisplayNotice(.started(parameters: parameters, fps: fps), to: holder)
         if slot == .device, let entrySequence {
             await completeEntry(entrySequence, content: .plugin(holder), replayTo: holder)
         }
         let surfaceTag = slot == .preview ? " surface=preview" : ""
-        logHandler("plugin.display started id=\(holder) requested=\(String(describing: requestedFps)) actual=\(fps)\(surfaceTag)", .info)
+        logHandler("plugin.display started id=\(holder.pluginID) requested=\(String(describing: requestedFps)) actual=\(fps)\(surfaceTag)", .info)
     }
 
     /// The Screen slot changes hands while the device session is kept: when the user switches source only the holder changes, and the device does not switch display mode.
     /// In the handoff window the old holder has yielded and the new holder's session counts as established only once started is delivered; input arriving in the
     /// meantime is handed to no one.
-    private func handOverScreenSlot(to pluginID: String, fps: Int?) async {
+    private func handOverScreenSlot(to link: DevicePluginLink, fps: Int?) async {
+        let pluginID = link.pluginID
         guard let current = deviceSlot else { return }
         // The handoff starts the moment the source switch request is received: the old holder yields, and input within the window is handed to no one.
-        let sequence = beginEntry(.plugin(pluginID), replay: false)
+        let sequence = beginEntry(.plugin(link), replay: false)
         // The new holder was originally on the inspection surface: its session merges into the device slot with the handoff, since a plugin holds at most one session.
         if let inspected = previewSlot, inspected.content.pluginID == pluginID {
             await endPreviewSession()
         }
         // During the end of the inspection session the device may drop and the old session may be terminated concurrently: if the precondition is gone, abandon the handoff.
         guard let latest = deviceSlot,
-              latest.content.pluginID == current.content.pluginID,
+              latest.id == current.id,
               isActiveEntry(sequence) else { return }
+        guard link.isOpen, selectionSelects(pluginID) else {
+            await completeEntry(sequence, content: latest.content, replayTo: nil)
+            return
+        }
         let actualFps = fps ?? latest.fps
         let next = DisplaySlot(parameters: latest.parameters, fps: actualFps,
-                               sink: latest.sink, content: .plugin(pluginID))
+                               sink: latest.sink, content: .plugin(link))
         await transferScreenSlot(to: next)
-        await linkServer.sendDisplayNotice(.started(parameters: latest.parameters, fps: actualFps), to: pluginID)
-        await completeEntry(sequence, content: .plugin(pluginID), replayTo: nil)
+        guard link.isOpen, deviceSlot?.id == next.id, isActiveEntry(sequence) else { return }
+        await linkServer.sendDisplayNotice(.started(parameters: latest.parameters, fps: actualFps), to: link)
+        await completeEntry(sequence, content: .plugin(link), replayTo: nil)
         logHandler("plugin.display started id=\(pluginID) requested=\(String(describing: fps)) actual=\(actualFps) surface=handover", .info)
     }
 
@@ -1120,25 +1058,22 @@ public actor DevicePluginDisplayCoordinator {
         reason: DevicePluginDisplayStoppedReason = .switched,
         hostEnded: Bool = true
     ) async {
-        let previous = deviceSlot
-        let previousHolder: String? = previous.flatMap {
-            if case .plugin(let pluginID) = $0.content { pluginID } else { nil }
-        }
+        let previousHolder = deviceSlot?.content.link
         if let previousHolder, hostEnded {
             lateSessions[.device] = LateSessionRecord(
-                holder: previousHolder, endedAt: ContinuousClock().now)
+                holder: previousHolder.pluginID, endedAt: ContinuousClock().now)
         } else {
             lateSessions[.device] = nil
         }
         deviceSlot = next
-        if case .showing = sourceState {
-            // The content is replaced within the same device session: the display source is the slot content. The caller closes out the handoff window
-            // after started is delivered; not touched here.
+        if case .nameCard = next.content {
+            activeEntry = nil
+            pendingDeviceInput.removeAll()
             sourceState = .showing(next.content)
         }
         publish()
         if let previousHolder {
-            await linkServer.sendDisplayNotice(.stopped(reason), to: previousHolder)
+            if previousHolder.isOpen { await linkServer.sendDisplayNotice(.stopped(reason), to: previousHolder) }
             await speakerSink.stopSpeaker()
         }
     }
@@ -1148,28 +1083,19 @@ public actor DevicePluginDisplayCoordinator {
         previewedPluginID == pluginID
     }
 
-    private func handleDisplayStop(pluginID: String) async {
-        guard let slot = slot(of: pluginID) else {
+    private func handleDisplayStop(_ link: DevicePluginLink) async {
+        let pluginID = link.pluginID
+        guard let slot = slot(of: pluginID), display(in: slot)?.content.link === link else {
             logHandler("plugin.display violation id=\(pluginID) reason=displayStop without an active session", .warning)
-            await linkServer.closeForProtocolViolation(pluginID: pluginID, message: "displayStop without an active display session")
+            await linkServer.closeForProtocolViolation(link: link, message: "displayStop without an active display session")
             return
         }
-        // The selected plugin yields voluntarily and is still a candidate: replace it in place with its name screen and keep the device session.
-        if slot == .device, selectionSelects(pluginID), canHostScreenSlot, isCandidate(pluginID) {
-            if await placeNameCard(
-                for: pluginID, hostEnded: false, reason: .pluginRequested, replacingLive: true) {
-                logHandler("plugin.display stopped id=\(pluginID) reason=pluginRequested surface=nameCard", .info)
-            } else {
-                await releaseDeviceSlot(hostEnded: false, notice: .stopped(.pluginRequested))
-                logHandler("plugin.display stopped id=\(pluginID) reason=pluginRequested", .info)
-            }
-            return
-        }
+        if await replaceSelectedHolder(link, hostEnded: false) { return }
         if slot == .device {
             await releaseDeviceSlot(hostEnded: false, notice: .stopped(.pluginRequested))
         } else {
             await endPreviewSession(hostEnded: false)
-            await linkServer.sendDisplayNotice(.stopped(.pluginRequested), to: pluginID)
+            await linkServer.sendDisplayNotice(.stopped(.pluginRequested), to: link)
         }
         logHandler("plugin.display stopped id=\(pluginID) reason=pluginRequested", .info)
         // A plugin yielding on its own does not trigger the inspection holder moving up: the yielder may re-request right away, and moving up to take the slot would
@@ -1207,9 +1133,9 @@ public actor DevicePluginDisplayCoordinator {
         cancelEntry()
         if let content = await releaseDeviceSlot(notice: .stopped(.deviceUnavailable)) {
             if case .plugin(let holder) = content {
-                logHandler("plugin.display stopped id=\(holder) reason=deviceUnavailable", .warning)
-                if allowsPreview(holder) {
-                    await linkServer.sendDisplayAvailable(to: holder)
+                logHandler("plugin.display stopped id=\(holder.pluginID) reason=deviceUnavailable", .warning)
+                if allowsPreview(holder.pluginID) {
+                    await linkServer.sendDisplayAvailable(to: holder.pluginID)
                 }
             } else {
                 logHandler("plugin.display nameCard released id=\(content.pluginID) reason=deviceUnavailable", .info)
@@ -1254,31 +1180,20 @@ public actor DevicePluginDisplayCoordinator {
         publish()
     }
 
-    /// When the device slot is vacated and the device endpoint is ready, the inspection holder moves up: probe means takeover — if the device surface is available it is not
-    /// released; the inspection session is terminated directly with the terminal state and displayAvailable delivered, and the plugin's new displayStart
-    /// activate reopens a session on the device surface (the sink releases by itself on a duplicate activate). Probing and
-    /// moving up are merged, producing no "open once and close once" screen disturbance; when the device is unavailable (probe fails)
-    /// nothing is done: the inspection session stays in place, avoiding back-and-forth between the terminal state and re-requests.
-    /// Trigger surfaces: holder connection close, device ready edge, and throttled probes driven by the inspection holder's frame flow
-    /// (see "inspection surface stickiness"). No probing when the device endpoint is not ready (never connected, left ready, before leaving):
-    /// during this time the device surface belongs to no endpoint, and a probe would hit a link with no session.
-    /// After the user has selected a source, only the selected plugin moves up (when none is selected the existing behavior holds).
+    /// Keep the inspection session if the device cannot open. A successful
+    /// probe owns no session, so release it before inviting the plugin. The
+    /// plugin can disconnect or ignore the invitation without ever reapplying.
     private func promotePreviewSession() async {
-        guard !stopped, isDeviceAvailable, !isDeviceLeaving, deviceSlot == nil,
-              sourceState == .builtin, hostDisplayAsleep != true, let preview = previewSlot,
-              case .plugin(let holder) = preview.content,
-              selection == .automatic || selectionSelects(holder) else { return }
-        // The endpoint may change while the probe is in flight: when the probe session is orphaned, what is released is the display surface of this activation.
+        guard canHostScreenSlot, deviceSlot == nil, sourceState == .builtin, let preview = previewSlot,
+              let link = preview.content.link, link.isOpen,
+              !selectionBlocks(link.pluginID) else { return }
+        let holder = link.pluginID
         let sink = deviceSink
         guard case .active = await activateDeviceSurface(sink, fps: preview.fps) else { return }
-        // While waiting for the probe to return (actor reentrancy) the precondition may have become invalid: when the device slot is taken by a concurrent request,
-        // the device surface belongs to the new session, and the probe activation has been absorbed by its re-authorization and must not be released; when the inspection holder
-        // is replaced, the probe session is orphaned, and after releasing it this move-up is abandoned.
-        guard deviceSlot == nil, sourceState == .builtin else { return }
-        guard livePluginID(in: .preview) == holder else {
-            await deactivateDeviceSurface(sink)
-            return
-        }
+        await releaseUnclaimedSurface(sink)
+        guard deviceSlot == nil, sourceState == .builtin, sink === deviceSink,
+              previewSlot?.id == preview.id, link.isOpen, canHostScreenSlot,
+              !selectionBlocks(holder) else { return }
         await relinquishInspectionSession(of: holder)
         await linkServer.sendDisplayAvailable(to: holder)
         logHandler("plugin.display stopped id=\(holder) reason=deviceReady surface=preview", .info)
@@ -1299,7 +1214,7 @@ public actor DevicePluginDisplayCoordinator {
         await promotePreviewSession()
     }
 
-    /// Display channel edge entry (fed in by the composition root after consuming IPC `displayChannelStates`): only records what the device is currently
+    /// A display channel edge from the runtime only records what the device is currently
     /// showing and takes no part in occupancy arbitration; a repeated identical channel does not change state. The plugin channel on a real device comes from the display session opening,
     /// and a session must not be opened again based on it here: that would activate once more mid-activation and release the session just opened.
     public func handleDisplayChannel(_ channel: DisplayChannel) async {
@@ -1338,8 +1253,8 @@ public actor DevicePluginDisplayCoordinator {
         } else if let previous,
                   let display = previewSlot, display.content.pluginID == previous {
             await endPreviewSession()
-            if case .plugin = display.content {
-                await linkServer.sendDisplayNotice(.stopped(.deviceUnavailable), to: previous)
+            if let link = display.content.link {
+                await linkServer.sendDisplayNotice(.stopped(.deviceUnavailable), to: link)
             }
         }
     }
@@ -1369,7 +1284,8 @@ public actor DevicePluginDisplayCoordinator {
         }
     }
 
-    private func sendInput(_ event: DevicePluginDisplayInputEvent, to holder: String) async {
+    private func sendInput(_ event: DevicePluginDisplayInputEvent, to holder: DevicePluginLink) async {
+        guard holder.isOpen else { return }
         if let keyEvent = DevicePluginKeyEvent(displayInput: event) {
             await linkServer.sendKeyEvent(keyEvent, to: holder)
             return
@@ -1398,7 +1314,7 @@ public actor DevicePluginDisplayCoordinator {
     /// replayed when entering from the built-in source (starting with reset, event numbers contiguous), and dropped entirely on handoff. During replay it stays
     /// entering, and newly arriving input keeps queuing and cannot overtake reset; if the session is terminated during replay it is no longer claimed.
     private func completeEntry(
-        _ sequence: UInt64, content: DisplayContent, replayTo holder: String?
+        _ sequence: UInt64, content: DisplayContent, replayTo holder: DevicePluginLink?
     ) async {
         guard isActiveEntry(sequence) else { return }
         if case .entering(_, let replay) = sourceState, replay, let holder {
@@ -1434,31 +1350,27 @@ public actor DevicePluginDisplayCoordinator {
     /// the just-activated device surface is released, and the invitation is re-issued per the current selection. The plugin receives a business rejection and the connection is kept.
     private func abandonEntry(
         _ sequence: UInt64,
-        pluginID: String,
+        link: DevicePluginLink,
         sink: any DevicePluginDisplaySinkPort,
         reason: DevicePluginDisplayStartDeniedReason
     ) async {
         guard isActiveEntry(sequence) else { return }
-        activeEntry = nil
-        sourceState = .builtin
-        pendingDeviceInput.removeAll()
-        publish()
-        await deactivateDeviceSurface(sink)
-        await linkServer.sendDisplayNotice(.startDenied(reason), to: pluginID)
+        cancelEntry()
+        await releaseUnclaimedSurface(sink)
+        if link.isOpen { await linkServer.sendDisplayNotice(.startDenied(reason), to: link) }
         await restoreSelection()
     }
 
-    /// The name screen is abandoned during activation: the entering window is voided and the just-activated device surface released; a deferred
-    /// invitation (the plugin requested display inside the window) continues after settling.
-    private func abandonNameCardEntry(
-        _ sequence: UInt64, sink: any DevicePluginDisplaySinkPort
-    ) async {
-        guard isActiveEntry(sequence) else { return }
-        activeEntry = nil
-        sourceState = .builtin
-        pendingDeviceInput.removeAll()
-        publish()
+    /// A newer entry can absorb the activation only on the same surface.
+    private func releaseUnclaimedSurface(_ sink: any DevicePluginDisplaySinkPort) async {
+        if sink !== deviceSink {
+            await deactivateDeviceSurface(sink)
+            return
+        }
+        guard sourceState == .builtin else { return }
+        sourceState = .leaving(content: nil)
         await deactivateDeviceSurface(sink)
+        sourceState = .builtin
         await runDeferredRestore()
     }
 
@@ -1466,8 +1378,11 @@ public actor DevicePluginDisplayCoordinator {
     private func activateDeviceSurface(
         _ sink: any DevicePluginDisplaySinkPort, fps: Int
     ) async -> DevicePluginDisplayActivation {
+        guard !stopped, !Task.isCancelled else { return .deviceUnavailable }
         deviceTransitionDrivers += 1
-        let activation = await sink.activate(fps: fps)
+        // An entry timer may be cancelled after the helper has started
+        // streaming. Keep the receipt so the owner can release a late success.
+        let activation = await Task { await sink.activate(fps: fps) }.value
         deviceTransitionDrivers -= 1
         return activation
     }
@@ -1476,7 +1391,8 @@ public actor DevicePluginDisplayCoordinator {
         _ sink: any DevicePluginDisplaySinkPort
     ) async {
         deviceTransitionDrivers += 1
-        await sink.deactivate()
+        // A cancelled timer can still own an activated physical surface.
+        await Task { await sink.deactivate() }.value
         deviceTransitionDrivers -= 1
     }
 
@@ -1511,13 +1427,12 @@ public actor DevicePluginDisplayCoordinator {
 
     /// The live slot the plugin currently stands behind; the name screen does not count as a protocol session.
     private func livePluginID(in target: DisplayTarget) -> String? {
-        guard case .plugin(let pluginID) = display(in: target)?.content else { return nil }
-        return pluginID
+        display(in: target)?.content.link?.pluginID
     }
 
-    private func nameCardPluginID(in target: DisplayTarget) -> String? {
-        guard case .nameCard(let pluginID) = display(in: target)?.content else { return nil }
-        return pluginID
+    private var visibleNameCardID: String? {
+        guard let slot = deviceSlot, slot.cardVisible else { return nil }
+        return slot.content.pluginID
     }
 
     private func slot(of pluginID: String) -> DisplayTarget? {
@@ -1574,8 +1489,8 @@ public actor DevicePluginDisplayCoordinator {
         pendingDeviceInput.removeAll()
         sourceState = .leaving(content: display.content)
         publish()
-        if let holder, let notice {
-            await linkServer.sendDisplayNotice(notice, to: holder)
+        if let link = display.content.link, link.isOpen, let notice {
+            await linkServer.sendDisplayNotice(notice, to: link)
         }
         await speakerSink.stopSpeaker()
         // The device surface was activated on the display surface recorded in this slot, and is released on that same surface.
@@ -1599,18 +1514,20 @@ public actor DevicePluginDisplayCoordinator {
         return false
     }
 
-    private func handleFrame(_ event: DevicePluginFrameEvent) async {
-        guard !stopped else { return }
-        let id = event.pluginID
+    private func handleFrame(_ message: DevicePluginInbound<DevicePluginFrameEvent>) async {
+        let (link, event) = message
+        guard !stopped, link.isOpen else { return }
+        let id = link.pluginID
         guard let slotDisplay = display(of: id) else {
             if isWithinLateFrameGrace(pluginID: id) {
                 logHandler("plugin.display frame dropped id=\(id) reason=late after session end", .debug)
                 return
             }
             logHandler("plugin.display violation id=\(id) reason=frame without an active session", .warning)
-            await linkServer.closeForProtocolViolation(pluginID: id, message: "display frame without an active display session")
+            await linkServer.closeForProtocolViolation(link: link, message: "display frame without an active display session")
             return
         }
+        guard slotDisplay.content.link === link else { return }
         if let rejection = DevicePluginDisplayFrameValidator.validate(
             jpeg: event.jpeg,
             expectedWidth: slotDisplay.parameters.width,
@@ -1619,7 +1536,7 @@ public actor DevicePluginDisplayCoordinator {
         {
             // A bad payload gets a payload-level report: the producer is informed, and the connection and the active session are kept.
             logHandler("plugin.display frame rejected id=\(id) code=\(rejection.rawValue)", .warning)
-            await linkServer.sendDisplayNotice(.frameRejected(rejection), to: id)
+            await linkServer.sendDisplayNotice(.frameRejected(rejection), to: link)
             return
         }
         // The name screen is still within its minimum dwell: this frame keeps only the latest one and is sent at the deadline.
@@ -1638,18 +1555,20 @@ public actor DevicePluginDisplayCoordinator {
     }
 
     /// A component tree has the same admission as pixel frames: only the session holder can draw; after rendering it is forwarded with the same validation as frames.
-    private func handleView(_ event: DevicePluginViewEvent) async {
-        guard !stopped else { return }
-        let id = event.pluginID
+    private func handleView(_ message: DevicePluginInbound<DevicePluginViewEvent>) async {
+        let (link, event) = message
+        guard !stopped, link.isOpen else { return }
+        let id = link.pluginID
         guard let viewDisplay = display(of: id) else {
             if isWithinLateFrameGrace(pluginID: id) {
                 logHandler("plugin.display view dropped id=\(id) reason=late after session end", .debug)
                 return
             }
             logHandler("plugin.display violation id=\(id) reason=view without an active session", .warning)
-            await linkServer.closeForProtocolViolation(pluginID: id, message: "displayView without an active display session")
+            await linkServer.closeForProtocolViolation(link: link, message: "displayView without an active display session")
             return
         }
+        guard viewDisplay.content.link === link else { return }
         guard let viewRenderer, let packageRoot = await packageRoot(id) else {
             logHandler("plugin.display view dropped id=\(id) reason=no renderer", .warning)
             return
@@ -1667,7 +1586,7 @@ public actor DevicePluginDisplayCoordinator {
             return
         }
         // During rendering the session may have changed hands or ended: re-judge by the present facts.
-        guard display(of: id) != nil else { return }
-        await handleFrame(DevicePluginFrameEvent(pluginID: id, jpeg: jpeg))
+        guard display(of: id)?.id == viewDisplay.id else { return }
+        await handleFrame((link, DevicePluginFrameEvent(pluginID: id, jpeg: jpeg)))
     }
 }

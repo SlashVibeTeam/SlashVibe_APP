@@ -62,7 +62,7 @@ public protocol AudioInputSource: Sendable {
     var audioLevels: AsyncStream<AudioLevelSample> { get }
     func currentRecordPermissionStatus() -> AudioInputPermissionStatus
     func requestRecordPermission() async -> AudioInputPermissionStatus
-    func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error>
+    func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error>
     func stopCapture() async
 }
 

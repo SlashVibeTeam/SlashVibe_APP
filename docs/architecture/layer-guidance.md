@@ -42,7 +42,7 @@ The caller needs to know which action succeeded, which failed and whether the re
 Infrastructure translates external failures into typed Domain errors at the boundary; underlying error types stay inside Infrastructure.
 
 - A port method that can fail throws the Domain error enum paired with its port (e.g. `SpeechCapabilitiesError`, `SpeechSessionStartError`, `AuthTokenError`).
-- A stream port does not throw and declares no error enum. Its failure is carried in the stream's own vocabulary, such as a `silent` probe result or a stream that ends, and the adapter logs the cause at the boundary.
+- A resident observation stream reports recoverable failure in its own vocabulary, such as a `silent` probe result. Keep the next round possible and log the cause at the boundary. A single capture can end by throwing. The session owns the response to an interrupted [audio stream](../../Sources/SlashVibeDomain/Host/Voice/Audio.swift).
 - Log the original error (`URLError`, HTTP status, decode or storage error) at the adapter catch point, then throw the domain error.
 - Application maps domain errors to user-facing failures or copy (e.g. `SpeechFailure`) and never casts (`as?`) concrete adapter error types.
 - Map session-invalidation errors (e.g. `AUTH_REFRESH_INVALID`) explicitly to "re-login required" rather than generic internal or connection errors.
@@ -68,20 +68,28 @@ Application emits logs through an injected closure or diagnostics sink, keeping 
 Every async boundary validates that its session or generation is still current before causing side effects, and every background task has one explicit owner.
 
 - Use `withLock` or an actor in async contexts; calling `NSLock.lock()` / `unlock()` across suspension points is forbidden.
-- Revalidate generation, session, or identity after every `await` before performing side effects.
+- Apply [ADR 0014](../adr/0014-host-state-ownership-and-isolation.md) to isolation. Keep pure values and wire contracts free of UI scheduling. Prefer immutable, Sendable snapshots across executors. Explain synchronous main-actor dependencies by the sequence they protect and what waits when the UI is busy.
+- Revalidate identity, target and permission after external waits, including queued delivery. Keep validation and commitment together. Actor isolation permits re-entry and gives no FIFO guarantee across tasks. Serialize ordered actions at ingress, coalesce replaceable work explicitly and let stop, cancellation, replies and disconnect interrupt outstanding waits.
+- Bind a request to its connection. Resolve it once across reply, timeout, cancellation and disconnect. Define when shutdown has drained or rejected pending work. Destruction alone cannot confirm a durable save or revocation.
 - Advance the generation or close session resources on cancel, complete, or fail so stale tasks stop connecting and writing back state.
 - Document the safety invariant on every `@unchecked Sendable` type.
 - Give every watchdog or timer task a clear owner: who starts it, who cancels it, what expiry checks, and whether expiry advances the generation.
+
+#### Time and overload
+
+Measure intervals and deadlines with monotonic time. Keep wall time for persisted dates and external evidence. Specify whether sleep counts, how wake-up resumes and whether the next deadline follows the schedule or completion. Skip obsolete ticks without inventing observations. Preserve source staggering and isolate slow sources.
 
 #### Stream shape
 
 `AsyncStream` / `AsyncThrowingStream` is a single-consumer sequence: two concurrent `for await` loops split elements between them, and cancelling the consuming task terminates the stream so later `for await` loops receive nothing.
 
-- Expose any multi-consumer or suspend/resume-gated stream as a subscription method that returns a fresh stream and replays the current snapshot. Choose the fan-out mechanism by entry point:
-  - **Actor** (reference `CodexThreadsIndexOwner`): use when entry points are async (Tasks, tick engine, stream consumption). Actor isolation handles synchronization, `onTermination` only spawns a cleanup Task, and `shutdown()` ends the stream explicitly.
-  - **Layer-local lock fan-out**: use when the entry point is a synchronous callback or borrows the owner's lock. Inside `SlashVibeDeviceRuntimeCore`, reuse `StreamFanout` (`Sources/SlashVibeDeviceRuntimeCore/Concurrency/StreamFanout.swift`, reference `CDCInboundChannel`). Host targets cannot import `SlashVibeDeviceRuntimeCore` ([ADR 0010](../adr/0010-host-device-contract-separation.md)), so each layer keeps one small helper: `DirectoryEventFanout` (`SlashVibeInfrastructure`, FSEvents callback), `EndpointStreamFanout` (`SlashVibeApplication`), and `DeviceRuntimeIPCStreamFanout` (`SlashVibeDeviceClient`).
+- Give each concurrent observer a fresh subscription. Replay current state only for state streams.
+  - **Application snapshots** use [AsyncStreamFanout](../../Sources/SlashVibeApplication/Concurrency/AsyncStreamFanout.swift) when every subscriber needs the same latest value. The coordinator supplies the initial state, decides what changed and serializes each commit through publication. A new observer receives that state or a newer one. See [DeviceInitializationCoordinator](../../Sources/SlashVibeApplication/Initialization/DeviceInitializationCoordinator.swift) and the [subscription tests](../../Tests/SlashVibeLogicTests/Concurrency/AsyncStreamFanoutTests.swift).
+  - **Actor-owned subscriptions** keep custom replay or explicit shutdown with the actor. For example, `AgentMonitorCoordinator` excludes timing samples from replay and `HomeStatsCoordinator` ends observation on shutdown.
+  - **Synchronous callbacks** use the layer's own fan-out helper. Host targets cannot import `SlashVibeDeviceRuntimeCore` ([ADR 0010](../adr/0010-host-device-contract-separation.md)). Reuse `StreamFanout` in the runtime core, `DirectoryEventFanout` in Infrastructure, `AsyncStreamFanout` in Application and `DeviceRuntimeIPCStreamFanout` in DeviceClient.
   - **Per-subscriber state exception**: `FileTailPool` (`SlashVibeInfrastructure`) manages per-subscriber cursors directly. Justify any new exception against this precedent.
 - Pass an explicit bounded `bufferingPolicy` on every fan-out subscription (`.bufferingNewest(1)` for state streams; a bounded size for event streams) so a stalled subscriber never causes unbounded memory growth.
+- Specify a capacity or resource budget and overflow outcome. Ordered actions require delivery, explicit rejection or recovery. Preserve PCM and file increments in order and surface gaps as failures. Never make a live audio callback wait for storage, network, presentation or queue space. Define what drains on stop and what cancellation discards.
 - Resume a gated consumer either by re-subscribing through the subscription method or by keeping one resident consumer and toggling the gate (references: `AgentMonitorBridgeIngress`, `AgentQuotaCoordinator`).
 - Reuse the layer's fan-out helper instead of writing ad-hoc locked continuation tables inside owners. Never cancel a consuming task in `deactivate()` and re-iterate the same stored stream property in `activate()`, and never attach a second `for await` to a stored single-stream property.
 
@@ -94,7 +102,7 @@ Choose the concrete dependencies at the edge. Then verify the assembled targets 
 `SlashVibeApp/Composition` creates and wires concrete dependencies; OS adapter behavior lives in Infrastructure and runtime business truth lives in Application.
 
 - Only `SlashVibeApp/Composition` instantiates concrete Infrastructure adapters and injects them into Application.
-- Injected closures (e.g. `returnKeyHandler`) are valid seams, provided OS behavior lives in Infrastructure (precedent: `CGEventInputAdapter`) and business decisions live in Application coordinators, leaving only mechanical translation in Composition (precedents: `DeviceTutorialCoordinator.devicePollPlan`, `ScreenCoordinator.applyTutorialInputDiagnostics`).
+- Injected closures (e.g. `returnKeyHandler`) are valid seams, provided OS behavior lives in Infrastructure (precedent: `CGEventInputAdapter`) and business decisions live in Application coordinators, leaving only mechanical translation in Composition (precedents: `DeviceTutorialCoordinator.devicePollPlan`, `ScreenTutorial.applyTutorialInputDiagnostics`).
 - Use protocol ports for new cross-layer seams instead of adding more closure-bundle wrappers (such as `OnboardingVoicePreview`).
 - Inject test seams through `init` rather than adding test-only branches in Application ([Testability](testability.md)).
 - **Registered deviation**: `RuntimeActivationGate` and `AgentMonitoringRuntime` stay in Composition because each coordinates over a dozen concrete composition types whose port inversion costs more than it returns. Keep new runtime truth in Application rather than extending this deviation.
@@ -117,6 +125,7 @@ Choose the concrete dependencies at the edge. Then verify the assembled targets 
 - Verifies in `SlashVibe.xcodeproj/project.pbxproj` that `SlashVibeApplication` neither depends on nor links `SlashVibeInfrastructure`.
 - Restricts `SlashVibeDeviceRuntimeCore` imports in tests to `Tests/SlashVibeTests/Device/` and `Tests/SlashVibeLogicTests/Device/`.
 - Enforces `UserDefaults` preference hygiene under `Sources/` (rules and allowlist in [AppPreferenceKeys.swift](../../Sources/SlashVibeApp/Stores/AppPreferenceKeys.swift)).
+- Checks explicit MainActor, main queue and main run loop references outside SlashVibeApp against the [reviewed sites](../../Scripts/checks/main_actor_baseline.txt). Remove retired entries in the same change. Review inherited isolation separately and test whether business actions can proceed while the UI is busy.
 - Keep [section 10](#10-import-allowlist) and the script's `ALLOWED` array in sync whenever an import exception changes.
 
 ### 10. Import allowlist

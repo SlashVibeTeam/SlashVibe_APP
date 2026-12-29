@@ -5,7 +5,7 @@ import SlashVibeDomain
 
 /// Contract tests for the capture line reporting dictation capture start/stop to the device.
 @Suite
-@MainActor
+@VoiceCaptureActor
 struct DictationCaptureLineRecordingCueTests {
     @Test(arguments: [true, false])
     func onlyCapturesOnTheDeviceMicrophoneAreReported(usesDeviceMicrophone: Bool) async {
@@ -40,6 +40,33 @@ struct DictationCaptureLineRecordingCueTests {
         // A turn cancelled before startup completes does not replay: no start was ever reported, so there is no stop.
         #expect(await opening.value == .started)
         #expect(cue.events.isEmpty)
+    }
+
+    @Test
+    func aCancelledOpenIsStoppedBeforeTheNextCaptureUsesTheMicrophone() async throws {
+        let audio = GatedRoutableAudioInputSource()
+        let cue = RecordingCueRecorder()
+        let line = makeLine(audio: audio, cue: cue)
+        var current = true
+        let first = Task {
+            await line.begin(source: .screen, recordAudio: false, sampleRate: 16_000, shouldContinue: { current })
+        }
+        await audio.waitUntilStarting()
+        current = false
+        await line.reset()
+        line.resetForNewSession()
+        let second = Task {
+            await line.begin(source: .screen, recordAudio: false, sampleRate: 16_000, shouldContinue: { true })
+        }
+        audio.releaseStart()
+        #expect(await first.value == .superseded)
+        #expect(await second.value == .started)
+        #expect(audio.startCallCount == 2)
+        #expect(audio.stopCallCount == 1)
+        #expect(cue.events == [.started])
+        await line.reset()
+        #expect(audio.stopCallCount == 2)
+        #expect(cue.events == [.started, .stopped])
     }
 
     enum StopPath: CaseIterable, Sendable {
@@ -100,15 +127,25 @@ private final class GatedRoutableAudioInputSource: MockAudioInputSource, Routabl
     @unchecked Sendable
 {
     private let entered = AsyncStream<Void>.makeStream()
+    private let lock = NSLock()
+    private var released = false
     private var release: CheckedContinuation<Void, Never>?
 
     func prepare(for source: PhysicalControlSourceKind) async {}
     func isCapturingFromDeviceMicrophone() async -> Bool { true }
 
-    override func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
-        entered.continuation.yield(())
-        await withCheckedContinuation { release = $0 }
-        return try await super.startCapture()
+    override func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        await withCheckedContinuation { continuation in
+            lock.withLock {
+                if released {
+                    continuation.resume()
+                } else {
+                    release = continuation
+                    entered.continuation.yield(())
+                }
+            }
+        }
+        return try await super.startCapture(sampleRate: sampleRate)
     }
 
     func waitUntilStarting() async {
@@ -116,7 +153,10 @@ private final class GatedRoutableAudioInputSource: MockAudioInputSource, Routabl
     }
 
     func releaseStart() {
-        release?.resume()
-        release = nil
+        lock.withLock {
+            released = true
+            release?.resume()
+            release = nil
+        }
     }
 }

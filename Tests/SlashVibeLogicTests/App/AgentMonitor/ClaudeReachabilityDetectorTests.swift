@@ -73,6 +73,20 @@ import Testing
         #expect(processes.probes.value == 2)
     }
 
+    @Test
+    func forcedLivenessCheckUsesTheNewDesktopStateWithinOneSecond() async {
+        let app = MutableAppRunning(true)
+        let detector = ClaudeReachabilityDetector(
+            processDetector: ProcessSet().detector, appRunning: app,
+            registrySnapshot: { .missing }, guiSnapshot: { .unreadable(reason: "offline") },
+            clock: { [clock] in clock.now })
+        let target = LivenessProbeTarget(sessionID: probedSessionID, recordURL: nil)
+        #expect(await detector.probe([target]).first?.liveness == .frozen)
+        app.running = false
+        let facts = await detector.probe([target], forceRefresh: true)
+        #expect(facts.first?.liveness == .absent(.bestEffort))
+    }
+
     enum Arrangement: Sendable, CaseIterable {
         case nothingRuns, processOnly, desktopOnly
 

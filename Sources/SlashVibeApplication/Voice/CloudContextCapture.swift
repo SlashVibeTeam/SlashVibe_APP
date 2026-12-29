@@ -3,8 +3,10 @@ import SlashVibeDomain
 
 /// A blocking AX call or Vision request can outlive the deadline. The session only
 /// awaits this bounded stream, never joins a task running synchronous OS work.
-@MainActor
-final class CloudContextCapture {
+/// The socket delegate and input owner may close this one-shot stream synchronously.
+/// Register the reader under the same lock as the first stop reason. A new
+/// take can replace the frozen window as soon as teardown returns.
+final class CloudContextCapture: @unchecked Sendable {
     struct Snapshot: Sendable {
         var ax: HostScreenTextContext?
         var ocr: HostScreenLineSnapshot?
@@ -19,14 +21,34 @@ final class CloudContextCapture {
         case ocr(HostScreenLinesCaptureResult, Duration)
     }
 
-    private var stop: (() -> Void)?
-    private var stopReason: String?
-    private(set) var summary = "notStarted"
+    private let results = AsyncStream<Result>.makeStream(bufferingPolicy: .bufferingOldest(2))
+    private let lock = NSLock()
+    private var reader: Task<Void, Never>?
+    private var reason: String?
+    private var diagnostic = "notStarted"
+
+    private var stopReason: String? { lock.withLock { reason } }
+    private(set) var summary: String {
+        get { lock.withLock { diagnostic } }
+        set { lock.withLock { diagnostic = newValue } }
+    }
 
     func finish(transportReady: Bool = false) {
-        if stopReason == nil { stopReason = transportReady ? "transportReady" : "inputEnded" }
-        stop?()
-        stop = nil
+        let task = lock.withLock {
+            if reason == nil { reason = transportReady ? "transportReady" : "inputEnded" }
+            // Socket readiness and teardown can race. Both must see the
+            // reader until cancellation has been requested outside the lock.
+            return reader
+        }
+        task?.cancel()
+        results.continuation.finish()
+    }
+
+    private func startReader(_ read: @escaping @Sendable () async -> Void) {
+        lock.withLock {
+            guard reason == nil else { return }
+            reader = Task { await read() }
+        }
     }
 
     func collect(
@@ -40,13 +62,12 @@ final class CloudContextCapture {
             summary = stopReason ?? (deadline <= start ? "expired" : "unavailable")
             return nil
         }
-        let (stream, sink) = AsyncStream<Result>.makeStream(bufferingPolicy: .bufferingOldest(2))
-        var state = "noRegion"
-        let capture = Task {
+        let (stream, sink) = results
+        startReader { [self] in
             defer { sink.finish() }
-            guard !Task.isCancelled, let region = await source.cloudInputRegion(),
-                  !Task.isCancelled, .now < deadline else { return }
-            state = "complete"
+            guard !Task.isCancelled, stopReason == nil, .now < deadline,
+                  let region = await source.cloudInputRegion(),
+                  !Task.isCancelled, stopReason == nil, .now < deadline else { return }
             let ready = ContinuousClock.now
             await withTaskGroup(of: Result.self) { group in
                 if useAX {
@@ -72,17 +93,18 @@ final class CloudContextCapture {
             guard !Task.isCancelled else { return }
             sink.finish()
         }
-        stop = { sink.finish() }
         defer {
             finish()
+            lock.withLock { reader = nil }
             timer.cancel()
-            capture.cancel()
         }
         let ms = VoiceCaptureSessionRunner.elapsedMilliseconds(_:)
+        var state = "noRegion"
         var result = Snapshot()
         var axStatus = useAX ? "pending" : "off"
         var ocrStatus = ocr == nil ? "off" : "pending"
         for await event in stream {
+            state = "complete"
             switch event {
             case .ax(let text, let duration):
                 result.ax = text

@@ -8,6 +8,7 @@ import SlashVibeDomain
 /// The transcript is the on-disk truth: hooks exist only when SlashVibe is installed and the app is running, while the transcript
 /// is already written to disk when the session happens. Coverage:
 /// - human `user` + `promptId` → turn start (turnKey = promptId).
+/// - A human line whose `turnPromptId` differs from its `promptId` was copied into a rewound conversation: it starts no turn.
 /// - `assistant.message.content[].tool_use` → tool / question start.
 /// - `user.message.content[].tool_result` → tool end; `toolUseResult.answers`
 ///   also proves that AskUserQuestion has been answered on the source side.
@@ -29,6 +30,9 @@ public enum ClaudeTranscriptParser {
         public var titleUpdate: String?
         public var cwdUpdate: String?
         public var turnKeyUpdate: String?
+        /// The line is history copied into a rewound conversation's transcript: it starts no turn, and the assistant lines
+        /// after it belong to no turn until the next turn start (design/agents/claude.md "Follow").
+        public var leavesTurn = false
 
         public init() {}
     }
@@ -119,6 +123,13 @@ public enum ClaudeTranscriptParser {
         // Missing origin is let through (/compact and compression injection have no origin but are real new turns);
         // non-human lines with origin (peer / task-notification) are not user turns.
         if let origin = object["origin"] as? [String: Any], origin["kind"] as? String != "human" {
+            return
+        }
+        // A rewound conversation's transcript opens with the earlier history copied in. Claude stamps the copied human
+        // lines with the new turn's `promptId` and keeps each line's own turn in `turnPromptId`; read as a turn start,
+        // the copied turn's end would complete the new turn before it runs.
+        if let ownTurn = nonEmpty(object["turnPromptId"] as? String), ownTurn != promptID {
+            output.leavesTurn = true
             return
         }
         let promptText = sanitizedPromptText(object["message"])
@@ -274,22 +285,23 @@ public enum ClaudeTranscriptParser {
         }
     }
 
-    /// `message.content` may be a plain string or an array of content blocks (take the first text block).
+    /// `message.content` may be a plain string or an array of content blocks (all text blocks, in order); the injected
+    /// context is removed by `ClaudeUserPromptText`.
     private static func sanitizedPromptText(_ message: Any?) -> String? {
         guard let message = message as? [String: Any] else { return nil }
         let raw: String?
         if let text = message["content"] as? String {
             raw = text
         } else if let blocks = message["content"] as? [[String: Any]] {
-            raw = blocks.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String
+            // The desktop app sends injected context and the typed text as separate text blocks, context first.
+            let texts = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
+            raw = texts.isEmpty ? nil : texts.joined(separator: "\n\n")
         } else {
             raw = nil
         }
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
+        guard let text = ClaudeUserPromptText.userText(from: raw) else { return nil }
         // A truncation cap of the same magnitude as the hook side, avoiding over-long prompts entering the Domain.
-        return String(trimmed.prefix(1_200))
+        return String(text.prefix(1_200))
     }
 
     /// Assistant line reply text: the content array takes the first text block (the string degenerate form is also supported).

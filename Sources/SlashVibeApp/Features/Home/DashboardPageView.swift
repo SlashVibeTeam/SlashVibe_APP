@@ -8,10 +8,12 @@ struct DashboardPageView: View {
     @ObserveDebugUIHotReload private var uiHotReload
     @EnvironmentObject private var appServices: AppServices
     @Environment(\.locale) private var interfaceLocale
-    @ObservedObject var coordinator: DictationHistoryCoordinator
-    @ObservedObject var dictionary: UserDictionaryCoordinator
-    @ObservedObject var device: ScreenCoordinator
-    let homeStats: HomeStatsCoordinator
+    let coordinator: DictationHistoryCoordinator
+    @State private var history = DictationHistoryCoordinator.Snapshot.empty
+    let dictionary: UserDictionaryCoordinator
+    @State private var dictionarySnapshot = UserDictionarySnapshot.empty
+    let device: ScreenPresentationModel
+    let homeStats: HomeStatsStore
     let contentWidth: CGFloat
     let onNavigate: (NavItemID) -> Void
     var onViewRecord: (UUID) -> Void = { _ in }
@@ -22,13 +24,13 @@ struct DashboardPageView: View {
     @State private var loadFailed = false
     @State private var hasLoaded = false
     /// Records are still in their first read: empty states such as "No input yet" would be false at this point, so leave blank and show them after the read finishes, to avoid a flash of the empty state.
-    private var awaitingFirstLoad: Bool { !hasLoaded && coordinator.snapshot.records.isEmpty }
+    private var awaitingFirstLoad: Bool { !hasLoaded && history.records.isEmpty }
 
     private func n(_ value: CGFloat) -> CGFloat { Theme.Layout.night(value) }
 
     private var records: [DictationRecord] {
         let start = Date().addingTimeInterval(-Double(days) * 86400)
-        return coordinator.snapshot.records.filter { $0.createdAt >= start && $0.createdAt <= Date() }
+        return history.records.filter { $0.createdAt >= start && $0.createdAt <= Date() }
             .sorted { $0.createdAt > $1.createdAt }
     }
     private var delivered: [DictationRecord] { records.filter { $0.status == .delivered } }
@@ -95,9 +97,22 @@ struct DashboardPageView: View {
                 reconcileDismissedPermissionBanner()
                 do {
                     try await coordinator.load()
+                    history = coordinator.snapshot
                     try await dictionary.load()
                 } catch { loadFailed = true }
                 hasLoaded = true
+            }
+            .task {
+                for await snapshot in coordinator.makeSnapshotStream() {
+                    guard !Task.isCancelled else { return }
+                    history = snapshot
+                }
+            }
+            .task {
+                for await snapshot in dictionary.makeSnapshotStream() {
+                    guard !Task.isCancelled else { return }
+                    dictionarySnapshot = snapshot
+                }
             }
             .onChange(of: missingPermissions) { _ in reconcileDismissedPermissionBanner() }
             .onDisappear { permissions.stopPolling(owner: pollingID) }
@@ -134,7 +149,7 @@ struct DashboardPageView: View {
                 .foregroundStyle(Theme.Colors.textMuted)
                 .frame(height: n(24))
             hairline
-            DashboardUsageView(coordinator: homeStats, completedCount: loadFailed || awaitingFirstLoad ? nil : delivered.count, reviewDays: days)
+            DashboardUsageView(homeStats: homeStats, completedCount: loadFailed || awaitingFirstLoad ? nil : delivered.count, reviewDays: days)
             hairline
             HStack {
                 Text(AppCopy.topApps)
@@ -269,14 +284,14 @@ struct DashboardPageView: View {
             hairline
             HStack(spacing: Theme.Spacing.xxl) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.sm) {
-                    Text(dictionary.snapshot.entries.count.formatted(.number.locale(interfaceLocale)))
+                    Text(dictionarySnapshot.entries.count.formatted(.number.locale(interfaceLocale)))
                         .font(Typography.chapterTitle())
                     Text(AppCopy.wordsUnit)
                         .font(Typography.caption())
                         .foregroundStyle(Theme.Colors.textMuted)
                 }.fixedSize()
                 HStack(spacing: Theme.Spacing.sm) {
-                    ForEach(Array(dictionary.snapshot.entries.prefix(3))) { entry in
+                    ForEach(Array(dictionarySnapshot.entries.prefix(3))) { entry in
                         Text(entry.word).font(Typography.caption())
                             .lineLimit(1).truncationMode(.tail)
                             .padding(.horizontal, Theme.Spacing.sm).frame(height: n(28))

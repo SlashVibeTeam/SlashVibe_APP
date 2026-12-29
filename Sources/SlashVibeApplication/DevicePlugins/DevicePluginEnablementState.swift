@@ -7,6 +7,28 @@ import Foundation
 final class DevicePluginEnablementState: @unchecked Sendable {
     private let lock = NSLock()
     private var disabledPluginIDs: Set<String> = []
+    // On-demand adapters run outside the resident process supervisor. Each installation
+    // has a distinct grant so re-enabling the same ID never reopens an old audio stream.
+    private var speechGrants: [String: UUID] = [:]
+
+    func registerSpeechPlugin(_ id: String) {
+        lock.withLock { speechGrants[id] = UUID() }
+    }
+
+    func revokeSpeechPlugin(_ id: String) {
+        lock.withLock { speechGrants[id] = nil }
+    }
+
+    func revokeAllSpeechPlugins() {
+        lock.withLock { speechGrants.removeAll() }
+    }
+
+    func speechAccess(for id: String) -> @Sendable () -> Bool {
+        guard let grant = lock.withLock({ disabledPluginIDs.contains(id) ? nil : speechGrants[id] }) else {
+            return { false }
+        }
+        return { [self] in lock.withLock { speechGrants[id] == grant } }
+    }
 
     var disabled: Set<String> {
         lock.lock()
@@ -23,6 +45,9 @@ final class DevicePluginEnablementState: @unchecked Sendable {
     func replace(with pluginIDs: Set<String>) {
         lock.lock()
         defer { lock.unlock() }
+        for id in pluginIDs.subtracting(disabledPluginIDs) where speechGrants[id] != nil {
+            speechGrants[id] = UUID()
+        }
         disabledPluginIDs = pluginIDs
     }
 }

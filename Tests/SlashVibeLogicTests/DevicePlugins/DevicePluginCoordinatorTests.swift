@@ -148,6 +148,28 @@ struct DevicePluginCoordinatorTests {
             directory: URL(fileURLWithPath: "/tmp/plugins/\(id)", isDirectory: true))
     }
 
+    @Test(.bug(id: "speech-grant-lifetime", "A removed or re-enabled plugin could receive audio from an earlier dictation"))
+    func onlyNewDictationsCanUseAReenabledRecognizer() async throws {
+        let environment = makeEnvironment()
+        let id = "a.asr"
+        await environment.manifests.setOutcomes([.loaded(try makeSpeechPlugin(id: id))])
+        let coordinator = environment.coordinator
+        await coordinator.start()
+        let first = coordinator.speechAccess(for: id)
+        #expect(first())
+        try await coordinator.disablePlugin(pluginID: id)
+        let whileDisabled = coordinator.speechAccess(for: id)
+        try await coordinator.enablePlugin(pluginID: id)
+        #expect(!first())
+        #expect(!whileDisabled())
+        let second = coordinator.speechAccess(for: id)
+        #expect(second())
+        try await coordinator.uninstallPlugin(pluginID: id)
+        #expect(!second())
+        #expect(!coordinator.speechAccess(for: id)())
+        await coordinator.stop()
+    }
+
     /// A recognition plugin is not handed to process management (not launched, no access point taken), and the phase is on-demand start; launch parameters are fetched once per dictation:
     /// engine resolution happens only once, the Key goes through an environment variable, retained configuration items go into start; after being disabled, starting is refused, and after being enabled it resumes.
     @Test
@@ -199,8 +221,9 @@ struct DevicePluginCoordinatorTests {
     }
 
     /// A configuration that cannot be read must not be sent out as an empty Key; an engine that failed to resolve goes into the snapshot diagnostics, and is cleared on the next success.
+    /// A recognition plugin has no restart, so turning it off and on is how the user retries after installing the engine.
     @Test
-    func speechPluginLaunchRefusesUnreadableConfigAndReportsEngineIssue() async throws {
+    func speechPluginLaunchRefusesUnreadableConfigAndReportsEngineIssueUntilTurnedOffAndOnAgain() async throws {
         let unreadable = makeEnvironment()
         await unreadable.manifests.setOutcomes([.loaded(try makeSpeechPlugin(id: "a.asr"))])
         await unreadable.configStore.setLoadError(.unreadable("bad"))
@@ -223,9 +246,29 @@ struct DevicePluginCoordinatorTests {
             await environment.collector.latest()?.plugins.first?.engineIssue == .notFound(requirement: requirement)
         }
 
-        await environment.engineResolver.setResolution(.resolved(executablePath: "/usr/bin/python3"))
+        await environment.engineResolver.setResolutionOnFreshPath(.resolved(executablePath: "/Users/example/.pyenv/shims/python3"))
+        try await environment.coordinator.disablePlugin(pluginID: "a.asr")
+        try await environment.coordinator.enablePlugin(pluginID: "a.asr")
         _ = try await environment.coordinator.launch(pluginID: "a.asr")
         await eventuallyHolds { await environment.collector.latest()?.plugins.first?.engineIssue == nil }
+        await environment.coordinator.stop()
+    }
+
+    @Test
+    func speechPluginUsesTheEngineAtItsNewLocationOnceTurnedOffAndOnAgain() async throws {
+        let environment = makeEnvironment()
+        let requirement = DevicePluginEngineRequirement(kind: .python, minimumVersion: "3.9")
+        await environment.manifests.setOutcomes([.loaded(try makeSpeechPlugin(id: "a.asr", engine: requirement))])
+        await environment.engineResolver.setResolution(.resolved(executablePath: "/usr/local/bin/python3"))
+        await environment.coordinator.start()
+        _ = try await environment.coordinator.launch(pluginID: "a.asr")
+
+        await environment.engineResolver.setResolution(.resolved(executablePath: "/opt/homebrew/bin/python3"))
+        try await environment.coordinator.disablePlugin(pluginID: "a.asr")
+        try await environment.coordinator.enablePlugin(pluginID: "a.asr")
+
+        let launch = try await environment.coordinator.launch(pluginID: "a.asr")
+        #expect(launch.command.executableURL.path == "/opt/homebrew/bin/python3")
         await environment.coordinator.stop()
     }
 
@@ -867,8 +910,8 @@ struct DevicePluginCoordinatorTests {
 
     // MARK: - Engine resolution (startup diagnostics)
 
-    @Test
-    func engineIssueLandsLaunchFailedWithDiagnosticUntilTheEnvironmentIsFixed() async throws {
+    @Test(arguments: [false, true])
+    func pluginMissingItsEngineCannotStartUntilTheUserInstallsItAndTriesAgain(turnsOffAndOnAgain: Bool) async throws {
         let environment = makeEnvironment()
         let requirement = DevicePluginEngineRequirement(kind: .node, minimumVersion: "22")
         await environment.manifests.setOutcomes([
@@ -884,12 +927,17 @@ struct DevicePluginCoordinatorTests {
         #expect(await environment.processHost.launchAttempts == 0)
         #expect(await environment.collector.latestStatus(pluginID: "a.script")?.engineIssue == .notFound(requirement: requirement))
 
-        // Retry after the environment is repaired: if resolution passes it launches normally and the diagnostics are cleared.
-        await environment.engineResolver.setResolution(.resolved(executablePath: "/usr/local/bin/node"))
-        await environment.coordinator.restartPlugin(pluginID: "a.script")
+        // An installer such as nvm adds a new directory to the shell's rc file, so only a PATH harvested again leads to the engine.
+        await environment.engineResolver.setResolutionOnFreshPath(.resolved(executablePath: "/Users/example/.nvm/bin/node"))
+        if turnsOffAndOnAgain {
+            try await environment.coordinator.disablePlugin(pluginID: "a.script")
+            try await environment.coordinator.enablePlugin(pluginID: "a.script")
+        } else {
+            await environment.coordinator.restartPlugin(pluginID: "a.script")
+        }
         try #require(await eventuallyHolds { await environment.processHost.launchCount() == 1 })
         let command = await environment.processHost.launchCommands.first
-        #expect(command?.executableURL.path == "/usr/local/bin/node")
+        #expect(command?.executableURL.path == "/Users/example/.nvm/bin/node")
         #expect(command?.arguments == ["run.sh"])
         await eventuallyHolds { await environment.collector.latestStatus(pluginID: "a.script")?.engineIssue == nil }
         await environment.coordinator.stop()

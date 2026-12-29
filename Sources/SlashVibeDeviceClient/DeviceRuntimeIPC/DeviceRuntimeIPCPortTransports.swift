@@ -253,11 +253,7 @@ public struct DeviceRuntimeIPCFirmwareMaintenanceTransport:
     let budgets: DeviceRuntimeIPCRequestBudgets
 
     public func acquireFirmwareUpdateSession() async throws -> any FirmwareMaintenanceSession {
-        let sessionId = try DeviceRuntimeIPCJSON.decode(
-            String.self,
-            from: try await connection.request(
-                DeviceRuntimeIPCOp.maintenanceAcquireSession.rawValue,
-                args: nil, timeout: budgets.acquireSession))
+        let sessionId = try await connection.acquireMaintenance(budgets: budgets)
         return DeviceRuntimeIPCFirmwareMaintenanceSession(connection: connection, sessionId: sessionId, budgets: budgets)
     }
 

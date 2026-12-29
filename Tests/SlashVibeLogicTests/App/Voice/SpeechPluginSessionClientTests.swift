@@ -1,4 +1,5 @@
 import Darwin
+import os
 import Foundation
 import Testing
 @testable import SlashVibeInfrastructure
@@ -79,6 +80,8 @@ struct SpeechPluginSessionClientTests {
         key: String? = nil,
         endpoint: String? = nil,
         launchError: SpeechPluginLaunchError? = nil,
+        isEnabled: @escaping @Sendable () -> Bool = { true },
+        permissions: @escaping @Sendable () -> SpeechPluginContextSwitches = { .unrestricted },
         timeouts: SpeechPluginSessionClient.Timeouts = .production
     ) -> SpeechPluginSessionStarter {
         let launch = SpeechPluginLaunch(
@@ -89,6 +92,7 @@ struct SpeechPluginSessionClientTests {
         return SpeechPluginSessionStarter(
             pluginID: "test.adapter",
             launchSource: MockSpeechPluginLaunchSource(result: launchError.map { .failure($0) } ?? .success(launch)),
+            isEnabled: isEnabled, permissions: permissions,
             note: { _, _ in },
             timeouts: timeouts
         )
@@ -155,6 +159,37 @@ struct SpeechPluginSessionClientTests {
         ])
     }
 
+    @Test(.bug(id: "speech-disabled-during-launch", "A disabled recognizer could still receive the start frame"))
+    func aDisabledPluginDoesNotLaunchAfterItsConfigurationLoads() async throws {
+        let adapter = try Self.adapter()
+        let log = Self.logPath()
+        let starter = Self.starter(path: adapter.path, model: "echo|\(log)", isEnabled: { false })
+        await #expect(throws: SpeechSessionStartError.server(code: SpeechPluginErrorCode.pluginUnavailable, message: "disabled")) {
+            _ = try await starter.start(Self.request(), handshakeTimeout: .seconds(10))
+        }
+        #expect(!FileManager.default.fileExists(atPath: log))
+    }
+
+    @Test(.bug(id: "speech-revoked-context", "A queued plugin request contained revoked personal data"),
+          arguments: [false, true])
+    func revokedSourcesAreOmittedFromTheAdapterInput(regrantAfterStart: Bool) async throws {
+        let adapter = try Self.adapter()
+        let started = OSAllocatedUnfairLock(initialState: false)
+        let client = try await Self.starter(path: adapter.path, model: "echo|\(Self.logPath())",
+            permissions: {
+                started.withLock { sent in
+                    defer { sent = true }
+                    return sent && regrantAfterStart ? .unrestricted
+                        : .init(screenContext: false, screenOCR: false, hotwords: false)
+                }
+            })
+            .start(Self.request(hotWords: ["private"], contextPlanned: true), handshakeTimeout: .seconds(10))
+        try await client.sendASRContext(lines: ["secret"])
+        try await client.finalize()
+        let events = await Self.collect(client)
+        #expect(events.first == .final(text: "1|16000|pcm_s16le|None|||1|False||no-audio|None", secondPass: nil))
+    }
+
     @Test(arguments: [
         ("unauthorized", SpeechPluginErrorCode.unauthorized),
         ("quota", SpeechPluginErrorCode.quotaExceeded),
@@ -171,11 +206,12 @@ struct SpeechPluginSessionClientTests {
         try await Self.send(client, pcm: Self.pcm([(0.5, true)]))
         let events = await Self.collect(client)
 
-        guard case .error(let code, _, true)? = events.last else {
+        guard case .error(let code, let publicMessage, true)? = events.last else {
             Issue.record("expected fatal error, got \(events)")
             return
         }
         #expect(code == appCode)
+        #expect(publicMessage == appCode)
     }
 
     /// Exiting without replying `done`, and output that is not a protocol message: both count as adapter failure.

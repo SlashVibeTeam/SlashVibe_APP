@@ -207,9 +207,10 @@ How the runtime is found, and what follows from it:
   **Output** tab, and posts a notice with a copyable install command.
 - The plugin process gets that `PATH` too, so tools your code calls with a bare
   name are found the same way.
-- That `PATH` is harvested once per app run; when `engine.version` is
-  set, `<engine> --version` is run at launch (with a 3 s timeout) to check the
-  minimum. A runtime that hangs on `--version` counts as missing.
+- That `PATH` is harvested once per app run, and again when the user turns on
+  or restarts a plugin, unless its runtime was found when last looked for. When
+  `engine.version` is set, `<engine> --version` is run at launch (with a 3 s
+  timeout) to check the minimum. A runtime that hangs on `--version` counts as missing.
 
 Four constraints follow from "you bring your own runtime". They are what keeps
 a plugin installable by copying a directory:

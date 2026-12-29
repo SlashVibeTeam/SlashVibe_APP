@@ -97,6 +97,8 @@ The Grok Bot (13) and OpenCode (20) task providers require physical Screen firmw
 
    Giving up applies only to the rejected content (compared with sequence, timestamps, and waveform samples stripped): identical content is skipped until it changes, which restores the reason-2 retry allowance, while newer pending content proceeds normally.
 
+After recovery within a wire generation, discard the previous baseline and outstanding snapshots. Send a full snapshot even for identical content and continue numbering so a late result cannot confirm the recovered board.
+
 Application treats only committed snapshots as displayed on the Screen, updating its deduplication baseline and active interaction bindings from commit notifications.
 
 #### Waiting fields
@@ -111,7 +113,7 @@ Keys, joystick state, and page navigation travel uplink on address 1 with no ACK
 
 - **`0x19` input state.** Reports the full state of four keys and the five-state joystick; KEY1 presses may attach a task target and an `Other` dictation candidate. The subprocess diffs adjacent reports per session to emit key edges (presses before releases within one report), joystick direction changes, and host scroll directives tagged with generation. Before a baseline is established (for example after USB suspend recovery or a display-mode switch), only keys flagged in `pressed` emit key-down edges and no releases are synthesized.
 - **Display-mode routing and KEY4.** KEY4 always emits `.sourceSwitchRequested` to host `inboundEvents` and never reaches plugins. In `streaming` display mode, all other key edges and joystick changes route to `pluginInputEvents`. Entering or leaving `streaming` resets tracked input state and sends `.inputStateInvalidated` to `inboundEvents`; entering `streaming` also sends `.reset` (advancing `inputGeneration`) to `pluginInputEvents`, and any input invalidation during `streaming` likewise translates into a plugin `.reset`.
-- **Baseline and source invalidation.** `.baseline` adopts the reported keys and direction as the new starting point, while `.sourceLost` clears state to zero; both clear active host scroll and emit one `.inputStateInvalidated` (distinct from a user release) whenever a key was held, the joystick was deflected, or scrolling was active.
+- **Baseline and source invalidation.** `.baseline` adopts the reported keys and direction, while `.sourceLost` clears them. Both stop host scrolling. When replacing an established input state, both emit `.inputStateInvalidated` even with all keys up because a tap can leave a recording active. Neither synthesizes a release.
 - **`0x1a` navigation change.** Decodes current page, detail task ID, and viewed snapshot number onto `inboundEvents` (list focus is omitted).
 - **Session gating and malformed frames.** Processed only while a normal device business binding is active (dropped during maintenance); frames with invalid length, reserved bits, or mismatched optional sections are logged and dropped without closing the session.
 

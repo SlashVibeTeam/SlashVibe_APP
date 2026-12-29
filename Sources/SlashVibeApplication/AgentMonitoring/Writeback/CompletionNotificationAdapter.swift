@@ -16,11 +16,13 @@ public actor CompletionNotificationAdapter: CompletionNotifier {
     }
 
     private var continuations: [UUID: AsyncStream<CompletionEvent>.Continuation] = [:]
+    private var isShutdown = false
 
     public init() {}
 
     /// Create a new event subscription stream. Each call returns an independent stream that can be consumed in parallel.
     public func makeEventsStream() -> AsyncStream<CompletionEvent> {
+        guard !isShutdown else { return AsyncStream { $0.finish() } }
         let id = UUID()
         return AsyncStream(bufferingPolicy: .bufferingNewest(1024)) { continuation in
             continuations[id] = continuation
@@ -28,6 +30,13 @@ public actor CompletionNotificationAdapter: CompletionNotifier {
                 Task { await self?.removeContinuation(id) }
             }
         }
+    }
+
+    /// Called after the coordinator drains its producers. Pausing leaves all subscriptions intact.
+    public func shutdown() {
+        isShutdown = true
+        for continuation in continuations.values { continuation.finish() }
+        continuations.removeAll()
     }
 
     private func removeContinuation(_ id: UUID) {

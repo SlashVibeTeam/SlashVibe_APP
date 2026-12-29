@@ -26,6 +26,8 @@ public actor SoftwareUpdateCoordinator: SoftwareUpdatePort {
     private var subscribers: [UUID: AsyncStream<SoftwareUpdateSnapshot>.Continuation] = [:]
     private var latestManifestValue: UpdateManifest?
     private var persisted = SoftwareUpdatePersistedState()
+    private var lifecycle: UInt64 = 0
+    private var beforeCheck: SoftwareUpdateSnapshot?
     private var scheduledTask: Task<Void, Never>?
 
     public init(
@@ -59,22 +61,31 @@ public actor SoftwareUpdateCoordinator: SoftwareUpdatePort {
     /// Startup sequence: read persistent state -> restart version verification clears staging -> first check -> timer loop.
     /// A failure to read persistent state does not block startup (no record is treated as a first install).
     public func start() async {
-        if let stored = try? await stateStore.load() {
-            persisted = stored
-        }
+        guard !Task.isCancelled else { return }
+        stop()
+        let cycle = lifecycle
+        let stored = try? await stateStore.load()
+        guard cycle == lifecycle, !Task.isCancelled else { return }
+        if let stored { persisted = stored }
         current.currentVersion = appVersionText()
-        await verifyStagingOnLaunch()
+        await verifyStagingOnLaunch(cycle: cycle)
+        guard cycle == lifecycle, !Task.isCancelled else { return }
         await check(manual: false)
+        guard cycle == lifecycle, !Task.isCancelled else { return }
         let interval = checkInterval
         scheduledTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
-                await self?.scheduledCheck()
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let self else { return }
+                await self.scheduledCheck(cycle: cycle)
             }
         }
     }
 
     public func stop() {
+        lifecycle &+= 1
+        if let beforeCheck { commit(beforeCheck) }
+        beforeCheck = nil
         scheduledTask?.cancel()
         scheduledTask = nil
     }
@@ -87,7 +98,11 @@ public actor SoftwareUpdateCoordinator: SoftwareUpdatePort {
     /// Returns the snapshot after the check settles: callers (such as the About section's summary row) use it to decide whether to bring up the update dialog.
     @discardableResult
     public func check(manual: Bool) async -> SoftwareUpdateSnapshot {
-        guard !current.isBusy, current.phase != .installed else { return current }
+        guard !Task.isCancelled, !current.isBusy, current.phase != .installed else { return current }
+        let cycle = lifecycle
+        let previous = current
+        beforeCheck = previous
+        defer { if cycle == lifecycle { beforeCheck = nil } }
         current.currentVersion = appVersionText()
         log("update check start manual=\(manual) current=\(current.currentVersion) channel=\(channel.rawValue)", .info)
         var value = current
@@ -98,37 +113,24 @@ public actor SoftwareUpdateCoordinator: SoftwareUpdatePort {
         let manifest: UpdateManifest
         do {
             manifest = try await manifestSource.fetchManifest(appVersion: current.currentVersion, channel: channel)
-        } catch is CancellationError {
-            return current
-        } catch let error as UpdateManifestError {
-            log("update check failed: \(error)", .warning)
-            if manual {
-                var failed = current
-                failed.phase = .idle
-                failed.failure = .init(
-                    description: error.localizedDescription,
-                    // A manifest failure means no normal conclusion was obtained from the server, so it is always rechecked:
-                    // a 4xx may also be an intermediate deployment state where the gateway has a route but the service is not yet live.
-                    isRetryable: true)
-                commit(failed)
-            } else {
-                var value = current
-                value.phase = restorePhaseAfterSilentFailure()
-                commit(value)
-            }
-            return current
+            guard cycle == lifecycle else { return current }
+            if Task.isCancelled { commit(previous); return current }
         } catch {
-            // Auth-class failures such as not signed in (token provider errors pass through unchanged): automatic checks are skipped silently;
-            // a manual check needs a conclusion, and the button must not reset silently.
-            log("update check skipped (credential/auth): \(error)", .warning)
-            var value = current
-            if manual {
-                value.phase = .idle
-                value.failure = .init(description: String(describing: error), isRetryable: true)
-            } else {
-                value.phase = restorePhaseAfterSilentFailure()
+            guard cycle == lifecycle else { return current }
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                commit(previous)
+                return current
             }
-            commit(value)
+            log("update check failed type=\(type(of: error))", .warning)
+            var failed = current
+            if manual {
+                failed.phase = .idle
+                let description = (error as? UpdateManifestError)?.localizedDescription ?? String(describing: error)
+                failed.failure = .init(description: description, isRetryable: true)
+            } else {
+                failed.phase = restorePhaseAfterSilentFailure()
+            }
+            commit(failed)
             return current
         }
 
@@ -268,18 +270,19 @@ public actor SoftwareUpdateCoordinator: SoftwareUpdatePort {
 
     /// Running version >= downloaded record version = the install has taken effect (or the user installed the newer version manually), clear staging;
     /// if version parsing fails on either side, treat it as unverified and keep staging for a manual reinstall.
-    private func verifyStagingOnLaunch() async {
+    private func verifyStagingOnLaunch(cycle: UInt64) async {
         guard let staged = persisted.stagedAppDownload,
               let running = AppVersion(appVersionText()),
               let recorded = AppVersion(staged.version),
               running >= recorded else { return }
         try? await downloader.removeStagedPackage(sha256: staged.sha256)
+        guard lifecycle == cycle, !Task.isCancelled else { return }
         persisted.stagedAppDownload = nil
         try? await stateStore.save(persisted)
     }
 
-    private func scheduledCheck() async {
-        guard !current.isBusy else { return }
+    private func scheduledCheck(cycle: UInt64) async {
+        guard cycle == lifecycle, !current.isBusy else { return }
         await check(manual: false)
     }
 

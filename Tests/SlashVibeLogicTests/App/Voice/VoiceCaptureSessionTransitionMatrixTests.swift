@@ -7,7 +7,7 @@ import SlashVibeDomain
 /// The phase matrix keeps only the phase entries/exits not covered by `VoiceCaptureSessionRunnerTests`: at least one cell per phase;
 /// other triggers whose terminal state and effect are already pinned by the runner suite are not repeated cell by cell.
 @Suite("VoiceCaptureSessionTransitionMatrix", .serialized)
-@MainActor
+@VoiceCaptureActor
 struct VoiceCaptureSessionTransitionMatrixTests {
 
     // MARK: - idle
@@ -121,6 +121,44 @@ struct VoiceCaptureSessionTransitionMatrixTests {
         await h.runner.cancel()
     }
 
+    @Test func tutorialStopsAfterHandshakeAndDeliversOnlyAPreview() async throws {
+        let recorder = MockDictationAudioRecorder()
+        let h = try await makeConnectingHarness(
+            source: .onScreenButton, delivery: .tutorialPreview, audioRecorder: recorder
+        )
+        let client = try #require(h.blockingStarter?.client)
+        await h.runner.requestEnd()
+        #expect(h.audio.stopCallCount == 0)
+        #expect(h.delegate.lastSnapshot?.state == .connecting)
+        h.blockingStarter?.release()
+        try #require(await eventuallyHolds { client.finalizeCallCount == 1 })
+        #expect(h.audio.stopCallCount == 1)
+        client.emit(.final(text: "practice", secondPass: nil))
+        client.emit(.closed)
+        try #require(await eventuallyHolds { await h.delegate.completions.count == 1 })
+        #expect(h.delegate.completions.first?.result?.original == "practice")
+        #expect(h.delegate.completions.first?.kind == .tutorialPreview(result: VoiceTranscriptResult(original: "practice", polished: "practice")))
+        #expect(await h.publisher.snapshot().isEmpty)
+        #expect(recorder.lastSession == nil)
+    }
+
+    @Test(.bug(id: "voice-cancelled-preflight", "An offline result from a cancelled recording failed the next dictation"))
+    func aCancelledOfflineCheckCannotFailTheNextRecording() async throws {
+        let network = DelayedFirstNetworkCheck()
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let runner = makeTestVoiceRunner(networkInterfaceStatus: network, delegate: delegate)
+        let first = Task { await runner.handleKeyDown(source: .globalShortcut) }
+        try #require(await eventuallyHolds { await network.waiting })
+        await runner.cancel()
+        await runner.handleKeyDown(source: .onScreenButton)
+        try #require(await eventuallyHolds { await delegate.lastSnapshot?.state == .recording })
+        await network.reportOffline()
+        await first.value
+        #expect(delegate.lastSnapshot?.state == .recording)
+        #expect(delegate.completions.map(\.kind) == [.cancelled])
+        await runner.cancel()
+    }
+
     // MARK: - recording
 
     @Test func recording_keyUpScreenPushToTalkNil_setsTapUntilNextKeyDown() async throws {
@@ -229,6 +267,21 @@ struct VoiceCaptureSessionTransitionMatrixTests {
 
 // MARK: - Test doubles
 
+private actor DelayedFirstNetworkCheck: NetworkInterfaceStatusSource {
+    private var first: CheckedContinuation<NetworkInterfaceStatus, Never>?
+    var waiting: Bool { first != nil }
+
+    func currentStatus() async throws -> NetworkInterfaceStatus {
+        guard first == nil else { return .satisfied }
+        return await withCheckedContinuation { first = $0 }
+    }
+
+    func reportOffline() {
+        first?.resume(returning: .unsatisfied)
+        first = nil
+    }
+}
+
 /// A SpeechSessionStarter test double that blocks on `start`, used to stay stably in connecting.
 final class BlockingSpeechSessionStarter: SpeechSessionStarter, @unchecked Sendable {
     private let lock = NSLock()
@@ -241,9 +294,11 @@ final class BlockingSpeechSessionStarter: SpeechSessionStarter, @unchecked Senda
     }
 
     func start(_ request: SpeechSessionRequest, handshakeTimeout: Duration) async throws -> any SpeechSessionClient {
-        lock.withLock { startCallCount += 1 }
-        return try await withCheckedThrowingContinuation { continuation in
-            lock.withLock { waiters.append(continuation) }
+        try await withCheckedThrowingContinuation { continuation in
+            lock.withLock {
+                startCallCount += 1
+                waiters.append(continuation)
+            }
         }
     }
 
@@ -257,7 +312,7 @@ final class BlockingSpeechSessionStarter: SpeechSessionStarter, @unchecked Senda
     }
 }
 
-@MainActor
+@VoiceCaptureActor
 final class MatrixHarness {
     let runner: VoiceCaptureSessionRunner
     let starter: MockSpeechSessionStarter?
@@ -303,12 +358,12 @@ enum FailedExit: Sendable {
 
 // MARK: - Harness factories
 
-@MainActor
+@VoiceCaptureActor
 private func makeIdleHarness() -> MatrixHarness {
     makeHarness()
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeHarness(
     audio: MockAudioInputSource = MockAudioInputSource(),
     starter: MockSpeechSessionStarter = MockSpeechSessionStarter(),
@@ -337,7 +392,7 @@ private func makeHarness(
     )
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makePreparingHarness(
     source: PhysicalControlSourceKind,
     starter: MockSpeechSessionStarter = MockSpeechSessionStarter(),
@@ -350,8 +405,7 @@ private func makePreparingHarness(
     let publisher = MockTranscriptPublisher()
     let runner = VoiceCaptureSessionRunner(
         audioInputSource: audio,
-        speechSessionStarter: starter,
-        capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+        router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
         transcriptPublisher: publisher,
         transcriptTargetCapturer: capturer,
         settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
@@ -374,11 +428,13 @@ private func makePreparingHarness(
     )
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeConnectingHarness(
     source: PhysicalControlSourceKind,
+    delivery: VoiceCaptureDelivery = .focusedInput,
     blockingStarter: BlockingSpeechSessionStarter = BlockingSpeechSessionStarter(),
     audio: MockAudioInputSource = MockAudioInputSource(),
+    audioRecorder: MockDictationAudioRecorder? = nil,
     clock: ManualSleepClock = ManualSleepClock(),
     delegate: MockVoiceSessionRunnerDelegate? = nil
 ) async throws -> MatrixHarness {
@@ -386,17 +442,17 @@ private func makeConnectingHarness(
     let publisher = MockTranscriptPublisher()
     let runner = VoiceCaptureSessionRunner(
         audioInputSource: audio,
-        speechSessionStarter: blockingStarter,
-        capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities()),
+        router: .init(starter: blockingStarter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities())),
         transcriptPublisher: publisher,
         transcriptTargetCapturer: MockTranscriptTargetCapturer(),
         settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
         sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),
         sleepClock: clock,
         minimumRecordingDuration: .zero,
+        audioRecorder: audioRecorder,
         delegate: resolvedDelegate
     )
-    await runner.handleKeyDown(source: source)
+    await runner.handleKeyDown(source: source, delivery: delivery)
     try await eventuallyMatrix { blockingStarter.callCount == 1 && resolvedDelegate.lastSnapshot?.state == .connecting }
     return MatrixHarness(
         runner: runner,
@@ -410,7 +466,7 @@ private func makeConnectingHarness(
     )
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeRecordingHarness(
     source: PhysicalControlSourceKind = .onScreenButton,
     audio: MockAudioInputSource = MockAudioInputSource(),
@@ -447,7 +503,7 @@ private func makeRecordingHarness(
     )
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeFinalizingHarness(
     source: PhysicalControlSourceKind = .onScreenButton,
     caps: SpeechCapabilities = noMaxSessionCaps(),
@@ -472,7 +528,7 @@ private func makeFinalizingHarness(
     return h
 }
 
-@MainActor
+@VoiceCaptureActor
 private func makeFailedHarness(
     audio: MockAudioInputSource = MockAudioInputSource(),
     clock: ManualSleepClock = ManualSleepClock(),
@@ -502,7 +558,7 @@ private func noMaxSessionCaps() -> SpeechCapabilities {
 
 // MARK: - Async utilities
 
-@MainActor
+@VoiceCaptureActor
 private func eventuallyMatrix(
     timeout: TimeInterval = 2,
     pollInterval: TimeInterval = 0.005,
@@ -518,7 +574,7 @@ private func eventuallyMatrix(
     Issue.record("Condition not met before timeout")
 }
 
-@MainActor
+@VoiceCaptureActor
 private func advanceFirstSleep(_ clock: ManualSleepClock) async throws {
     let deadline = Date().addingTimeInterval(2)
     while Date() < deadline {

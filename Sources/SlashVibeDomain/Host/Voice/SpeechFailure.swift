@@ -5,6 +5,7 @@ import Foundation
 /// The "3-tier handling" (silent / needs user / generic) is the Application layer's policy for mapping this enum to actions, and is not expressed here.
 public enum SpeechFailure: Error, Sendable, Equatable {
     case networkUnavailable                       // network unavailable → "check network"
+    case credentialsUnavailable
     case loginRequired                            // no local login credentials (class A preflight, decided on keyDown) → "please sign in first"
     case connectionFailed                         // connection failed → "retry / see instructions"
     case permissionDenied                         // microphone permission missing → "grant permission" (preparing phase)
@@ -14,9 +15,24 @@ public enum SpeechFailure: Error, Sendable, Equatable {
     case finalizeTimeout
     case internalError                            // client internal failure (decode, etc.) → generic fallback
     /// The recognition language in Settings is not among the caps languages of the provider that would take the session
-    /// (a preflight before connecting; the server would close the session with WS_CONFIG_INVALID) → "change the
+    /// (a preflight before connecting; the server would reject the session start) → "change the
     /// language in Settings". The app never picks another language for the user.
     case languageUnsupported(language: String)
+
+    /// Server messages can contain user text. Only the local category is public.
+    public var diagnosticName: String {
+        switch self {
+        case .server: "server"
+        case .languageUnsupported: "languageUnsupported"
+        case .networkUnavailable: "networkUnavailable"
+        case .credentialsUnavailable: "credentialsUnavailable"
+        case .loginRequired: "loginRequired"
+        case .connectionFailed: "connectionFailed"
+        case .permissionDenied: "permissionDenied"
+        case .finalizeTimeout: "finalizeTimeout"
+        case .internalError: "internalError"
+        }
+    }
 
     /// The server judged no speech detected (WS_NO_SPEECH): the failure attribution for an empty recording.
     public var isNoSpeechVerdict: Bool {

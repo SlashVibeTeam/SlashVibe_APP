@@ -9,25 +9,27 @@ import SlashVibeDomain
 /// sidebar.
 @MainActor
 final class AccountActivityBinding {
-    private let account: AccountCoordinator
+    private let account: AccountStore
     private var cancellables = Set<AnyCancellable>()
-    private var signedIn: Bool
+    private var refreshTask: Task<Void, Never>?
 
-    convenience init(account: AccountCoordinator, credentials: BrowserSignInStore, recording: RecordingStore) {
-        // objectWillChange fires before the value is assigned; read on the next run loop turn to get the new value.
+    convenience init(account: AccountStore, credentials: BrowserSignInStore, recording: RecordingStore) {
+        // The credential store has already changed when the presentation notifies.
+        // Reading on a later turn can collapse a sign-out and sign-in into two signed-in events.
         let signInChanges = credentials.objectWillChange
-            .receive(on: RunLoop.main)
-            .compactMap { [weak credentials] _ in credentials?.isLoggedIn }
+            .compactMap { [weak credentials] _ -> Bool? in
+                guard let state = credentials?.credentialState, state != .unavailable else { return nil }
+                return state == .present
+            }
             .eraseToAnyPublisher()
-        self.init(account: account, signedIn: credentials.isLoggedIn, signInChanges: signInChanges,
+        self.init(account: account, signInChanges: signInChanges,
                   usageDidPersist: recording.usageDidPersistPublisher, quotaRefusals: recording.quotaRefusalPublisher)
     }
 
-    /// `signedIn` is the sign-in state now; `signInChanges` may repeat a value, only a change acts.
-    init(account: AccountCoordinator, signedIn: Bool, signInChanges: AnyPublisher<Bool, Never>,
+    /// The stream may repeat a value. Only a change starts or ends a session.
+    init(account: AccountStore, signInChanges: AnyPublisher<Bool, Never>,
          usageDidPersist: AnyPublisher<Void, Never>, quotaRefusals: AnyPublisher<Void, Never>) {
         self.account = account
-        self.signedIn = signedIn
 
         signInChanges
             .sink { [weak self] in self?.loginChanged($0) }
@@ -43,17 +45,21 @@ final class AccountActivityBinding {
             .sink { [weak self] in self?.refresh() }
             .store(in: &cancellables)
 
-        if signedIn { refresh() } else { account.reset() }
+        refresh()
     }
 
+    deinit { refreshTask?.cancel() }
+
     private func loginChanged(_ isLoggedIn: Bool) {
-        guard isLoggedIn != signedIn else { return }
-        signedIn = isLoggedIn
-        if isLoggedIn { refresh() } else { account.reset() }
+        guard isLoggedIn != account.signedIn else { return }
+        refreshTask?.cancel()
+        account.setSignedIn(isLoggedIn)
+        refresh()
     }
 
     private func refresh() {
-        guard signedIn else { return }
-        Task { await account.refreshSummary() }
+        guard account.signedIn else { return }
+        refreshTask?.cancel()
+        refreshTask = Task { [account] in await account.refreshSummary() }
     }
 }

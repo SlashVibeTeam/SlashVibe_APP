@@ -11,11 +11,10 @@ import SlashVibeDomain
 /// - macOS's own trigger: key up ends it, no latch.
 ///
 /// Boundaries (capture-settlement.md "Timeout budget" / "Settlement rules"): maxSession graceful finish (max - settle proactive finalize), very short <500ms discard,
-/// empty text ignored, button 2 cancels in any non-transient state.
-@MainActor
+/// empty text ignored, KEY3 cancels an active Screen capture.
+@VoiceCaptureActor
 final class VoiceCaptureSessionRunner {
-    private let speechSessionStarter: any SpeechSessionStarter
-    private let capabilitiesProvider: any SpeechCapabilitiesSource
+    private let router: SpeechEngineRouter
     private let transcriptPublisher: any TranscriptPublishPort
     private let transcriptTargetCapturer: (any TranscriptTargetCapturePort)?
     private let sceneEnvironmentCapturer: (any SceneEnvironmentSource)?
@@ -35,12 +34,11 @@ final class VoiceCaptureSessionRunner {
     /// Class A precheck "not signed in" (whether local credentials are held); nil = no precheck (test default).
     private let authTokenProvider: (any AuthTokenSource)?
     private let logHandler: @Sendable (String, LogLevel) -> Void
-    var isTutorial = false
     /// Text delivery destination of this session; supplied by the caller before each key down starts a session.
     private(set) var delivery: VoiceCaptureDelivery = .focusedInput
     private weak var delegate: (any VoiceCaptureSessionRunnerDelegate)?
 
-    // Runtime state (MainActor serial; generation guards against stale events)
+    // Runtime state (VoiceCaptureActor serial; generation guards against stale events)
     private(set) var session: VoiceCaptureSession?
     private(set) var generation = 0
     private var activeClient: (any SpeechSessionClient)?
@@ -109,7 +107,12 @@ final class VoiceCaptureSessionRunner {
 
     // Cancellable task handles
     private var sessionTask: Task<Void, Never>?
-    private var audioTask: Task<Void, Never>?
+    /// Exactly one send owns the connection at a time, PCM first and then finalize.
+    private var transmission: SpeechTransmission?
+    private var drainTask: Task<Void, Never>?
+    private var finalizeRequested = false
+    /// Hardware teardown and file settlement must commit once before this runner can be reused.
+    private var settling = false
     private var latchTimerTask: Task<Void, Never>?
     private var maxSessionTask: Task<Void, Never>?
     private var settleTask: Task<Void, Never>?
@@ -117,14 +120,9 @@ final class VoiceCaptureSessionRunner {
     /// Dead-link probe task: active only during finalizing (started by enterFinalizing, cancelled by teardown).
     private var linkProbeTask: Task<Void, Never>?
 
-    var hasActiveSession: Bool {
-        session != nil
-    }
-
     init(
         audioInputSource: any AudioInputSource,
-        speechSessionStarter: any SpeechSessionStarter,
-        capabilitiesProvider: any SpeechCapabilitiesSource,
+        router: SpeechEngineRouter,
         transcriptPublisher: any TranscriptPublishPort,
         transcriptTargetCapturer: (any TranscriptTargetCapturePort)?,
         settingsProvider: @escaping @Sendable () -> VoiceInputSettings,
@@ -134,7 +132,7 @@ final class VoiceCaptureSessionRunner {
         sceneClassifier: any SceneClassifier,
         sleepClock: any SleepClock,
         minimumRecordingDuration: Duration = .milliseconds(500),
-        tapHoldDecisionWindow: Duration = .milliseconds(400),
+        tapHoldDecisionWindow: Duration = PushToTalkMode.decisionWindow,
         failureRecoveryDelay: Duration = .milliseconds(1400),
         asrContextFallbackBudget: Duration = .seconds(2.5),
         logHandler: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in },
@@ -144,8 +142,7 @@ final class VoiceCaptureSessionRunner {
         recordingCue: (any DictationRecordingCuePort)? = nil,
         delegate: (any VoiceCaptureSessionRunnerDelegate)? = nil
     ) {
-        self.speechSessionStarter = speechSessionStarter
-        self.capabilitiesProvider = capabilitiesProvider
+        self.router = router
         self.transcriptPublisher = transcriptPublisher
         self.transcriptTargetCapturer = transcriptTargetCapturer
         self.sceneEnvironmentCapturer = sceneEnvironmentCapturer
@@ -175,7 +172,8 @@ final class VoiceCaptureSessionRunner {
 
     /// PTT key down. The screen voice key enters the tap/hold latch; a same-source press from a physical control while recording = end signal.
     func handleKeyDown(source: PhysicalControlSourceKind, delivery: VoiceCaptureDelivery = .focusedInput) async {
-        self.delivery = delivery
+        guard !settling else { return }
+        if session == nil || session?.state == .failed { self.delivery = delivery }
         await transition(from: .keyDown(source: source))
     }
 
@@ -184,24 +182,34 @@ final class VoiceCaptureSessionRunner {
         await transition(from: .keyUp)
     }
 
+    /// The device measured a short press even if the host timer fired during transport.
+    func releaseMeasuredTap() {
+        guard !settling, let state = session?.state, [.preparing, .connecting, .recording].contains(state) else { return }
+        session?.pushToTalkMode = .tap
+        latchTimerTask?.cancel()
+        latchTimerTask = nil
+        commit()
+    }
+
     /// End the current recording (overlay ✓ / board hold key up / tap press again).
     func requestEnd() async {
         await transition(from: .overlayStop)
     }
 
-    /// Cancel (button 2 / overlay ×): discard and return to idle.
+    /// Cancel (KEY3 / overlay ×): discard and return to idle.
     func cancel() async {
         await transition(from: .overlayCancel)
     }
 
     func interrupt() async {
-        guard let session, session.state == .preparing || session.state == .connecting || session.state == .recording else { return }
-        await fail(.internalError, retainInterruptedCapture: true, captureInterrupted: true)
+        guard !settling, let session, session.state == .preparing || session.state == .connecting || session.state == .recording else { return }
+        await fail(.internalError, captureInterrupted: true)
     }
 
     // MARK: - Transition rules
 
     private func transition(from event: VoiceCaptureSessionEvent) async {
+        guard !settling else { return }
         switch event {
         case .keyDown(let source):
             await transitionKeyDown(source: source)
@@ -232,7 +240,7 @@ final class VoiceCaptureSessionRunner {
         case .sessionStartFailed(let error):
             // User already stopped (finalizing) → settle immediately; otherwise class B marker, recording continues, quiet meanwhile
             if session?.state == .finalizing, recognitionInterruptedMark == false {
-                await fail(mapStartFailure(error), retainInterruptedCapture: true)
+                await fail(mapStartFailure(error))
             } else {
                 await markConnectionFailure(mapStartFailure(error))
             }
@@ -292,12 +300,7 @@ final class VoiceCaptureSessionRunner {
             case nil:
                 // Latch undecided: released within 400ms → tap, recording continues, the next key down ends it.
                 // a late keyUp after finalizing is a no-op.
-                if session.state == .preparing || session.state == .connecting || session.state == .recording {
-                    self.session?.pushToTalkMode = .tap
-                    latchTimerTask?.cancel()
-                    latchTimerTask = nil
-                    commit()
-                }
+                releaseMeasuredTap()
             case .hold:
                 await transition(from: .overlayStop)
             case .tap:
@@ -314,7 +317,8 @@ final class VoiceCaptureSessionRunner {
     }
 
     private func transitionOverlayStop() async {
-        guard let session else { return }
+        guard let session, !inputEnded else { return }
+        let gen = generation
         // Input end = sceneContext delivery deadline (scene-routing.md "Delivery window semantics"): merged lines started but not yet delivered
         // (including those completing after key-up) are recorded as discarded and no longer sent up. The OCR capture task keeps running until session finalization
         // (cancelled by teardown) — the OCR fallback of context.asr is allowed to resend after key-up within budget
@@ -333,9 +337,9 @@ final class VoiceCaptureSessionRunner {
         case .recording:
             // Class B marker (recognition interrupted / connection bad message): do not finalize toward a dead session, settle directly by the marker
             if recognitionInterruptedMark {
-                await settleRecognitionInterrupted()
+                await fail(.connectionFailed, recognitionInterrupted: true)
             } else if let failure = pendingConnectionFailure {
-                await fail(failure, retainInterruptedCapture: true)
+                await fail(failure)
             } else {
                 guard let client = activeClient else { return }
                 enterFinalizing()
@@ -347,18 +351,17 @@ final class VoiceCaptureSessionRunner {
             // Tutorial keeps the device stream open until the session handshake
             // finishes. Stopping capture here was dropping almost every 1–2s
             // onboarding take before audio reached ASR.
-            guard !isTutorial else { return }
+            guard delivery != .tutorialPreview || pendingConnectionFailure != nil else { return }
 
             // keyUp goes straight to stop: do not wait for the caps fetch or WS handshake, end the physical capture immediately and enter
             // finalizing (semantics: input ended, processing). Buffered audio is drained by the pump after sessionStarted,
             // and finalize happens only after draining completes (the server ignores late audio after finalization).
-            latchTimerTask?.cancel()
-            latchTimerTask = nil
             enterFinalizing()
             await captureLine.endCapture()
+            guard isCurrent(gen) else { return }
             // Connection already dead (caps / connect failure already marked): the handshake will never arrive, skip finalizing and settle directly
             if let failure = pendingConnectionFailure {
-                await fail(failure, retainInterruptedCapture: true)
+                await fail(failure)
             }
         case .idle, .finalizing, .failed:
             break
@@ -367,6 +370,15 @@ final class VoiceCaptureSessionRunner {
 
     private func transitionOverlayCancel() async {
         guard let session, session.state != .idle else { return }
+        if session.state == .failed {
+            // The failed attempt already released its resources before handing off history.
+            generation += 1
+            recoveryTask?.cancel()
+            recoveryTask = nil
+            commitIdle(userMessage: nil)
+            return
+        }
+        settling = true
         generation += 1
         let gen = generation
         let duration = Date().timeIntervalSince(session.startedAt)
@@ -374,32 +386,22 @@ final class VoiceCaptureSessionRunner {
         let recordingDuration = captureLine.recordedDuration
         logHandler("voice session cancelled sessionId=\(serverSessionID ?? "-") duration=\(String(format: "%.3f", duration))s", .info)
 
-        // cancel explicitly cancels recoveryTask from failed; do not emit a second completion.
-        let wasFailed = session.state == .failed
-        if wasFailed {
-            recoveryTask?.cancel()
-            recoveryTask = nil
-        }
-
-        await captureLine.discardAudio()
         await teardown()
+        await captureLine.discardAudio()
         guard isCurrent(gen) else { return }
-        self.session = nil
         commitIdle(userMessage: nil)
-        if !wasFailed {
-            delegate?.captureRunnerDidComplete(
-                VoiceSessionCompletion(
-                    kind: .cancelled,
-                    startedAt: session.startedAt,
-                    sessionDuration: duration,
-                    recordingDuration: recordingDuration,
-                    audio: nil,
-                    serverSessionID: serverSessionID,
-                    secondPass: lastSecondPass,
-                    sourceContext: recordSourceContext
-                )
+        delegate?.captureRunnerDidComplete(
+            VoiceSessionCompletion(
+                kind: .cancelled,
+                startedAt: session.startedAt,
+                sessionDuration: duration,
+                recordingDuration: recordingDuration,
+                audio: nil,
+                serverSessionID: serverSessionID,
+                secondPass: lastSecondPass,
+                sourceContext: recordSourceContext
             )
-        }
+        )
     }
 
     // MARK: - Session orchestration
@@ -443,24 +445,44 @@ final class VoiceCaptureSessionRunner {
         confirmedLocalNetworkUnavailable = false
         recognitionInterruptedMark = false
         finalizeFrameSent = false
+        finalizeRequested = false
+        currentTimeouts = nil
         activeClient = nil
         captureLine.resetForNewSession()
         commit()
 
+        // Screen voice key: start the tap/hold latch timer (≤400ms decision, earlier than pipeline readiness)
+        if Self.usesTapHoldSemantics(source) {
+            latchTimerTask?.cancel()
+            latchTimerTask = Task { [weak self, sleepClock, tapHoldDecisionWindow] in
+                try? await sleepClock.sleep(for: tapHoldDecisionWindow)
+                guard let self, self.isCurrent(gen), !Task.isCancelled,
+                      let session = self.session,
+                      Self.usesTapHoldSemantics(session.source),
+                      session.pushToTalkMode == nil
+                else { return }
+                await self.transition(from: .latchTimerFired)
+            }
+        }
+
         // Class A precheck: locally determinable facts, judged at keyDown, prompted immediately, mic not started (capture-settlement.md "Failure classification").
         // Sign-in is only a precondition of SlashVibe Cloud; speech recognition plugins need no account.
-        if settingsProvider().speechEngine == .slashVibeCloud, let authTokenProvider {
-            let hasCredentials = await authTokenProvider.hasLocalCredentials()
+        let settings = settingsProvider()
+        let route = router.route(for: settings)
+        if settings.speechEngine == .slashVibeCloud, let authTokenProvider {
+            let credentials = await authTokenProvider.credentialState
             guard isCurrent(gen) else { return }
-            if !hasCredentials {
-                await fail(.loginRequired)
+            if credentials != .present {
+                await fail(credentials == .absent ? .loginRequired : .credentialsUnavailable)
                 return
             }
         }
         // notReady passes — a false kill costs more than a miss; a real network outage is covered by the class B connect timeout.
         if let networkInterfaceStatus {
             do {
-                if try await networkInterfaceStatus.currentStatus() == .unsatisfied {
+                let status = try await networkInterfaceStatus.currentStatus()
+                guard isCurrent(gen) else { return }
+                if status == .unsatisfied {
                     confirmedLocalNetworkUnavailable = true
                     await fail(.networkUnavailable)
                     return
@@ -472,26 +494,28 @@ final class VoiceCaptureSessionRunner {
 
         guard isCurrent(gen), session != nil else { return }
         // Capture goes first (inside the capture line: route preparation → permission gate → start capture, retry once on failure → recording side-channel).
-        // Nobody consumes the stream before the WS handshake completes; it is buffered inside AsyncThrowingStream.
-        // The audio pump (non-main actor) starts after opened, so sending is not slowed by main-actor scheduling.
         let captureOutcome = await captureLine.begin(
             source: source,
-            recordAudio: !isTutorial,
-            sampleRate: settingsProvider().sampleRate,
+            recordAudio: delivery == .focusedInput,
+            sampleRate: settings.sampleRate,
             willStart: {
-                let settings = self.settingsProvider()
                 self.preparation = SpeechSessionPreparation(
-                    settings: settings, capabilities: self.capabilitiesProvider, hotWords: self.hotWordsProvider,
+                    settings: settings, route: route, current: self.settingsProvider, hotWords: self.hotWordsProvider,
                     target: self.transcriptTargetCapturer, source: self.sceneEnvironmentCapturer, ocr: self.screenLineCapturer,
-                    allowContext: self.delivery == .focusedInput && !self.isTutorial && !self.inputEnded,
+                    allowContext: self.delivery == .focusedInput && !self.inputEnded,
                     deadline: pressed.advanced(by: .milliseconds(800))
                 )
+            },
+            onInputLoss: { [weak self] in
+                guard let self, self.isCurrent(gen) else { return }
+                await self.transition(from: .audioPumpEnded)
             },
             shouldContinue: { [weak self] in
                 guard let self else { return false }
                 return self.isCurrent(gen) && self.session != nil
             }
         )
+        guard isCurrent(gen) else { return }
         switch captureOutcome {
         case .permissionDenied:
             await transition(from: .permissionDenied)
@@ -505,32 +529,20 @@ final class VoiceCaptureSessionRunner {
             break
         }
 
-        // Screen voice key: start the tap/hold latch timer (≤400ms decision, earlier than pipeline readiness)
-        if Self.usesTapHoldSemantics(source) {
-            latchTimerTask?.cancel()
-            latchTimerTask = Task { [weak self] in
-                guard let self else { return }
-                try? await self.sleepClock.sleep(for: self.tapHoldDecisionWindow)
-                guard !Task.isCancelled,
-                      let session = self.session,
-                      Self.usesTapHoldSemantics(session.source),
-                      session.pushToTalkMode == nil
-                else { return }
-                await self.transition(from: .latchTimerFired)
-            }
-        }
-
         let audioReady = ContinuousClock.now
         sessionTask?.cancel()
-        sessionTask = Task { [weak self] in
-            await self?.runSession(gen: gen, pressed: pressed, audioReady: audioReady)
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runSession(gen: gen, pressed: pressed, audioReady: audioReady)
         }
+        sessionTask = task
+        delegate?.captureRunnerDidStartRecognition(task)
     }
 
     /// Software identity is independent of polish; web recognition is read only when the user has enabled AX context.
     /// Returns a pure value, committed by the caller after the generation check, to keep a late capture from leaking into a new session.
     private func captureSceneBaseContext(settings: VoiceInputSettings) async -> (source: DictationSourceContext?, payload: SceneContextPayload?) {
-        guard let capturer = sceneEnvironmentCapturer else { return (nil, nil) }
+        guard delivery == .focusedInput, let capturer = sceneEnvironmentCapturer else { return (nil, nil) }
         let identity = await capturer.captureAppIdentity(includeBrowserURL: settings.useAXApplicationContext)
         let classification = await sceneClassifier.classify(identity: identity)
         let applicationName: String?
@@ -715,12 +727,13 @@ final class VoiceCaptureSessionRunner {
         guard isCurrent(gen), session != nil, let preparation else { return }
         await preparation.target.value
         guard isCurrent(gen), session != nil, !Task.isCancelled else { return }
-        var settings = settingsProvider()
+        let grants = preparation.settings.applyingCurrentGrants(settingsProvider())
+        var settings = preparation.settings.applying(grants)
         if delivery == .screenOther {
             // Dictation in the Other row fills back the original text and requests no polish; the scene polish context is also no longer sent up.
             settings.polishEnabled = false
         }
-        if settings.useAXApplicationContext, sceneEnvironmentCapturer != nil {
+        if delivery == .focusedInput, settings.useAXApplicationContext, sceneEnvironmentCapturer != nil {
             startAXContextCapture(gen: gen)
         } else {
             // AX off (or no collector): synthesize a "parsed with no lines" terminal state — the sceneContext delivery guard
@@ -736,7 +749,10 @@ final class VoiceCaptureSessionRunner {
         // authorization, checked inside the collector). Two consumers: sceneContext merged lines (still requiring the polish chain on,
         // guarded by sceneBaseContext) + the AX-empty fallback of context.asr (within budget). When off, synthesize a
         // "parsed with no lines" terminal state — the sceneContext delivery guard is released by it, so AX alone can be sent up.
-        if settings.useScreenOCRContext, screenLineCapturer != nil {
+        if settings.useScreenOCRContext {
+            settings.useScreenOCRContext = settings.applyingCurrentGrants(settingsProvider()).screenOCR
+        }
+        if delivery == .focusedInput, settings.useScreenOCRContext, screenLineCapturer != nil {
             startScreenLineCapture(gen: gen)
         } else {
             screenLineResult = .unavailable(.featureDisabled)
@@ -746,7 +762,7 @@ final class VoiceCaptureSessionRunner {
         do {
             caps = try await preparation.capabilities.value
         } catch {
-            logHandler("capabilities load failed: \(error)", .error)
+            logHandler("capabilities load failed type=\(type(of: error))", .error)
             guard isCurrent(gen), session != nil else { return }
             await transition(from: .capsFailed(error))
             return
@@ -782,14 +798,20 @@ final class VoiceCaptureSessionRunner {
                 asrContextPlanned: settings.useAXApplicationContext || settings.useScreenOCRContext)
         } catch {
             // An unoffered recognition language: nothing can be recognized, so the session settles now, not at key-up.
-            logHandler("speech request rejected before connecting: \(error)", .error)
+            // Capabilities can arrive seconds into the recording: what was already said is kept for a manual retry.
+            logHandler("speech request rejected before connecting type=\(type(of: error))", .error)
             await fail(error)
             return
         }
         guard isCurrent(gen), session != nil, !Task.isCancelled else { return }
-        let context = SpeechStartContext(transportReady: { preparation.transportReady() }) { [weak self] in
+        guard request.sampleRate == settings.sampleRate else {
+            logHandler("Recognition does not accept the recording sample rate", .error)
+            await transition(from: .sessionStartFailed(SpeechSessionStartError.internalError))
+            return
+        }
+        let context = SpeechStartContext(transportReady: { preparation.transportReady() }) { @VoiceCaptureActor [weak self] in
             guard let self, self.isCurrent(gen) else { throw CancellationError() }
-            let text = await preparation.context(for: request, caps: caps, current: self.settingsProvider)
+            let text = await preparation.context(for: request, caps: caps)
             guard self.isCurrent(gen), self.canContinueSessionHandshake else { throw CancellationError() }
             return text
         }
@@ -800,9 +822,9 @@ final class VoiceCaptureSessionRunner {
         // Create the WS session (opened wait budget = caps handshake, sent down by the server, with the starter as fallback)
         let client: any SpeechSessionClient
         do {
-            client = try await speechSessionStarter.start(request, handshakeTimeout: caps.timeouts.handshake, context: context)
+            client = try await preparation.route.start(request, handshakeTimeout: caps.timeouts.handshake, context: context)
         } catch {
-            logHandler("speech session start failed: \(error)", .error)
+            logHandler("speech session start failed type=\(type(of: error))", .error)
             guard isCurrent(gen), session != nil else { return }
             await transition(from: .sessionStartFailed(error))
             return
@@ -849,7 +871,7 @@ final class VoiceCaptureSessionRunner {
         }
 
         for await event in client.events {
-            guard isCurrent(gen), session != nil else { return }
+            guard isCurrent(gen), session != nil, !Task.isCancelled else { return }
             switch event {
             case .opened(let sessionID):
                 // On the production path opened was already consumed by the starter (see runSession comment); this branch serves
@@ -878,67 +900,25 @@ final class VoiceCaptureSessionRunner {
         await transition(from: .serverStreamEnded)
     }
 
-    /// Audio pump: sends the capture stream straight to the client in a separate task (not via main-actor scheduling,
-    /// to avoid send lag when the main actor is busy letting finalize reach the server before the audio).
-    /// Exits from here when the stream ends naturally (stopCapture) or terminates abnormally; the caller decides whether it is a failure.
-    private nonisolated static func pumpAudio(
-        stream: AsyncThrowingStream<AudioChunk, Error>,
-        to client: any SpeechSessionClient,
-        audioSession: (any DictationAudioRecordingSession)?,
-        captureMeter: AudioCaptureMeter?,
-        onSendError: @escaping @Sendable (String, LogLevel) -> Void
-    ) async {
-        var sendFailureCount = 0
-        do {
-            for try await chunk in stream {
-                audioSession?.append(chunk.data)
-                captureMeter?.add(chunk.data.count)
-                do {
-                    try await client.send(pcm: chunk.data)
-                } catch {
-                    // A single-chunk send failure does not end the session (the next chunk may recover): the first warning leaves a trace, later failures of the same kind go only to debug
-                    sendFailureCount += 1
-                    if sendFailureCount == 1 {
-                        onSendError("audio send failed: \(error.localizedDescription)", .warning)
-                    } else {
-                        onSendError("audio send failed count=\(sendFailureCount): \(error.localizedDescription)", .debug)
-                    }
-                }
-            }
-        } catch {
-            onSendError("audio capture stream failed: \(error.localizedDescription)", .error)
+    /// The upload never reads the microphone directly. A rejected chunk invalidates the whole
+    /// transcription, while the independent recorder continues to take the rest of the sentence.
+    private func startUpload(_ buffer: DictationAudioBuffer, client: any SpeechSessionClient) {
+        let gen = generation
+        transmission = SpeechTransmission {
+            try await buffer.send(to: client)
+        } onFailure: { [weak self] in
+            guard let self, self.isCurrent(gen) else { return }
+            self.logHandler("audio upload interrupted", .warning)
+            await self.markConnectionFailure(.connectionFailed)
         }
     }
 
-    private func startAudioPump(gen: Int, stream: AsyncThrowingStream<AudioChunk, Error>, client: any SpeechSessionClient) {
-        audioTask?.cancel()
-        captureLine.markPumpStarted()
-        audioTask = Task { [weak self] in
-            guard let self else { return }
-            await Self.pumpAudio(
-                stream: stream,
-                to: client,
-                audioSession: self.captureLine.recordingSession,
-                captureMeter: self.captureLine.captureMeter,
-                onSendError: self.logHandler
-            )
-            // Pump ended but the session is still recording and has not proactively finalized = capture source stopped abnormally → session fails.
-            // Bind to the session with generation, so the previous session's pump ending after a new session has begun does not kill it by mistake.
-            guard !Task.isCancelled,
-                  self.generation == gen,
-                  self.session != nil
-            else { return }
-            await self.transition(from: .audioPumpEnded)
-        }
-    }
-
-    /// Drain finalization: stop capture (stream ends) → wait for the audio pump to send all buffered chunks → only then finalize.
-    /// Guarantees the server receives all audio before entering the finalization phase (the server ignores late audio after finalization).
     private func drainAndFinalize(client: any SpeechSessionClient) async {
         let gen = generation
+        guard let upload = transmission else { return }
         await captureLine.stopIfNotEnded()
-        await audioTask?.value
-        guard isCurrent(gen), session != nil else { return }
+        guard isCurrent(gen), await upload.succeeded(), isCurrent(gen),
+              session?.state == .finalizing else { return }
         await finalize(client: client)
     }
 
@@ -948,6 +928,10 @@ final class VoiceCaptureSessionRunner {
     /// Draining the buffer, sending finalize and waiting for finalization all happen in the finalizing state; the watchdog bounds the whole span from entry
     /// (capture-settlement.md "Timeout budget"), not depending on any single await returning.
     private func enterFinalizing() {
+        latchTimerTask?.cancel()
+        latchTimerTask = nil
+        maxSessionTask?.cancel()
+        maxSessionTask = nil
         session?.state = .finalizing
         commit()
         startSettleWatchdog()
@@ -959,50 +943,29 @@ final class VoiceCaptureSessionRunner {
     /// URLSessionWebSocketTask's send is not bound by the URLSession timeout, so a budget must be set explicitly.
     private static let finalizeSendBudget: Duration = .seconds(5)
 
-    /// Finalize send with a budget: when the budget expires, cancel the send task. URLSession's async send
-    /// responds to cooperative cancellation; on the catch side a cancellation error and a real send error both count as connection failure, with the same dead-link semantics.
-    private func sendFinalizeFrame(client: any SpeechSessionClient) async throws {
-        let send = Task { try await client.finalize() }
-        let budget = Task { [weak self] in
-            guard let self else { return }
-            try? await self.sleepClock.sleep(for: Self.finalizeSendBudget)
-            guard !Task.isCancelled else { return }
-            send.cancel()
-        }
-        do {
-            try await send.value
-        } catch {
-            budget.cancel()
-            throw error
-        }
-        budget.cancel()
-    }
-
     private func finalize(client: any SpeechSessionClient) async {
         let gen = generation
-        guard isCurrent(gen), let session,
-              session.state == .recording ||
-                (session.state == .finalizing && captureLine.captureEndExpected)
-        else { return }
-
-        // cancel the latch / maxSession on entering finalizing, so a late latch or maxSession has no side effect in finalizing.
-        latchTimerTask?.cancel()
-        latchTimerTask = nil
-        maxSessionTask?.cancel()
-        maxSessionTask = nil
-
-        if session.state == .recording {
-            // Tutorial path: stopping during the handshake keeps the capture, briefly passes through recording after opened, and enters finalizing from here.
-            enterFinalizing()
+        if let lastPCM = captureLine.buffer?.lastSentAt {
+            let delay = Self.elapsedMilliseconds(lastPCM.duration(to: .now))
+            logHandler("voice finalize lastPCMToFinalizeMs=\(delay)", .debug)
         }
-        do {
-            try await sendFinalizeFrame(client: client)
-            finalizeFrameSent = true
-            guard isCurrent(gen), self.session?.state == .finalizing else { return }
-        } catch {
-            guard isCurrent(gen), self.session != nil else { return }
-            await fail(.connectionFailed)
+        finalizeRequested = true
+        let send = SpeechTransmission {
+            try await client.finalize()
+        } onFailure: { [weak self] in
+            guard let self, self.isCurrent(gen) else { return }
+            await self.fail(.connectionFailed)
         }
+        transmission = send
+        let budget = Task { [weak self, sleepClock] in
+            try? await sleepClock.sleep(for: Self.finalizeSendBudget)
+            guard !Task.isCancelled, let self, self.isCurrent(gen),
+                  self.session?.state == .finalizing, !self.finalizeFrameSent else { return }
+            await self.fail(.connectionFailed)
+        }
+        defer { budget.cancel() }
+        guard await send.succeeded(), isCurrent(gen), session?.state == .finalizing else { return }
+        finalizeFrameSent = true
     }
 
     private func completeSession(gen: Int) async {
@@ -1015,170 +978,119 @@ final class VoiceCaptureSessionRunner {
         let decisionDuration = recordingDuration ?? duration
         let result = makeResult()
 
+        // Recognition has finished. Its deadlines must not race the external paste.
+        finalizeFrameSent = true
+        settleTask?.cancel()
+        linkProbeTask?.cancel()
+        transmission?.cancel()
         let decision = await VoiceCompletionDecider(
             minimumRecordingDuration: minimumRecordingDuration,
             transcriptPublisher: transcriptPublisher,
             delivery: delivery
         ).complete(recordingDuration: .seconds(decisionDuration), result: result)
 
-        guard isCurrent(gen) else { return }
-        await teardown()
-        guard isCurrent(gen) else { return }
-        self.session = nil
-
+        guard isCurrent(gen), !Task.isCancelled else { return }
+        settling = true
+        generation += 1
+        let kind: VoiceSessionCompletion.Kind
+        let message: UserFacingMessage?
         switch decision {
         case .discardTooShort:
-            await captureLine.discardAudio()
+            kind = .discardedTooShort
+            message = nil
             logHandler("voice session discarded (too short) recordedDuration=\(String(format: "%.3f", decisionDuration))s", .debug)
-            commitIdle(userMessage: nil)
-            delegate?.captureRunnerDidComplete(
-                VoiceSessionCompletion(
-                    kind: .discardedTooShort,
-                    startedAt: session.startedAt,
-                    sessionDuration: duration,
-                    recordingDuration: recordingDuration,
-                    audio: nil,
-                    serverSessionID: serverSessionID,
-                    secondPass: lastSecondPass,
-                    sourceContext: recordSourceContext
-                )
-            )
         case .discardEmpty:
-            // No speech detected (server finalized normally but no text): same criterion as WS_NO_SPEECH — the complete audio is stored as a
-            // "recording empty" record for playback checking, with a prompt to check the microphone, rather than being silently dropped
-            let emptyAudio = await captureLine.finishAudio(retention: .full)
-            logHandler("voice session discarded (empty) duration=\(String(format: "%.3f", duration))s", .debug)
-            commitIdle(userMessage: Self.userMessage(key: "voice.error.noAudioInput"))
-            delegate?.captureRunnerDidComplete(
-                VoiceSessionCompletion(
-                    kind: .discardedEmpty,
-                    startedAt: session.startedAt,
-                    sessionDuration: duration,
-                    recordingDuration: recordingDuration,
-                    audio: emptyAudio,
-                    audioDuration: captureLine.audioDuration(of: emptyAudio),
-                    serverSessionID: serverSessionID,
-                    secondPass: lastSecondPass,
-                    sourceContext: recordSourceContext
-                )
-            )
+            kind = .discardedEmpty
+            message = Self.userMessage(key: "voice.error.noAudioInput")
+        case .deliverToTutorial:
+            guard let result else { preconditionFailure("Practice preview requires a transcript result") }
+            kind = .tutorialPreview(result: result)
+            message = nil
         case .deliverToScreen:
-            guard let result else {
-                preconditionFailure("Screen Other delivery requires a transcript result")
-            }
-            let screenAudio = await captureLine.finishAudio(retention: .full)
-            logHandler(
-                "voice session delivered to screen chars=\(result.original.count) duration=\(String(format: "%.3f", duration))s",
-                .info
-            )
-            commitIdle(userMessage: nil)
-            delegate?.captureRunnerDidComplete(
-                VoiceSessionCompletion(
-                    kind: .deliveredToScreen(result: result),
-                    startedAt: session.startedAt,
-                    sessionDuration: duration,
-                    recordingDuration: recordingDuration,
-                    audio: screenAudio,
-                    audioDuration: captureLine.audioDuration(of: screenAudio),
-                    serverSessionID: serverSessionID,
-                    secondPass: lastSecondPass,
-                    sourceContext: recordSourceContext
-                )
-            )
+            guard let result else { preconditionFailure("Screen Other delivery requires a transcript result") }
+            kind = .deliveredToScreen(result: result)
+            message = nil
+        case .deliver(_, .clipboardWriteFailed):
+            kind = .failed(failure: .internalError)
+            message = Self.userMessage(key: "voice.error.clipboardWriteFailed")
         case .deliver(let text, let outcome):
-            if outcome == .clipboardWriteFailed {
-                let audio = await captureLine.finishAudio(retention: .full)
-                commitIdle(userMessage: Self.userMessage(key: "voice.error.clipboardWriteFailed"))
-                delegate?.captureRunnerDidComplete(VoiceSessionCompletion(
-                    kind: .failed(failure: .internalError), startedAt: session.startedAt,
-                    sessionDuration: duration, recordingDuration: recordingDuration, audio: audio, audioDuration: captureLine.audioDuration(of: audio), serverSessionID: serverSessionID,
-                    secondPass: lastSecondPass, sourceContext: recordSourceContext
-                ))
-                return
+            guard let result else { preconditionFailure("Focused delivery requires a transcript result") }
+            kind = .delivered(result: result, outcome: outcome)
+            let polishFailed = result.polishStatus == .failed
+            message = switch (outcome, polishFailed) {
+            case (.pasted, true): Self.userMessage(key: "voice.outcome.pastedPolishFailed")
+            case (.pasted, false): Self.userMessage(key: "voice.outcome.pasted")
+            case (.copiedToClipboard, true): Self.userMessage(key: "voice.outcome.copiedPolishFailed")
+            case (.copiedToClipboard, false): Self.userMessage(key: "voice.outcome.copied")
+            case (.clipboardWriteFailed, _): preconditionFailure("Failed delivery cannot be successful")
             }
-            let deliveredAudio = await captureLine.finishAudio(retention: .full)
-            let deliveredResult = VoiceTranscriptResult(
-                original: result?.original ?? text,
-                polished: text,
-                polishChanged: result?.polishChanged,
-                polishStatus: result?.polishStatus
-            )
-            // Polish-failure degraded delivery: the outcome prompt tells the user explicitly (so the user does not think polish succeeded with no change)
-            let polishFailed = result?.polishStatus == .failed
-            let userMessage: UserFacingMessage = switch (outcome, polishFailed) {
-            case (.pasted, true):
-                Self.userMessage(key: "voice.outcome.pastedPolishFailed")
-            case (.pasted, false):
-                Self.userMessage(key: "voice.outcome.pasted")
-            case (.copiedToClipboard, true):
-                Self.userMessage(key: "voice.outcome.copiedPolishFailed")
-            case (.copiedToClipboard, false):
-                Self.userMessage(key: "voice.outcome.copied")
-            case (.clipboardWriteFailed, _):
-                preconditionFailure("Failed clipboard delivery must not enter successful completion")
-            }
-            let outcomeLabel = switch outcome {
-            case .pasted: "pasted"
-            case .copiedToClipboard: "copied"
-            case .clipboardWriteFailed: preconditionFailure("Failed delivery has no success label")
-            }
-            logHandler(
-                "voice session delivered sessionId=\(serverSessionID ?? "-") chars=\(text.count) outcome=\(outcomeLabel) duration=\(String(format: "%.3f", duration))s\(polishFailed ? " polish=degraded" : "")",
-                .info
-            )
-            commitIdle(userMessage: userMessage)
-            delegate?.captureRunnerDidComplete(
-                VoiceSessionCompletion(
-                    kind: .delivered(result: deliveredResult, outcome: outcome),
-                    startedAt: session.startedAt,
-                    sessionDuration: duration,
-                    recordingDuration: recordingDuration,
-                    audio: deliveredAudio,
-                    audioDuration: captureLine.audioDuration(of: deliveredAudio),
-                    serverSessionID: serverSessionID,
-                    secondPass: lastSecondPass,
-                    sourceContext: recordSourceContext
-                )
-            )
+            logHandler("voice session delivered chars=\(text.count) outcome=\(outcome) polishFailed=\(polishFailed)", .info)
         }
+
+        let audio: DictationAudioFile?
+        if decision == .discardTooShort {
+            await captureLine.discardAudio()
+            audio = nil
+        } else {
+            audio = await captureLine.finishAudio(retention: .full)
+        }
+        let completion = VoiceSessionCompletion(
+            kind: kind,
+            startedAt: session.startedAt,
+            sessionDuration: duration,
+            recordingDuration: recordingDuration,
+            audio: audio,
+            audioDuration: captureLine.audioDuration(of: audio),
+            serverSessionID: serverSessionID,
+            secondPass: lastSecondPass,
+            sourceContext: recordSourceContext
+        )
+        await teardown()
+        commitIdle(userMessage: message)
+        delegate?.captureRunnerDidComplete(completion)
     }
 
     private func fail(
         _ failure: SpeechFailure,
-        retainInterruptedCapture: Bool = false,
+        recognitionInterrupted: Bool = false,
         captureInterrupted: Bool = false
     ) async {
-        guard let session, session.state != .failed else { return }
-        // fail also advances generation, so events already queued by an old runSession/audioTask after failed are not processed.
+        guard !settling, let session, session.state != .failed else { return }
+        settling = true
         generation += 1
         let gen = generation
         self.session?.state = .failed
         let duration = Date().timeIntervalSince(session.startedAt)
-        logHandler("voice session failed sessionId=\(serverSessionID ?? "-") failure=\(failure)", .error)
+        logHandler("voice session failed sessionId=\(serverSessionID ?? "-") failure=\(failure.diagnosticName)", .error)
 
-        if retainInterruptedCapture {
-            // Freeze the old session's events first, then drain the capture buffer; no more PCM can be appended after finish.
-            sessionTask?.cancel()
-            await captureLine.endCapture()
-            guard isCurrent(gen), self.session?.state == .failed else { return }
-            if let audioTask {
-                await audioTask.value
-            } else {
-                await captureLine.drainUnpumpedStream()
-            }
-            guard isCurrent(gen), self.session?.state == .failed else { return }
-        }
-
-        let emptyCapture = captureLine.isEmptyCapture
-        let failedAudio = await captureLine.finishAudio(retention: emptyCapture ? .headerShellOnly : .full)
+        // Freeze network work before draining the microphone. A blocked send cannot hold the file open.
+        sessionTask?.cancel()
+        transmission?.cancel()
+        captureLine.buffer?.stopUpload()
+        await captureLine.drainRecording()
+        let emptyCapture = activeClient != nil && captureLine.isEmptyCapture
+        let failedAudio = await captureLine.finishAudio(
+            retention: emptyCapture && !recognitionInterrupted ? .headerShellOnly : .full
+        )
         let recordingDuration = captureLine.recordedDuration
+        let hasAudio = failedAudio.map { file in
+            let bytes = file.byteCount - DictationAudioFile.wavHeaderByteCount
+            guard bytes > 0 else { return false }
+            guard captureLine.buffer?.totalBytes == bytes else {
+                logHandler("recorded byte count differs from capture", .error)
+                return false
+            }
+            return true
+        } ?? false
         await teardown()
 
-        // Revalidate after await: during teardown a keyDown/cancel may have started a new session or cleared the session.
-        guard isCurrent(gen), self.session?.state == .failed else { return }
+        // History can take longer than the next key press. Its result belongs only to this notice.
+        settling = false
         let recordingSaved = await delegate?.captureRunnerDidCompleteFailure(
             VoiceSessionCompletion(
-                kind: .failed(failure: failure),
+                kind: recognitionInterrupted
+                    ? .recognitionInterrupted(partial: makeResult())
+                    : .failed(failure: failure),
                 startedAt: session.startedAt,
                 sessionDuration: duration,
                 recordingDuration: recordingDuration,
@@ -1190,14 +1102,13 @@ final class VoiceCaptureSessionRunner {
             )
         ) ?? false
         guard isCurrent(gen), self.session?.state == .failed else { return }
-        let hasAudio = failedAudio.map { $0.byteCount > DictationAudioFile.wavHeaderByteCount } ?? false
         let userMessage = failureMessage(for: failure,
             recordingSaved: recordingSaved && hasAudio, captureInterrupted: captureInterrupted)
         commit(userMessage: userMessage)
 
         // Transient failures auto-return to idle: failures that need user action (empty-capture microphone prompt, not signed in, recognition language unavailable) stay for 2.8s
         // to leave enough reading time, the rest keep 1.4s; pressing again/cancelling in the meantime can start over directly.
-        let needsUserAction = failure == .loginRequired || failure.isLanguageUnsupported
+        let needsUserAction = (recognitionInterrupted && !hasAudio) || failure == .loginRequired || failure.isLanguageUnsupported
             || ((emptyCapture || failure.isNoSpeechVerdict)
                 && failure != .permissionDenied && userMessage.key != "voice.error.requiresLogin")
         let recoveryDelay = needsUserAction ? Duration.seconds(2.8) : failureRecoveryDelay
@@ -1205,67 +1116,6 @@ final class VoiceCaptureSessionRunner {
         recoveryTask = Task { [weak self] in
             guard let self else { return }
             try? await self.sleepClock.sleep(for: recoveryDelay)
-            guard !Task.isCancelled,
-                  self.generation == gen,
-                  self.session?.state == .failed
-            else { return }
-            await self.transition(from: .recoveryTimeout)
-        }
-    }
-
-    /// Recognition-interrupted settlement (capture-settlement.md "Settlement rules"): the user stops after a closed marker while recording.
-    /// No text is pasted (a half-finished text pasted silently would be taken as a complete result); the first-half final text and the full recording
-    /// go into the dictation record together; the prompt follows the record save result, and an empty-shell audio does not report a successful save.
-    private func settleRecognitionInterrupted() async {
-        guard let session, session.state != .failed else { return }
-        generation += 1
-        let gen = generation
-        self.session?.state = .failed
-        let duration = Date().timeIntervalSince(session.startedAt)
-        logHandler(
-            "voice session recognition-interrupted sessionId=\(serverSessionID ?? "-") partialChars=\(finalText.count) duration=\(String(format: "%.3f", duration))s",
-            .warning
-        )
-
-        // Finalization order is isomorphic to the failure path: freeze events, stop the mic, drain the buffer into the recording side-channel; no more PCM is appended after finish
-        sessionTask?.cancel()
-        await captureLine.endCapture()
-        guard isCurrent(gen), self.session?.state == .failed else { return }
-        if let audioTask {
-            await audioTask.value
-        } else {
-            await captureLine.drainUnpumpedStream()
-        }
-        guard isCurrent(gen), self.session?.state == .failed else { return }
-
-        let audio = await captureLine.finishAudio(retention: .full)
-        let hasPlayableAudio = audio.map { $0.byteCount > DictationAudioFile.wavHeaderByteCount } ?? false
-        let recordingDuration = captureLine.recordedDuration
-        await teardown()
-        guard isCurrent(gen), self.session?.state == .failed else { return }
-
-        let recordingSaved = await delegate?.captureRunnerDidCompleteFailure(
-            VoiceSessionCompletion(
-                kind: .recognitionInterrupted(partial: makeResult()),
-                startedAt: session.startedAt,
-                sessionDuration: duration,
-                recordingDuration: recordingDuration,
-                audio: audio,
-                audioDuration: captureLine.audioDuration(of: audio),
-                serverSessionID: serverSessionID,
-                secondPass: lastSecondPass,
-                sourceContext: recordSourceContext
-            )
-        ) ?? false
-        guard isCurrent(gen), self.session?.state == .failed else { return }
-        let message = failureMessage(for: .connectionFailed,
-            recordingSaved: recordingSaved && hasPlayableAudio)
-        commit(userMessage: message)
-
-        recoveryTask?.cancel()
-        recoveryTask = Task { [weak self] in
-            guard let self else { return }
-            try? await self.sleepClock.sleep(for: hasPlayableAudio ? self.failureRecoveryDelay : .seconds(2.8))
             guard !Task.isCancelled,
                   self.generation == gen,
                   self.session?.state == .failed
@@ -1295,10 +1145,9 @@ final class VoiceCaptureSessionRunner {
             // Server spec abnormal: give up the client's proactive finalization; the server's maxSession hard limit is the fallback
             return
         }
-        maxSessionTask = Task { [weak self] in
-            guard let self else { return }
-            try? await self.sleepClock.sleep(for: deadline)
-            guard !Task.isCancelled else { return }
+        maxSessionTask = Task { [weak self, sleepClock, generation] in
+            try? await sleepClock.sleep(for: deadline)
+            guard let self, !Task.isCancelled, self.isCurrent(generation) else { return }
             await self.transition(from: .maxSessionDeadline)
         }
     }
@@ -1316,10 +1165,10 @@ final class VoiceCaptureSessionRunner {
         // Default fallback aligned with the server config.go defaults (only used in the window where caps are not loaded).
         let finalizeSettle = currentTimeouts?.finalizeSettle ?? .seconds(8)
         let polish = currentTimeouts?.polish ?? .seconds(12)
-        settleTask = Task { [weak self] in
-            guard let self else { return }
-            try? await self.sleepClock.sleep(for: finalizeSettle + polish + Self.settleWatchdogMargin)
-            guard !Task.isCancelled, self.session?.state == .finalizing else { return }
+        settleTask = Task { [weak self, sleepClock, generation] in
+            try? await sleepClock.sleep(for: finalizeSettle + polish + Self.settleWatchdogMargin)
+            guard let self, !Task.isCancelled, self.isCurrent(generation),
+                  self.session?.state == .finalizing else { return }
             await self.transition(from: .settleTimeout)
         }
     }
@@ -1338,12 +1187,14 @@ final class VoiceCaptureSessionRunner {
     private func startLinkProbe() {
         guard let source = networkInterfaceStatus else { return }
         linkProbeTask?.cancel()
-        linkProbeTask = Task { [weak self] in
+        linkProbeTask = Task { [weak self, generation] in
             var consecutiveUnsatisfied = 0
             while let self, !Task.isCancelled {
                 try? await self.sleepClock.sleep(for: Self.linkProbeInterval)
                 guard !Task.isCancelled else { return }
                 guard let status = try? await source.currentStatus() else { continue }
+                guard !Task.isCancelled, self.isCurrent(generation),
+                      self.session?.state == .finalizing else { return }
                 if status == .unsatisfied {
                     consecutiveUnsatisfied += 1
                     if consecutiveUnsatisfied >= Self.linkProbeConfirmations {
@@ -1369,14 +1220,18 @@ final class VoiceCaptureSessionRunner {
         preparation?.cancel()
         preparation = nil
         sessionTask?.cancel()
-        audioTask?.cancel()
+        transmission?.cancel()
+        drainTask?.cancel()
+        axContextTask?.cancel()
         latchTimerTask?.cancel()
         maxSessionTask?.cancel()
         settleTask?.cancel()
         linkProbeTask?.cancel()
         screenLineTask?.cancel()
         sessionTask = nil
-        audioTask = nil
+        transmission = nil
+        drainTask = nil
+        axContextTask = nil
         latchTimerTask = nil
         maxSessionTask = nil
         settleTask = nil
@@ -1385,8 +1240,9 @@ final class VoiceCaptureSessionRunner {
 
         await captureLine.reset()
         if let client = activeClient {
-            await client.close()
             activeClient = nil
+            // Best effort. A stuck transport belongs to this attempt and cannot block local settlement.
+            Task { await client.close() }
         }
         await transcriptTargetCapturer?.clearCapturedTarget()
     }
@@ -1413,6 +1269,8 @@ final class VoiceCaptureSessionRunner {
     }
 
     private func commitIdle(userMessage: UserFacingMessage?) {
+        settling = false
+        session = nil
         delegate?.captureRunnerDidPublish(
             VoiceSessionSnapshot(state: .idle, pushToTalkMode: nil, userMessage: userMessage)
         )
@@ -1422,25 +1280,30 @@ final class VoiceCaptureSessionRunner {
 
     private func transitionSessionStarted(client: any SpeechSessionClient, endRequestedBeforeReady: Bool) async {
         guard canContinueSessionHandshake else { return }
-        guard let stream = captureLine.stream else {
+        guard let buffer = captureLine.buffer else {
             await fail(.internalError)
             return
         }
 
         activeClient = client
+        startUpload(buffer, client: client)
         if endRequestedBeforeReady {
             // The tutorial path keeps the capture and the connecting state before the handshake completes, and briefly passes through recording once ready
             // before finalizing (the observable state sequence matches the tutorial's delayed mic stop). On the other paths finalizing was already entered at stop,
             // and it must not bounce back to recording just to start the send pump.
             if session?.state == .connecting {
                 commit(state: .recording)
+                enterFinalizing()
             }
-            startAudioPump(gen: generation, stream: stream, client: client)
             self.endRequestedBeforeReady = false
-            await drainAndFinalize(client: client)
+            // Release the session's event loop so a close during this drain cannot be mistaken
+            // for a response to the finalize frame sent later.
+            drainTask = Task { [weak self, generation] in
+                guard let self, self.isCurrent(generation), !Task.isCancelled else { return }
+                await self.drainAndFinalize(client: client)
+            }
         } else {
             commit(state: .recording)
-            startAudioPump(gen: generation, stream: stream, client: client)
         }
     }
 
@@ -1461,11 +1324,7 @@ final class VoiceCaptureSessionRunner {
     }
 
     private func transitionAudioPumpEnded() async {
-        guard let session, session.state == .recording else { return }
-        // captureEndExpected true = drain has awaited this pump ending; this is the finalization path and does not count as abnormal.
-        if captureLine.captureEndExpected { return }
-        audioTask = nil
-        await fail(.internalError, retainInterruptedCapture: true, captureInterrupted: true)
+        await fail(.internalError, captureInterrupted: true)
     }
 
     private func transitionServerFinal(_ text: String) {
@@ -1512,7 +1371,7 @@ final class VoiceCaptureSessionRunner {
         }
         // non-fatal hints (WS_AUDIO_IDLE etc.) are shown only in recording; ignored in finalizing.
         // Server hint signals also go to the log (warning), so they do not appear only in the UI with no trace in the log stream.
-        logHandler("server hint code=\(code) message=\(message)", .warning)
+        logHandler("server hint received", .warning)
         if code == "WS_AUDIO_IDLE", session.state == .recording {
             commit(userMessage: Self.userMessage(key: "voice.hint.audioIdle"))
         }
@@ -1522,12 +1381,18 @@ final class VoiceCaptureSessionRunner {
         guard let session else { return }
         switch session.state {
         case .finalizing:
-            // Completion boundary: recording has stopped and the text is complete, deliver immediately
-            await completeSession(gen: generation)
+            // A close before the last audio write has completed is an interruption, even after key-up.
+            if finalizeRequested {
+                await completeSession(gen: generation)
+            } else {
+                await fail(.connectionFailed, recognitionInterrupted: true)
+            }
         case .recording:
             // closed only marks: no interruption or prompt while speech is in progress (quiet meanwhile); when the user stops, settle with the
             // recognition-interrupted outcome — no text pasted; the first-half text and the full recording are filed
             recognitionInterruptedMark = true
+            transmission?.cancel()
+            captureLine.buffer?.stopUpload()
             logHandler("server closed during recording; marked recognition-interrupted sessionId=\(serverSessionID ?? "-")", .warning)
         default:
             break
@@ -1537,7 +1402,6 @@ final class VoiceCaptureSessionRunner {
     private func transitionServerStreamEnded() async {
         guard let session, session.state == .recording || session.state == .finalizing else { return }
         if session.state == .recording {
-            // Disconnected mid-transfer: class B marker, recording continues (the pump tolerates a dead connection chunk by chunk, so the recording side-channel is not interrupted)
             await markConnectionFailure(.connectionFailed)
         } else {
             await fail(.connectionFailed)
@@ -1547,14 +1411,14 @@ final class VoiceCaptureSessionRunner {
     /// Class B marker: only recorded, does not interrupt recording, stays quiet (no prompt); when the user has already stopped (finalizing)
     /// no longer delay, settle by the marker immediately. When a recognition-interrupted marker already exists the outcome goes to it first.
     private func markConnectionFailure(_ failure: SpeechFailure) async {
-        if pendingConnectionFailure == nil {
-            pendingConnectionFailure = failure
-        }
-        logHandler("connection failure marked (deferred settlement) failure=\(failure)", .warning)
+        if pendingConnectionFailure == nil { pendingConnectionFailure = failure }
+        transmission?.cancel()
+        captureLine.buffer?.stopUpload()
+        logHandler("connection failure marked (deferred settlement) failure=\(failure.diagnosticName)", .warning)
         guard recognitionInterruptedMark == false,
-              session?.state == .finalizing
+              session?.state == .finalizing || endRequestedBeforeReady
         else { return }
-        await fail(pendingConnectionFailure ?? failure, retainInterruptedCapture: true)
+        await fail(pendingConnectionFailure ?? failure)
     }
 
     private func transitionSettleTimeout() async {
@@ -1632,8 +1496,7 @@ final class VoiceCaptureSessionRunner {
         case .notAuthenticated:
             return .server(code: "AUTH_UNAUTHORIZED", message: "login required")
         case .sessionInvalidated(let code):
-            let normalizedCode = code.isEmpty ? "AUTH_REFRESH_INVALID" : code
-            return .server(code: normalizedCode, message: code)
+            return .server(code: code, message: code)
         case .refreshFailed:
             return .internalError
         }
@@ -1651,10 +1514,11 @@ final class VoiceCaptureSessionRunner {
         captureInterrupted: Bool = false
     ) -> UserFacingMessage {
         if failure == .permissionDenied { return Self.userMessage(key: "microphonePermissionRequired") }
+        if failure == .credentialsUnavailable { return Self.userMessage(key: "voice.error.credentialsUnavailable") }
         if failure == .loginRequired { return Self.userMessage(key: "voice.error.signInOrConnectSpeech") }
         if failure.isLanguageUnsupported { return Self.userMessage(key: "voice.error.languageUnsupported") }
-        if case .server(let code, _) = failure,
-           ["AUTH_TOKEN_EXPIRED", "AUTH_TOKEN_INVALID", "AUTH_UNAUTHORIZED", "AUTH_REFRESH_INVALID"].contains(code) {
+        // The codes that end the session on a refresh: one shared set, so the notice covers every one of them.
+        if case .server(let code, _) = failure, AuthTokenError.sessionInvalidatingCodes.contains(code) {
             return Self.userMessage(key: "voice.error.requiresLogin")
         }
         if failure.isQuotaExhausted { return Self.userMessage(key: "voice.error.quotaExhausted") }

@@ -5,7 +5,7 @@ import SlashVibeDomain
 import SlashVibeInfrastructure
 
 @Suite("VoiceCaptureSessionRunner", .serialized)
-@MainActor
+@VoiceCaptureActor
 struct VoiceCaptureSessionRunnerTests {
     @Test
     func recordingReplacesPreviewsAndPublishesOnlyTheFinalTranscript() async throws {
@@ -628,9 +628,10 @@ struct VoiceCaptureSessionRunnerTests {
     }
 
     /// capture-settlement.md "Failure classification" class A: the official cloud is selected but there are no local credentials; pressing fails immediately with a prompt, without starting the microphone.
-    @Test
-    func missingLocalCredentialsFailsWithLoginGuide() async throws {
-        let auth = MockAuthTokenSource(token: nil, localCredentialsPresent: false)
+    @Test(.bug(id: "keychain-read-failure", "Temporary credential errors prompted a new login"),
+          arguments: [LocalCredentialState.absent, .unavailable])
+    func loginGuideOnlyAppearsForMissingCredentials(state: LocalCredentialState) async throws {
+        let auth = MockAuthTokenSource(token: nil, credentialState: state)
         let audio = MockAudioInputSource()
         let delegate = MockVoiceSessionRunnerDelegate()
         let runner = makeTestVoiceRunner(
@@ -642,8 +643,9 @@ struct VoiceCaptureSessionRunnerTests {
         await runner.handleKeyDown(source: .onScreenButton)
 
         try await eventually { delegate.lastSnapshot?.state == .failed }
-        #expect(delegate.lastSnapshot?.userMessage?.key == "voice.error.signInOrConnectSpeech")
-        #expect(delegate.completions.last?.failure == .loginRequired)
+        let expected = state == .absent ? "voice.error.signInOrConnectSpeech" : "voice.error.credentialsUnavailable"
+        #expect(delegate.lastSnapshot?.userMessage?.key == expected)
+        #expect(delegate.completions.last?.failure == (state == .absent ? .loginRequired : .credentialsUnavailable))
         #expect(audio.startCallCount == 0)
     }
 
@@ -724,11 +726,12 @@ struct VoiceCaptureSessionRunnerTests {
 
         await runner.handleKeyDown(source: .onScreenButton)
         try await eventually { delegate.lastSnapshot?.state == .recording }
-        // The stop pipeline would hang on the finalize send: in production the watchdog task unlocks it interleaved on the MainActor,
+        // The stop pipeline would hang on the finalize send: in production the watchdog task unlocks it interleaved on the capture actor,
         // and the test must spawn stop as an independent task, otherwise the line waiting for handleKeyUp to return would block the clock.
         let stop = Task { await runner.handleKeyUp() }
         try await eventually { delegate.lastSnapshot?.state == .finalizing }
         try await eventually { starter.client.finalizeCallCount == 1 }
+        try await eventuallyAsync { await clock.requestedDurations.contains(.seconds(5)) }
 
         await clock.advance(duration: .seconds(5))
         try await eventually { delegate.lastSnapshot?.state == .failed }
@@ -739,32 +742,40 @@ struct VoiceCaptureSessionRunnerTests {
 
     /// A hung pump drain (send stuck chunk by chunk on a dead link, the finalize frame cannot be sent out) is covered by the settle whole-run budget
     /// as a fallback: armed upon entering finalizing, attributed to connection failure rather than recognition timeout.
-    @Test
+    @Test(.bug(id: "voice-hung-send-truncates-recording", "Speech after a blocked PCM upload was missing from the recording offered for retry"))
     func drainHangOnDeadLinkIsBoundedBySettleBudget() async throws {
         let starter = MockSpeechSessionStarter()
         starter.client.sendHangs = true
         let audio = MockAudioInputSource()
+        let recorder = MockDictationAudioRecorder()
         let clock = ManualSleepClock()
         let delegate = MockVoiceSessionRunnerDelegate()
         let runner = makeTestVoiceRunner(
             audioInputSource: audio,
             starter: starter,
             sleepClock: clock,
+            audioRecorder: recorder,
             delegate: delegate
         )
 
         await runner.handleKeyDown(source: .onScreenButton)
-        try await eventually { delegate.lastSnapshot?.state == .recording }
+        try #require(await eventuallyHolds { await delegate.lastSnapshot?.state == .recording })
         audio.emit(AudioChunk(data: Data(repeating: 0x33, count: 3_200), format: .deepgramLinear16, sequenceNumber: 0))
-        try await eventually { starter.client.sentPCM.count == 1 }
+        try #require(await eventuallyHolds { starter.client.sentPCM.count == 1 })
+        for sequence in 1...5 {
+            audio.emit(AudioChunk(data: Data(repeating: UInt8(sequence), count: 320),
+                                  format: .deepgramLinear16, sequenceNumber: Int64(sequence)))
+        }
+        try #require(await eventuallyHolds { recorder.lastSession?.appendedBytes == 4_800 })
 
-        // Same as above: the drain hangs on the pump send, and the clock can only advance after stop is spawned as an independent task.
         let stop = Task { await runner.handleKeyUp() }
-        try await eventually { delegate.lastSnapshot?.state == .finalizing }
-        try await eventuallyAsync { await clock.requestedDurations.contains(.seconds(50)) }
+        try #require(await eventuallyHolds { await clock.requestedDurations.contains(.seconds(50)) })
+        try #require(await eventuallyHolds { audio.stopCallCount == 1 })
         await clock.advance(duration: .seconds(50))
-        try await eventually { delegate.lastSnapshot?.state == .failed }
-        #expect(delegate.lastSnapshot?.userMessage?.key == "voice.error.internal")
+        try #require(await eventuallyHolds { await delegate.lastSnapshot?.state == .failed })
+        #expect(delegate.lastSnapshot?.userMessage?.key == "voice.error.recordingSaved")
+        #expect(delegate.completions.last?.audio?.byteCount == DictationAudioFile.wavHeaderByteCount + 4_800)
+        #expect(recorder.lastSession?.chunkCount == 6)
         #expect(delegate.completions.last?.failure == .connectionFailed)
         #expect(starter.client.finalizeCallCount == 0)
         _ = await stop.value
@@ -1101,7 +1112,7 @@ actor DeferredScreenLineCapturer: HostScreenLineSource {
     }
 }
 
-@MainActor
+@VoiceCaptureActor
 private func eventually(
     timeout: TimeInterval = 2,
     pollInterval: TimeInterval = 0.005,
@@ -1118,7 +1129,7 @@ private func eventually(
 }
 
 
-@MainActor
+@VoiceCaptureActor
 private func eventuallyAsync(
     timeout: TimeInterval = 2,
     pollInterval: TimeInterval = 0.005,

@@ -109,7 +109,8 @@ enum ScreenFirmwareUpdateComposition {
 
 @MainActor
 final class ScreenRuntimeLifecycle {
-    private let startDisplayRuntime: @MainActor () -> Void
+    private let waitForInput: @Sendable () async -> Void
+    private let startDisplayRuntime: @MainActor () async -> Void
     private let stopDisplayRuntime: @MainActor () async -> Void
 
     private var lifecycleEpoch: UInt64 = 0
@@ -118,9 +119,11 @@ final class ScreenRuntimeLifecycle {
     private var isStopping = false
 
     init(
-        startDisplayRuntime: @escaping @MainActor () -> Void,
+        waitForInput: @escaping @Sendable () async -> Void,
+        startDisplayRuntime: @escaping @MainActor () async -> Void,
         stopDisplayRuntime: @escaping @MainActor () async -> Void
     ) {
+        self.waitForInput = waitForInput
         self.startDisplayRuntime = startDisplayRuntime
         self.stopDisplayRuntime = stopDisplayRuntime
     }
@@ -150,8 +153,9 @@ final class ScreenRuntimeLifecycle {
     }
 
     private func performStart(epoch: UInt64) async {
+        await waitForInput()
         if shouldRun, lifecycleEpoch == epoch, !Task.isCancelled {
-            startDisplayRuntime()
+            await startDisplayRuntime()
         }
 
         if lifecycleEpoch == epoch {

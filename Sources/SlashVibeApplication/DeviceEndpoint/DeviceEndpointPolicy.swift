@@ -2,7 +2,6 @@ import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
 /// A generation-scoped Application view of the primary Screen endpoint.
-@MainActor
 public struct DeviceEndpointPolicy: Sendable, Equatable {
     public let expectedBindingGeneration: EndpointBindingGeneration?
     public let endpoint: DeviceEndpointSnapshot?
@@ -19,6 +18,10 @@ public struct DeviceEndpointPolicy: Sendable, Equatable {
             return
         }
         self.endpoint = endpoint
+    }
+
+    func permitsDisplay(_ binding: EndpointBindingGeneration) -> Bool {
+        isReady && expectedBindingGeneration == binding
     }
 
     public var status: DeviceEndpointStatus? { endpoint?.status }

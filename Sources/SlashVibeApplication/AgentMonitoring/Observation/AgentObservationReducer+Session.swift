@@ -89,6 +89,26 @@ extension AgentObservationReducer {
         return (presence, observationState)
     }
 
+    /// The record a direct reopen rebuilt, given back the descriptor values of the record it replaced where the reopening input
+    /// carried none (design/perception.md "Revoking an end"). They come without their priority, so whatever a source sends next
+    /// replaces them, even a title stamped earlier than the kept one.
+    static func keepingDescriptor(
+        of previous: AgentPresenceIndex.Record,
+        in rebuilt: AgentObservationReduction
+    ) -> AgentObservationReduction {
+        guard var record = rebuilt.registry[previous.presence.id] else { return rebuilt }
+        if record.presence.session.title == nil {
+            record.presence.session.title = previous.presence.session.title
+        }
+        if record.presence.session.workingDirectory == nil {
+            record.presence.session.workingDirectory = previous.presence.session.workingDirectory
+        }
+        var registry = rebuilt.registry
+        registry.upsert(presence: record.presence, state: record.state)
+        return AgentObservationReduction(
+            registry: registry, disposition: rebuilt.disposition, effects: rebuilt.effects)
+    }
+
     // MARK: - Session-level observations
 
     static func reduceSession(

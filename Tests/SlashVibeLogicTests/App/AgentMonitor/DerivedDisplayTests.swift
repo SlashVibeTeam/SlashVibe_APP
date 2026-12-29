@@ -104,6 +104,31 @@ import SlashVibeApplication
         }
     }
 
+    /// A completion is withdrawn when its session leaves the display (design/perception.md), whatever
+    /// happened to the input that moved the clock: here the input itself is ignored.
+    @Test(.bug(id: "ignored-observation-display-retraction-crash",
+               "an ignored input moved the clock past another session's display window, and the withdrawal of that session's completion tripped a precondition and ended the app"))
+    func ignoredInputStillWithdrawsTheCompletionOfASessionThatLeavesTheDisplay() throws {
+        var registry = AgentPresenceIndex()
+        // B is contacted first and stops being present once its activity window passes;
+        // A then completes a turn and is shown.
+        _ = reduce([obs(sessionB, turnStarted("b1"), at: 1)], into: &registry)
+        _ = reduce(
+            [obs(sessionA, turnStarted("t1"), at: 400), obs(sessionA, turnCompleted("t1"), at: 401)],
+            into: &registry)
+        #expect(registry.shownPresences[sessionA] != nil)
+        #expect(registry.shownPresences[sessionB] == nil)
+        let mainTurn = try #require(registry.presentPresences[sessionA]?.currentMainTurn)
+
+        // A persisted replay cannot reopen B, so it is ignored, yet it moves the logical clock past A's window.
+        let replay = obs(sessionB, turnStarted("b2"), at: 1_000, evidence: .persistedRecord)
+        let reduction = AgentObservationReducer.reduce(replay, in: registry)
+
+        #expect(reduction.disposition == .ignored(.duplicate))
+        #expect(reduction.effects == [.removeCompletion(turnID: mainTurn.id)])
+        #expect(reduction.registry.shownPresences[sessionA] == nil)
+    }
+
     @Test
     func directCompletionOnHiddenCandidateIsNews() {
         var registry = AgentPresenceIndex()

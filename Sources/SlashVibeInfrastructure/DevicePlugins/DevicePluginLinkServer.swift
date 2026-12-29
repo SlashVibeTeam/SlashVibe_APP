@@ -41,7 +41,8 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
 
     private struct Session {
         let connection: NWConnection
-        var pluginID: String?
+        var link: DevicePluginLink?
+        var pluginID: String? { link?.pluginID }
         let helloDeadline: Task<Void, Never>
         /// Downlink admission of microphone audio, living and dying with the connection.
         var micAdmission = PluginLinkMicAdmission()
@@ -112,35 +113,35 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
     private var activeByPlugin: [String: ObjectIdentifier] = [:]
     /// Connection event subscribers: each subscriber gets an independent stream (one each for orchestration, on-screen display and microphone intake).
     private var connectionContinuations: [UUID: AsyncStream<DevicePluginConnectionEvent>.Continuation] = [:]
-    private let controlContinuation: AsyncStream<DevicePluginControlEvent>.Continuation
-    public let controlEvents: AsyncStream<DevicePluginControlEvent>
-    private let frameContinuation: AsyncStream<DevicePluginFrameEvent>.Continuation
-    public let frameEvents: AsyncStream<DevicePluginFrameEvent>
-    private let micContinuation: AsyncStream<DeviceMicCommandEvent>.Continuation
-    public let micEvents: AsyncStream<DeviceMicCommandEvent>
-    private let speakerPCMContinuation: AsyncStream<DevicePluginSpeakerPCMEvent>.Continuation
-    public let speakerPCMEvents: AsyncStream<DevicePluginSpeakerPCMEvent>
+    private let controlContinuation: AsyncStream<DevicePluginInbound<DevicePluginControlEvent>>.Continuation
+    public let controlEvents: AsyncStream<DevicePluginInbound<DevicePluginControlEvent>>
+    private let frameContinuation: AsyncStream<DevicePluginInbound<DevicePluginFrameEvent>>.Continuation
+    public let frameEvents: AsyncStream<DevicePluginInbound<DevicePluginFrameEvent>>
+    private let micContinuation: AsyncStream<DevicePluginInbound<DeviceMicCommandEvent>>.Continuation
+    public let micEvents: AsyncStream<DevicePluginInbound<DeviceMicCommandEvent>>
+    private let speakerPCMContinuation: AsyncStream<DevicePluginInbound<DevicePluginSpeakerPCMEvent>>.Continuation
+    public let speakerPCMEvents: AsyncStream<DevicePluginInbound<DevicePluginSpeakerPCMEvent>>
     nonisolated private let pageContinuation: AsyncStream<DevicePluginPageEvent>.Continuation
     public nonisolated let pageEvents: AsyncStream<DevicePluginPageEvent>
-    nonisolated private let viewContinuation: AsyncStream<DevicePluginViewEvent>.Continuation
-    public nonisolated let viewEvents: AsyncStream<DevicePluginViewEvent>
+    nonisolated private let viewContinuation: AsyncStream<DevicePluginInbound<DevicePluginViewEvent>>.Continuation
+    public nonisolated let viewEvents: AsyncStream<DevicePluginInbound<DevicePluginViewEvent>>
 
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
-        (controlEvents, controlContinuation) = AsyncStream.makeStream(of: DevicePluginControlEvent.self)
+        (controlEvents, controlContinuation) = AsyncStream.makeStream(of: DevicePluginInbound<DevicePluginControlEvent>.self)
         (frameEvents, frameContinuation) = AsyncStream.makeStream(
-            of: DevicePluginFrameEvent.self,
+            of: DevicePluginInbound<DevicePluginFrameEvent>.self,
             bufferingPolicy: .bufferingNewest(1))
-        (micEvents, micContinuation) = AsyncStream.makeStream(of: DeviceMicCommandEvent.self)
+        (micEvents, micContinuation) = AsyncStream.makeStream(of: DevicePluginInbound<DeviceMicCommandEvent>.self)
         // PCM is a sequential stream (not latest-wins): the buffer preserves order; overshoot is absorbed by the bounded buffer at the speaker output, and this stream does not drop.
         (speakerPCMEvents, speakerPCMContinuation) = AsyncStream.makeStream(
-            of: DevicePluginSpeakerPCMEvent.self,
+            of: DevicePluginInbound<DevicePluginSpeakerPCMEvent>.self,
             bufferingPolicy: .unbounded)
         // Page messages preserve order; the component tree and pixel frames are both screen snapshots, latest-wins.
         (pageEvents, pageContinuation) = AsyncStream.makeStream(
             of: DevicePluginPageEvent.self, bufferingPolicy: .bufferingNewest(256))
         (viewEvents, viewContinuation) = AsyncStream.makeStream(
-            of: DevicePluginViewEvent.self, bufferingPolicy: .bufferingNewest(1))
+            of: DevicePluginInbound<DevicePluginViewEvent>.self, bufferingPolicy: .bufferingNewest(1))
     }
 
     public func start() async throws(DevicePluginLinkServerError) -> UInt16 {
@@ -211,9 +212,9 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
     /// Issues an access point for one launch: mints a new token, and the token of the previous launch with the same id is invalidated.
     public func admit(pluginID: String) -> DevicePluginLinkEndpoint? {
         guard let boundPort else { return nil }
-        if let previous = tokenByPlugin[pluginID] {
-            tokens.removeValue(forKey: previous)
-        }
+        // A new launch may precede the old process's socket close. Only
+        // connections authenticating with the same token may share access.
+        revoke(pluginID: pluginID)
         let token = Self.makeToken()
         tokens[token] = pluginID
         tokenByPlugin[pluginID] = token
@@ -302,7 +303,7 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
             try? await Task.sleep(for: .seconds(timeoutSeconds))
             await self?.handleHelloTimeout(identity)
         }
-        sessions[identity] = Session(connection: connection, pluginID: nil, helloDeadline: deadline)
+        sessions[identity] = Session(connection: connection, link: nil, helloDeadline: deadline)
         connection.stateUpdateHandler = { [weak self] state in
             let snapshot: ConnectionSnapshot
             switch state {
@@ -346,6 +347,7 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
         session.connection.cancel()
         // The old connection that was superseded is silently cleaned up here: activeByPlugin already points to the new connection, and no closed is emitted.
         if let pluginID = session.pluginID, activeByPlugin[pluginID] == identity {
+            session.link?.close()
             activeByPlugin.removeValue(forKey: pluginID)
             emitConnection(.closed(pluginID: pluginID))
         }
@@ -428,13 +430,13 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
 
     private func authenticate(session: Session, identity: ObjectIdentifier, pluginID: String) {
         guard sessions[identity] != nil else { return }
-        sessions[identity]?.pluginID = pluginID
-        // Take the slot first, then close the old connection: the superseded old connection does not emit closed in closeSession because activeByPlugin
-        // has already changed hands.
-        if let previous = activeByPlugin[pluginID], previous != identity {
-            sessions[previous]?.connection.cancel()
-        }
+        // A supersede inherits the live session. Retire the old socket only
+        // after the replacement is current, so it cannot publish a real close.
+        let previous = activeByPlugin[pluginID]
+        let inherited = previous.flatMap { sessions[$0]?.link }
+        sessions[identity]?.link = inherited ?? DevicePluginLink(pluginID)
         activeByPlugin[pluginID] = identity
+        if let previous, previous != identity { closeSession(previous) }
         send(
             .helloAck(PluginLinkHelloAck(capabilities: [
                 PluginLinkHelloAck.capabilityDisplay,
@@ -456,7 +458,8 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
         data: Data,
         frameKind: FrameKind
     ) {
-        guard let pluginID = session.pluginID else { return }
+        guard let link = session.link else { return }
+        let pluginID = link.pluginID
         // The host has sent shutdown, or this connection's heartbeat has timed out: everything arriving is discarded and reading no longer continues.
         // In both cases the process is ended by process management, and the connection closes with the process.
         guard !session.shutdownSent, !session.heartbeatFailed else { return }
@@ -484,18 +487,18 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
                 }
             case .displayStart(let payload):
                 guard ensureReady(session) else { return }
-                controlContinuation.yield(.displayStartRequested(pluginID: pluginID, fps: payload.fps))
+                controlContinuation.yield((link, .displayStartRequested(pluginID: pluginID, fps: payload.fps)))
             case .displayStop:
                 guard ensureReady(session) else { return }
-                controlContinuation.yield(.displayStopRequested(pluginID: pluginID))
+                controlContinuation.yield((link, .displayStopRequested(pluginID: pluginID)))
             case .micSubscribe(let payload):
                 // The subscription surface is fully idempotent (plugin-link-v1 "Audio channel"): the server only forwards,
                 // and the source of truth and arbitration are in the host admission coordinator.
                 guard ensureReady(session) else { return }
-                micContinuation.yield(.subscribeRequested(pluginID: pluginID, origin: payload.source))
+                micContinuation.yield((link, .subscribeRequested(pluginID: pluginID, origin: payload.source)))
             case .micUnsubscribe:
                 guard ensureReady(session) else { return }
-                micContinuation.yield(.unsubscribeRequested(pluginID: pluginID))
+                micContinuation.yield((link, .unsubscribeRequested(pluginID: pluginID)))
             case .pagePost(let payload):
                 pageContinuation.yield(.pagePost(
                     pluginID: pluginID, data: DevicePluginViewParser.value(from: payload.data)))
@@ -504,8 +507,8 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
                 pageContinuation.yield(.badge(pluginID: pluginID, text: text))
             case .displayView(let payload):
                 do {
-                    viewContinuation.yield(DevicePluginViewEvent(
-                        pluginID: pluginID, view: try DevicePluginViewParser.view(from: payload.tree)))
+                    viewContinuation.yield((link, DevicePluginViewEvent(
+                        pluginID: pluginID, view: try DevicePluginViewParser.view(from: payload.tree))))
                 } catch {
                     // A component tree content error is a payload-level error: the reply frame is rejected and the connection stays (same as a bad pixel frame).
                     SlashVibeLog.log(
@@ -526,10 +529,9 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
             }
             guard ensureReady(session) else { return }
             if op == PluginLinkBinaryOp.displayFrame {
-                frameContinuation.yield(DevicePluginFrameEvent(pluginID: pluginID, jpeg: data.dropFirst()))
+                frameContinuation.yield((link, .init(pluginID: pluginID, jpeg: data.dropFirst())))
             } else if op == PluginLinkBinaryOp.speakerPCM {
-                speakerPCMContinuation.yield(
-                    DevicePluginSpeakerPCMEvent(pluginID: pluginID, pcm: data.dropFirst()))
+                speakerPCMContinuation.yield((link, .init(pluginID: pluginID, pcm: data.dropFirst())))
             } else {
                 reject(session, code: .invalidMessage, message: "unknown binary op \(op)")
                 return
@@ -644,8 +646,14 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
         return true
     }
 
-    public func sendDisplayNotice(_ notice: DevicePluginDisplayNotice, to pluginID: String) async {
-        guard let identity = activeByPlugin[pluginID], let session = sessions[identity] else { return }
+    private func activeSession(for link: DevicePluginLink) -> Session? {
+        guard let identity = activeByPlugin[link.pluginID], let session = sessions[identity],
+              session.link === link else { return nil }
+        return session
+    }
+
+    public func sendDisplayNotice(_ notice: DevicePluginDisplayNotice, to link: DevicePluginLink) async {
+        guard let session = activeSession(for: link) else { return }
         send(Self.wireMessage(for: notice), on: session.connection)
     }
 
@@ -663,13 +671,13 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
         }
     }
 
-    public func sendJoystickEvent(_ event: DevicePluginJoystickEvent, to pluginID: String) async {
-        guard let identity = activeByPlugin[pluginID], let session = sessions[identity] else { return }
+    public func sendJoystickEvent(_ event: DevicePluginJoystickEvent, to link: DevicePluginLink) async {
+        guard let session = activeSession(for: link) else { return }
         send(.joystickState(Self.wirePayload(for: event)), on: session.connection)
     }
 
-    public func sendKeyEvent(_ event: DevicePluginKeyEvent, to pluginID: String) async {
-        guard let identity = activeByPlugin[pluginID], let session = sessions[identity] else { return }
+    public func sendKeyEvent(_ event: DevicePluginKeyEvent, to link: DevicePluginLink) async {
+        guard let session = activeSession(for: link) else { return }
         send(.keyState(PluginLinkKeyState(
             key: Int(event.key.rawValue),
             pressed: event.pressed,
@@ -678,17 +686,19 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
             generation: Int(event.generation))), on: session.connection)
     }
 
-    public func sendMicNotice(_ notice: DeviceMicNotice, to pluginID: String) async {
-        guard let identity = activeByPlugin[pluginID], let session = sessions[identity] else { return }
+    public func sendMicNotice(_ notice: DeviceMicNotice, to link: DevicePluginLink) async {
+        guard let session = activeSession(for: link) else { return }
         send(Self.wireMessage(for: notice), on: session.connection)
     }
 
     /// Microphone audio downlink (plugin-link-v1 "Audio channel"): returns once submitted without waiting for the write. Each
     /// connection has at most 1 frame in flight + 1 latest candidate, and the candidate is released only after the connection finishes writing -- when the plugin reads slowly, new frames
     /// only replace the candidate, nothing piles up inside the connection, and the submitter is not held up by any single connection.
-    public func sendMicAudio(_ pcm: Data, to pluginID: String) async {
-        guard let identity = activeByPlugin[pluginID], sessions[identity] != nil else { return }
-        guard let outbound = sessions[identity]?.micAdmission.offer(pcm) else {
+    public func sendMicAudio(_ pcm: Data, to subscription: DeviceMicSubscription) async {
+        let pluginID = subscription.link.pluginID
+        guard let identity = activeByPlugin[pluginID], sessions[identity]?.link === subscription.link,
+              subscription.isActive else { return }
+        guard let outbound = sessions[identity]?.micAdmission.offer(pcm, to: subscription) else {
             logMicConflation(identity: identity, pluginID: pluginID)
             return
         }
@@ -729,63 +739,9 @@ public actor DevicePluginLinkServer: DevicePluginLinkServerPort {
         send(.languageChanged(PluginLinkLanguageChanged(language: language)), on: session.connection)
     }
 
-    public func closeForProtocolViolation(pluginID: String, message: String) async {
-        guard let identity = activeByPlugin[pluginID], let session = sessions[identity] else { return }
+    public func closeForProtocolViolation(link: DevicePluginLink, message: String) async {
+        guard let session = activeSession(for: link) else { return }
         reject(session, code: .invalidMessage, message: message)
-    }
-
-    /// The single mapping point from Domain notification → PluginLink wire op (the coordinator only sees Domain shapes).
-    private static func wireMessage(for notice: DevicePluginDisplayNotice) -> PluginLinkMessage {
-        switch notice {
-        case .started(let parameters, let fps):
-            return .displayStarted(PluginLinkDisplayStarted(
-                width: parameters.width,
-                height: parameters.height,
-                logicalWidth: parameters.logicalWidth,
-                logicalHeight: parameters.logicalHeight,
-                format: parameters.format,
-                maxFrameBytes: parameters.maxFrameBytes,
-                fps: fps))
-        case .startDenied(let reason):
-            return .displayStartDenied(PluginLinkDisplayStartDenied(reason: reason))
-        case .stopped(let reason):
-            return .displayStopped(PluginLinkDisplayStopped(reason: reason))
-        case .frameRejected(let reason):
-            return .displayFrameRejected(PluginLinkDisplayFrameRejected(reason: reason))
-        }
-    }
-
-    /// The single mapping point from Domain microphone notification → PluginLink wire op, same as above. The reason is taken directly from Domain's
-    /// closed set (plugin-link-v1 "Termination reason catalog").
-    private static func wireMessage(for notice: DeviceMicNotice) -> PluginLinkMessage {
-        switch notice {
-        case .subscribed(let format, let origin):
-            return .micSubscribed(PluginLinkMicSubscribed(format: format, source: origin))
-        case .denied(let reason):
-            return .micSubscribeDenied(PluginLinkMicSubscribeDenied(reason: reason))
-        case .stopped(let reason):
-            return .micStopped(PluginLinkMicStopped(reason: reason))
-        }
-    }
-
-    /// The single mapping point from Domain input event → wire fact fields (one of two), same as above.
-    private static func wirePayload(for event: DevicePluginJoystickEvent) -> PluginLinkJoystickState {
-        let direction: DevicePluginJoystickEvent.Direction?
-        let reset: Bool?
-        switch event.fact {
-        case .direction(let value):
-            direction = value
-            reset = nil
-        case .reset:
-            direction = nil
-            reset = true
-        }
-        return PluginLinkJoystickState(
-            direction: direction,
-            reset: reset,
-            sequence: Int(event.sequence),
-            eventTimeMs: Int(event.eventTimeMilliseconds),
-            generation: Int(event.generation))
     }
 
     private func emitProtocolError(_ pluginID: String, _ detail: String) {

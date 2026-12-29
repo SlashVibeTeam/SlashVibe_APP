@@ -18,9 +18,8 @@ public protocol SimulatedEndpointLifecycle:
 /// results written back to the device and diagnostic requests are routed to the current endpoint, and the commit receipts of both ends are merged. When the simulated device has never taken over, the real device's state,
 /// events and generations pass through unchanged.
 ///
-/// Binding generations are issued uniformly here. The endpoint registry requires generations to be strictly increasing across reconnects, but the real device's generation is a
-/// small integer counter in the runtime process. So each time the simulated device takes over, all later real-device generations shift up by one, so the coordinator always sees
-/// one increasing sequence; switching back to the real device converts them back. Input diagnostics of the real device do not go through the transport port, and are converted here too.
+/// The real runtime does not see simulator takeovers. Reserve their numbers here so both
+/// directions use one increasing sequence, including diagnostic and acknowledgement traffic.
 public final class ActiveDeviceEndpoint:
     ScreenRuntimeTransport, DisplayProjectionPort, ScreenInputDiagnosticsPort,
     @unchecked Sendable
@@ -54,11 +53,11 @@ public final class ActiveDeviceEndpoint:
     private let realPublisher: any DisplayProjectionPort
     private let realDiagnostics: any ScreenInputDiagnosticsPort
     private let route: EndpointRoute
-    private let inboundHub = EndpointStreamFanout<ScreenInboundObservation>()
-    private let connectionHub = EndpointStreamFanout<ScreenConnectionState>(retainsLatest: true)
-    private let commitHub = EndpointStreamFanout<DisplayProjectionCommit>()
-    private let diagnosticsHub = EndpointStreamFanout<ScreenDebugInputDiagnosticsObservation>()
-    private let pluginInputHub = EndpointStreamFanout<DevicePluginDisplayInputEvent>()
+    private let inboundHub = AsyncStreamFanout<ScreenInboundObservation>()
+    private let connectionHub = AsyncStreamFanout<ScreenConnectionState>(retainsLatest: true)
+    private let commitHub = AsyncStreamFanout<DisplayProjectionCommit>()
+    private let diagnosticsHub = AsyncStreamFanout<ScreenDebugInputDiagnosticsObservation>()
+    private let pluginInputHub = AsyncStreamFanout<DevicePluginDisplayInputEvent>()
 
     /// - Parameters:
     ///   - diagnostics: Source of the real device's input diagnostics.
@@ -109,29 +108,29 @@ public final class ActiveDeviceEndpoint:
         }
         Task {
             for await commit in projectionPublisher.commits {
-                commitHub.yield(commit)
+                if let mapped = await route.realCommit(commit) { commitHub.yield(mapped) }
             }
         }
         if let simulated {
             Task {
                 for await observation in simulated.inboundEvents {
-                    inboundHub.yield(observation)
+                    if await route.ownsSimulation(observation.bindingGeneration) { inboundHub.yield(observation) }
                 }
             }
             Task {
                 for await commit in simulated.commits {
-                    commitHub.yield(commit)
+                    if await route.activeEndpoint() == .simulator { commitHub.yield(commit) }
                 }
             }
             Task {
                 for await observation in simulated.inputDiagnostics {
-                    diagnosticsHub.yield(observation)
+                    if await route.ownsSimulation(observation.bindingGeneration) { diagnosticsHub.yield(observation) }
                 }
             }
             // The simulated device gates its own input: it does not go upstream when it is not the current endpoint.
             Task {
                 for await event in simulated.pluginInputEvents {
-                    pluginInputHub.yield(event)
+                    if await route.activeEndpoint() == .simulator { pluginInputHub.yield(event) }
                 }
             }
         }
@@ -203,6 +202,7 @@ public final class ActiveDeviceEndpoint:
             return await realPublisher.publish(DisplayProjectionEnvelope(
                 target: envelope.target,
                 bindingGeneration: generation,
+                connectionID: envelope.connectionID,
                 snapshot: envelope.snapshot))
         case .none:
             return .superseded
@@ -232,14 +232,15 @@ private actor EndpointRoute {
     }
 
     private let simulated: (any SimulatedEndpointLifecycle)?
-    private let connections: EndpointStreamFanout<ScreenConnectionState>
-    private let inbound: EndpointStreamFanout<ScreenInboundObservation>
-    private let diagnostics: EndpointStreamFanout<ScreenDebugInputDiagnosticsObservation>
-    private let pluginInput: EndpointStreamFanout<DevicePluginDisplayInputEvent>
+    private let connections: AsyncStreamFanout<ScreenConnectionState>
+    private let inbound: AsyncStreamFanout<ScreenInboundObservation>
+    private let diagnostics: AsyncStreamFanout<ScreenDebugInputDiagnosticsObservation>
+    private let pluginInput: AsyncStreamFanout<DevicePluginDisplayInputEvent>
 
     private var active: Endpoint?
     private var latestRealState: ScreenConnectionState?
-    private var simulatedGeneration: EndpointBindingGeneration?
+    /// Remains a floor after deactivation. A late simulator result must never route to USB.
+    private var simulatedGeneration = EndpointBindingGeneration.initial
     /// The largest binding generation already handed to the coordinator.
     private var highestGeneration = EndpointBindingGeneration.initial
     /// The offset by which real-device generations are shifted up; 0 when the simulated device has never taken over.
@@ -247,10 +248,10 @@ private actor EndpointRoute {
 
     init(
         simulated: (any SimulatedEndpointLifecycle)?,
-        connections: EndpointStreamFanout<ScreenConnectionState>,
-        inbound: EndpointStreamFanout<ScreenInboundObservation>,
-        diagnostics: EndpointStreamFanout<ScreenDebugInputDiagnosticsObservation>,
-        pluginInput: EndpointStreamFanout<DevicePluginDisplayInputEvent>
+        connections: AsyncStreamFanout<ScreenConnectionState>,
+        inbound: AsyncStreamFanout<ScreenInboundObservation>,
+        diagnostics: AsyncStreamFanout<ScreenDebugInputDiagnosticsObservation>,
+        pluginInput: AsyncStreamFanout<DevicePluginDisplayInputEvent>
     ) {
         self.simulated = simulated
         self.connections = connections
@@ -263,17 +264,23 @@ private actor EndpointRoute {
 
     func activeEndpoint() -> Endpoint? { active }
 
+    func ownsSimulation(_ generation: EndpointBindingGeneration) -> Bool {
+        active == .simulator && simulatedGeneration == generation
+    }
+
     func endpointChanged(_ next: Endpoint?) async {
         let previous = active
-        active = next
         switch next {
         case .simulator:
             guard let simulated else { return }
+            active = next
             let generation = highestGeneration.advanced()
             highestGeneration = generation
             // Raise the starting point of later real-device generations: when the real device returns with a small number from its runtime counter, it still sorts after this takeover.
             let realGeneration = latestRealState?.bindingGeneration ?? .initial
-            realGenerationOffset = max(realGenerationOffset, generation.rawValue - realGeneration.rawValue)
+            if generation > realGeneration {
+                realGenerationOffset = max(realGenerationOffset, generation.rawValue - realGeneration.rawValue)
+            }
             simulatedGeneration = generation
             // Announce ready first, then let input through: all upstream events that arrive afterwards land on the ready endpoint.
             connections.yield(ScreenConnectionState(
@@ -283,12 +290,10 @@ private actor EndpointRoute {
             if previous == .simulator {
                 // Stop the simulated device's upstream first, then announce that it yields, and finally replay the real device's latest state.
                 await simulated?.deactivate()
-                if let simulatedGeneration {
-                    connections.yield(ScreenConnectionState(
-                        phase: .disconnected, bindingGeneration: simulatedGeneration))
-                }
+                connections.yield(ScreenConnectionState(
+                    phase: .disconnected, bindingGeneration: simulatedGeneration))
             }
-            simulatedGeneration = nil
+            active = next
             if next == .physicalDevice, let latestRealState {
                 forwardReal(latestRealState)
             }
@@ -305,22 +310,39 @@ private actor EndpointRoute {
     private func forwardReal(_ state: ScreenConnectionState) {
         var forwarded = state
         if let generation = state.bindingGeneration {
+            // A temporarily degraded physical link can return ready without a new raw generation.
+            if state.phase == .ready, rebased(generation) == simulatedGeneration, simulatedGeneration != .initial {
+                realGenerationOffset += 1
+            }
             let shifted = rebased(generation)
+            guard shifted > simulatedGeneration else { return }
             forwarded.bindingGeneration = shifted
             highestGeneration = max(highestGeneration, shifted)
         }
         connections.yield(forwarded)
     }
 
+    func realCommit(_ commit: DisplayProjectionCommit) -> DisplayProjectionCommit? {
+        guard active != .simulator else { return nil }
+        switch commit {
+        case .applied(let generation, let number, let snapshot):
+            guard rebased(generation) > simulatedGeneration else { return nil }
+            return .applied(binding: rebased(generation), snapshotNumber: number, snapshot: snapshot)
+        case .rejected(let generation, let sequence, let reason):
+            guard rebased(generation) > simulatedGeneration else { return nil }
+            return .rejected(binding: rebased(generation), sequence: sequence, reason: reason)
+        }
+    }
+
     func realInbound(_ observation: ScreenInboundObservation) {
-        guard active != .simulator else { return }
+        guard active != .simulator, rebased(observation.bindingGeneration) > simulatedGeneration else { return }
         inbound.yield(ScreenInboundObservation(
             event: observation.event,
             bindingGeneration: rebased(observation.bindingGeneration)))
     }
 
     func realInputDiagnostics(_ observation: ScreenDebugInputDiagnosticsObservation) {
-        guard active != .simulator else { return }
+        guard active != .simulator, rebased(observation.bindingGeneration) > simulatedGeneration else { return }
         diagnostics.yield(ScreenDebugInputDiagnosticsObservation(
             diagnostics: observation.diagnostics,
             bindingGeneration: rebased(observation.bindingGeneration)))
@@ -338,8 +360,8 @@ private actor EndpointRoute {
 
     /// Which end a binding generation belongs to; if it belongs to the real device, convert it back to the runtime's own numbering.
     func target(for generation: EndpointBindingGeneration) -> Target {
-        if generation == simulatedGeneration { return .simulated }
-        guard generation.rawValue > realGenerationOffset else { return .none }
+        if active == .simulator { return generation == simulatedGeneration ? .simulated : .none }
+        guard generation > simulatedGeneration, generation.rawValue > realGenerationOffset else { return .none }
         return .real(EndpointBindingGeneration(rawValue: generation.rawValue - realGenerationOffset))
     }
 }

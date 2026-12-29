@@ -151,15 +151,7 @@ final class RuntimeActivationGate {
     func endVoicePreview() {
         guard isVoicePreviewActive else { return }
         isVoicePreviewActive = false
-        // Same wind-down contract as deactivateAll: first cancel and discard the in-progress session, then stop routing. When the user leaves midway through the preview
-        // by tapping "Continue / Back", recording may still be hanging, and calling stop directly would leave a live session in a
-        // dangling state with no event routing, and finalize could then suddenly deliver after suppression is lifted.
-        switch coordinator.snapshot.state {
-        case .preparing, .connecting, .recording:
-            coordinator.cancelCaptureFromOverlay()
-        case .idle, .finalizing, .failed:
-            break
-        }
+        // Admission closes against the live recording phase. A finalizing take can still settle.
         coordinator.stop()
         globalShortcutSource.deactivate()
         transcriptPublisher.setDeliverySuppressed(false)
@@ -267,13 +259,7 @@ final class RuntimeActivationGate {
             self.livenessActivationObserver = nil
         }
 
-        // Finish and discard any in-progress dictation first, then stop event consumption.
-        switch coordinator.snapshot.state {
-        case .preparing, .connecting, .recording:
-            coordinator.cancelCaptureFromOverlay()
-        case .idle, .finalizing, .failed:
-            break
-        }
+        // Admission closes against the live recording phase. A finalizing take can still settle.
         coordinator.stop()
 
         guard !isVoicePreviewActive else { return }

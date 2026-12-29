@@ -76,12 +76,16 @@ import Testing
         let evidence = MergingEvidenceSource(
             targets: { [ingress = world.ingress] in await LivenessProbeTarget.tracked(by: ingress) },
             probe: world.reachability,
-            logLabel: "claude.liveness.test")
-        for fact in await evidence.makeBatch() {
-            registry = LivenessReducer.reduce(
-                SessionLivenessScanner.update(for: fact, checkedAt: now), in: registry
-            ).registry
+            logLabel: "claude.liveness.test",
+            clock: { now })
+        var reader = evidence.evidence.makeAsyncIterator()
+        await evidence.activate()
+        await evidence.probeOnce()
+        let batch = try #require(await reader.next())
+        for event in batch.events {
+            registry = LivenessReducer.reduce(event, in: registry).registry
         }
+        await evidence.shutdown()
         let snapshot = AgentMonitorSnapshot(presences: registry.presentPresences)
         let board = AgentTaskBoardProjection(readyCompletionAfter: now)
             .makeTaskBoard(from: snapshot, generatedAt: now)

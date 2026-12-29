@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
@@ -48,11 +47,13 @@ final class UnconnectedProjectionLink: DisplayProjectionTransport, @unchecked Se
 }
 
 /// The display's voice source with no voice session: always idle, no audio level.
-@MainActor
 final class IdleVoiceState: DisplayVoiceStateSource {
-    private let activity = CurrentValueSubject<DisplayVoiceActivity, Never>(.idle)
-
     var voiceActivity: DisplayVoiceActivity { .idle }
-    var audioLevelWindow: [AudioLevelSample] { [] }
-    var voiceActivityPublisher: AnyPublisher<DisplayVoiceActivity, Never> { activity.eraseToAnyPublisher() }
+    var displayAudioLevels: [AudioLevelSample] { [] }
+    func makeVoiceActivityStream() -> AsyncStream<DisplayVoiceUpdate> {
+        AsyncStream { continuation in
+            continuation.yield(.init(activity: .idle, revision: 0))
+            continuation.finish()
+        }
+    }
 }

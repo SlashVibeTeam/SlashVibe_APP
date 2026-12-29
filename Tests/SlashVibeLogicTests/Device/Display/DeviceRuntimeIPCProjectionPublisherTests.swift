@@ -22,7 +22,7 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
 
         harness.transport.deliver(.committed(version: full.targetVersion, digest: full.digest, duplicate: false), for: full)
         let first = await harness.commits.wait(until: 1)
-        #expect(first == [.applied(snapshotNumber: 1, snapshot: Self.snapshot(1, elapsed: 1))])
+        #expect(first == [.applied(binding: Self.generation, snapshotNumber: 1, snapshot: Self.snapshot(1, elapsed: 1))])
 
         let next = await harness.publish(Self.snapshot(2, elapsed: 2))
         #expect(next == .submitted)
@@ -30,7 +30,7 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
         #expect(delta.mode == .delta && delta.snapshotNumber == 2 && delta.targetVersion == 2)
         harness.transport.deliver(.committed(version: delta.targetVersion, digest: delta.digest, duplicate: false), for: delta)
         let second = await harness.commits.wait(until: 2)
-        #expect(second.last == .applied(snapshotNumber: 2, snapshot: Self.snapshot(2, elapsed: 2)))
+        #expect(second.last == .applied(binding: Self.generation, snapshotNumber: 2, snapshot: Self.snapshot(2, elapsed: 2)))
 
         let identical = await harness.publish(Self.snapshot(3, elapsed: 2))
         #expect(identical == .unchanged)
@@ -42,7 +42,30 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
         #expect(receipt == .submitted)
         try await harness.commit(at: 2)
         let applied = await harness.commits.wait(until: 3)
-        #expect(applied.last == .applied(snapshotNumber: 3, snapshot: changed))
+        #expect(applied.last == .applied(binding: Self.generation, snapshotNumber: 3, snapshot: changed))
+    }
+
+    @Test(.bug(id: "screen-recovery-unchanged-board", "An unchanged board stayed unusable after recovery"),
+          arguments: [false, true])
+    func recoveryNeedsANewCommitEvenOnTheSameWireBinding(previouslyApplied: Bool) async throws {
+        let harness = Harness()
+        defer { harness.stop() }
+        let original = Self.snapshot(1, elapsed: 1)
+        let recovered = Self.snapshot(2, elapsed: 1)
+        let connection = UUID()
+        #expect(await harness.publish(original, connectionID: UUID()) == .submitted)
+        if previouslyApplied {
+            try await harness.commit(at: 0)
+            _ = await harness.commits.wait(until: 1)
+        }
+        try #require(await harness.publish(recovered, connectionID: connection) == .submitted)
+        let retry = try await harness.transactionWritten(at: 1)
+        #expect(retry.mode == .full && retry.snapshotNumber == 2)
+        if !previouslyApplied { try await harness.commit(at: 0) }
+        try await harness.commit(at: 1)
+        let applied = await harness.commits.wait(until: previouslyApplied ? 2 : 1)
+        #expect(applied.last == .applied(binding: Self.generation, snapshotNumber: 2, snapshot: recovered))
+        #expect(await harness.publish(Self.snapshot(3, elapsed: 1), connectionID: connection) == .unchanged)
     }
 
     @Test
@@ -90,7 +113,7 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
 
         harness.transport.deliver(.rejected(reason: USBSnapshotRejectReason.baselineMismatch), for: delta)
         let refused = await harness.commits.wait(until: 2)
-        #expect(refused.last == .rejected(sequence: 2, reason: USBSnapshotRejectReason.baselineMismatch))
+        #expect(refused.last == .rejected(binding: Self.generation, sequence: 2, reason: USBSnapshotRejectReason.baselineMismatch))
         let rebuilt = try await harness.transactionWritten(at: 2)
         #expect(rebuilt.mode == .full && rebuilt.snapshotNumber == 3 && rebuilt.baseVersion == 0)
     }
@@ -105,7 +128,7 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
         #expect(submitted == .submitted)
         harness.transport.deliver(.rejected(reason: invalidPayload), for: try await harness.transactionWritten(at: 0))
         let first = await harness.commits.wait(until: 1)
-        #expect(first.first == .rejected(sequence: 1, reason: invalidPayload))
+        #expect(first.first == .rejected(binding: Self.generation, sequence: 1, reason: invalidPayload))
         // Start another one and try again.
         let retry = try await harness.transactionWritten(at: 1)
         #expect(retry.snapshotNumber == 2)
@@ -140,7 +163,7 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
         #expect(submitted == .submitted)
         harness.transport.deliver(.rejected(reason: Self.digestMismatch), for: try await harness.transactionWritten(at: 0))
         let first = await harness.commits.wait(until: 1)
-        #expect(first == [.rejected(sequence: 1, reason: Self.digestMismatch)])
+        #expect(first == [.rejected(binding: Self.generation, sequence: 1, reason: Self.digestMismatch)])
         #expect(harness.transport.writeCount == 1)
         let unchanged = await harness.publish(Self.snapshot(2, elapsed: 1))
         #expect(unchanged == .unchanged)
@@ -152,7 +175,7 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
         let capacity = try await harness.transactionWritten(at: 1)
         harness.transport.deliver(.rejected(reason: USBSnapshotRejectReason.capacityExceeded), for: capacity)
         let second = await harness.commits.wait(until: 2)
-        #expect(second.last == .rejected(sequence: 3, reason: USBSnapshotRejectReason.capacityExceeded))
+        #expect(second.last == .rejected(binding: Self.generation, sequence: 3, reason: USBSnapshotRejectReason.capacityExceeded))
         #expect(harness.transport.writeCount == 2)
         let sameAgain = await harness.publish(Self.snapshot(4, elapsed: 2))
         #expect(sameAgain == .unchanged)
@@ -176,8 +199,8 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
         harness.transport.deliver(.committed(version: queued.targetVersion, digest: queued.digest, duplicate: false), for: queued)
         let commits = await harness.commits.wait(until: 2)
         #expect(commits == [
-            .rejected(sequence: 1, reason: Self.digestMismatch),
-            .applied(snapshotNumber: 2, snapshot: Self.snapshot(2, elapsed: 2)),
+            .rejected(binding: Self.generation, sequence: 1, reason: Self.digestMismatch),
+            .applied(binding: Self.generation, snapshotNumber: 2, snapshot: Self.snapshot(2, elapsed: 2)),
         ])
     }
 
@@ -372,11 +395,13 @@ struct DeviceRuntimeIPCProjectionPublisherTests {
 
         func publish(
             _ snapshot: DisplaySnapshot,
-            generation: EndpointBindingGeneration = DeviceRuntimeIPCProjectionPublisherTests.generation
+            generation: EndpointBindingGeneration = DeviceRuntimeIPCProjectionPublisherTests.generation,
+            connectionID: UUID? = nil
         ) async -> DisplayProjectionReceipt {
             await publisher.publish(DisplayProjectionEnvelope(
                 target: LogicalEndpointID(rawValue: "primary-screen"),
                 bindingGeneration: generation,
+                connectionID: connectionID,
                 snapshot: snapshot))
         }
 

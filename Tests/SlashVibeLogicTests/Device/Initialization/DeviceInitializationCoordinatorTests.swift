@@ -6,6 +6,20 @@ import Testing
 
 @Suite
 struct DeviceInitializationCoordinatorTests {
+    @Test(.timeLimit(.minutes(1)))
+    func reopeningThePanelShowsTheSameCompletedInitializationAsASlowObserver() async throws {
+        let (coordinator, _) = makeCoordinator(InitializationSessionDouble())
+        var observer = await coordinator.makeSnapshotStream().makeAsyncIterator()
+        #expect(await observer.next() == DeviceInitializationSnapshot())
+
+        try await coordinator.initialize()
+        let completed = await coordinator.snapshot()
+        try #require(completed.phase == .succeeded)
+        var reopened = await coordinator.makeSnapshotStream().makeAsyncIterator()
+        #expect(await reopened.next() == completed)
+        #expect(await observer.next() == completed)
+    }
+
     @Test
     func combinedInitializationRequiresEvidenceAndReleasesReservation() async throws {
         let session = InitializationSessionDouble()

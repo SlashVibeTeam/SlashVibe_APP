@@ -51,9 +51,8 @@ struct VoiceFailureNoticeIntegrationTests {
         if scenario == .copyFailed { await publisher.setOutcome(.clipboardWriteFailed) }
         let logs = LogCapture()
         let coordinator = VoiceSessionCoordinator(
-            physicalControlSource: MockPhysicalControlEventSource(), audioInputSource: audio, speechSessionStarter: starter,
-            capabilitiesProvider: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities(),
-                error: networkFails ? URLError(.notConnectedToInternet) : nil),
+            physicalControlSource: MockPhysicalControlEventSource(), audioInputSource: audio, router: .init(starter: starter, capabilities: MockCapabilitiesProvider(capabilities: TestFixtures.speechCapabilities(),
+                error: networkFails ? URLError(.notConnectedToInternet) : nil)),
             transcriptPublisher: publisher,
             settingsProvider: { VoiceInputSettings(polishEnabled: true, language: nil, sampleRate: 16_000) },
             sceneClassifier: DefaultSceneClassifier(rulesProvider: FixedSceneRulesProvider()),
@@ -72,7 +71,11 @@ struct VoiceFailureNoticeIntegrationTests {
             withExtendedLifetime(overlay) {}
         }
         var completion: VoiceSessionCompletion?
-        let id = try coordinator.beginCapture(source: .screen, delivery: .focusedInput) { completion = $0 }
+        let subscription = coordinator.completionPublisher.sink { completion = $0 }
+        defer { subscription.cancel() }
+        let device = ScreenVoiceInputCoordinator(capture: coordinator, voiceState: coordinator)
+        coordinator.routeScreenInput(.pushToTalkPressed, target: .focusedInput, from: device)
+        let id = try #require(device.activeCaptureID)
         if scenario != .permissionDenied {
             if networkFails || serviceStartFails {
                 try await wait { logs.messages().contains { $0.contains("connection failure marked") } }
@@ -85,7 +88,7 @@ struct VoiceFailureNoticeIntegrationTests {
             }
             switch scenario {
             case .deviceSaved, .deviceUnsaved, .headerOnly:
-                coordinator.interruptCapture(id: id)
+                device.interrupt()
             case .noSpeech:
                 starter.client.emit(.error(code: "WS_NO_SPEECH", message: "no speech", fatal: true))
             case .expiredLogin:
@@ -94,7 +97,8 @@ struct VoiceFailureNoticeIntegrationTests {
                 coordinator.endCapture(id: id)
             case .copyFailed:
                 coordinator.endCapture(id: id)
-                try await wait { coordinator.snapshot.state == .finalizing }
+                try #require(await eventuallyHolds { starter.client.finalizeCallCount == 1 })
+                #expect(coordinator.snapshot.state == .finalizing)
                 starter.client.emit(.final(text: "fixture transcription", secondPass: nil))
                 starter.client.emit(.closed)
             default:

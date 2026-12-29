@@ -1,6 +1,6 @@
 # State and data flow
 
-Business truth lives in Application coordinators; everything else is a projection of it. A coordinator publishes one consolidated snapshot per mutation, over one of two publication channels, and every business flow survives interruption.
+An Application coordinator owns each business decision. Closing a view ends its observation. Monitoring, persistence and session settlement follow their own lifetimes. See [ADR 0014](../adr/0014-host-state-ownership-and-isolation.md).
 
 ## Business truth
 
@@ -10,7 +10,13 @@ Business truth lives in Application coordinators; everything else is a projectio
 
 ## One mutation, one publish
 
-One mutation produces **one consolidated publish** of a snapshot struct, never several independent fields updated in the same call stack. Subscribers see a new snapshot once per mutation. The channel follows the coordinator's isolation:
+Commit one complete value per logical change. Register and deliver initial state in a consistent order. A new observer gets the current value or a newer one. Slow views may skip intermediate snapshots if they catch up to the latest. Unsubscribing one observer leaves other observers and the producer running.
+
+Consume the supplied value. Compare successive values explicitly when needed. Business decisions cannot depend on property readback during `willSet`, nested notifications, callback order or redraw timing. Distinguish unknown from zero. A failed read follows the feature's recovery policy, including whether it may retain the last successful value.
+
+A release, approval, paste or completion is a one-time action. Reopening a view cannot repeat it. The owner accepts, rejects or recovers reliable actions independently of view subscriptions.
+
+Two Swift implementations serve this contract.
 
 - **`@Published` snapshot on a `@MainActor` coordinator** (`ObservableObject`): App-layer stores subscribe directly. Reference: `VoiceSessionCoordinator.snapshot`.
 - **Subscription method on an actor coordinator**: `makeSnapshotStream()` returns a fresh `AsyncStream` per call, replays the latest snapshot, and fans out each publish; the fan-out rules are in [layer guidance, Stream shape](layer-guidance.md#stream-shape). References: `AgentMonitorCoordinator`, `AgentQuotaCoordinator`, `DeviceFirmwareWorkflowCoordinator`.
@@ -33,6 +39,15 @@ A business flow with several steps survives interruption without a restart.
 - A component behind a suspend/resume gate is usable again once the gate reopens; the stream rules are in [layer guidance, Stream shape](layer-guidance.md#stream-shape).
 
 Two references: the device firmware update workflow writes an activation journal before END, refuses any further install while the journal is pending, and reconciles the pending target from what the device reports ([Device firmware update](../modules/Device/device-firmware-update.md)). Agent Monitor writeback records no intent: `CodexDaemonIngress` bumps a generation on every activate and deactivate, drops work whose epoch no longer matches, and rebuilds pending approvals from the coordinator's latest snapshot and the daemon event stream.
+
+## Where to check a delayed decision
+
+| Scenario | What must hold | Reference implementation | Regression tests |
+|---|---|---|---|
+| [UI admission for a gesture](../modules/Device/links/controller-input-interface.md#tutorial-and-diagnostics) | Preserve device timing and input order. Start only while the press and grant remain valid. | [ScreenVoiceInputCoordinator.Press](../../Sources/SlashVibeApplication/Voice/ScreenVoiceInputCoordinator.swift) | [Release while the UI is busy](../../Tests/SlashVibeLogicTests/Device/EmbeddedSystemIntegration/Integration/ScreenCaptureControlTests.swift) |
+| [Shared configuration](../modules/AgentMonitoring/design/mechanisms.md#hook-installation) | One writer checks consent for the whole update. A later removal takes precedence. | [HookInstaller.maintainHooks](../../Sources/SlashVibeInfrastructure/AgentMonitoring/Hooks/HookHealthInspector.swift) | [Revoked repair after uninstall](../../Tests/SlashVibeLogicTests/App/AgentMonitor/HookInstallerTests.swift) |
+| [File export](../modules/VoiceInput/dictation-records.md#retention-and-storage-compatibility) | Recheck the selected record after confirmation. Replace the destination only with a complete copy. | [SQLiteDictationRecordStore.exportAudio](../../Sources/SlashVibeInfrastructure/Records/SQLiteDictationRecordStore.swift) | [Interrupted overwrite](../../Tests/SlashVibeLogicTests/App/Records/SQLiteDictationRecordStoreTests.swift) |
+| [Optional context](../modules/VoiceInput/scene-routing.md#window-freezing-and-ocr) | Keep the original target and deadline. A late result can rule out the target but cannot replace it or delay recognition. | [FocusedWindowBinder.bind](../../Sources/SlashVibeInfrastructure/Voice/SceneRouting/FrozenWindow.swift) | [Delayed window hit test](../../Tests/SlashVibeLogicTests/App/Voice/SceneRouting/Integration/FrozenDictationContextTests.swift) |
 
 ## Related
 

@@ -5,13 +5,16 @@ import SlashVibeDomain
 /// The single serial owner of Agent Monitor: holds the Registry source of truth, calls each reducer, executes effects,
 /// and publishes only one consolidated snapshot per mutation (docs/architecture/state-and-data-flow.md, "One mutation, one publish").
 ///
-/// It is an actor — all ingest / submit / dismiss entry points are naturally serial, so the registry needs no extra lock.
+/// The actor owns registry mutations. A suspended side effect may overlap a newer input.
 /// Reducers are pure functions; this actor threads the registry through, accumulates effects, executes side effects, and publishes snapshots.
-/// Lifecycle principle: a recoverable suspend only stops active work and does not reject data that has already entered the source stream;
+/// A pause drains persisted input and invalidates outstanding probes.
 /// terminal shutdown must drain the consumer after the producer finishes, and only then close the snapshot stream.
 public actor AgentMonitorCoordinator {
 
     private var registry = AgentPresenceIndex()
+    /// Providers with an installed data plane share the runtime's revocable permission.
+    /// A lane without a plane has only the transport's lifecycle.
+    private var activations: [AgentProduct: AgentMonitoringActivation] = [:]
 
     private let drainPort: UserInputRouteDrain
     private let completionPort: CompletionNotifier
@@ -21,6 +24,7 @@ public actor AgentMonitorCoordinator {
     /// Process start time query (design/perception.md "Zombie-turn check"): Composition
     /// injects the Infrastructure implementation (`ProcessStartTime.query`), consumed by zombie-turn death judgment.
     private let processLaunchTime: @Sendable (Int32) -> ProcessLaunchTimeQuery
+    private let probeDiagnostic: @Sendable (String) -> Void
 
     /// Multi-subscriber fan-out: Screen and diagnostics each call `makeSnapshotStream()` and do not preempt each other.
     private var snapshotContinuations: [UUID: AsyncStream<AgentMonitorSnapshot>.Continuation] = [:]
@@ -28,6 +32,10 @@ public actor AgentMonitorCoordinator {
     /// Write-back pipeline diagnostic event stream (Composition consumes it into the agent log; see `AgentWritebackEvent`).
     private let writebackContinuation: AsyncStream<AgentWritebackEvent>.Continuation
     public let writebackEvents: AsyncStream<AgentWritebackEvent>
+
+    /// User input request diagnostic event stream (Composition consumes it into the agent log; see `AgentUserInputIntakeEvent`).
+    private let intakeContinuation: AsyncStream<AgentUserInputIntakeEvent>.Continuation
+    public let intakeEvents: AsyncStream<AgentUserInputIntakeEvent>
 
     /// The most recently published snapshot. A new subscriber receives the current state immediately on joining,
     /// avoiding losing existing data when the subscription is later than ingest → publishSnapshot.
@@ -48,16 +56,21 @@ public actor AgentMonitorCoordinator {
         completionPort: CompletionNotifier,
         writebackPort: UserInputWritebackPort,
         jumpPort: JumpAnchorExecutionPort,
-        processLaunchTime: @escaping @Sendable (Int32) -> ProcessLaunchTimeQuery = { _ in .unknown }
+        processLaunchTime: @escaping @Sendable (Int32) -> ProcessLaunchTimeQuery = { _ in .unknown },
+        probeDiagnostic: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.drainPort = drainPort
         self.completionPort = completionPort
         self.writebackPort = writebackPort
         self.jumpPort = jumpPort
         self.processLaunchTime = processLaunchTime
+        self.probeDiagnostic = probeDiagnostic
         let (events, continuation) = AsyncStream.makeStream(of: AgentWritebackEvent.self)
         self.writebackEvents = events
         self.writebackContinuation = continuation
+        let (intake, intakeContinuation) = AsyncStream.makeStream(of: AgentUserInputIntakeEvent.self)
+        self.intakeEvents = intake
+        self.intakeContinuation = intakeContinuation
     }
 
     /// Create a new snapshot subscription stream. Each call returns an independent stream that can be consumed in parallel.
@@ -88,6 +101,28 @@ public actor AgentMonitorCoordinator {
 
     // MARK: - Ingest (observations)
 
+    func activation(for product: AgentProduct) -> AgentMonitoringActivation? { activations[product] }
+
+    /// Recheck after the ingress has registered the route. A rejected blocking relay must be released.
+    func ingestHook(_ observations: [AgentObservation], routes: [UserInputID],
+                    activation: AgentMonitoringActivation?) async -> Bool {
+        guard !isShuttingDown, activation?.isValid != false else { return false }
+        let accepted = await reduceBatch(observations, invalidatingRoutes: [], checkingRoutes: routes)
+        guard activation?.isValid != false, !isShuttingDown else { return false }
+        // A rejected request cannot claim an older card with the same ID. A replay
+        // already resolved at source cannot own a blocking connection either.
+        return accepted && routes.allSatisfy { id in
+            guard let input = registry.shownPresences[id.sessionID]?.turns[id.turnID]?.activityLog
+                .findUserInput(activityID: id.activityID), input.isPending else { return false }
+            switch input.request {
+            case .approval(let item): return item.responseCapability == .writeBack
+            case .question(let item): return item.responseCapability == .writeBack
+            case .planApproval(let item): return item.responseCapability == .writeBack
+            case .userAction: return false
+            }
+        }
+    }
+
     /// Subscribe to an `AgentObservationSource`: hand each batch to `ingest(_:)` for reduction in arrival order.
     /// `AgentMonitorBridgeIngress` and the rollout ingresses (`CodexRolloutIngress` / `ClaudeTranscriptIngress`) all attach through this entry point; arbitration
     /// among multiple sources is done automatically by the reducer using evidence + priority.
@@ -107,7 +142,13 @@ public actor AgentMonitorCoordinator {
     /// Reduce a whole batch of observations (the bridge ingress has already ordered them Session→Turn→Activity).
     /// Reduce one by one, thread the registry through, accumulate effects, and finally execute + publish once.
     public func ingest(_ batch: [AgentObservation], invalidatingRoutes inputIDs: [UserInputID] = []) async {
-        guard !isTerminated else { return }
+        _ = await reduceBatch(batch, invalidatingRoutes: inputIDs, checkingRoutes: [])
+    }
+
+    private func reduceBatch(_ batch: [AgentObservation], invalidatingRoutes inputIDs: [UserInputID],
+                             checkingRoutes routes: [UserInputID]) async -> Bool {
+        guard !isTerminated else { return false }
+        var pending = Set(routes)
         var effects: [AgentMonitorEffect] = []
         for id in inputIDs {
             let reduction = RouteUnavailableReducer.reduce(
@@ -120,9 +161,18 @@ public actor AgentMonitorCoordinator {
             let reduction = AgentObservationReducer.reduce(observation, in: registry)
             registry = reduction.registry
             effects.append(contentsOf: reduction.effects)
+            if !pending.isEmpty, case .applied = reduction.disposition, let id = observation.requestedWriteBackID {
+                pending.remove(id)
+            }
+            if let intake = AgentUserInputIntakeEvent(
+                observation: observation, disposition: reduction.disposition, registry: registry
+            ) {
+                intakeContinuation.yield(intake)
+            }
         }
         await executeEffects(effects)
         publishSnapshot()
+        return pending.isEmpty
     }
 
     // MARK: - Ingest (non-observation inputs)
@@ -135,19 +185,35 @@ public actor AgentMonitorCoordinator {
         publishSnapshot()
     }
 
-    /// Process liveness probe batch entry point. Delivered per round by the liveness scanner (`SessionLivenessScanner`)
-    /// (the producer emits merged alive / absent / frozen judgments by scan domain = tool-reachable domain, with the same batch
-    /// sharing the tick time): reduce one by one, with effects and publishing closed out per batch — one publish per probe round.
-    public func ingest(_ batch: [SessionLivenessEvent]) async {
-        guard !isTerminated else { return }
+    /// Reduction can query process identity, so stage the whole round before taking the short revocation lock.
+    /// Publish with the commit. A revocation must see every committed card even if an external effect suspends.
+    public func ingest(_ batch: SessionLivenessBatch) async {
+        guard !isShuttingDown, !batch.facts.isEmpty else { return }
+        guard batch.activation.isValid else {
+            probeDiagnostic("liveness.discard probe=\(batch.probeID) stage=handoff")
+            return
+        }
+        let received = ContinuousClock.now
+        var next = registry
         var effects: [AgentMonitorEffect] = []
-        for liveness in batch {
-            let reduction = LivenessReducer.reduce(liveness, in: registry, launchTimeOf: processLaunchTime)
-            registry = reduction.registry
+        for liveness in batch.events {
+            let reduction = LivenessReducer.reduce(liveness, in: next, launchTimeOf: processLaunchTime)
+            next = reduction.registry
             effects.append(contentsOf: reduction.effects)
         }
-        await executeEffects(effects)
-        publishSnapshot()
+        let shown = next.shownPresences
+        let timing = AgentMonitorSnapshot.LivenessTiming(probeID: batch.probeID, committedAt: .now)
+        let committed = batch.activation.commitIfValid {
+            registry = next
+            publish(AgentMonitorSnapshot(presences: shown, livenessTiming: timing))
+        }
+        guard committed else {
+            probeDiagnostic("liveness.discard probe=\(batch.probeID) stage=commit")
+            return
+        }
+        probeDiagnostic("liveness.commit probe=\(batch.probeID) queueMS=\(batch.collectedAt.duration(to: received) / .milliseconds(1))"
+            + " reduceMS=\(received.duration(to: timing.committedAt) / .milliseconds(1))")
+        await executeEffects(effects, activation: batch.activation)
     }
 
     // MARK: - Writeback (Application → AgentWritebackCoordinator)
@@ -159,20 +225,8 @@ public actor AgentMonitorCoordinator {
                   case .approval(let request) = input.request else { return false }
             return request.resolutionAuthority == .source
         }()
-        do {
-            try await writebackPort.submit(submission)
-            emitWriteback(.approval, requestKey: submission.requestID.requestKey, stage: .submitted)
-        } catch UserInputWritebackError.routeUnavailable {
-            emitWriteback(.approval, requestKey: submission.requestID.requestKey, stage: .routeUnavailable)
-            await ingest(ResponseRouteUnavailable(
-                sessionID: submission.requestID.sessionID,
-                inputID: submission.requestID,
-                detectedAt: now()
-            ))
-            throw UserInputWritebackError.routeUnavailable
-        } catch {
-            emitWriteback(.approval, requestKey: submission.requestID.requestKey, stage: .transportFailed)
-            throw error
+        try await writeBack(.approval, request: submission.requestID) { [writebackPort] activation in
+            try await writebackPort.submit(submission, activation: activation)
         }
         // The desktop acknowledges delivery, not a decision. Its request stream closes the card.
         if sourceManaged {
@@ -186,21 +240,8 @@ public actor AgentMonitorCoordinator {
     }
 
     public func submit(_ submission: QuestionSubmission) async throws {
-        let answered: [QuestionAnswersObservation.Answer]
-        do {
-            answered = try await writebackPort.submit(submission)
-            emitWriteback(.question, requestKey: submission.requestID.requestKey, stage: .submitted)
-        } catch UserInputWritebackError.routeUnavailable {
-            emitWriteback(.question, requestKey: submission.requestID.requestKey, stage: .routeUnavailable)
-            await ingest(ResponseRouteUnavailable(
-                sessionID: submission.requestID.sessionID,
-                inputID: submission.requestID,
-                detectedAt: now()
-            ))
-            throw UserInputWritebackError.routeUnavailable
-        } catch {
-            emitWriteback(.question, requestKey: submission.requestID.requestKey, stage: .transportFailed)
-            throw error
+        let answered = try await writeBack(.question, request: submission.requestID) { [writebackPort] activation in
+            try await writebackPort.submit(submission, activation: activation)
         }
         if isAsyncAnchoredQuestion(submission.requestID) {
             // Async question: on successful submission → optimistic per-question bookkeeping (no reconciliation); when all questions have answers
@@ -259,20 +300,8 @@ public actor AgentMonitorCoordinator {
     /// After a successful PlanApproval write-back, only mark `.resolvedAtSource`: Presence does not store the specific response
     /// choice, and the two-state lifecycle is uniformly closed with `resolvedAtSource`.
     public func submit(_ submission: PlanApprovalSubmission) async throws {
-        do {
-            try await writebackPort.submit(submission)
-            emitWriteback(.planApproval, requestKey: submission.requestID.requestKey, stage: .submitted)
-        } catch UserInputWritebackError.routeUnavailable {
-            emitWriteback(.planApproval, requestKey: submission.requestID.requestKey, stage: .routeUnavailable)
-            await ingest(ResponseRouteUnavailable(
-                sessionID: submission.requestID.sessionID,
-                inputID: submission.requestID,
-                detectedAt: now()
-            ))
-            throw UserInputWritebackError.routeUnavailable
-        } catch {
-            emitWriteback(.planApproval, requestKey: submission.requestID.requestKey, stage: .transportFailed)
-            throw error
+        try await writeBack(.planApproval, request: submission.requestID) { [writebackPort] activation in
+            try await writebackPort.submit(submission, activation: activation)
         }
         let resolution = UserInputResolution.resolvedAtSource(at: now())
         await resolveAndDrain(requestID: submission.requestID, resolution: resolution)
@@ -285,25 +314,42 @@ public actor AgentMonitorCoordinator {
         let dismissal = try UserActionDismissal(
             request: request, action: request.defaultDismissalAction
         )
-        do {
-            try await writebackPort.submit(dismissal)
-            emitWriteback(.userAction, requestKey: dismissal.requestID.requestKey, stage: .submitted)
-        } catch UserInputWritebackError.routeUnavailable {
-            emitWriteback(.userAction, requestKey: dismissal.requestID.requestKey, stage: .routeUnavailable)
-            await ingest(ResponseRouteUnavailable(
-                sessionID: dismissal.requestID.sessionID,
-                inputID: dismissal.requestID,
-                detectedAt: now()
-            ))
-            throw UserInputWritebackError.routeUnavailable
-        } catch {
-            emitWriteback(.userAction, requestKey: dismissal.requestID.requestKey, stage: .transportFailed)
-            throw error
+        try await writeBack(.userAction, request: dismissal.requestID) { [writebackPort] activation in
+            try await writebackPort.submit(dismissal, activation: activation)
         }
         let resolution = UserInputResolution.userActionDismissed(
             action: dismissal.action, at: now()
         )
         await resolveAndDrain(requestID: dismissal.requestID, resolution: resolution)
+    }
+
+    /// Capture consent before resolving the channel. Neither success nor failure of a delayed write
+    /// may resolve, downgrade or drain a request in a later activation, even with the same ID.
+    private func writeBack<Value: Sendable>(
+        _ kind: UserInputKind, request: UserInputID, send: @Sendable (AgentMonitoringActivation?) async throws -> Value
+    ) async throws -> Value {
+        let activation = activations[request.sessionID.product]
+        do {
+            guard !isShuttingDown, activation?.isValid != false else {
+                throw UserInputWritebackError.routeUnavailable
+            }
+            let result = try await send(activation)
+            guard !isShuttingDown, activation?.isValid != false else {
+                throw UserInputWritebackError.routeUnavailable
+            }
+            emitWriteback(kind, requestKey: request.requestKey, stage: .submitted)
+            return result
+        } catch UserInputWritebackError.routeUnavailable {
+            emitWriteback(kind, requestKey: request.requestKey, stage: .routeUnavailable)
+            if !isShuttingDown, activation?.isValid != false {
+                await ingest(ResponseRouteUnavailable(
+                    sessionID: request.sessionID, inputID: request, detectedAt: now()))
+            }
+            throw UserInputWritebackError.routeUnavailable
+        } catch {
+            emitWriteback(kind, requestKey: request.requestKey, stage: .transportFailed)
+            throw error
+        }
     }
 
     /// Write-back results go into the diagnostic event stream (single subscription; with no consumer the yield is simply discarded and does not affect the main path).
@@ -349,6 +395,37 @@ public actor AgentMonitorCoordinator {
 
     // MARK: - Lifecycle
 
+    public func beginMonitoring(_ product: AgentProduct, activation: AgentMonitoringActivation) {
+        guard !isShuttingDown, activations[product] !== activation else { return }
+        activations[product]?.invalidate()
+        activations[product] = activation
+    }
+
+    /// An end seals content for possible revival. Release routes even for hidden turns so a later holder
+    /// cannot revive the ability to answer through a connection from before revocation.
+    public func revokeMonitoring(for revoked: AgentProduct) async {
+        guard !isShuttingDown else { return }
+        // A provider disabled at first launch has no earlier activation. Keep a closed gate for its socket.
+        if activations[revoked] == nil { activations[revoked] = AgentMonitoringActivation() }
+        activations[revoked]?.invalidate()
+        let timestamp = now()
+        var endings: [AgentObservation] = []
+        var routes: [UserInputID] = []
+        for (id, presence) in registry.allPresences where revoked == id.product {
+            for turn in presence.turns.values {
+                routes.append(contentsOf: turn.inputInbox.requests.map(\.id))
+            }
+            if registry.isShown(id) {
+                endings.append(AgentObservation(
+                    sessionID: id, occurredAt: timestamp, observedAt: timestamp,
+                    evidence: .directEvent, payload: .session(.ended)))
+            }
+        }
+        guard !endings.isEmpty || !routes.isEmpty else { return }
+        await ingest(endings, invalidatingRoutes: routes)
+        if !routes.isEmpty { await drainPort.drain(requestIDs: Set(routes)) }
+    }
+
     /// Revoke registered response routes when the lifecycle is deactivated. After deactivation the writeBack capability in the Registry
     /// must still be downgraded to sourceOnly, so the UI does not keep write-back handles that no longer exist.
     public func invalidateRoutes(_ inputIDs: [UserInputID], detectedAt: Date = Date()) async {
@@ -390,12 +467,14 @@ public actor AgentMonitorCoordinator {
         }
         snapshotContinuations.removeAll()
         writebackContinuation.finish()
+        intakeContinuation.finish()
     }
 
     // MARK: - Internals
 
-    private func executeEffects(_ effects: [AgentMonitorEffect]) async {
+    private func executeEffects(_ effects: [AgentMonitorEffect], activation: AgentMonitoringActivation? = nil) async {
         for effect in effects {
+            guard activation?.isValid != false else { return }
             switch effect {
             case .drainResponseRoutes(let requestIDs):
                 await drainPort.drain(requestIDs: requestIDs)
@@ -408,10 +487,11 @@ public actor AgentMonitorCoordinator {
     }
 
     private func publishSnapshot() {
-        let snapshot = AgentMonitorSnapshot(
-            presences: registry.shownPresences
-        )
-        latestPublishedSnapshot = snapshot
+        publish(AgentMonitorSnapshot(presences: registry.shownPresences))
+    }
+
+    private func publish(_ snapshot: AgentMonitorSnapshot) {
+        latestPublishedSnapshot = AgentMonitorSnapshot(presences: snapshot.presences)
         for continuation in snapshotContinuations.values {
             continuation.yield(snapshot)
         }

@@ -16,7 +16,7 @@ enum SpeechComposition {
         let windowSwitcher: SystemWindowSwitcher
         let focusedTextTranscriptPublisher: FocusedTextTranscriptPublisher
         let authSession: SlashVibeAuthSession
-        let dictationRetryEngine: DictationTranscriptionRetryEngine
+        let history: DictationHistoryCoordinator
         let coordinator: VoiceSessionCoordinator
     }
 
@@ -24,8 +24,7 @@ enum SpeechComposition {
         physicalControls: PhysicalControlComposition.Result,
         devicePlugins: DevicePluginCoordinator,
         usageStatsStore: any UsageStatsStore,
-        historyRecorder: (any DictationSessionRecorder)? = nil,
-        audioRecorder: (any DictationAudioRecorder)? = nil,
+        records: RecordsComposition.Bundle,
         recordingCue: (any DictationRecordingCuePort)? = nil,
         hotWordsProvider: @escaping @Sendable () async -> [String],
         recordDictionaryUse: @escaping @Sendable (String) async -> Void,
@@ -61,40 +60,39 @@ enum SpeechComposition {
             endpoint: BackendEndpointConfiguration.Speech.websocketURL(
                 fromHTTPOrigin: BackendEndpointConfiguration.defaultSpeechOrigin
             ),
-            authenticatedSession: authenticatedSession
+            authenticatedSession: authenticatedSession,
+            allowsHotWords: {
+                let latest = SpeechSettingsSnapshot.load(from: AppPreferenceStore.current)
+                return latest.speechEngine == .slashVibeCloud && latest.sendsHotWords
+            }
         )
         // Cloud and the speech recognition plugin coexist: each time dictation starts, one path is chosen by settings (cloud is the default; when signed out, pressing the key prompts to sign in).
         let pluginCapabilities = SpeechPluginCapabilitiesSource()
         let speechEngineRouter = SpeechEngineRouter(
             cloud: SpeechEngineRoute(starter: cloudSessionStarter, capabilities: capabilitiesClient),
-            plugin: { pluginID in
+            plugin: { pluginID, initial in
                 SpeechEngineRoute(
                     starter: SpeechPluginSessionStarter(
                         pluginID: pluginID,
                         launchSource: devicePlugins,
+                        isEnabled: devicePlugins.speechAccess(for: pluginID),
+                        permissions: {
+                            let latest = SpeechSettingsSnapshot.load(from: AppPreferenceStore.current)
+                            return initial.applyingCurrentGrants(latest.effectiveVoiceInputSettings)
+                        },
                         note: { pluginID, text in Task { await devicePlugins.appendNote(pluginID: pluginID, text: text) } }
                     ),
                     capabilities: pluginCapabilities
                 )
-            },
-            engine: { SpeechSettingsSnapshot.load(from: AppPreferenceStore.current).speechEngine }
+            }
         )
-
-        // When a speech recognition plugin is selected, its context switches are merged in: Screen context and OCR take "global AND plugin", while hot words look only at the plugin.
-        // Live dictation and record retry read the same copy.
         let voiceInputSettings: @Sendable () -> VoiceInputSettings = {
             SpeechSettingsSnapshot.load(from: AppPreferenceStore.current).effectiveVoiceInputSettings
-        }
-        let dictionaryHotWords = hotWordsProvider
-        let hotWordsProvider: @Sendable () async -> [String] = {
-            guard SpeechSettingsSnapshot.load(from: AppPreferenceStore.current).sendsHotWords else { return [] }
-            return await dictionaryHotWords()
         }
 
         // Failed-record manual retry: reuses the same WS link and the settings/hot-word resolution rules
         let dictationRetryEngine = DictationTranscriptionRetryEngine(
-            speechSessionStarter: speechEngineRouter,
-            capabilitiesProvider: speechEngineRouter,
+            router: speechEngineRouter,
             settingsProvider: voiceInputSettings,
             hotWordsProvider: hotWordsProvider,
             logHandler: { message, level in
@@ -102,6 +100,7 @@ enum SpeechComposition {
             }
         )
 
+        let history = records.makeHistory(retryEngine: dictationRetryEngine)
         let applicationTracker = FrontmostApplicationTracker()
         let windowSwitchOverlayStore = WindowSwitchOverlayStore()
         let windowSwitcher = SystemWindowSwitcher(
@@ -115,7 +114,6 @@ enum SpeechComposition {
             }
         )
         let sceneEnvironmentCapturer = SceneEnvironmentCaptureAdapter(
-            applicationTracker: applicationTracker,
             rulesProvider: sceneRulesStore,
             focusedElementProvider: focusedTextTranscriptPublisher
         )
@@ -130,13 +128,13 @@ enum SpeechComposition {
             isEnabled: {
                 AppPreferenceStore.current.object(forKey: AppPreferenceKeys.Dictionary.autoLearnEnabled) as? Bool ?? true
             },
+            isDeliverySuppressed: { focusedTextTranscriptPublisher.isDeliverySuppressed() },
             recordUse: recordDictionaryUse,
             learn: learnFromCorrection)
         let coordinator = VoiceSessionCoordinator(
             physicalControlSource: physicalControls.physicalControlSource,
             audioInputSource: physicalControls.audioInputSource,
-            speechSessionStarter: speechEngineRouter,
-            capabilitiesProvider: speechEngineRouter,
+            router: speechEngineRouter,
             transcriptPublisher: autoLearningPublisher,
             transcriptTargetCapturer: focusedTextTranscriptPublisher,
             settingsProvider: voiceInputSettings,
@@ -147,13 +145,13 @@ enum SpeechComposition {
             windowSwitcher: windowSwitcher,
             returnKeyHandler: CGEventInputAdapter.returnKey,
             undoTextInputHandler: CGEventInputAdapter.undoTextInput,
-            stopSessionHandler: { Task { @MainActor in await CGEventInputAdapter.stopFocusedAgentTask() } },
+            stopSessionHandler: { Task { await CGEventInputAdapter.stopFocusedAgentTask() } },
             logHandler: { message, level in
                 SlashVibeLog.log(message, category: .voice, level: level)
             },
             usageStatsStore: usageStatsStore,
-            audioRecorder: audioRecorder,
-            historyRecorder: historyRecorder,
+            audioRecorder: records.audioRecorder,
+            historyRecorder: history,
             networkInterfaceStatus: NetworkPathMonitorStatusSource(),
             authTokenProvider: authSession,
             recordingCue: recordingCue
@@ -169,7 +167,7 @@ enum SpeechComposition {
             windowSwitcher: windowSwitcher,
             focusedTextTranscriptPublisher: focusedTextTranscriptPublisher,
             authSession: authSession,
-            dictationRetryEngine: dictationRetryEngine,
+            history: history,
             coordinator: coordinator
         )
     }

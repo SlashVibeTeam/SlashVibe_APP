@@ -7,7 +7,7 @@ Code is test-friendly within a complexity budget: a seam is added only to verify
 - **Separate decisions from effects.** Parsing, reduction, state transitions, and planning are pure logic. I/O, time, randomness, and processes stay at the edge.
 - **One entry per external dependency.** Its interface is shaped by the operations the product needs, not by the surface of the system API.
 - **Inject only at boundaries.** Internal collaborators are constructed directly; what gets injected is what we do not control.
-- **Time is a dependency.** Code that decides on timeouts, retries, or cadence receives a clock or injectable durations. Code that only measures or logs does not.
+- **Time is a dependency.** Code that decides on timeouts, retries, or cadence receives a clock or injectable durations. Code that only measures or logs does not. For periodic work, control the planned deadline and elapsed work independently. At a boundary that may outlive cancellation, let the test observe entry, hold the result and release it after the owner changes.
 - **State machines are explicit.** The legal states and transitions of a lifecycle or workflow live in one place, and an illegal transition crashes.
 - **One composition root.** Production and tests assemble from the same recipe and differ only in what is plugged in at the boundaries ([layer guidance, section 7](layer-guidance.md#7-composition-root-rules)).
 

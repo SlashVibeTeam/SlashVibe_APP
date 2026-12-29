@@ -134,8 +134,17 @@ struct CDCInputStateTests {
         // Keys in the baseline were pressed before the baseline, so they produce no press; later releases are as usual.
         #expect(state.consume(try Self.report(time: 103)) == [Self.key(.key2Up, 1, at: 103)])
 
-        // With no key held, the baseline is just a new starting point.
-        #expect(state.consume(try Self.report(kind: 1, keys: .key3, time: 104)).isEmpty)
+        #expect(state.consume(try Self.report(kind: 1, keys: .key3, time: 104)) == [.inputStateInvalidated])
+    }
+
+    @Test(.bug(id: "voice-tx-loss-after-tap", "A latched microphone outlived its controller after KEY1 was released"),
+          arguments: [UInt8(1), UInt8(2)])
+    func replacingTheInputSourceInvalidatesEvenAReleasedVoiceKey(_ kind: UInt8) throws {
+        var state = CDCInputState()
+        #expect(state.consume(try Self.report(kind: 1)).isEmpty)
+        #expect(state.consume(try Self.report(keys: .key1, pressed: .key1, time: 101)) == [Self.key(.key1Down, 0, at: 101)])
+        #expect(state.consume(try Self.report(time: 180)) == [Self.key(.key1Up, 1, at: 180)])
+        #expect(state.consume(try Self.report(kind: kind, time: 200)) == [.inputStateInvalidated])
     }
 
     @Test
@@ -147,10 +156,6 @@ struct CDCInputStateTests {
 
         // The first change after the source recovers is as usual, with no release re-issued.
         #expect(state.consume(try Self.report(keys: .key2, pressed: .key2, time: 103)) == [Self.key(.key2Down, 1, at: 103)])
-
-        var idle = CDCInputState()
-        #expect(idle.consume(try Self.report(kind: 1)).isEmpty)
-        #expect(idle.consume(try Self.report(kind: 2, time: 102)).isEmpty)
 
         // The joystick stays deflected but the page produces no scrolling: the deflection is still held input.
         var deflected = CDCInputState()

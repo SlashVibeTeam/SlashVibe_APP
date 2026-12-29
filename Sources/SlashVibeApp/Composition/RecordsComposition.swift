@@ -9,7 +9,12 @@ enum RecordsComposition {
         let audioRecorder: WAVDictationAudioRecorder
         let audioPlayer: AVDictationAudioPlayer
         let audioWaveformReader: AVDictationAudioWaveformReader
-        let coordinator: DictationHistoryCoordinator
+
+        func makeHistory(retryEngine: any DictationTranscriptionRetrier) -> DictationHistoryCoordinator {
+            DictationHistoryCoordinator(store: store, retryEngine: retryEngine) { message in
+                SlashVibeLog.log(message, category: .voice, level: .error)
+            }
+        }
     }
 
     static func make(database: AppSQLiteDatabase) -> Bundle {
@@ -17,19 +22,11 @@ enum RecordsComposition {
         let audioRecorder = WAVDictationAudioRecorder()
         let audioPlayer = AVDictationAudioPlayer()
         let audioWaveformReader = AVDictationAudioWaveformReader()
-        let coordinator = DictationHistoryCoordinator(
-            store: store,
-            logHandler: { message in
-                // Persisted data failures must be visible (AGENTS priority: persisted data)
-                SlashVibeLog.log(message, category: .voice, level: .error)
-            }
-        )
         return Bundle(
             store: store,
             audioRecorder: audioRecorder,
             audioPlayer: audioPlayer,
-            audioWaveformReader: audioWaveformReader,
-            coordinator: coordinator
+            audioWaveformReader: audioWaveformReader
         )
     }
 }

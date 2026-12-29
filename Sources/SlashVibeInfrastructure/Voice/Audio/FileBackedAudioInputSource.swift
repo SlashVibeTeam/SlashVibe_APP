@@ -29,7 +29,8 @@ public final class FileBackedAudioInputSource: AudioInputSource, @unchecked Send
         .granted
     }
 
-    public func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    public func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        guard sampleRate == format.sampleRate else { throw AudioInputResolutionError.nativeFormatUnavailable }
         let data = try Data(contentsOf: fileURL)
 
         return AsyncThrowingStream { continuation in

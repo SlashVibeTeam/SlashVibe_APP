@@ -4,16 +4,30 @@ import SlashVibeDeviceProtocols
 
 /// Answer progress of one card: current question index, staged answers, and the draft sent down when entering this question.
 /// A synchronous question is answered question by question by `cursor` and submitted as a whole group; an asynchronous question is submitted question by question, and `cursor` is computed from the unanswered items.
-public struct ScreenQuestionProgress: Equatable {
-    struct StagedAnswer: Equatable {
+public struct ScreenQuestionProgress: Equatable, Sendable {
+    struct StagedAnswer: Equatable, Sendable {
         let answer: QuestionAnswer
         /// The dictation round adopted when Other is chosen in the answer.
         let otherRound: UInt32?
+
+        func freeformText(for option: QuestionOptionID) -> String? {
+            switch answer.value {
+            case .singleChoice(let id, let text): return id == option ? text : nil
+            case .multipleChoice(let ids, let text): return ids.contains(option) ? text : nil
+            case .text: return nil
+            }
+        }
     }
 
-    struct OtherDictation: Equatable {
+    struct OtherDictation: Equatable, Sendable {
+        let optionID: UInt64
         let round: UInt32
         let text: String
+    }
+
+    struct PendingAnswer: Equatable, Sendable {
+        let attempt: UInt64
+        let questionID: QuestionID
     }
 
     var request: QuestionRequest
@@ -21,9 +35,8 @@ public struct ScreenQuestionProgress: Equatable {
     var stagedAnswers: [QuestionID: StagedAnswer]
     /// Restore on question entry or after a failed write. Unconfirmed dictation stays separate.
     var draftShown: StagedAnswer?
-    /// The whole group has been handed upstream, waiting for the snapshot to observe the answers; duplicate submissions are blocked meanwhile.
-    var submissionInFlight = false
-    var awaitingAsyncAnswer: QuestionID?
+    /// A source observation can settle this answer before the write returns.
+    var pending: PendingAnswer?
     var otherDictation: [QuestionID: OtherDictation] = [:]
 
     var confirmedAnswers: [QuestionAnswer] {

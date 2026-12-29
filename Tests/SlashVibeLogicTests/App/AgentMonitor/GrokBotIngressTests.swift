@@ -184,11 +184,11 @@ import SlashVibeDomain
 
         await evidence.probeOnce()
         let running = try #require(await iterator.next())
-        #expect(running.map(\.liveness) == [.alive(AgentProcessIdentity(pid: 1000, launchTime: nil, kind: .guiApp), reliability: .authoritative)])
+        #expect(running.facts.map(\.liveness) == [.alive(AgentProcessIdentity(pid: 1000, launchTime: nil, kind: .guiApp), reliability: .authoritative)])
 
         world.app.running = false
         await evidence.probeOnce()
         let stopped = try #require(await iterator.next())
-        #expect(stopped.map(\.liveness) == [.absent(.authoritative)])
+        #expect(stopped.facts.map(\.liveness) == [.absent(.authoritative)])
     }
 }

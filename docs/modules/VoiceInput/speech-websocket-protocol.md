@@ -45,6 +45,7 @@ A fatal `error` ends the connection. A transport failure before the confirmed re
 |---|---|
 | `QUOTA_EXHAUSTED` | Show the [account limit](../Account/account-api.md) and keep eligible audio for manual retry. |
 | `WS_SESSION_BUSY`, `WS_SERVER_BUSY`, `WS_RATE_LIMITED` | Stop this attempt. Avoid immediate reconnect loops. |
+| `WS_REFRESH_CAPABILITIES` | The model or language is no longer offered. Report the rejected request and [read the capabilities again](capture-settlement.md#timeout-budget) at the next attempt. |
 | `WS_CONFIG_INVALID`, `WS_UNKNOWN_TYPE`, `WS_ORDER`, `WS_BAD_AUDIO` | Report the rejected request. Check capabilities, frame order and audio format. |
 | `WS_HANDSHAKE_TIMEOUT`, `WS_FIRST_AUDIO_TIMEOUT`, `WS_SESSION_TOO_LONG` | End this attempt and apply the recording recovery rules. |
 | `WS_NO_SPEECH` | Stop immediately. Only the real-time route uses the first speech timeout. |

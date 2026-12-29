@@ -10,7 +10,6 @@ struct RecordsPageView: View {
     @ObserveDebugUIHotReload private var uiHotReload
     @Environment(\.locale) private var interfaceLocale
     @EnvironmentObject private var appServices: AppServices
-    private let coordinator: DictationHistoryCoordinator
     private let contentWidth: CGFloat
     private let requestedRecordID: UUID?
     @ObservedObject private var model: RecordsPageModel
@@ -30,12 +29,10 @@ struct RecordsPageView: View {
     @State private var feedViewportSize = CGSize.zero
 
     init(
-        coordinator: DictationHistoryCoordinator,
         model: RecordsPageModel,
         contentWidth: CGFloat,
         requestedRecordID: UUID? = nil
     ) {
-        self.coordinator = coordinator
         self.model = model
         self.contentWidth = contentWidth
         self.requestedRecordID = requestedRecordID
@@ -113,9 +110,7 @@ struct RecordsPageView: View {
                     } else { model.presentMissingRouteToast() }
                 }
             }
-            .onReceive(coordinator.objectWillChange) { _ in
-                Task { await model.syncFromSnapshot() }
-            }
+            .task { await model.observeHistory() }
             .onChange(of: model.playback?.recordID) { recordID in
                 playingCardFrame = nil
                 hasMeasuredPlayingCard = false
@@ -562,6 +557,8 @@ struct RecordsPageView: View {
     private static func failureNotice(_ kind: RecordsToastKind)
         -> (title: String, body: String?, level: NoticeCenter.Level)? {
         switch kind {
+        case .copyFailed: (L10n.AppRecords.recordsToastCopyFailed, nil, .warning)
+        case .retryCopyFailed: (L10n.AppRecords.recordsToastRetryCopyFailed, nil, .warning)
         case .deleteFailed: (L10n.Notices.Records.deleteFailed, L10n.Notices.Common.diskBody, .error)
         case .clearFailed: (L10n.Notices.Records.clearFailed, L10n.Notices.Common.diskBody, .error)
         case .retryFailed: (L10n.Notices.Records.retryFailedTitle, L10n.Notices.Records.retryFailedBody, .error)
@@ -587,6 +584,8 @@ struct RecordsPageView: View {
             L10n.AppRecords.recordsToastRetrySucceeded
         case .retryFailed, .retryLanguageUnsupported:
             L10n.AppRecords.recordsToastRetryFailed
+        case .copyFailed: L10n.AppRecords.recordsToastCopyFailed
+        case .retryCopyFailed: L10n.AppRecords.recordsToastRetryCopyFailed
         case .copied:
             L10n.AppRecords.recordsToastCopied
         case .audioUnavailable:

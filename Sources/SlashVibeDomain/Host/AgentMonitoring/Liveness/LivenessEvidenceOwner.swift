@@ -1,10 +1,14 @@
 import Foundation
 
-/// Capability surface of the evidence-family owner: the stream port (`SessionLivenessEvidenceSource`) only carries the evidence stream,
-/// and this protocol supplies the other two capabilities the orchestration layer needs — the three-phase lifecycle and an immediate off-cadence probe.
-/// Direct-drive paths outside the engine cadence (app activation) call
-/// `probeOnce()` polymorphically via this protocol; the actor serializes it to be mutually exclusive with the cadence tick.
+/// A provider accepts an activation from the consent owner so revocation takes effect even before asynchronous teardown.
+/// An immediate request starts or coalesces a refresh and returns without waiting for external probes.
 public protocol LivenessEvidenceOwner: MonitoringLifecycle {
-    /// One immediate off-cadence probe; in the deactivated state the implementation idles by itself.
+    func activate(_ activation: AgentMonitoringActivation) async
     func probeOnce() async
+}
+
+extension LivenessEvidenceOwner {
+    public func activate() async {
+        await activate(AgentMonitoringActivation())
+    }
 }

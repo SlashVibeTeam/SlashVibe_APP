@@ -20,7 +20,7 @@ struct AppDependencies {
     let windowSwitchOverlayStore: WindowSwitchOverlayStore
     let coordinator: VoiceSessionCoordinator
     let usageStatsStore: any UsageStatsStore
-    let homeStats: HomeStatsCoordinator
+    let homeStats: HomeStatsStore
     let screenCoordinator: ScreenCoordinator
     let screenSettingsCoordinator: ScreenSettingsCoordinator
     let deviceEndpointStore: DeviceEndpointStore
@@ -133,10 +133,9 @@ struct AppDependencies {
                 try await deviceRuntime.sendHostDisplayState(state, expectedGeneration: generation)
             }
         )
-        let pluginDisplay = devicePlugins.display
         let hostDisplayPowerMonitor = HostDisplayPowerMonitor { state in
             hostDisplayStateRelay.update(state)
-            Task { await pluginDisplay.setHostDisplayPower(state) }
+            devicePlugins.updateHostPower(state)
         }
         self.hostDisplayStateRelay = hostDisplayStateRelay
         self.hostDisplayPowerMonitor = hostDisplayPowerMonitor
@@ -154,8 +153,7 @@ struct AppDependencies {
             physicalControls: physicalControls,
             devicePlugins: devicePlugins.coordinator,
             usageStatsStore: usageStatsStore,
-            historyRecorder: records.coordinator,
-            audioRecorder: records.audioRecorder,
+            records: records,
             recordingCue: recordingStateRelay,
             hotWordsProvider: {
                 do {
@@ -178,7 +176,7 @@ struct AppDependencies {
             },
             learnFromCorrection: { [coordinator = dictionary.coordinator, language = dictionary.language, learnedWordToast] correction in
                 do {
-                    let learning = try await coordinator.learn(from: correction, language: language)
+                    let learning = try await coordinator.learn(from: correction, language: language.value)
                     if !learning.added.isEmpty || !learning.demoted.isEmpty || !learning.removed.isEmpty {
                         SlashVibeLog.log("auto-learn added \(learning.added.count), demoted \(learning.demoted.count), "
                                          + "removed \(learning.removed.count) word(s)", category: .voice)
@@ -189,15 +187,13 @@ struct AppDependencies {
                 }
             }
         )
-        // The failed-record manual retry engine depends on speech's WS link; composition order comes after records, so inject it here
-        records.coordinator.attachRetryEngine(speech.dictationRetryEngine)
         let recordsPageModel = RecordsPageModel(
-            coordinator: records.coordinator,
+            coordinator: speech.history,
             audioPlayer: records.audioPlayer,
             waveformReader: records.audioWaveformReader
         )
-        Task { [recordsPageModel] in
-            await recordsPageModel.applyRetention(days: AppPreferenceStore.current.integer(forKey: AppPreferenceKeys.Records.retentionDays))
+        Task { [history = speech.history] in
+            await history.applyRetention(days: AppPreferenceStore.current.integer(forKey: AppPreferenceKeys.Records.retentionDays))
         }
         let agent = AgentComposition.make(
             voiceCoordinator: speech.coordinator,
@@ -236,33 +232,28 @@ struct AppDependencies {
             coordinator: devicePlugins.coordinator, display: devicePlugins.display)
         // The dictation device microphone follows the device endpoint; the endpoint stream comes from the device-availability observer.
         Task { await physicalControls.deviceMicrophone.follow(devicePlugins.availability.makeEndpointStream()) }
-        DevicePluginComposition.routeSourceSwitchRequests(
-            endpoint: agent.deviceEndpoint, display: devicePlugins.display)
-        DevicePluginComposition.routePluginInputEvents(
-            endpoint: agent.deviceEndpoint, display: devicePlugins.display)
+        // Subscribe synchronously before activation. Neither endpoint input stream replays events.
+        let pluginInput = agent.deviceEndpoint.pluginInputEvents
+        let sourceRequests = agent.deviceEndpoint.inboundEvents
+        let screenPresentation = ScreenPresentationModel(coordinator: agent.screenCoordinator)
         DeviceWindowPanel.shared.bind(
-            display: agent.screenCoordinator,
+            display: screenPresentation,
             availability: devicePlugins.availability,
             device: simulatedDevice,
             defaults: AppPreferenceStore.current,
             plugins: devicePluginStore
         )
-        speech.coordinator.setPhysicalControlEventInterceptor {
-            [weak screenCoordinator = agent.screenCoordinator] event in
-            return screenCoordinator?.routePhysicalControlEventForTutorial(event) ?? false
-        }
-
         let update = SoftwareUpdateComposition.make(
             authenticatedSession: speech.authenticatedSession,
             isVoiceBusy: { [voiceCoordinator = speech.coordinator] in
-                await voiceCoordinator.isBusyForDeviceMaintenance
+                voiceCoordinator.isBusyForDeviceMaintenance
             },
             workflow: agent.deviceFirmwareWorkflowCoordinator,
             lightQueries: deviceRuntime.maintenance
         )
         speech.coordinator.setUndoInputInterceptor {
             [weak display = agent.screenCoordinator] in
-            guard let tutorial = display?.tutorial else { return false }
+            guard let tutorial = display?.practice.tutorial else { return false }
             tutorial.undoCurrentInput()
             return true
         }
@@ -277,13 +268,12 @@ struct AppDependencies {
         self.windowSwitchOverlayStore = speech.windowSwitchOverlayStore
         self.coordinator = speech.coordinator
         self.usageStatsStore = usageStatsStore
-        // The home usage snapshot source is assembled after the token derivation consumer: pulses come from the tracker's persistence.
-        let homeStats = HomeStatsCoordinator(
+        let statsCoordinator = HomeStatsCoordinator(
             store: usageStatsStore,
             completions: agent.monitor.sessionTokenUsageTracker.updates,
             log: { SlashVibeLog.log($0, category: .stats) }
         )
-        homeStats.start()
+        let homeStats = HomeStatsStore(coordinator: statsCoordinator, voiceWrites: speech.coordinator.usageDidPersistPublisher)
         self.homeStats = homeStats
         self.screenCoordinator = agent.screenCoordinator
         self.screenSettingsCoordinator = agent.screenSettingsCoordinator
@@ -295,7 +285,8 @@ struct AppDependencies {
         self.screenFirmwareUpdateCoordinator = agent.screenFirmwareUpdateCoordinator
         self.screenFirmwareImageInspector = agent.screenFirmwareImageInspector
         let screenRuntimeLifecycle = ScreenRuntimeLifecycle(
-            startDisplayRuntime: { agent.screenCoordinator.start() },
+            waitForInput: { [keymap = agent.keymapCoordinator] in await keymap.waitUntilLoaded() },
+            startDisplayRuntime: { await agent.screenCoordinator.start() },
             stopDisplayRuntime: {
                 // The on-screen session is released before the display runtime: the release hands the picture back to the dashboard via the device link, which cannot deliver once the link is closed.
                 await devicePlugins.deviceLeaving()
@@ -366,11 +357,12 @@ struct AppDependencies {
             userDictionary: dictionary.coordinator,
             usageStatsStore: usageStatsStore,
             homeStats: homeStats,
-            dictationHistory: records.coordinator,
+            dictationHistory: speech.history,
             recordsPageModel: recordsPageModel,
             audioInputSettings: physicalControls.audioInputSettingsStore,
             audioInputRoutingDiagnostics: physicalControls.audioInputRoutingDiagnosticsStore,
             screenCoordinator: agent.screenCoordinator,
+            screenPresentation: screenPresentation,
             screenSettingsCoordinator: agent.screenSettingsCoordinator,
             txPowerCoordinator: agent.txPowerCoordinator,
             screenBoardLEDCoordinator: ScreenLEDCoordinator(
@@ -395,38 +387,39 @@ struct AppDependencies {
                 begin: { [activationGate] in activationGate.beginVoicePreview() },
                 end: { [activationGate] in activationGate.endVoicePreview() },
                 prepareTutorial: { [activationGate, speech, agent] tutorial in
-                    tutorial.boardIsAcknowledged = { [weak display = agent.screenCoordinator] in display?.tutorialBoardAcknowledged == true }
-                    tutorial.voiceIsRecording = { [weak coordinator = speech.coordinator] in coordinator?.snapshot.state == .recording }
-                    tutorial.cancelVoice = { [weak coordinator = speech.coordinator] in coordinator?.cancelCaptureFromOverlay() }
-                    tutorial.boardChanged = { [weak display = agent.screenCoordinator] board in
-                        display?.setTutorialBoard(board)
+                    tutorial.boardIsAcknowledged = { [weak display = agent.screenCoordinator] in display?.practice.tutorialBoardAcknowledged == true }
+                    tutorial.setPracticeHandlers(
+                        boardChanged: { [weak display = agent.screenCoordinator] board in
+                            display?.setTutorialBoard(board)
+                        },
+                        cancelVoice: { [weak coordinator = speech.coordinator] id in
+                            coordinator?.cancelCapture(id: id)
+                        }
+                    )
+                    agent.screenCoordinator.practice.tutorial = tutorial
+                    speech.coordinator.setPhysicalControlEventInterceptor {
+                        [weak screenCoordinator = agent.screenCoordinator] event in
+                        return screenCoordinator?.practice.routePhysicalControlEventForTutorial(event) ?? false
                     }
-                    // The host presses left on the user's behalf: sent down via the current device endpoint, and the list is likewise returned to when the simulated device takes over.
-                    tutorial.returnToList = { [weak endpoint = agent.deviceEndpoint] in
-                        Task { try? await endpoint?.sendInputCommand(.switchBoardPrevious) }
-                    }
-                    agent.screenCoordinator.tutorial = tutorial
                     tutorialInputDiagnosticsBinding.start(
                         inputDiagnostics: agent.deviceEndpoint.inputDiagnostics,
                         display: agent.screenCoordinator
                     )
-                    speech.coordinator.tutorialCompletionHandler = { [weak tutorial] completion in
-                        tutorial?.receive(completion)
-                    }
                     tutorial.start()
                     await activationGate.beginTutorialPreview()
                 },
                 finishTutorial: { [activationGate, speech, agent] completing in
                     tutorialInputDiagnosticsBinding.stop()
+                    agent.screenCoordinator.practice.tutorial?.setReady(false)
                     await speech.coordinator.cancelCaptureAndWait()
-                    agent.screenCoordinator.tutorial?.stop()
-                    agent.screenCoordinator.tutorial = nil
-                    speech.coordinator.tutorialCompletionHandler = nil
+                    agent.screenCoordinator.practice.tutorial?.stop()
+                    agent.screenCoordinator.practice.tutorial = nil
+                    speech.coordinator.setPhysicalControlEventInterceptor(nil)
                     await activationGate.endTutorialPreview(completing: completing)
                 },
                 pollTutorialDevice: { [weak endpoint = agent.deviceEndpoint, weak display = agent.screenCoordinator] in
                     // The source of truth for step → request composition is DeviceTutorialCoordinator.devicePollPlan; here only a mechanical plan → transport translation is done.
-                    switch display?.tutorial?.devicePollPlan {
+                    switch display?.practice.tutorial?.devicePollPlan {
                     case .diagnostics: try? await endpoint?.requestInputDiagnostics()
                     case .idle, nil: break
                     }
@@ -454,11 +447,13 @@ struct AppDependencies {
         // Disk is the source of truth, with no history cache written to disk. Exit takes the termination path, distinct from the gate's recoverable deactivation.
         applicationShell.onQuit = { [
             activationGate, hostDisplayPowerMonitor, hostDisplayStateRelay, recordingStateRelay,
-            deviceRuntimeSupervisor, deviceRuntime, devicePlugins
+            deviceRuntimeSupervisor, deviceRuntime, devicePlugins, homeStats, keymap = agent.keymapCoordinator
         ] in
             hostDisplayPowerMonitor.stop()
             hostDisplayStateRelay.stop()
             recordingStateRelay.stop()
+            await keymap.stop()
+            await homeStats.shutdown()
             // The plugin subsystem shuts down before gate deactivation: gate deactivation stops the device display runtime, and releasing the on-screen content must reach the device
             // via IPC before the link closes, and the final state must also be hostStopping (the wait limit is the stop
             // timeout; ADR 0007 decision 7).
@@ -485,7 +480,7 @@ struct AppDependencies {
                 await deviceRuntimeSupervisor.start()
             }
         }
-        Task { await devicePlugins.start() }
+        Task { await devicePlugins.start(input: pluginInput, inbound: sourceRequests) }
     }
 }
 

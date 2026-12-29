@@ -21,6 +21,8 @@ New installs start enabled. The host saves configuration changes immediately. Th
 
 For a device plugin, distinguish the enabled switch, the running process and the currently connected client. Disabling can update the switch before the process exits. The [process lifecycle](plugin-process-lifecycle.md) explains when it is safe to restart or replace the plugin.
 
+In the detail only the open tab's content scrolls; the header, Screen preview and tab bar stay in place. The Output tab shows this run's [output buffer](../../../sdk/docs/process.md#23-standard-streams) in a log box that opens on the newest line and stays there unless the user scrolls back. “View full log” opens the same buffer in a larger dialog.
+
 While the page is visible it samples CPU and resident memory every two seconds. [CPU measurement](../../pitfalls/proc-pid-rusage-mach-tick-units.md) needs a baseline. Missing measurements and absent processes display “—”.
 
 ### When a device plugin is ready

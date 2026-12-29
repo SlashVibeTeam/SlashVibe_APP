@@ -47,4 +47,18 @@ import Testing
             : .terminal(.iTermSession(id: "session-9"))
         #expect(anchor == expected)
     }
+
+    @Test
+    func iTermAnchorCarriesTheSessionIDAppleScriptReports() {
+        // iTerm2 exports `ITERM_SESSION_ID` with a window/tab/pane prefix; its AppleScript `id of session` has none.
+        let context = HookInvocationContext(
+            bundleIdentifier: nil, capturedAt: now, cwd: "/p", parentPid: nil,
+            termProgram: "iTerm.app", termSessionId: "w0t2p1:5F0C1E2A-3B4D-4C5E-8F60-718293A4B5C6",
+            tmuxPane: nil, tty: nil
+        )
+
+        let anchor = ClaudeContextAnchor.jumpAnchor(from: context, sessionID: "abc-123")
+
+        #expect(anchor == .terminal(.iTermSession(id: "5F0C1E2A-3B4D-4C5E-8F60-718293A4B5C6")))
+    }
 }

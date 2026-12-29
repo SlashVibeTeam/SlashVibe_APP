@@ -2,6 +2,7 @@ import Foundation
 import SlashVibeApplication
 import SlashVibeDeviceClient
 import SlashVibeDomain
+import SlashVibeDeviceProtocols
 import SlashVibeInfrastructure
 
 /// Third-party plugin assembly (ADR 0007 onboarding surface + configuration surface; visibility in the Settings "Plugins" section and in logs).
@@ -20,12 +21,29 @@ enum DevicePluginComposition {
         let micFanouts: [DeviceMicStreamFanout]
         let micIngress: DeviceMicPluginIngress
         let availability: DeviceServiceAvailabilityObserver
+        let deviceAudio: ActiveDeviceAudio
+        let displayChannels: AsyncStream<DisplayChannel>
+        let power = AsyncStream.makeStream(
+            of: HostDisplayPowerState.self, bufferingPolicy: .bufferingNewest(32))
         /// Management-page resource differ: driven per beat while the page is visible, with no background polling.
         let resources: DevicePluginResourceUsageTracker
 
+        func updateHostPower(_ state: HostDisplayPowerState) {
+            if case .dropped = power.continuation.yield(state) {
+                SlashVibeLog.log("plugin display power input overflow, keeping latest state",
+                                 category: .devicePlugin, level: .warning)
+            }
+        }
+
         /// Device services subscribe first, orchestration finally starts the connection server and registers plugins: connection events are not replayed, so a late-subscribing
         /// service does not receive connection closes that happened before it subscribed.
-        func start() async {
+        func start(
+            input: AsyncStream<DevicePluginDisplayInputEvent>,
+            inbound: AsyncStream<ScreenInboundObservation>
+        ) async {
+            await deviceAudio.follow(availability.makeEndpointStream())
+            await display.followDevice(input: input, inbound: inbound, channels: displayChannels, power: power.stream)
+            await display.followCandidates(from: coordinator)
             for fanout in micFanouts {
                 await fanout.start()
             }
@@ -39,9 +57,13 @@ enum DevicePluginComposition {
         /// reach the device via IPC before the link closes. On-screen content stops before orchestration: the display session's final state hostStopping
         /// must be delivered before the plugin process stops (plugin-link-v1 "Connection and handshake").
         func stop() async {
+            power.continuation.finish()
             await availability.stop()
-            await display.stop()
             await micIngress.stop()
+            for fanout in micFanouts {
+                await fanout.stop()
+            }
+            await display.stop()
             await coordinator.stop()
         }
 
@@ -84,7 +106,7 @@ enum DevicePluginComposition {
         let deviceAudio = ActiveDeviceAudio(
             physicalMicrophone: deviceMicrophone,
             physicalSpeaker: physicalSpeaker,
-            simulatedMicrophone: simulatedAudio?.makeMicrophone(outputSampleRateProvider: { 16_000 }),
+            simulatedMicrophone: simulatedAudio?.makeMicrophone(),
             simulatedSpeaker: simulatedAudio?.speaker)
         let coordinator = DevicePluginCoordinator(
             manifestSource: DevicePluginManifestReader(),
@@ -130,7 +152,6 @@ enum DevicePluginComposition {
             physicalDisplaySink: displaySink,
             simulatorDisplaySink: simulatedDisplaySink)
         availabilityBox.store(availability)
-        Task { await deviceAudio.follow(availability.makeEndpointStream()) }
         let micFanouts = [
             DeviceMicStreamFanout(
                 origin: .deviceMic,
@@ -145,8 +166,6 @@ enum DevicePluginComposition {
                 audioInputSource: systemMicAudioInputSource,
                 logHandler: log),
         ]
-        observeDisplayChannel(deviceRuntime: deviceRuntime, display: display)
-        forwardDisplayCandidates(coordinator: coordinator, display: display)
         forwardPreviewFrames(display: display)
         let resources = DevicePluginResourceUsageTracker(
             source: DevicePluginProcResourceSampler(),
@@ -159,6 +178,8 @@ enum DevicePluginComposition {
             micFanouts: micFanouts,
             micIngress: micIngress,
             availability: availability,
+            deviceAudio: deviceAudio,
+            displayChannels: deviceRuntime.displayChannelStates,
             resources: resources)
     }
 
@@ -175,62 +196,6 @@ enum DevicePluginComposition {
             return nil
         }
         return directory.path
-    }
-
-    /// Device keys and joystick during streaming → screen display service routing: received by the holder plugin and dropped while there is no session.
-    /// The stream comes from the current device endpoint; real device and simulated device share the same path. The composition root calls this after the endpoint and the screen display service are both ready.
-    static func routePluginInputEvents(
-        endpoint: ActiveDeviceEndpoint,
-        display: DevicePluginDisplayCoordinator
-    ) {
-        let events = endpoint.pluginInputEvents
-        Task { [weak display] in
-            for await event in events {
-                await display?.deliverDeviceInput(event)
-            }
-        }
-    }
-
-    /// Device display channel → screen display service. The channel is derived by the device runtime from the device's display mode, and the IPC payload is the Domain shape.
-    private static func observeDisplayChannel(
-        deviceRuntime: DeviceRuntimeIPCClient,
-        display: DevicePluginDisplayCoordinator
-    ) {
-        Task { [weak display] in
-            for await channel in deviceRuntime.displayChannelStates {
-                await display?.handleDisplayChannel(channel)
-            }
-        }
-    }
-
-    /// KEY4 press edge → screen display service switches display source: built-in source → plugin 1 → … → built-in source.
-    /// KEY4 is one kind of device input event and goes through the same inbound stream as host keys, except that the host consumes it itself. The inbound stream comes from
-    /// the current device endpoint: the simulated device's key 4 takes the same path as the real device. The composition root calls this after the endpoint and the screen display service are both ready.
-    static func routeSourceSwitchRequests(
-        endpoint: ActiveDeviceEndpoint,
-        display: DevicePluginDisplayCoordinator
-    ) {
-        let events = endpoint.inboundEvents
-        Task { [weak display] in
-            for await observation in events {
-                guard case .sourceSwitchRequested = observation.event else { continue }
-                await display?.selectNextSource()
-            }
-        }
-    }
-
-    /// Plugin orchestration snapshot change → screen display service's KEY4 candidates (enabled plugins that can take over the device screen, sorted by display name).
-    private static func forwardDisplayCandidates(
-        coordinator: DevicePluginCoordinator,
-        display: DevicePluginDisplayCoordinator
-    ) {
-        Task { [weak display] in
-            let stream = await coordinator.makeSnapshotStream()
-            for await _ in stream {
-                let candidates = await coordinator.displayCandidates()
-                await display?.updateCandidates(candidates)
-            }
-        }
     }
 
     /// The screen display service's preview frame (the same JPEG handed to the device link) → plugin management preview store.

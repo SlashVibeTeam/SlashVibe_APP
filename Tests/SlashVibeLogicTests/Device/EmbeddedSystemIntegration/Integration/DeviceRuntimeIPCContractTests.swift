@@ -278,6 +278,117 @@ struct DeviceRuntimeIPCContractTests {
         await harness.server.stop()
     }
 
+    @Test(.bug(id: "tx-cancel-keeps-maintenance", "Cancelling a TX check left the Screen in maintenance"))
+    func cancellingWhileWaitingForTXReleasesTheScreenBeforeTheNextCheck() async throws {
+        let harness = DeviceRuntimeIPCContractHarness()
+        defer { harness.cleanup() }
+        try await harness.start()
+        let client = DeviceRuntimeIPCClient()
+        try await client.connect(socketPath: harness.socketPath)
+        let maintenance = DeviceRuntimeIPCFirmwareMaintenance(provider: client.maintenance)
+        let check = Task { try await maintenance.checkControllerUSB() }
+        try #require(await eventuallyHolds("the Screen received the TX status command") {
+            harness.maintenance.hasReservation && !harness.maintenance.session.debugCommands.isEmpty
+        })
+        let first = harness.maintenance.session
+        check.cancel()
+        _ = await check.result
+        #expect(first.releaseCount == 1)
+        let next = try await client.maintenance.acquireFirmwareUpdateSession()
+        await next.release()
+        await client.shutdown()
+        await harness.server.stop()
+    }
+
+    @Test(.bug(id: "ipc-late-maintenance-grant", "A late grant could outlive its caller"),
+          arguments: [false, true])
+    func aCancelledOrTimedOutAcquisitionReturnsALateGrantToTheSameHelper(timeout: Bool) async throws {
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let harness = DeviceRuntimeIPCContractHarness(acquisitionGate: gate.stream)
+        defer { harness.cleanup() }
+        try await harness.start()
+        let client = DeviceRuntimeIPCClient(budgets: .init(acquireSession: timeout ? 0.5 : 10))
+        try await client.connect(socketPath: harness.socketPath)
+        let ended = ValueBox<Bool>()
+        let request = Task {
+            do {
+                _ = try await client.maintenance.acquireFirmwareUpdateSession()
+                ended.set(false)
+            } catch {
+                ended.set(timeout ? (error as? DeviceRuntimeIPCConnectionError) == .timeout : error is CancellationError)
+            }
+        }
+        try #require(await eventuallyHolds { harness.maintenance.hasReservation })
+        let first = harness.maintenance.session
+        if !timeout { request.cancel() }
+        await eventuallyHolds { ended.value == true }
+        let retry = Task { try await client.maintenance.acquireFirmwareUpdateSession() }
+        gate.continuation.finish()
+        await request.value
+        let next = try await retry.value
+        #expect(first.releaseCount == 1)
+        try await next.send(debugCommand: "SVDBG:TXUSB STATUS")
+        await next.release()
+        #expect(first.releaseCount == 1)
+        await client.shutdown()
+        await harness.server.stop()
+    }
+
+    @Test(.bug(id: "ipc-maintenance-after-teardown", "A helper could register a grant after its client left"),
+          arguments: [false, true])
+    func aGrantThatArrivesAfterDisconnectIsReleasedWithoutAnotherClientRequest(expireGrant: Bool) async throws {
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let harness = DeviceRuntimeIPCContractHarness(acquisitionGate: gate.stream)
+        defer { harness.cleanup() }
+        try await harness.start()
+        let client = DeviceRuntimeIPCClient(budgets: .init(general: 0.5))
+        try await client.connect(socketPath: harness.socketPath)
+        let request = Task { try await client.maintenance.acquireFirmwareUpdateSession() }
+        try #require(await eventuallyHolds { harness.maintenance.hasReservation })
+        if expireGrant {
+            let states = client.runtime.connectionStates
+            request.cancel()
+            #expect(await firstElement(of: states)?.phase == .disconnected)
+        }
+        await client.shutdown()
+        await harness.server.stop()
+        _ = await request.result
+        gate.continuation.finish()
+        await eventuallyHolds { harness.maintenance.session.releaseCount == 1 }
+    }
+
+    @Test
+    func anUnconfirmedReleaseDisconnectsOnlyItsOwnHelperAndCannotReleaseTheNextSession() async throws {
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let first = DeviceRuntimeIPCContractHarness(releaseGate: gate.stream)
+        defer { first.cleanup() }
+        try await first.start()
+        let client = DeviceRuntimeIPCClient(budgets: .init(general: 0.5))
+        try await client.connect(socketPath: first.socketPath)
+        let old = try await client.maintenance.acquireFirmwareUpdateSession()
+        let states = client.runtime.connectionStates
+        await old.release()
+        #expect(await firstElement(of: states)?.phase == .disconnected)
+        #expect(first.maintenance.session.releaseCount == 1)
+
+        let second = DeviceRuntimeIPCContractHarness()
+        defer { second.cleanup() }
+        try await second.start()
+        try await client.reconnect(socketPath: second.socketPath)
+        let current = try await client.maintenance.acquireFirmwareUpdateSession()
+        gate.continuation.finish()
+        await old.release()
+        try await current.send(debugCommand: "SVDBG:TXUSB STATUS")
+        #expect(second.maintenance.hasReservation)
+        await current.release()
+        await client.shutdown()
+        await first.server.stop()
+        await second.server.stop()
+    }
+
     @Test
     func domainErrorsMapBackToTypedErrors() async throws {
         let harness = DeviceRuntimeIPCContractHarness()
@@ -308,11 +419,14 @@ struct DeviceRuntimeIPCContractTests {
         harness.settings.hangCommands = true
 
         let states = client.runtime.connectionStates
+        let generation = EndpointBindingGeneration(rawValue: 7)
+        harness.runtime.emit(.init(phase: .ready, bindingGeneration: generation))
+        #expect(await firstElement(of: states)?.bindingGeneration == generation)
         let inFlight = Task {
             try await client.settings.sendSettingsCommand(
                 ScreenSettingsCommand(kind: .getSnapshot, requestID: 1, values: .wireDefaults))
         }
-        try? await Task.sleep(for: .milliseconds(200))
+        try #require(await firstElement(of: harness.settings.commandStarted.stream) != nil)
         await harness.server.stop()
 
         var thrown: (any Error)?
@@ -330,6 +444,7 @@ struct DeviceRuntimeIPCContractTests {
             Issue.record("expected synthesized disconnected element, got \(probe)")
             return
         }
+        #expect(state.bindingGeneration == generation)
         await client.shutdown()
         let afterShutdown = await probeStream(client.runtime.connectionStates, timeout: 1)
         guard case .ended = afterShutdown else {
@@ -385,6 +500,35 @@ struct DeviceRuntimeIPCContractTests {
         await crashClient.shutdown()
     }
 
+    @Test(.bug(id: "ipc-cancel-waits-for-reply", "Cancelling a request could leave its caller waiting for the helper"))
+    func cancellationFinishesBeforeTheHelperRepliesAndLeavesTheSessionUsable() async throws {
+        let harness = DeviceRuntimeIPCContractHarness()
+        defer { harness.cleanup() }
+        try await harness.start()
+        let client = DeviceRuntimeIPCClient()
+        try await client.connect(socketPath: harness.socketPath)
+        harness.settings.hangCommands = true
+        let cancelled = ValueBox<Bool>()
+        let request = Task {
+            do {
+                try await client.settings.sendSettingsCommand(
+                    ScreenSettingsCommand(kind: .getSnapshot, requestID: 7, values: .wireDefaults))
+                cancelled.set(false)
+            } catch {
+                cancelled.set(error is CancellationError)
+            }
+        }
+        try #require(await firstElement(of: harness.settings.commandStarted.stream) != nil)
+        request.cancel()
+        await eventuallyHolds { cancelled.value == true }
+        harness.settings.resumeCommand.continuation.finish()
+        await request.value
+        try await client.debug.sendInputCommand(.pressPrimary)
+        #expect(harness.debug.inputCommands == [.pressPrimary])
+        await client.shutdown()
+        await harness.server.stop()
+    }
+
     @Test
     func requestTimeoutFailsAndDropsLateResponse() async throws {
         let harness = DeviceRuntimeIPCContractHarness()
@@ -409,7 +553,7 @@ struct DeviceRuntimeIPCContractTests {
             return
         }
         // The connection is still usable: a late orphan response is discarded and does not affect later requests.
-        harness.settings.hangCommands = false
+        harness.settings.resumeCommand.continuation.finish()
         try await client.debug.sendInputCommand(.pressPrimary)
         await client.shutdown()
         await harness.server.stop()

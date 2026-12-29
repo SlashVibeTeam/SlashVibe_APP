@@ -8,10 +8,10 @@ import SwiftUI
 struct SettingsDeviceOverview: View {
 
     @Environment(\.locale) private var interfaceLocale
-    @ObservedObject var device: ScreenCoordinator
+    @ObservedObject var device: ScreenPresentationModel
     @ObservedObject var updateBadge: UpdateBadgeStore
     @AppStorage(AppPreferenceKeys.Developer.mode, store: AppPreferenceStore.current) private var developerMode = false
-    let power: TXPowerCoordinator
+    let power: TXPowerModel
     let isFirmwarePresented: Bool
     let onFirmware: () -> Void
     let onRepair: () -> Void

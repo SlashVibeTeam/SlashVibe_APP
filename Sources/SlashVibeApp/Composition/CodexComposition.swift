@@ -37,21 +37,14 @@ enum CodexComposition {
         // Division of labor: the probe supplies the per-session channel results (GUI running / CLI window holding); channel merging
         // (alive / absent / frozen) happens at the evidence source's outlet `ProbeMerge`; lifecycle bookkeeping and zombie-turn death
         // judgment are in the shared `SessionLivenessScanner` + `LivenessReducer`.
-        // The evidence stream is driven by the engine's `codex.liveness` 3s beat calling `probeOnce()` to produce batches (the immediate
-        // probe uses the same entry); the scanner only subscribes to the mapping.
         let evidence = MergingEvidenceSource(
             targets: { [ingress] in await LivenessProbeTarget.tracked(by: ingress) },
             probe: reachability,
             logLabel: "codex.liveness"
         )
-        let scanner = SessionLivenessScanner(
-            evidence: evidence.evidence,
-            emit: { [coordinator = context.coordinator] updates in
-                await coordinator.ingest(updates)
-            }
-        )
+        let scanner = context.scanner(for: evidence)
 
-        reads.append(AgentResidentRead(id: "codex.liveness", interval: 3) { await evidence.probeOnce() })
+        reads.append(AgentResidentRead(liveness: evidence))
         reads.append(AgentResidentRead(id: "codex.rollout.stale-evict", interval: 10) {
             await ingress.evictStaleSessions(now: Date())
         })

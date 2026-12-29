@@ -3,20 +3,23 @@ import SlashVibeDomain
 
 /// Starts work that needs neither a live microphone nor a WebSocket. The runner
 /// owns this object from the permission gate through request construction.
-@MainActor
+@VoiceCaptureActor
 final class SpeechSessionPreparation {
     let capabilities: Task<SpeechCapabilities, Error>
     let hotWords: Task<[String], Never>
     let target: Task<Void, Never>
     private let capture = CloudContextCapture()
-    private let settings: VoiceInputSettings
+    let settings: VoiceInputSettings
+    let route: SpeechEngineRoute
+    private let current: @Sendable () -> VoiceInputSettings
     private var window: Task<CloudContextCapture.Snapshot?, Never>?
     private(set) var reason = "disabled"
     private(set) var waitMs = 0
 
     init(
         settings: VoiceInputSettings,
-        capabilities: any SpeechCapabilitiesSource,
+        route: SpeechEngineRoute,
+        current: @escaping @Sendable () -> VoiceInputSettings,
         hotWords: @escaping @Sendable () async -> [String],
         target: (any TranscriptTargetCapturePort)?,
         source: (any SceneEnvironmentSource)?,
@@ -25,8 +28,13 @@ final class SpeechSessionPreparation {
         deadline: ContinuousClock.Instant
     ) {
         self.settings = settings
-        self.capabilities = Task { try await capabilities.load() }
-        self.hotWords = Task { await hotWords() }
+        self.route = route
+        self.current = current
+        self.capabilities = Task { try await route.capabilities.load() }
+        self.hotWords = Task {
+            guard !Task.isCancelled, settings.sendsHotWords, settings.applyingCurrentGrants(current()).hotwords else { return [] }
+            return await hotWords()
+        }
         let focus = Task {
             guard !Task.isCancelled else { return }
             await target?.captureCurrentTarget()
@@ -45,6 +53,10 @@ final class SpeechSessionPreparation {
         window = Task { [capture] in
             await focus.value
             guard !Task.isCancelled else { return nil }
+            let latest = current()
+            guard latest.speechEngine == settings.speechEngine,
+                  !settings.cloudAXEnabled || latest.cloudAXEnabled,
+                  !settings.cloudOCREnabled || latest.cloudOCREnabled else { return nil }
             return await capture.collect(
                 source: source, ocr: settings.cloudOCREnabled ? ocr as? any CloudWindowOCRSource : nil,
                 useAX: settings.cloudAXEnabled, deadline: deadline
@@ -54,7 +66,7 @@ final class SpeechSessionPreparation {
 
     private(set) var contextChars = 0
 
-    func transportReady() { capture.finish(transportReady: true) }
+    nonisolated func transportReady() { capture.finish(transportReady: true) }
 
     func finishInput() { capture.finish() }
 
@@ -66,8 +78,7 @@ final class SpeechSessionPreparation {
         window?.cancel()
     }
 
-    func context(for request: SpeechSessionRequest, caps: SpeechCapabilities,
-                 current: @Sendable () -> VoiceInputSettings) async -> String? {
+    func context(for request: SpeechSessionRequest, caps: SpeechCapabilities) async -> String? {
         guard let window else { return nil }
         defer { self.window = nil }
         guard let limit = caps.asrProvider(forModel: request.model)?.contextLimit(for: request.language) else {

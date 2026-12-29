@@ -33,6 +33,7 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
     private let deviceProvider: @Sendable () -> SlashVibeUACAudioDeviceDescriptor?
     private let nativeFormatProvider: @Sendable (SlashVibeUACAudioDeviceDescriptor) -> NativeInputStreamFormat?
     private let source: any AudioInputSource
+    private let open: @Sendable (String, Int) async throws -> AsyncThrowingStream<AudioChunk, Error>
     private let startupTimeout: Duration
     private let stateLock = NSLock()
     private var forwardingTask: Task<Void, Never>?
@@ -42,7 +43,6 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
         deviceProvider: @escaping @Sendable () -> SlashVibeUACAudioDeviceDescriptor? = {
             SlashVibeUACDeviceCatalog.slashVibeUACDevice()
         },
-        targetSampleRateProvider: @escaping @Sendable () -> Int = { 16_000 },
         startupTimeout: Duration = .seconds(2)
     ) {
         self.deviceProvider = deviceProvider
@@ -52,12 +52,9 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
             }
             return AudioInputDeviceCatalog.nativeInputStreamFormat(deviceID: deviceID)
         }
-        self.source = SystemMicCaptureSource(
-            preferredDeviceUIDProvider: {
-                deviceProvider()?.uid
-            },
-            targetSampleRateProvider: targetSampleRateProvider
-        )
+        let input = SystemMicCaptureSource(requiresSelectedDevice: true)
+        self.source = input
+        self.open = { uid, rate in try await input.startCapture(sampleRate: rate, deviceUID: uid) }
         self.startupTimeout = startupTimeout
         audioLevels = source.audioLevels
     }
@@ -66,11 +63,13 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
         deviceProvider: @escaping @Sendable () -> SlashVibeUACAudioDeviceDescriptor?,
         nativeFormatProvider: @escaping @Sendable (SlashVibeUACAudioDeviceDescriptor) -> NativeInputStreamFormat?,
         source: any AudioInputSource,
+        open: @escaping @Sendable (String, Int) async throws -> AsyncThrowingStream<AudioChunk, Error>,
         startupTimeout: Duration
     ) {
         self.deviceProvider = deviceProvider
         self.nativeFormatProvider = nativeFormatProvider
         self.source = source
+        self.open = open
         self.startupTimeout = startupTimeout
         audioLevels = source.audioLevels
     }
@@ -88,7 +87,7 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
         stateLock.withLock { pcmObserver = observer }
     }
 
-    public func startCapture() async throws -> AsyncThrowingStream<AudioChunk, Error> {
+    public func startCapture(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         await stopCapture()
         guard let device = deviceProvider(), device.isSlashVibeUAC else {
             throw UACAudioInputError.deviceUnavailable
@@ -105,26 +104,23 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
             "nativeRate=\(nativeFormat.sampleRate) channels=\(nativeFormat.channelCount)",
             category: .voice
         )
-        let upstream = try await source.startCapture()
+        let upstream = try await open(device.uid, sampleRate)
 
-        var signalContinuation: AsyncThrowingStream<Void, Error>.Continuation?
-        let startupSignal = AsyncThrowingStream<Void, Error>(bufferingPolicy: .bufferingNewest(1)) {
-            signalContinuation = $0
-        }
-        var outputContinuation: AsyncThrowingStream<AudioChunk, Error>.Continuation?
-        let output = AsyncThrowingStream<AudioChunk, Error>(bufferingPolicy: .bufferingNewest(64)) {
-            outputContinuation = $0
-        }
-        guard let signalContinuation, let outputContinuation else {
-            await source.stopCapture()
-            throw UACAudioInputError.streamEndedBeforeAudio
-        }
+        let (startupSignal, signalContinuation) = AsyncThrowingStream<Void, Error>.makeStream(
+            bufferingPolicy: .bufferingNewest(1))
+        // Startup can hold two seconds of silence before the caller receives the stream.
+        // The same budget as the upstream tap leaves room for the reader to start.
+        let (output, outputContinuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream(
+            bufferingPolicy: .bufferingOldest(SystemMicCaptureSource.chunkLimit))
 
         let forwardingTask = Task {
             var hasUsableAudio = false
             do {
                 for try await chunk in upstream {
-                    outputContinuation.yield(chunk)
+                    if case .dropped = outputContinuation.yield(chunk) {
+                        SlashVibeLog.log("UAC capture buffer exhausted", category: .voice, level: .error)
+                        throw AudioInputCaptureError.bufferOverflow
+                    }
                     self.observe(chunk)
                     if !hasUsableAudio && chunk.data.contains(where: { $0 != 0 }) {
                         hasUsableAudio = true
@@ -160,8 +156,10 @@ public final class UACAudioInputSource: AudioInputSource, @unchecked Sendable {
             forwardingTask = nil
             return task
         }
-        task?.cancel()
+        // Stopping the tap flushes conversion and closes upstream. Let the sole reader
+        // deliver that tail before acknowledging stop to the recorder.
         await source.stopCapture()
+        await task?.value
     }
 
     private func observe(_ chunk: AudioChunk) {

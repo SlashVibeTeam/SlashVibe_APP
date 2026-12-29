@@ -1,16 +1,17 @@
 import Foundation
 
-internal enum FocusedAgentTaskStopPolicy {
-    static func escapePressCount(
-        bundleIdentifier: String,
+enum FocusedAgentTaskStopPolicy: String, Sendable {
+    case codex = "com.openai.codex"
+    case claudeCode = "com.anthropic.claudefordesktop"
+
+    func escapePressCount(
         isTextInput: Bool,
         contextURL: String? = nil,
         contextTitle: String? = nil
     ) -> Int? {
         guard isTextInput else { return nil }
-        if bundleIdentifier == "com.openai.codex" { return 2 }
-        guard bundleIdentifier == "com.anthropic.claudefordesktop",
-              let contextURL, let url = URL(string: contextURL),
+        if self == .codex { return 2 }
+        guard let contextURL, let url = URL(string: contextURL),
               url.scheme == "app", url.host == "localhost",
               url.path.hasPrefix("/epitaxy/"), url.path.count > "/epitaxy/".count,
               let contextTitle, contextTitle.hasSuffix(" - Claude Code") else { return nil }

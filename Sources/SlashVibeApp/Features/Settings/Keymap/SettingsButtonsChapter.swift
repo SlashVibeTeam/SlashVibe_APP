@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
 /// Mapping file card: what the current file changed, import (preview first, then replace the whole file), export, show in Finder, and the instructions to copy for the Agent.
 /// When overriding a default position, the replaced core action is moved automatically to an empty slot, and a changed default cell can be restored individually.
 struct SettingsButtonsChapter: View {
-    @ObservedObject var keymap: KeymapCoordinator
+    let keymap: KeymapCoordinator
+    @State private var latest: KeymapSnapshot?
     /// Decides only whether to point out which positions need Accessibility permission; editing is never restricted.
     let accessibilityGranted: Bool
     let openAccessibilitySettings: () -> Void
@@ -44,7 +45,7 @@ struct SettingsButtonsChapter: View {
     @State private var column: CGFloat = 160
     private var gap: CGFloat { nightScaled(12) }
 
-    private var snapshot: KeymapSnapshot { keymap.snapshot }
+    private var snapshot: KeymapSnapshot { latest ?? keymap.snapshot }
     private var map: Keymap { snapshot.keymap }
 
     /// A position with a default action has been changed (globally or in any app).
@@ -57,6 +58,22 @@ struct SettingsButtonsChapter: View {
     }
 
     var body: some View {
+        Group {
+            if latest != nil || keymap.isLoaded {
+                editor
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task {
+            for await value in keymap.makeSnapshotStream() {
+                guard !Task.isCancelled else { return }
+                latest = value
+            }
+        }
+    }
+
+    private var editor: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.md) {
             VStack(spacing: 0) {
                 toolbar.frame(height: nightScaled(52))
@@ -350,7 +367,7 @@ struct SettingsButtonsChapter: View {
                         HStack {
                             Spacer()
                             SVIconButton.close(label: AppCopy.kmRemoveMapping) { keymap.removeCombo(trigger) }
-                                .disabled(!keymap.canEdit)
+                                .disabled(!snapshot.canEdit)
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -386,10 +403,10 @@ struct SettingsButtonsChapter: View {
             style = current != Keymap.defaultAction(for: trigger) ? .changed : current == .none ? .empty : .regular
         }
         let id = KeymapMenuID.cell(trigger)
-        return KeymapCell(value: value, style: style, isOpen: openMenu == id, accessibilityLabel: label, enabled: keymap.canEdit) {
+        return KeymapCell(value: value, style: style, isOpen: openMenu == id, accessibilityLabel: label, enabled: snapshot.canEdit) {
             toggleMenu(id, viaKeyboard: false)
         }
-        .keymapMenuTrigger(id, focus: $focusedTrigger, cornerRadius: Theme.Radius.control, enabled: keymap.canEdit) {
+        .keymapMenuTrigger(id, focus: $focusedTrigger, cornerRadius: Theme.Radius.control, enabled: snapshot.canEdit) {
             toggleMenu(id, viaKeyboard: true)
         }
         .frame(maxWidth: .infinity)
@@ -452,7 +469,7 @@ struct SettingsButtonsChapter: View {
         let reset: KeymapMenuItem
         if let scopeApp {
             reset = KeymapMenuItem(title: AppCopy.kmRemoveApp(KeymapAppNames.name(for: scopeApp)),
-                                   isEnabled: keymap.canEdit && appChangeCount(scopeApp) > 0) { keymap.removeApp(scopeApp) }
+                                   isEnabled: snapshot.canEdit && appChangeCount(scopeApp) > 0) { keymap.removeApp(scopeApp) }
         } else {
             reset = KeymapMenuItem(title: AppCopy.restoreDefaultSettings,
                                    isEnabled: snapshot.problem != nil || !snapshot.document.entries.isEmpty) { keymap.restoreDefaults() }
@@ -514,11 +531,15 @@ struct SettingsButtonsChapter: View {
 
     /// Place an action; if the replaced core action has no other key, move it to an empty slot and explain.
     private func assign(_ action: KeymapAction, to trigger: KeymapTrigger) {
-        let displaced = map.displacedCore(by: action, at: trigger, app: scopeApp)
-        let slot = keymap.place(action, at: trigger, app: scopeApp)
-        movedNote = displaced.map { core in
-            let name = Self.title(.builtin(core))
-            return slot.map { AppCopy.kmMoved(name, Self.triggerTitle($0)) } ?? AppCopy.kmNoKey(name)
+        let app = scopeApp
+        keymap.place(action, at: trigger, app: app) { displaced, slot in
+            Task { @MainActor in
+                guard scopeApp == app else { return }
+                movedNote = displaced.map { core in
+                    let name = Self.title(.builtin(core))
+                    return slot.map { AppCopy.kmMoved(name, Self.triggerTitle($0)) } ?? AppCopy.kmNoKey(name)
+                }
+            }
         }
     }
 
@@ -596,19 +617,20 @@ struct SettingsButtonsChapter: View {
         panel.allowedContentTypes = [.json]
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let data = try Data(contentsOf: url)
-            let document = KeymapFileCodec.decode(data)
-            if let problem = document.problem {
-                importMessage = ImportMessage(head: AppCopy.kmImportFailed(Self.describe(problem)),
-                                              detail: Self.technicalDetail(problem))
-                return
+        Task {
+            do {
+                let document = try await keymap.previewFile(at: url)
+                if let problem = document.problem {
+                    importMessage = ImportMessage(head: AppCopy.kmImportFailed(Self.describe(problem)),
+                                                  detail: Self.technicalDetail(problem))
+                    return
+                }
+                importMessage = nil
+                reviewImport(KeymapImportReview(document: document))
+            } catch {
+                importMessage = ImportMessage(head: AppCopy.kmImportFailed(L10n.Notices.Keymap.cannotReadChosenFile),
+                                              detail: String(describing: error))
             }
-            importMessage = nil
-            reviewImport(KeymapImportReview(data: data, document: document))
-        } catch {
-            importMessage = ImportMessage(head: AppCopy.kmImportFailed(L10n.Notices.Keymap.cannotReadChosenFile),
-                                          detail: String(describing: error))
         }
     }
 
@@ -617,10 +639,12 @@ struct SettingsButtonsChapter: View {
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "keymap.json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try keymap.exportData().write(to: url, options: .atomic)
-        } catch {
-            importMessage = ImportMessage(head: L10n.Notices.Keymap.saveFailedHead, detail: String(describing: error))
+        Task {
+            do {
+                try await keymap.export(to: url)
+            } catch {
+                importMessage = ImportMessage(head: L10n.Notices.Keymap.saveFailedHead, detail: String(describing: error))
+            }
         }
     }
 
@@ -665,8 +689,8 @@ struct SettingsButtonsChapter: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: Theme.Spacing.sm) {
-                SVPageButton(title: AppCopy.kmImport, disabled: !keymap.canEdit, action: importFile)
-                SVPageButton(title: AppCopy.kmExport, disabled: snapshot.problem != nil, action: exportFile)
+                SVPageButton(title: AppCopy.kmImport, disabled: !snapshot.canEdit, action: importFile)
+                SVPageButton(title: AppCopy.kmExport, disabled: !snapshot.canEdit, action: exportFile)
                 SVPageButton(title: AppCopy.kmReveal, action: revealFile)
                 Spacer(minLength: 0)
                 SVPageButton(title: AppCopy.kmCopyForAgent, action: copyForAgent)
@@ -688,121 +712,6 @@ struct SettingsButtonsChapter: View {
         pasteboard.clearContents()
         pasteboard.setString(AppCopy.kmAgentGuide(keymap.fileURL.path), forType: .string)
         copiedNote = true
-    }
-
-    // MARK: - Copy
-
-    static func title(_ action: KeymapAction) -> String {
-        switch action {
-        case .builtin(let builtin):
-            switch builtin {
-            case .sayToggle: AppCopy.kmTalkToggle
-            case .sayHold: AppCopy.kmTalkHold
-            case .confirm: AppCopy.kmConfirm
-            case .cancel: AppCopy.kmCancel
-            case .undo: AppCopy.kmUndo
-            case .windowNext: AppCopy.kmNextWindow
-            case .windowPrevious: AppCopy.kmPrevWindow
-            case .openSlashVibe: AppCopy.openSlashVibe
-            case .none: AppCopy.kmNone
-            }
-        case .steps(let steps):
-            if steps.count == 1, case .shortcut(let shortcut) = steps[0] {
-                shortcut.label
-            } else if steps.count == 1, case .script(let script) = steps[0] {
-                AppCopy.kmScriptValue(Self.scriptLanguageTitle(script.language))
-            } else {
-                AppCopy.kmStepsValue(steps.count)
-            }
-        }
-    }
-
-    static func scriptLanguageTitle(_ language: KeymapScript.Language) -> String {
-        switch language {
-        case .applescript: "AppleScript"
-        case .javascript: "JavaScript"
-        case .shell: "Shell"
-        }
-    }
-
-    static func triggerTitle(_ trigger: KeymapTrigger) -> String {
-        switch trigger {
-        case .single(let key, let press):
-            return "\(key.rawValue) \(pressTitle(press))"
-        case .combo(let held, let pressed, let press):
-            let second = press == .tap ? pressed.rawValue : "\(pressTitle(press)) \(pressed.rawValue)"
-            return AppCopy.kmComboTitle(held.rawValue, second)
-        }
-    }
-
-    static func pressTitle(_ press: KeymapPress) -> String {
-        switch press {
-        case .tap: AppCopy.press
-        case .double: AppCopy.doublePress
-        case .hold: AppCopy.hold
-        }
-    }
-
-    static func iconAsset(_ key: KeymapKey) -> String {
-        switch key {
-        case .key1: "OnboardingHardwareDictate"
-        case .key2: "OnboardingHardwareSend"
-        case .key3: "OnboardingHardwareCancel"
-        }
-    }
-
-    static func coreTitle(_ core: KeymapBuiltin.Core) -> String {
-        switch core {
-        case .say: AppCopy.kmSay
-        case .confirm: AppCopy.kmConfirm
-        case .cancel: AppCopy.kmCancel
-        case .undo: AppCopy.kmUndo
-        }
-    }
-
-    /// The parser's raw text goes only to developers; users see only "near line N".
-    private static func malformedLine(_ detail: String) -> String {
-        if let match = detail.range(of: #"line (\d+)"#, options: .regularExpression),
-           let number = Int(detail[match].dropFirst(5)) {
-            return L10n.Notices.Keymap.malformedAtLine(number)
-        }
-        return L10n.Notices.Keymap.malformed
-    }
-
-    static func technicalDetail(_ problem: KeymapFileProblem) -> String? {
-        if case .malformedJSON(let detail) = problem { return detail }
-        return nil
-    }
-
-    static func describe(_ problem: KeymapFileProblem) -> String {
-        switch problem {
-        case .malformedJSON(let detail): Self.malformedLine(detail)
-        case .notAKeymap: AppCopy.kmBrokenShape
-        case .unsupportedVersion(let version): AppCopy.kmBrokenVersion(version)
-        }
-    }
-
-    static func describe(_ reason: KeymapIssue.Reason) -> String {
-        switch reason {
-        case .notAnObject: AppCopy.kmIssueNotObject
-        case .missingKey: AppCopy.kmIssueMissingKey
-        case .firmwareKey(let key): AppCopy.kmIssueFirmwareKey(key)
-        case .unknownKey(let key): AppCopy.kmIssueUnknownKey(key)
-        case .unknownPress(let press): AppCopy.kmIssueUnknownPress(press)
-        case .comboModifierNotAllowed(let key): AppCopy.kmIssueComboModifier(key)
-        case .comboSameKey: AppCopy.kmIssueComboSameKey
-        case .missingAction: AppCopy.kmIssueMissingAction
-        case .unknownAction(let action): AppCopy.kmIssueUnknownAction(action)
-        case .holdOnlyAction: AppCopy.kmIssueHoldOnly
-        case .unknownStep(let step): AppCopy.kmIssueUnknownStep(step)
-        case .invalidShortcut(let text): AppCopy.kmIssueShortcut(text)
-        case .invalidURL(let text): AppCopy.kmIssueURL(text)
-        case .invalidWait: AppCopy.kmIssueWait
-        case .emptyValue(let name): AppCopy.kmIssueEmpty(name)
-        case .scriptTooLong: AppCopy.kmIssueScriptTooLong
-        case .invalidApp: AppCopy.kmIssueApp
-        case .overridden(let index): AppCopy.kmIssueOverridden(index)
-        }
     }
 }
 

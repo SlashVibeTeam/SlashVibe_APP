@@ -31,6 +31,7 @@ struct VoiceCompletionPipelineTests {
         ("\u{3002}", false, VoiceCaptureDelivery.focusedInput), // Chinese full stop only
         ("\u{597D}", true, VoiceCaptureDelivery.focusedInput), // Chinese "good"
         ("OK", true, VoiceCaptureDelivery.focusedInput),
+        ("practice preview", true, VoiceCaptureDelivery.tutorialPreview),
         ("3", true, VoiceCaptureDelivery.focusedInput),
         ("\u{4F60}\u{597D}\u{FF0C}\u{4E16}\u{754C}", true, VoiceCaptureDelivery.focusedInput), // Chinese "hello, world"
         ("original words", true, VoiceCaptureDelivery.screenOther),
@@ -53,6 +54,10 @@ struct VoiceCompletionPipelineTests {
 
         if !deliverable {
             #expect(decision == .discardEmpty)
+            let published = await publisher.snapshot()
+            #expect(published.isEmpty)
+        } else if delivery == .tutorialPreview {
+            #expect(decision == .deliverToTutorial)
             let published = await publisher.snapshot()
             #expect(published.isEmpty)
         } else if delivery == .screenOther {

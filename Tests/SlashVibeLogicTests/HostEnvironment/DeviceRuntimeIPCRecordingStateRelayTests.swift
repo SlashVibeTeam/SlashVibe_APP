@@ -2,30 +2,24 @@ import Foundation
 import Testing
 import SlashVibeDomain
 import SlashVibeDeviceProtocols
-@testable import SlashVibeDeviceClient
+import SlashVibeDeviceClient
 
-/// Contract test for the delivery rules of the recording state `0x2A`: the turn counter keeps increasing, start and stop are each sent once, and nothing is re-sent after a generation change.
 @Suite
 @MainActor
 struct DeviceRuntimeIPCRecordingStateRelayTests {
     @Test
     func eachRoundSendsOneStartAndOneStopAndRoundsIncrease() async throws {
-        let (states, continuation) = AsyncStream.makeStream(
-            of: ScreenConnectionState.self, bufferingPolicy: .bufferingNewest(16))
         let recorder = RecordingStateRecorder()
-        let relay = DeviceRuntimeIPCRecordingStateRelay(connectionStates: states, send: recorder.send)
-        defer { relay.stop(); continuation.finish() }
-        relay.start()
-        continuation.yield(ready(7))
-        await settle()
+        let relay = recorder.startRelay()
+        defer { relay.stop() }
+        try await recorder.connect(7)
 
         relay.recordingStarted()
         relay.recordingStopped()
         relay.recordingStarted()
         relay.recordingStopped()
 
-        // The device only accepts an increasing start and the stop of the same turn; the device only recognizes the turn if the stop arrives after the start.
-        try await waitUntil { recorder.deliveries.count == 4 }
+        try #require(await eventuallyHolds { await recorder.deliveries.count == 4 })
         #expect(recorder.deliveries.map(\.state) == [
             USBRecordingState(phase: .started, round: 1),
             USBRecordingState(phase: .stopped, round: 1),
@@ -37,69 +31,54 @@ struct DeviceRuntimeIPCRecordingStateRelayTests {
 
     @Test
     func nothingIsSentWithoutAReadyDeviceAndReadyDoesNotReplay() async throws {
-        let (states, continuation) = AsyncStream.makeStream(
-            of: ScreenConnectionState.self, bufferingPolicy: .bufferingNewest(16))
         let recorder = RecordingStateRecorder()
-        let relay = DeviceRuntimeIPCRecordingStateRelay(connectionStates: states, send: recorder.send)
-        defer { relay.stop(); continuation.finish() }
-        relay.start()
+        let relay = recorder.startRelay()
+        defer { relay.stop() }
 
         relay.recordingStarted()
         relay.recordingStopped()
-        continuation.yield(ready(7))
-        await settle()
+        try await recorder.connect(7)
+        relay.recordingStarted()
+        relay.recordingStopped()
 
-        // With no ready device there is no one to notify; a device becoming ready later does not get old turns re-sent.
-        #expect(recorder.deliveries.isEmpty)
+        try #require(await eventuallyHolds { await recorder.deliveries.last?.state.phase == .stopped })
+        #expect(recorder.deliveries.map(\.state) == [
+            USBRecordingState(phase: .started, round: 1),
+            USBRecordingState(phase: .stopped, round: 1),
+        ])
     }
 
     @Test
-    func reconnectDropsTheOpenRoundAndRoundsKeepIncreasing() async throws {
-        let (states, continuation) = AsyncStream.makeStream(
-            of: ScreenConnectionState.self, bufferingPolicy: .bufferingNewest(16))
+    func reconnectDropsQueuedAndOpenRoundsAndRoundsKeepIncreasing() async throws {
         let recorder = RecordingStateRecorder()
-        let relay = DeviceRuntimeIPCRecordingStateRelay(connectionStates: states, send: recorder.send)
-        defer { relay.stop(); continuation.finish() }
-        relay.start()
-        continuation.yield(ready(7))
-        await settle()
+        recorder.holdFirstWrite = true
+        let relay = recorder.startRelay()
+        defer {
+            relay.stop()
+            recorder.releaseFirstWrite()
+        }
+        try await recorder.connect(7)
 
-        // A stop with no reported start produces no notification.
         relay.recordingStopped()
         relay.recordingStarted()
-        try await waitUntil { recorder.deliveries.count == 1 }
+        try #require(await eventuallyHolds { await recorder.firstWriteIsWaiting })
+        relay.recordingStopped()
+        relay.recordingStarted()
 
-        continuation.yield(.disconnected)
-        continuation.yield(ready(8))
-        await settle()
+        try await recorder.connect(8)
         relay.recordingStopped()
         relay.recordingStarted()
         relay.recordingStopped()
+        recorder.releaseFirstWrite()
 
-        // On a device generation change the turn state is cleared: turns not ended before the change get no stop re-sent, later starts keep increasing, and belong to the new connection generation.
-        try await waitUntil { recorder.deliveries.count == 3 }
+        try #require(await eventuallyHolds { await recorder.deliveries.count == 3 })
+        #expect(recorder.firstWriteWasCancelled)
         #expect(recorder.deliveries.map(\.state) == [
             USBRecordingState(phase: .started, round: 1),
-            USBRecordingState(phase: .started, round: 2),
-            USBRecordingState(phase: .stopped, round: 2),
+            USBRecordingState(phase: .started, round: 3),
+            USBRecordingState(phase: .stopped, round: 3),
         ])
         #expect(recorder.deliveries.map(\.generation.rawValue) == [7, 8, 8])
-    }
-
-    private func ready(_ generation: UInt64) -> ScreenConnectionState {
-        ScreenConnectionState(phase: .ready,
-            bindingGeneration: EndpointBindingGeneration(rawValue: generation))
-    }
-
-    /// Connection state reaches the relay through an async stream; yield a few ticks to make sure the relay consumes it before subsequent calls.
-    private func settle() async {
-        for _ in 0..<20 { await Task.yield() }
-    }
-
-    private func waitUntil(_ condition: () async -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while !(await condition()), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(await condition())
     }
 }
 
@@ -110,9 +89,43 @@ private final class RecordingStateRecorder {
         let generation: EndpointBindingGeneration
     }
 
-    var deliveries: [Delivery] = []
+    private let connection = AsyncStream.makeStream(of: ScreenConnectionState.self, bufferingPolicy: .bufferingOldest(0))
+    private var firstWrite: CheckedContinuation<Void, Never>?
+    var firstWriteIsWaiting: Bool { firstWrite != nil }
+    var holdFirstWrite = false
+    private(set) var firstWriteWasCancelled = false
+    private(set) var deliveries: [Delivery] = []
 
-    func send(_ state: USBRecordingState, generation: EndpointBindingGeneration) async throws {
+    func startRelay() -> DeviceRuntimeIPCRecordingStateRelay {
+        let relay = DeviceRuntimeIPCRecordingStateRelay(connectionStates: connection.stream) { state, generation in
+            await self.send(state, generation: generation)
+        }
+        relay.start()
+        return relay
+    }
+
+    func connect(_ generation: UInt64) async throws {
+        let ready = ScreenConnectionState(phase: .ready, bindingGeneration: .init(rawValue: generation))
+        // A second unbuffered ready confirms the listener processed the previous binding change.
+        let input = connection.continuation
+        for _ in 0..<2 {
+            try #require(await eventuallyHolds {
+                if case .enqueued = input.yield(ready) { return true }
+                return false
+            })
+        }
+    }
+
+    func releaseFirstWrite() {
+        firstWrite?.resume()
+        firstWrite = nil
+    }
+
+    private func send(_ state: USBRecordingState, generation: EndpointBindingGeneration) async {
         deliveries.append(Delivery(state: state, generation: generation))
+        if holdFirstWrite && deliveries.count == 1 {
+            await withCheckedContinuation { firstWrite = $0 }
+            firstWriteWasCancelled = Task.isCancelled
+        }
     }
 }

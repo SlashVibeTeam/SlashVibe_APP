@@ -23,54 +23,58 @@ public struct FrozenWindow: Sendable, Equatable {
     }
 }
 
-/// Provider of the key-down frozen window. The publisher completes the binding at the same linearization point
-/// as anchor capture (`captureCurrentTarget`); the visual capture adapter obtains it through this protocol and does not resolve windows itself.
-public protocol FrozenWindowSource: Sendable {
-    @MainActor func frozenWindow() async -> FrozenWindow?
-}
-
-/// Exact binding from the AX focused window → CGWindowID (scene-routing.md "Window freezing and OCR").
-///
-/// A single path with no pid+z-order guessing fallback; if any step fails it returns nil:
-/// the caller logs a failure reason and explicitly determines that this session has no visual context.
-/// 1. Primary path: the AX window frame (`AXPosition` + `AXSize`) is exactly aligned with the `kCGWindowBounds` of the same-pid entry from `CGWindowListCopyWindowInfo`
-///    (both sides come from the same window server, in the same screen space);
-/// 2. Alternative exact path: hit-test the AX window's center point with `NSWindow.windowNumber(at:)` to directly get the
-///    topmost window number (public API, still anchored to the AX focused window, not a guess).
-@MainActor
-enum FocusedWindowBinder {
+/// Only matching windows of the original process are eligible. OCR can use a center hit
+/// to disambiguate them, but it can never add a candidate after key-down.
+struct FocusedWindowBinder: Sendable {
     /// Frame alignment tolerance (points): rounding differences between the AX and CG sides.
     private static let frameTolerance: CGFloat = 2
 
-    static func bind(windowElement: AXUIElement?, processIdentifier: pid_t) -> FrozenWindow? {
-        guard let windowElement else { return nil }
+    private let candidates: [FrozenWindow]
+
+    /// Capture the candidate set once. A later hit can only disambiguate these original windows.
+    init?(windowElement: AXUIElement, processIdentifier: pid_t) {
         let frozenAt = Date()
-        guard let frame = axFrame(of: windowElement) else { return nil }
-        let windowInfos = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
-        let candidates: [(windowID: CGWindowID, bounds: CGRect, title: String?)] = windowInfos.compactMap { info in
+        guard let frame = Self.axFrame(of: windowElement), !frame.isEmpty else { return nil }
+        let infos = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
+        self.init(frame: frame, processIdentifier: processIdentifier, frozenAt: frozenAt,
+                  windows: infos.compactMap { info in
             guard (info[kCGWindowOwnerPID as String] as? Int32) == processIdentifier,
-                  let windowID = info[kCGWindowNumber as String] as? Int else { return nil }
-            let bounds = CGRect(dictionaryRepresentation: info[kCGWindowBounds as String] as? NSDictionary ?? [:]) ?? .zero
-            let title = info[kCGWindowName as String] as? String
-            return (CGWindowID(windowID), bounds, title)
-        }
-        guard !candidates.isEmpty else { return nil }
-
-        // 1. Exact frame alignment
-        if let match = candidates.first(where: { framesMatch($0.bounds, frame) }) {
-            return FrozenWindow(windowID: match.windowID, frame: frame, owningPID: processIdentifier, title: match.title, frozenAt: frozenAt)
-        }
-
-        // 2. Center-point hit-test (public API: returns the topmost window number at that point)
-        let center = CGPoint(x: frame.midX, y: frame.midY)
-        let hitNumber = NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0)
-        if hitNumber != 0, let match = candidates.first(where: { $0.windowID == CGWindowID(hitNumber) }) {
-            return FrozenWindow(windowID: match.windowID, frame: frame, owningPID: processIdentifier, title: match.title, frozenAt: frozenAt)
-        }
-        return nil
+                  let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return (id, rect, info[kCGWindowName as String] as? String)
+        })
     }
 
-    private static func framesMatch(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+    init?(frame: CGRect, processIdentifier: pid_t, frozenAt: Date,
+          windows: [(id: CGWindowID, bounds: CGRect, title: String?)]) {
+        candidates = windows.compactMap { window in
+            guard window.id != 0, Self.framesMatch(window.bounds, frame) else { return nil }
+            return FrozenWindow(windowID: window.id, frame: frame, owningPID: processIdentifier,
+                                title: window.title, frozenAt: frozenAt)
+        }
+        guard !candidates.isEmpty else { return nil }
+    }
+
+    func bind(hitTest: @Sendable (CGPoint) async -> Int = { point in
+        await MainActor.run { NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) }
+    }) async -> FrozenWindow? {
+        guard !Task.isCancelled, let first = candidates.first else { return nil }
+        if candidates.count == 1 { return first }
+        // AX uses the top left of the primary display. AppKit uses the bottom left.
+        let point = CGPoint(x: first.frame.midX, y: CGDisplayBounds(CGMainDisplayID()).maxY - first.frame.midY)
+        let number = await hitTest(point)
+        guard !Task.isCancelled, let id = CGWindowID(exactly: number) else { return nil }
+        return candidates.first { $0.windowID == id }
+    }
+
+    static func matches(_ frozen: FrozenWindow, window: AXUIElement) -> Bool {
+        guard AXUIElementSetMessagingTimeout(window, 0.1) == .success,
+              let frame = axFrame(of: window) else { return false }
+        return framesMatch(frozen.frame, frame)
+    }
+
+    static func framesMatch(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
         abs(lhs.origin.x - rhs.origin.x) <= frameTolerance
             && abs(lhs.origin.y - rhs.origin.y) <= frameTolerance
             && abs(lhs.width - rhs.width) <= frameTolerance
@@ -80,10 +84,10 @@ enum FocusedWindowBinder {
     private static func axFrame(of element: AXUIElement) -> CGRect? {
         var positionValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue) == .success,
-              let positionValue else { return nil }
+              let positionValue, CFGetTypeID(positionValue) == AXValueGetTypeID() else { return nil }
         var sizeValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success,
-              let sizeValue else { return nil }
+              let sizeValue, CFGetTypeID(sizeValue) == AXValueGetTypeID() else { return nil }
         var position = CGPoint.zero
         var size = CGSize.zero
         guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &position),

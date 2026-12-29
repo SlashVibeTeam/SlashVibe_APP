@@ -46,7 +46,7 @@ public actor DeviceFirmwareRemoteUpdateFlow {
 
     private var current = DeviceFirmwareRemotePlanSnapshot()
     private var isInstalling = false
-    private var subscribers: [UUID: AsyncStream<DeviceFirmwareRemotePlanSnapshot>.Continuation] = [:]
+    private let snapshots = AsyncStreamFanout<DeviceFirmwareRemotePlanSnapshot>(retainsLatest: true)
     /// The manifest most recently fetched successfully; reused when re-deciding from local records after install wraps up, with no extra network access.
     private var lastManifest: UpdateManifest?
 
@@ -70,6 +70,7 @@ public actor DeviceFirmwareRemoteUpdateFlow {
         self.registry = registry
         self.appVersion = appVersion
         self.channel = channel
+        snapshots.yield(current)
     }
 
     // MARK: - Manifest verdict
@@ -268,12 +269,7 @@ public actor DeviceFirmwareRemoteUpdateFlow {
     }
 
     public func makeSnapshotStream() -> AsyncStream<DeviceFirmwareRemotePlanSnapshot> {
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            subscribers[id] = continuation
-            continuation.yield(current)
-            continuation.onTermination = { [weak self] _ in Task { await self?.removeSubscriber(id) } }
-        }
+        snapshots.subscribe(.bufferingNewest(1))
     }
 
     private func commitStatus(_ status: DeviceFirmwareRemotePlanStatus) {
@@ -287,12 +283,6 @@ public actor DeviceFirmwareRemoteUpdateFlow {
     private func commit(_ value: DeviceFirmwareRemotePlanSnapshot) {
         guard current != value else { return }
         current = value
-        for subscriber in subscribers.values {
-            subscriber.yield(value)
-        }
-    }
-
-    private func removeSubscriber(_ id: UUID) {
-        subscribers[id] = nil
+        snapshots.yield(value)
     }
 }

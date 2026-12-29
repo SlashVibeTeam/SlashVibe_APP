@@ -14,20 +14,29 @@ actor StubLinkServer: DevicePluginLinkServerPort {
     private(set) var stopped = false
     /// Plugins that currently have an active connection: sendShutdown reports delivery for them.
     private var liveConnections: Set<String> = []
+    private var links: [String: DevicePluginLink] = [:]
+
+    private func link(for pluginID: String) -> DevicePluginLink {
+        if let link = links[pluginID] { return link }
+        let link = DevicePluginLink(pluginID)
+        links[pluginID] = link
+        return link
+    }
+
     private(set) var shutdownRequests: [String] = []
     private var connectionContinuations: [UUID: AsyncStream<DevicePluginConnectionEvent>.Continuation] = [:]
-    let controlEvents: AsyncStream<DevicePluginControlEvent>
-    let controlContinuation: AsyncStream<DevicePluginControlEvent>.Continuation
-    let frameEvents: AsyncStream<DevicePluginFrameEvent>
-    let frameContinuation: AsyncStream<DevicePluginFrameEvent>.Continuation
-    let micEvents: AsyncStream<DeviceMicCommandEvent>
-    let micContinuation: AsyncStream<DeviceMicCommandEvent>.Continuation
+    let controlEvents: AsyncStream<DevicePluginInbound<DevicePluginControlEvent>>
+    let controlContinuation: AsyncStream<DevicePluginInbound<DevicePluginControlEvent>>.Continuation
+    let frameEvents: AsyncStream<DevicePluginInbound<DevicePluginFrameEvent>>
+    let frameContinuation: AsyncStream<DevicePluginInbound<DevicePluginFrameEvent>>.Continuation
+    let micEvents: AsyncStream<DevicePluginInbound<DeviceMicCommandEvent>>
+    let micContinuation: AsyncStream<DevicePluginInbound<DeviceMicCommandEvent>>.Continuation
     let pageEvents: AsyncStream<DevicePluginPageEvent>
     let pageContinuation: AsyncStream<DevicePluginPageEvent>.Continuation
-    let viewEvents: AsyncStream<DevicePluginViewEvent>
-    let viewContinuation: AsyncStream<DevicePluginViewEvent>.Continuation
-    let speakerPCMEvents: AsyncStream<DevicePluginSpeakerPCMEvent>
-    let speakerPCMContinuation: AsyncStream<DevicePluginSpeakerPCMEvent>.Continuation
+    let viewEvents: AsyncStream<DevicePluginInbound<DevicePluginViewEvent>>
+    let viewContinuation: AsyncStream<DevicePluginInbound<DevicePluginViewEvent>>.Continuation
+    let speakerPCMEvents: AsyncStream<DevicePluginInbound<DevicePluginSpeakerPCMEvent>>
+    let speakerPCMContinuation: AsyncStream<DevicePluginInbound<DevicePluginSpeakerPCMEvent>>.Continuation
     private(set) var sentNotices: [(pluginID: String, notice: DevicePluginDisplayNotice)] = []
     private(set) var sentJoystickEvents: [(pluginID: String, event: DevicePluginJoystickEvent)] = []
     private(set) var sentKeyEvents: [(pluginID: String, event: DevicePluginKeyEvent)] = []
@@ -37,15 +46,15 @@ actor StubLinkServer: DevicePluginLinkServerPort {
     private(set) var violations: [(pluginID: String, message: String)] = []
 
     init() {
-        (controlEvents, controlContinuation) = AsyncStream.makeStream(of: DevicePluginControlEvent.self)
+        (controlEvents, controlContinuation) = AsyncStream.makeStream(of: DevicePluginInbound<DevicePluginControlEvent>.self)
         (frameEvents, frameContinuation) = AsyncStream.makeStream(
-            of: DevicePluginFrameEvent.self,
+            of: DevicePluginInbound<DevicePluginFrameEvent>.self,
             bufferingPolicy: .bufferingNewest(1))
-        (micEvents, micContinuation) = AsyncStream.makeStream(of: DeviceMicCommandEvent.self)
+        (micEvents, micContinuation) = AsyncStream.makeStream(of: DevicePluginInbound<DeviceMicCommandEvent>.self)
         (pageEvents, pageContinuation) = AsyncStream.makeStream(of: DevicePluginPageEvent.self)
         (viewEvents, viewContinuation) = AsyncStream.makeStream(
-            of: DevicePluginViewEvent.self, bufferingPolicy: .bufferingNewest(1))
-        (speakerPCMEvents, speakerPCMContinuation) = AsyncStream.makeStream(of: DevicePluginSpeakerPCMEvent.self)
+            of: DevicePluginInbound<DevicePluginViewEvent>.self, bufferingPolicy: .bufferingNewest(1))
+        (speakerPCMEvents, speakerPCMContinuation) = AsyncStream.makeStream(of: DevicePluginInbound<DevicePluginSpeakerPCMEvent>.self)
     }
 
     func setStartError(_ error: DevicePluginLinkServerError?) {
@@ -109,7 +118,10 @@ actor StubLinkServer: DevicePluginLinkServerPort {
     func emit(_ event: DevicePluginConnectionEvent) {
         switch event {
         case .connected(let pluginID): liveConnections.insert(pluginID)
-        case .rejected(let pluginID), .closed(let pluginID), .heartbeatTimedOut(let pluginID):
+        case .closed(let pluginID):
+            links.removeValue(forKey: pluginID)?.close()
+            liveConnections.remove(pluginID)
+        case .rejected(let pluginID), .heartbeatTimedOut(let pluginID):
             liveConnections.remove(pluginID)
         case .ready, .protocolError: break
         }
@@ -125,15 +137,21 @@ actor StubLinkServer: DevicePluginLinkServerPort {
     }
 
     func emitControl(_ event: DevicePluginControlEvent) {
-        controlContinuation.yield(event)
+        switch event {
+        case .displayStartRequested(let id, _), .displayStopRequested(let id):
+            controlContinuation.yield((link(for: id), event))
+        }
     }
 
     func emitFrame(_ event: DevicePluginFrameEvent) {
-        frameContinuation.yield(event)
+        frameContinuation.yield((link(for: event.pluginID), event))
     }
 
     func emitMicCommand(_ event: DeviceMicCommandEvent) {
-        micContinuation.yield(event)
+        switch event {
+        case .subscribeRequested(let id, _), .unsubscribeRequested(let id):
+            micContinuation.yield((link(for: id), event))
+        }
     }
 
     func emitPage(_ event: DevicePluginPageEvent) {
@@ -141,11 +159,11 @@ actor StubLinkServer: DevicePluginLinkServerPort {
     }
 
     func emitView(_ event: DevicePluginViewEvent) {
-        viewContinuation.yield(event)
+        viewContinuation.yield((link(for: event.pluginID), event))
     }
 
     func emitSpeakerPCM(_ event: DevicePluginSpeakerPCMEvent) {
-        speakerPCMContinuation.yield(event)
+        speakerPCMContinuation.yield((link(for: event.pluginID), event))
     }
 
     /// Page-surface messages and language switching have no assertion surface here: acceptance for the plugin page channel is in the sdk's page examples.
@@ -169,20 +187,20 @@ actor StubLinkServer: DevicePluginLinkServerPort {
         sentKeyEvents.filter { $0.pluginID == pluginID }.map(\.event)
     }
 
-    func sendDisplayNotice(_ notice: DevicePluginDisplayNotice, to pluginID: String) {
-        sentNotices.append((pluginID, notice))
+    func sendDisplayNotice(_ notice: DevicePluginDisplayNotice, to link: DevicePluginLink) {
+        sentNotices.append((link.pluginID, notice))
     }
 
-    func sendJoystickEvent(_ event: DevicePluginJoystickEvent, to pluginID: String) {
-        sentJoystickEvents.append((pluginID, event))
+    func sendJoystickEvent(_ event: DevicePluginJoystickEvent, to link: DevicePluginLink) {
+        sentJoystickEvents.append((link.pluginID, event))
     }
 
-    func sendKeyEvent(_ event: DevicePluginKeyEvent, to pluginID: String) {
-        sentKeyEvents.append((pluginID, event))
+    func sendKeyEvent(_ event: DevicePluginKeyEvent, to link: DevicePluginLink) {
+        sentKeyEvents.append((link.pluginID, event))
     }
 
-    func sendMicNotice(_ notice: DeviceMicNotice, to pluginID: String) {
-        sentMicNotices.append((pluginID, notice))
+    func sendMicNotice(_ notice: DeviceMicNotice, to link: DevicePluginLink) {
+        sentMicNotices.append((link.pluginID, notice))
     }
 
     func sendDisplayAvailable(to pluginID: String) {
@@ -194,10 +212,10 @@ actor StubLinkServer: DevicePluginLinkServerPort {
     }
 
     /// Audio delivery is not asserted here: the subscribe/terminate surface is pinned by the stubs in DeviceMicPluginIngressTests.
-    func sendMicAudio(_ pcm: Data, to pluginID: String) async {}
+    func sendMicAudio(_ pcm: Data, to subscription: DeviceMicSubscription) async {}
 
-    func closeForProtocolViolation(pluginID: String, message: String) {
-        violations.append((pluginID, message))
+    func closeForProtocolViolation(link: DevicePluginLink, message: String) {
+        violations.append((link.pluginID, message))
     }
 }
 
@@ -245,7 +263,8 @@ actor StubDisplaySink: DevicePluginDisplaySinkPort {
             activationHeldCount += 1
             await withCheckedContinuation { activationGate = $0 }
         }
-        return activationValue
+        // Like the IPC client, a cancelled caller loses the activation reply.
+        return Task.isCancelled ? .deviceUnavailable : activationValue
     }
 
     func deactivate() async {

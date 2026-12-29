@@ -438,7 +438,12 @@ public actor DeviceRuntimeIPCServer {
             let wire = try DeviceRuntimeIPCJSON.decode(DeviceRuntimeIPCRequestBoardLEDArgs.self, from: args)
             return DeviceRuntimeIPCJSON.encode(try await ports.requestBoardLED(wire.enabled))
         case .maintenanceAcquireSession:
+            guard case .session = phase else { throw CDCTransportError.notConnected }
             let session = try await ports.maintenance.acquireFirmwareUpdateSession()
+            guard case .session = phase else {
+                await session.release()
+                throw CDCTransportError.maintenanceSessionReleased
+            }
             let sessionId = UUID().uuidString
             startFirmwareSessionPump(sessionId: sessionId, session: session)
             return DeviceRuntimeIPCJSON.encode(sessionId)
@@ -534,10 +539,8 @@ public actor DeviceRuntimeIPCServer {
     private func startFirmwareSessionPump(sessionId: String, session: any FirmwareMaintenanceSession) {
         let pump = Task.detached(priority: .high) { [weak self] in
             for await event in session.events {
-                await self?.forwardEvent(
-                    .firmwareSessionEvents,
-                    DeviceRuntimeIPCJSON.encode(DeviceRuntimeIPCFirmwareSessionEventWire(
-                        sessionId: sessionId, event: event)))
+                let wire = DeviceRuntimeIPCFirmwareSessionEventWire(sessionId: sessionId, event: event)
+                await self?.forwardEvent(.firmwareSessionEvents, DeviceRuntimeIPCJSON.encode(wire))
             }
         }
         otaSessions[sessionId] = (session, pump)
@@ -570,36 +573,35 @@ public actor DeviceRuntimeIPCServer {
     // MARK: - socket
 
     private func teardown(closeListen: Bool) async {
-        let onEnd = configuration.onSessionEnd
         switch phase {
         case .listening(let listenFD, let acceptTask):
             acceptTask.cancel()
             Darwin.close(listenFD)
             unlink(configuration.socketPath)
-        case .session(let fd, let readerTask):
+        case .session(_, let readerTask):
+            // The sender closes the shared descriptor, including on a failed write.
             readerTask.cancel()
-            Darwin.close(fd)
             unlink(configuration.socketPath)
-        case .idle, .stopped:
+        case .idle:
             if closeListen { unlink(configuration.socketPath) }
+        case .stopped: return
         }
+        // Revoke registration before waiting for any release. An acquisition
+        // suspended in the CDC owner must return its own grant when it resumes.
+        phase = .stopped
         for pump in pumpTasks { pump.cancel() }
         pumpTasks = []
-        for (_, entry) in otaSessions {
+        while let id = otaSessions.keys.first, let entry = otaSessions.removeValue(forKey: id) {
             entry.pump.cancel()
             await entry.session.release()
         }
-        otaSessions = [:]
         handshakeDone = false
         pendingRequests = 0
         lastCapabilities = nil
         failReversePending()
         await sender?.close()
         sender = nil
-        phase = .stopped
-        if let onEnd {
-            await onEnd()
-        }
+        await configuration.onSessionEnd?()
     }
 
     private func makeListeningSocket(at path: String) throws -> Int32 {

@@ -16,8 +16,8 @@ enum CaptureLineStartOutcome {
 ///
 /// Constraints (docs/modules/VoiceInput/capture-settlement.md "Capture Line Component"):
 /// - Capture start and stop are driven only by user input; this type is unaware of session state-machine progress.
-/// - Audio chunks already buffered can still be consumed after stop (preroll semantics); the session-side audio pump drains them once the connection is ready.
-@MainActor
+/// - The local reader starts as soon as capture opens. Only its bounded upload buffer waits for recognition.
+@VoiceCaptureActor
 final class DictationCaptureLine {
     private let audioInputSource: any AudioInputSource
     private let audioRecorder: (any DictationAudioRecorder)?
@@ -26,14 +26,14 @@ final class DictationCaptureLine {
     private let recordingCue: (any DictationRecordingCuePort)?
     private let logHandler: @Sendable (String, LogLevel) -> Void
 
-    /// Audio stream of this capture; nil = not started. The stream is produced as usual when the recording side-channel is off, it is just not persisted.
-    private(set) var stream: AsyncThrowingStream<AudioChunk, Error>?
-    private(set) var recordingSession: (any DictationAudioRecordingSession)?
-    private(set) var captureMeter: AudioCaptureMeter?
-    /// Whether the audio pump has started (it only begins consuming the capture stream after the connection is opened); buffering before the pump does not count toward the empty-capture check.
-    private(set) var pumpStarted = false
+    private(set) var buffer: DictationAudioBuffer?
+    private var recordingSession: (any DictationAudioRecordingSession)?
+    private var opening: Task<AsyncThrowingStream<AudioChunk, Error>, Error>?
+    private var previousStop: Task<Void, Never>?
+    private var reader: Task<Void, Never>?
+    private var stopTask: Task<Void, Never>?
     /// true = stop intent has been expressed or finalization has taken over; used to tell an unexpected audio-pump termination apart from the finalization path.
-    private(set) var captureEndExpected = false
+    private var captureEndExpected = false
     /// This capture has reported start to the device and has not yet reported stop.
     private var recordingCueOpen = false
 
@@ -42,14 +42,14 @@ final class DictationCaptureLine {
 
     /// Recording start/stop of this capture: capture actually started → stop intent. Very-short discard is judged by this duration
     ///(`VoiceSessionCompletion.sessionDuration` is the settlement wall clock including handshake and finalization wait; the two must not be mixed).
-    private(set) var recordingStartedAt: Date?
-    private(set) var recordingEndedAt: Date?
+    private var recordingStartedAt: ContinuousClock.Instant?
+    private var recordingEndedAt: ContinuousClock.Instant?
 
     /// Recording duration of this capture (seconds); nil = capture not started. Frozen after stop, no longer grows with the wall clock.
     var recordedDuration: TimeInterval? {
         guard let startedAt = recordingStartedAt else { return nil }
-        let end = recordingEndedAt ?? Date()
-        return max(0, end.timeIntervalSince(startedAt))
+        let duration = startedAt.duration(to: recordingEndedAt ?? .now).components
+        return max(0, Double(duration.seconds) + Double(duration.attoseconds) / 1e18)
     }
 
     init(
@@ -75,12 +75,19 @@ final class DictationCaptureLine {
         source: PhysicalControlSourceKind,
         recordAudio: Bool,
         sampleRate: Int,
-        willStart: @MainActor () -> Void = {},
-        shouldContinue: @MainActor () -> Bool
+        willStart: @VoiceCaptureActor () -> Void = {},
+        onInputLoss: @escaping @VoiceCaptureActor () async -> Void = {},
+        shouldContinue: @VoiceCaptureActor () -> Bool
     ) async -> CaptureLineStartOutcome {
+        // The input source has no per-attempt stop token. Reuse it only after a cancelled open
+        // has returned and been stopped, even if the source ignored cancellation.
+        await previousStop?.value
+        guard shouldContinue() else { return .superseded }
+        previousStop = nil
         self.sampleRate = sampleRate
         if let routable = audioInputSource as? any RoutableAudioInputSource {
             await routable.prepare(for: source)
+            guard shouldContinue() else { return .superseded }
         }
 
         // The microphone permission gate precedes capture: when unauthorized, engine start throws directly, and the permission prompt is asynchronous —
@@ -98,74 +105,103 @@ final class DictationCaptureLine {
         guard shouldContinue() else { return .superseded }
 
         willStart()
+        let stream: AsyncThrowingStream<AudioChunk, Error>
         do {
-            stream = try await audioInputSource.startCapture()
+            stream = try await openMicrophone(sampleRate: sampleRate)
         } catch {
             logHandler("capture start failed: \(error)", .error)
             guard shouldContinue() else { return .superseded }
+            opening = nil
             if let routable = audioInputSource as? any RoutableAudioInputSource {
                 await routable.prepare(for: source)
+                guard shouldContinue() else { return .superseded }
             }
             try? await sleepClock.sleep(for: .milliseconds(200))
             guard shouldContinue() else { return .superseded }
             do {
-                stream = try await audioInputSource.startCapture()
+                stream = try await openMicrophone(sampleRate: sampleRate)
             } catch {
                 logHandler("capture start retry failed: \(error)", .error)
                 guard shouldContinue() else { return .superseded }
+                opening = nil
                 return .captureStartFailed
             }
         }
         guard shouldContinue() else { return .superseded }
-        recordingStartedAt = Date()
+        opening = nil
+        recordingStartedAt = .now
 
         // The recording side-channel shares its source with the ASR line: persist only after capture is confirmed available; sample rate matches what is sent
         if recordAudio {
             recordingSession = audioRecorder?.startRecording(sampleRate: sampleRate)
         }
-        captureMeter = recordingSession == nil ? nil : AudioCaptureMeter()
+        let buffer = DictationAudioBuffer()
+        self.buffer = buffer
+        reader = Task { [weak self, recordingSession, logHandler] in
+            let endedNormally = await buffer.record(stream, to: recordingSession, log: logHandler)
+            guard let self, self.buffer === buffer else { return }
+            self.reader = nil
+            if !endedNormally || !self.captureEndExpected { await onInputLoss() }
+        }
         // Stop arrived before startup completed (keyUp received during the permission prompt / start retry; endCapture already
         // set the flag): stop as soon as startup completes, closing off "the microphone cannot be turned off"; buffered chunks can still be drained by the audio pump.
         // Such a round never actually recorded, so it does not report start to the device.
         if captureEndExpected {
-            await audioInputSource.stopCapture()
+            await stopIfNotEnded()
         } else {
-            await openRecordingCue()
+            await openRecordingCue(shouldContinue: shouldContinue)
         }
         return .started
     }
 
+    private func openMicrophone(sampleRate: Int) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        let task = Task { [audioInputSource] in
+            try Task.checkCancellation()
+            return try await audioInputSource.startCapture(sampleRate: sampleRate)
+        }
+        opening = task
+        return try await task.value
+    }
+
     // MARK: - Stop and finalization
 
-    /// Express stop intent and stop capture (unconditional): shared by overlay stop and failure paths.
+    /// Mark immediately, even before the permission prompt or route startup returns. Stopping an
+    /// unopened source would clear its forced route and could select the wrong microphone on resume.
     func endCapture() async {
         captureEndExpected = true
         markRecordingEnded()
-        await audioInputSource.stopCapture()
-        await closeRecordingCue()
+        guard buffer != nil else { return }
+        if let stopTask {
+            await stopTask.value
+            return
+        }
+        let task = Task {
+            await audioInputSource.stopCapture()
+            if let recordingEndedAt {
+                let delay = VoiceCaptureSessionRunner.elapsedMilliseconds(recordingEndedAt.duration(to: .now))
+                logHandler("capture stopped requestToStopMs=\(delay)", .debug)
+            }
+            await closeRecordingCue()
+        }
+        stopTask = task
+        await task.value
     }
 
-    /// Conditional stop at the finalization-drain entry: if stop intent was already expressed, do not stop again
-    /// (the number of stop calls on the capture source is test-observable behavior and must not be swallowed by making it idempotent).
     func stopIfNotEnded() async {
-        guard !captureEndExpected else { return }
-        captureEndExpected = true
-        markRecordingEnded()
-        await audioInputSource.stopCapture()
-        await closeRecordingCue()
+        await endCapture()
     }
 
     private func markRecordingEnded() {
         if recordingEndedAt == nil {
-            recordingEndedAt = Date()
+            recordingEndedAt = .now
         }
     }
 
     /// Only a capture actually running on the device microphone notifies the device; a round that fell back to another microphone plays no tone.
-    private func openRecordingCue() async {
+    private func openRecordingCue(shouldContinue: @VoiceCaptureActor () -> Bool) async {
         guard let recordingCue,
               let routable = audioInputSource as? any RoutableAudioInputSource,
-              await routable.isCapturingFromDeviceMicrophone()
+              await routable.isCapturingFromDeviceMicrophone(), shouldContinue(), !captureEndExpected
         else { return }
         recordingCueOpen = true
         await recordingCue.recordingStarted()
@@ -178,26 +214,14 @@ final class DictationCaptureLine {
         await recordingCue?.recordingStopped()
     }
 
-    func markPumpStarted() {
-        pumpStarted = true
+    /// The source closes its stream on stop. Never wait for transport to finish a recoverable recording.
+    func drainRecording() async {
+        await endCapture()
+        await reader?.value
     }
 
-    /// Manual drain when the pump never started: pour buffered chunks into the recording side-channel (used only by failure paths that keep the recording on interruption).
-    func drainUnpumpedStream() async {
-        guard !pumpStarted, let stream else { return }
-        do {
-            for try await chunk in stream {
-                recordingSession?.append(chunk.data)
-                captureMeter?.add(chunk.data.count)
-            }
-        } catch {
-            logHandler("interrupted capture drain failed: \(error.localizedDescription)", .warning)
-        }
-    }
-
-    /// Empty-capture check: the pump started but received 0 bytes throughout (input source missing, etc.), same criterion as WS_NO_SPEECH.
     var isEmptyCapture: Bool {
-        pumpStarted && captureMeter?.totalBytes == 0
+        recordingSession != nil && buffer?.totalBytes == 0
     }
 
     /// Measured duration of persisted audio (s16le mono byte conversion, same basis as record-page playback).
@@ -228,27 +252,28 @@ final class DictationCaptureLine {
 
     // MARK: - Session boundaries
 
-    /// New session start: clear the previous capture state.
     func resetForNewSession() {
-        stream = nil
+        buffer = nil
         recordingSession = nil
-        captureMeter = nil
-        pumpStarted = false
+        stopTask = nil
         captureEndExpected = false
         sampleRate = nil
         recordingStartedAt = nil
         recordingEndedAt = nil
     }
 
-    /// Session termination (teardown): stop capture; setting captureEndExpected suppresses the late pump-termination check.
     func reset() async {
-        stream = nil
-        captureMeter = nil
-        pumpStarted = false
-        captureEndExpected = true
+        if let opening {
+            self.opening = nil
+            opening.cancel()
+            previousStop = Task { [audioInputSource] in
+                if case .success = await opening.result { await audioInputSource.stopCapture() }
+            }
+        }
+        buffer?.stopUpload()
+        await drainRecording()
+        buffer = nil
         recordingStartedAt = nil
         recordingEndedAt = nil
-        await audioInputSource.stopCapture()
-        await closeRecordingCue()
     }
 }

@@ -3,9 +3,91 @@ import SlashVibeDeviceProtocols
 import Testing
 @testable import SlashVibeInfrastructure
 import SlashVibeDomain
+import SlashVibeApplication
 
 @Suite("SQLiteDictationRecordStore")
 struct SQLiteDictationRecordStoreTests {
+    @Test(.bug(id: "clear-history-active-audio", "Clearing history removed a recording before it was saved"))
+    func clearOnlyRemovesAudioOwnedByDeletedRows() async throws {
+        let fixture = makeFixture()
+        defer { fixture.tearDown() }
+        try fixture.createAudioFile(named: "saved.wav")
+        try fixture.createAudioFile(named: "pending.wav")
+        try await fixture.store.append(makeRecord(text: "saved", audioFileName: "saved.wav"))
+        try await fixture.store.deleteAllRecords()
+        #expect(try await fixture.store.latestRecords().isEmpty)
+        #expect(!fixture.audioFileExists(named: "saved.wav"))
+        #expect(fixture.audioFileExists(named: "pending.wav"))
+    }
+
+    @Test
+    func retentionRemovesExpiredAudioWithoutOpeningHistory() async throws {
+        let fixture = makeFixture()
+        defer { fixture.tearDown() }
+        try fixture.createAudioFile(named: "old.wav")
+        try await fixture.store.append(makeRecord(text: "old", offset: -8 * 86_400, audioFileName: "old.wav"))
+        await DictationHistoryCoordinator(store: fixture.store).applyRetention(days: 7)
+        #expect(try await fixture.store.latestRecords().isEmpty)
+        #expect(!fixture.audioFileExists(named: "old.wav"))
+    }
+
+    @Test
+    func exportChecksThePersistedTakeAfterThePanelCloses() async throws {
+        let fixture = makeFixture()
+        defer { fixture.tearDown() }
+        let take = makeRecord(text: "saved", audioFileName: "saved.wav")
+        try fixture.createAudioFile(named: "saved.wav")
+        try await fixture.store.append(take)
+        let source = fixture.audioDirectory.appendingPathComponent("saved.wav")
+        let bytes = try Data(contentsOf: source)
+        let destination = fixture.root.appendingPathComponent("export.wav")
+        try await fixture.store.exportAudio(id: take.id, to: destination)
+        #expect(try Data(contentsOf: destination) == bytes)
+        try Data("replace me".utf8).write(to: destination)
+        try await fixture.store.exportAudio(id: take.id, to: destination)
+        #expect(try Data(contentsOf: destination) == bytes)
+        let alias = fixture.root.appendingPathComponent("alias.wav")
+        try FileManager.default.linkItem(at: source, to: alias)
+        for url in [alias, source, fixture.audioDirectory] {
+            await #expect(throws: (any Error).self) { try await fixture.store.exportAudio(id: take.id, to: url) }
+            #expect(try Data(contentsOf: source) == bytes)
+        }
+        try await fixture.store.deleteRecord(id: take.id)
+        await #expect(throws: DictationRecordError.recordNotFound) {
+            try await fixture.store.exportAudio(id: take.id, to: destination)
+        }
+        #expect(try Data(contentsOf: destination) == bytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).allSatisfy { !$0.hasPrefix(".export-") })
+    }
+
+    @Test(.bug(id: "record-export-overwrite", "A failed export deleted the user's previous file"))
+    func interruptedExportPreservesExistingFileAndAllowsAnotherRecording() async throws {
+        let fixture = makeFixture()
+        let files = ExportWitness()
+        defer { files.resume.signal(); fixture.tearDown() }
+        let store = SQLiteDictationRecordStore(database: fixture.database, audioDirectoryURL: fixture.audioDirectory) { _, destination in
+            try Data("partial".utf8).write(to: destination)
+            files.pause()
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        let take = makeRecord(text: "saved", audioFileName: "saved.wav")
+        try fixture.createAudioFile(named: "saved.wav")
+        try await store.append(take)
+        let destination = fixture.root.appendingPathComponent("export.wav")
+        let previous = Data("precious".utf8)
+        try previous.write(to: destination)
+        let export = Task { try await store.exportAudio(id: take.id, to: destination) }
+        try #require(await eventuallyHolds { files.copyStarted })
+        let next = makeRecord(text: "next")
+        try await store.append(next)
+        #expect(try await store.record(forID: next.id).rawText == "next")
+        #expect(!files.timedOut)
+        files.resume.signal()
+        await #expect(throws: (any Error).self) { try await export.value }
+        #expect(try Data(contentsOf: destination) == previous)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).allSatisfy { !$0.hasPrefix(".export-") })
+    }
+
     @Test
     func sourceContextRoundTripsAfterReopenAndRetry() async throws {
         let fixture = makeFixture()
@@ -330,4 +412,18 @@ private func makeRecord(
         polishStatus: polishStatus,
         noSpeech: noSpeech
     )
+}
+
+private final class ExportWitness: @unchecked Sendable {
+    let resume = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var started = false
+    private var timeout = false
+    var copyStarted: Bool { lock.withLock { started } }
+    var timedOut: Bool { lock.withLock { timeout } }
+
+    func pause() {
+        lock.withLock { started = true }
+        if resume.wait(timeout: .now() + 5) == .timedOut { lock.withLock { timeout = true } }
+    }
 }

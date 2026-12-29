@@ -68,8 +68,7 @@ struct OnboardingFlowView: View {
         permissions.microphone == .granted && permissions.accessibilityGranted
     }
     private var deviceReady: Bool {
-        let display = appServices.screenCoordinator
-        return display.connectionState.phase == .ready && display.tutorialInputAvailable
+        appServices.screenCoordinator.snapshot.tutorialInputAvailable
     }
     private var notice: OnboardingFlowGate.Notice {
         OnboardingFlowGate.notice(step: step, isPreview: isPreview, deviceReady: deviceReady,
@@ -141,16 +140,15 @@ struct OnboardingFlowView: View {
                 }
                 var nextConnectionCheck = ContinuousClock.now
                 while !Task.isCancelled && !finishing {
-                    let display = appServices.screenCoordinator
                     let power = appServices.txPowerCoordinator
                     if !connectionAdmitted {
-                        if display.connectionState.phase == .ready && ContinuousClock.now >= nextConnectionCheck {
+                        if appServices.screenCoordinator.snapshot.connectionState.phase == .ready && ContinuousClock.now >= nextConnectionCheck {
                             await power.load()
                             nextConnectionCheck = ContinuousClock.now.advanced(by: .seconds(5))
                         }
                         guard !Task.isCancelled else { return }
                         if OnboardingFlowGate.connectionConfirmed(
-                            state: display.connectionState,
+                            state: appServices.screenCoordinator.snapshot.connectionState,
                             hasVerifiedDeviceCommunication: power.hasVerifiedDeviceCommunication
                         ) {
                             connectionAdmitted = true
@@ -163,7 +161,7 @@ struct OnboardingFlowView: View {
                         await appServices.onboardingVoicePreview.pollTutorialDevice()
                         tutorial.setReady(OnboardingFlowGate.practiceReady(step: step, deviceReady: deviceReady,
                             microphone: permissions.microphone == .granted))
-                        if display.tutorialBoardAcknowledged { tutorial.acknowledgePracticeBoard() }
+                        if appServices.screenCoordinator.practice.tutorialBoardAcknowledged { tutorial.acknowledgePracticeBoard() }
                     }
                     try? await Task.sleep(for: [.scroll, .scenarios].contains(step) ? .milliseconds(100) : .milliseconds(500))
                 }
@@ -423,7 +421,7 @@ struct OnboardingFlowView: View {
                 if showsAccount {
                     Text(OnboardingCopy.accountContinue).font(font(20)).foregroundStyle(green)
                 } else if store.isFirstRun && !isPreview && !connectionAdmitted {
-                    OnboardingConnectionHint(device: appServices.screenCoordinator, power: appServices.txPowerCoordinator)
+                    OnboardingConnectionHint(device: appServices.screenPresentation, power: appServices.txPowerCoordinator)
                         .font(font(20))
                 } else {
                     Text(OnboardingCopy.autoContinue).font(font(20)).foregroundStyle(green)

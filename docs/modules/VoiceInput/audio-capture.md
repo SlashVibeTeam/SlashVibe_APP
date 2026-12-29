@@ -20,10 +20,12 @@ Diagnostics show the actual route and any fallback reason.
 
 ## Capture chain
 
-Follow the Mac default without rebinding it. Bind a specific input only when needed. The device must supply 32 kHz mono. Capture at the native rate, then convert in order to signed 16-bit little-endian mono. Keep conversion and waveform updates off the live capture path. See [macOS audio pitfalls](../../pitfalls/mac-audio-capture.md).
+Follow the Mac default without rebinding it. For an explicit input, pass the validated UID through startup and check the live audio unit after opening. A missing or different device fails the start. Only the policy above may select a fallback. The device must supply 32 kHz mono. Capture at the native rate, then convert in order to signed 16-bit little-endian mono. Keep conversion and waveform updates off the live capture path. See [macOS audio pitfalls](../../pitfalls/mac-audio-capture.md).
+
+Stop the source and drain the final converted blocks before ending the recording stream. A full PCM queue interrupts capture explicitly. A slow waveform display can skip samples independently.
 
 ### Sample rate
 
-The declared session rate must match the converted audio. If the stored rate is unsupported, the request can declare the first supported rate while capture still converts at the stored rate. Check both when a recording produces no recognition.
+For new cloud recordings Release uses the current 16 kHz default. Only Debug exposes and honors the developer override. Keep the stored preference intact. Use the rate selected at key-down for conversion, the WAV header and recognition. If the recognizer cannot accept that rate, keep recording for recovery and skip the incompatible session. Retry uses the rate from the saved audio.
 
 Once the microphone opens, follow [the recording through a stop or interruption](capture-settlement.md).

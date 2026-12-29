@@ -66,7 +66,13 @@ final class HookLaneScenario {
         inputs.hookSockets = [.claudeCode: claudeSocket]
         inputs.jumpPort = jumpPort
         inputs.processLaunchTime = { _ in .unknown }
-        inputs.hookProviders = []
+        // Keep even installation and revocation inside the sandbox when a monitoring switch is in use.
+        inputs.hookProviders = claude == nil ? [] : [
+            HookInstaller.ProviderSpec(
+                provider: HookIntegrationStore.Provider.claudeCode.rawValue,
+                configPath: root.appendingPathComponent("settings.json").path, socketPath: claudeSocket.path,
+                managedEvents: HookConfigInstaller.claudeManagedEvents, format: .grouped)
+        ]
         inputs.hookRelayDestinationURL = root.appendingPathComponent("relay")
         inputs.hookManifestURL = root.appendingPathComponent("manifest.json")
         let defaults = makeEphemeralDefaults().defaults

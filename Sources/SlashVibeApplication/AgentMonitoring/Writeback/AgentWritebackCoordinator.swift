@@ -150,7 +150,10 @@ public actor AgentWritebackCoordinator: UserInputWritebackPort, UserInputRouteDr
 
     // MARK: - Writeback (UserInputWritebackPort)
 
-    public func submit(_ submission: ApprovalSubmission) async throws(UserInputWritebackError) {
+    public func submit(
+        _ submission: ApprovalSubmission, activation: AgentMonitoringActivation? = nil
+    ) async throws(UserInputWritebackError) {
+        guard activation?.isValid != false else { throw .routeUnavailable }
         let id = submission.requestID
         if id.sessionID.product != .codex {
             let connectionID = try resolveHookConnection(for: id)
@@ -167,7 +170,8 @@ public actor AgentWritebackCoordinator: UserInputWritebackPort, UserInputRouteDr
         case .hook(let connectionID):
             let bytes = WritebackSerializer.serialize(submission)
             guard await transport.sendResponse(bytes, on: connectionID) else { throw .transportFailed }
-            submittedApprovals.insert(id)
+            // A closed connection may finish its write after the same input has acquired a fresh route.
+            if routeByInput[id] == route { submittedApprovals.insert(id) }
         case .codexApproval(let native):
             guard let codexApprovals else { throw .routeUnavailable }
             submittedApprovals.insert(id)
@@ -184,8 +188,9 @@ public actor AgentWritebackCoordinator: UserInputWritebackPort, UserInputRouteDr
     }
 
     public func submit(
-        _ submission: QuestionSubmission
+        _ submission: QuestionSubmission, activation: AgentMonitoringActivation? = nil
     ) async throws(UserInputWritebackError) -> [QuestionAnswersObservation.Answer] {
+        guard activation?.isValid != false else { throw .routeUnavailable }
         switch routeByInput[submission.requestID] {
         case .hook(let connectionID):
             let bytes = WritebackSerializer.serialize(submission)
@@ -213,7 +218,10 @@ public actor AgentWritebackCoordinator: UserInputWritebackPort, UserInputRouteDr
         }
     }
 
-    public func submit(_ submission: PlanApprovalSubmission) async throws(UserInputWritebackError) {
+    public func submit(
+        _ submission: PlanApprovalSubmission, activation: AgentMonitoringActivation? = nil
+    ) async throws(UserInputWritebackError) {
+        guard activation?.isValid != false else { throw .routeUnavailable }
         let connectionID = try resolveHookConnection(for: submission.requestID)
         let bytes = WritebackSerializer.serialize(submission)
         guard await transport.sendResponse(bytes, on: connectionID) else {
@@ -221,7 +229,9 @@ public actor AgentWritebackCoordinator: UserInputWritebackPort, UserInputRouteDr
         }
     }
 
-    public func submit(_ dismissal: UserActionDismissal) async throws(UserInputWritebackError) {
+    public func submit(
+        _ dismissal: UserActionDismissal, activation: AgentMonitoringActivation? = nil
+    ) async throws(UserInputWritebackError) {
         throw .routeUnavailable
     }
 
