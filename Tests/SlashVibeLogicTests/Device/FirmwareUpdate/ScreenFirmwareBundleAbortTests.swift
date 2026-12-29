@@ -304,7 +304,7 @@ struct AbortFixture {
         let device = DeviceFirmwareUpdateCoordinator(
             screen: coordinator, controller: engine, screenInspector: images,
             micInspector: TXRXFirmwareImageInspector(), provider: MicSessionDouble(), journal: MicJournalDouble(),
-            lightQueries: LightQueriesDouble(), isVoiceBusy: { false })
+            lightQueries: LightQueriesDouble(), currentScreenEndpoint: { nil }, isVoiceBusy: { false })
         let workflow = DeviceFirmwareWorkflowCoordinator(
             device: device, screen: coordinator, controller: engine, display: engine)
         let handler = ScreenFirmwareUpdateControlHandler(

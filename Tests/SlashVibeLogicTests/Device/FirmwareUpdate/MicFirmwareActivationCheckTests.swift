@@ -1,44 +1,228 @@
 import Foundation
-import SlashVibeApplication
+@testable import SlashVibeApplication
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
+import SlashVibeInfrastructure
 import Testing
 
 /// What asking for the status of a pending controller or receiver update concludes from the device.
 @Suite
 struct MicFirmwareActivationCheckTests {
-    enum Evidence: String, Sendable {
-        case queryError, noRevision, rebootPending, controllerAbsent
+    enum Evidence: String, CaseIterable, Sendable {
+        case queryError, noRevision, rebootPending
     }
 
-    @Test(arguments: [DeviceFirmwareTarget.tx, .rx])
-    func anUpdateTheDeviceDidNotTakeIsReportedAsFailedAndCanBeRetried(target: DeviceFirmwareTarget) async throws {
-        let fixture = try MicImageFixture(target: target)
+    /// Records whose result no read can attribute to the device it was made on.
+    enum Unattributable: String, CaseIterable, Sendable {
+        case controller, recordWithoutScreen, screenWithoutIdentity
+        case anotherScreenOnTheSameRevision, anotherScreenOnAnotherRevision
+
+        var target: DeviceFirmwareTarget { self == .controller ? .tx : .rx }
+
+        var record: MicFirmwareActivationRecord {
+            pendingMicRecord(target, screen: self == .recordWithoutScreen ? nil : testScreenIdentity)
+        }
+
+        var attachedScreen: String? {
+            switch self {
+            case .screenWithoutIdentity: nil
+            case .anotherScreenOnTheSameRevision, .anotherScreenOnAnotherRevision: otherScreenIdentity
+            case .controller, .recordWithoutScreen: testScreenIdentity
+            }
+        }
+
+        var attachedRevision: UInt32 { self == .anotherScreenOnAnotherRevision ? 1 : pendingMicRevision }
+    }
+
+    enum ConnectionChange: CaseIterable, Sendable {
+        case disconnected, reconnected, anotherScreen
+    }
+
+    @Test
+    func anUpdateTheDeviceDidNotTakeIsReportedAsFailedAndCanBeRetried() async throws {
+        let fixture = try MicImageFixture(target: .rx)
         defer { fixture.remove() }
         let session = MicSessionDouble()
         let journal = MicJournalDouble()
-        try await journal.reserve(pendingMicRecord(target))
-        // The receiver is read without a controller plugged in.
-        let peripherals = LightQueriesDouble(revisions: [1], controllerReady: target == .tx)
-        let pair = makeCoordinator(session: session, journal: journal, lightQueries: peripherals)
+        try await journal.reserve(pendingMicRecord(.rx))
+        let pair = makeCoordinator(session: session, journal: journal, lightQueries: LightQueriesDouble(revisions: [1]))
 
-        let checked = try await pair.device.status(target: target)
+        let checked = try await pair.device.status(target: .rx)
 
         #expect(checked.phase == .failed)
         #expect(checked.failure?.requiresReconciliation == false)
         #expect(await journal.pending == nil)
         // The check opens no maintenance session.
         #expect(await session.acquires == 0)
+        #expect(try await pair.device.install(target: .rx, imageURL: fixture.image).phase == .succeeded)
+    }
+
+    @Test(arguments: Unattributable.allCases)
+    func aResultNoReadCanAttributeIsAFailedTaskThatOnlyTheUserEnds(_ unattributable: Unattributable) async throws {
+        let target = unattributable.target
+        let fixture = try MicImageFixture(target: target)
+        defer { fixture.remove() }
+        let session = MicSessionDouble()
+        let journal = MicJournalDouble()
+        try await journal.reserve(unattributable.record)
+        let peripherals = LightQueriesDouble(revisions: [unattributable.attachedRevision])
+        let pair = makeCoordinator(session: session, journal: journal, lightQueries: peripherals,
+                                   screenEndpoint: ScreenEndpointDouble(unattributable.attachedScreen))
+
+        let checked = try await pair.device.status(target: target)
+
+        #expect(checked.phase == .failed)
+        #expect(checked.failure?.keepsUnattributedRecord == true)
+        for identity in [testScreenIdentity, otherScreenIdentity] {
+            #expect(checked.failure?.description.contains(identity) == false)
+            #expect(checked.failure?.diagnostic?.contains(identity) == false)
+        }
+        #expect(await peripherals.queries == 0)
+        await #expect(throws: DeviceFirmwareUpdateError.unresolvedActivation) {
+            try await pair.device.install(target: target, imageURL: fixture.image)
+        }
+        #expect(await session.acquires == 0)
+        // Asking again, as a reconnect does, ends nothing.
+        #expect(try await pair.device.status(target: target).phase == .failed)
+        #expect(await journal.pending == unattributable.record)
+        #expect(await journal.archived.isEmpty)
+
+        try await pair.device.resetFailedUpdate()
+
+        #expect(await journal.archived == [unattributable.record])
         #expect(try await pair.device.install(target: target, imageURL: fixture.image).phase == .succeeded)
     }
 
-    @Test(arguments: [
-        (DeviceFirmwareTarget.tx, Evidence.queryError), (.rx, .queryError),
-        (.tx, .noRevision), (.rx, .noRevision),
-        (.tx, .rebootPending), (.rx, .rebootPending),
-        (.tx, .controllerAbsent),
-    ])
-    func anUpdateTheDeviceCannotAnswerForStaysPending(target: DeviceFirmwareTarget, evidence: Evidence) async throws {
+    @Test
+    func aBatchStartedOverSuchARecordShowsItAndSendsNothing() async throws {
+        let fixture = try MicImageFixture(target: .rx)
+        defer { fixture.remove() }
+        let session = MicSessionDouble()
+        let journal = MicJournalDouble()
+        try await journal.reserve(pendingMicRecord(.tx))
+        let display = WorkflowDisplayDouble()
+        let pair = makeCoordinator(session: session, journal: journal)
+        let workflow = DeviceFirmwareWorkflowCoordinator(
+            device: pair.device, screen: pair.screen, controller: ReadyController(), display: display)
+
+        let result = try await workflow.installStagedUpdate(files: [
+            .rx: .init(imageURL: fixture.image, manifestURL: nil, totalBytes: Int64(fixture.bytes.count)),
+        ])
+
+        #expect(result.phase == .failed)
+        #expect(result.failure?.keepsUnattributedRecord == true)
+        #expect(await display.phases.isEmpty)
+        #expect(await session.acquires == 0)
+        #expect(await journal.pending == pendingMicRecord(.tx))
+    }
+
+    @Test
+    func theScreenTheUpdateWentThroughComingBackConcludesTheResult() async throws {
+        let journal = MicJournalDouble()
+        try await journal.reserve(pendingMicRecord(.rx))
+        let screen = ScreenEndpointDouble(otherScreenIdentity)
+        let pair = makeCoordinator(session: MicSessionDouble(), journal: journal,
+                                   lightQueries: LightQueriesDouble(revisions: [pendingMicRevision]),
+                                   screenEndpoint: screen)
+        let workflow = DeviceFirmwareWorkflowCoordinator(
+            device: pair.device, screen: pair.screen, controller: ReadyController(), display: WorkflowDisplayDouble())
+        await workflow.refresh()
+        #expect(await workflow.snapshot().phase == .failed)
+
+        await screen.reconnect(testScreenIdentity)
+        await workflow.refresh()
+
+        #expect(await workflow.snapshot().phase == .idle)
+        #expect(await journal.pending == nil)
+    }
+
+    @Test
+    func aReceiverResultStaysPendingWhileNoScreenIsReady() async throws {
+        let journal = MicJournalDouble()
+        try await journal.reserve(pendingMicRecord(.rx))
+        let peripherals = LightQueriesDouble(revisions: [pendingMicRevision])
+        let pair = makeCoordinator(session: MicSessionDouble(), journal: journal, lightQueries: peripherals,
+                                   screenEndpoint: ScreenEndpointDouble(status: .disconnected))
+
+        let checked = try await pair.device.status(target: .rx)
+
+        #expect(checked.phase == .outcomeUnknown)
+        #expect(checked.failure?.requiresReconciliation == true)
+        #expect(await peripherals.queries == 0)
+        #expect(await journal.pending == pendingMicRecord(.rx))
+    }
+
+    @Test(arguments: ConnectionChange.allCases)
+    func aConnectionThatChangesDuringTheReadLeavesTheResultPending(change: ConnectionChange) async throws {
+        let journal = MicJournalDouble()
+        try await journal.reserve(pendingMicRecord(.rx))
+        let gate = MicTestGate()
+        let screen = ScreenEndpointDouble()
+        let pair = makeCoordinator(session: MicSessionDouble(), journal: journal,
+                                   lightQueries: LightQueriesDouble(revisions: [pendingMicRevision], gate: gate),
+                                   screenEndpoint: screen)
+        let status = Task { try await pair.device.status(target: .rx) }
+        await gate.waitUntilEntered()
+
+        switch change {
+        case .disconnected: await screen.disconnect()
+        case .reconnected: await screen.reconnect(testScreenIdentity)
+        case .anotherScreen: await screen.reconnect(otherScreenIdentity)
+        }
+        await gate.open()
+
+        let checked = try await status.value
+        #expect(checked.phase == .outcomeUnknown)
+        #expect(checked.failure?.requiresReconciliation == true)
+        #expect(await journal.pending == pendingMicRecord(.rx))
+        // The same Screen on its new connection is read again.
+        if change == .reconnected { #expect(try await pair.device.status(target: .rx).phase == .idle) }
+    }
+
+    @Test
+    func dictationStartingDuringTheReadKeepsTheUpdatePending() async throws {
+        let journal = MicJournalDouble()
+        try await journal.reserve(pendingMicRecord(.rx))
+        let peripherals = LightQueriesDouble(revisions: [pendingMicRevision])
+        let pair = makeCoordinator(session: MicSessionDouble(), journal: journal, lightQueries: peripherals,
+                                   isVoiceBusy: { await peripherals.queries >= 1 })
+
+        let checked = try await pair.device.status(target: .rx)
+
+        #expect(checked.phase == .outcomeUnknown)
+        #expect(await peripherals.queries == 1)
+        #expect(await journal.pending == pendingMicRecord(.rx))
+    }
+
+    /// The file as the app wrote it before a record named the Screen.
+    @Test
+    func aRecordWrittenWithoutAScreenIsKeptAsItIsAndNotConcluded() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("mic-record-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("mic-activation.json")
+        let written = Data(("""
+            {"version":1,"pending":{"operationID":"0D8C5B7E-3D0B-4C55-9D5A-7C3E2B1A9F42","createdAt":-978307100,\
+            "image":{"target":"rx","productID":"AC710RX","version":"1.2.3.4","revision":16909060,"byteCount":400,\
+            "sha256":"\(String(repeating: "cd", count: 32))"}}}
+            """).utf8)
+        try written.write(to: url)
+        let journal = MicFirmwareActivationJournal(url: url)
+        let peripherals = LightQueriesDouble(revisions: [pendingMicRevision])
+        let pair = makeCoordinator(session: MicSessionDouble(), journal: journal, lightQueries: peripherals)
+        try #require(try await journal.load() == pendingMicRecord(.rx, screen: nil))
+
+        let checked = try await pair.device.status(target: .rx)
+
+        #expect(checked.phase == .failed)
+        #expect(checked.failure?.keepsUnattributedRecord == true)
+        #expect(await peripherals.queries == 0)
+        #expect(try Data(contentsOf: url) == written)
+    }
+
+    @Test(arguments: Evidence.allCases)
+    func anUpdateTheDeviceCannotAnswerForStaysPending(evidence: Evidence) async throws {
+        let target = DeviceFirmwareTarget.rx
         let fixture = try MicImageFixture(target: target)
         defer { fixture.remove() }
         let journal = MicJournalDouble()
@@ -46,7 +230,6 @@ struct MicFirmwareActivationCheckTests {
         let peripherals = LightQueriesDouble(
             revisions: [evidence == .noRevision ? 0 : pendingMicRevision],
             state: evidence == .rebootPending ? 6 : 0,
-            controllerReady: evidence != .controllerAbsent,
             error: evidence == .queryError ? .timeout : nil)
         let pair = makeCoordinator(session: MicSessionDouble(), journal: journal, lightQueries: peripherals,
                                    settleTimeout: .milliseconds(30))
@@ -176,14 +359,16 @@ private final class LoggedLevels: @unchecked Sendable {
 /// The revision the update in `pendingMicRecord` carries.
 let pendingMicRevision: UInt32 = 0x01020304
 
-/// An update that was sent and never confirmed.
-func pendingMicRecord(_ target: DeviceFirmwareTarget) -> MicFirmwareActivationRecord {
+/// An update that was sent and never confirmed, through the Screen named; the controller's names none.
+func pendingMicRecord(_ target: DeviceFirmwareTarget,
+                      screen: String? = testScreenIdentity) -> MicFirmwareActivationRecord {
     MicFirmwareActivationRecord(
         operationID: UUID(uuidString: "0D8C5B7E-3D0B-4C55-9D5A-7C3E2B1A9F42")!,
         image: DeviceFirmwareImageMetadata(
             target: target, productID: target == .tx ? "AC710TX" : "AC710RX", version: "1.2.3.4",
             revision: pendingMicRevision, byteCount: 400, sha256: String(repeating: "cd", count: 32)),
-        createdAt: Date(timeIntervalSince1970: 100))
+        createdAt: Date(timeIntervalSince1970: 100),
+        screenIdentity: target == .rx ? screen.map { .init(rawValue: $0) } : nil)
 }
 
 /// The controller and receiver as the light queries report them. The revisions are answered in order and the last one
@@ -191,16 +376,14 @@ func pendingMicRecord(_ target: DeviceFirmwareTarget) -> MicFirmwareActivationRe
 actor LightQueriesDouble: DeviceLightMaintenanceSource {
     private var revisions: [UInt32]
     private let state: UInt8
-    private let controllerReady: Bool
     private let error: MicFirmwareTransportError?
     private var gate: MicTestGate?
     private(set) var queries = 0
 
-    init(revisions: [UInt32] = [], state: UInt8 = 0, controllerReady: Bool = true,
+    init(revisions: [UInt32] = [], state: UInt8 = 0,
          error: MicFirmwareTransportError? = nil, gate: MicTestGate? = nil) {
         self.revisions = revisions
         self.state = state
-        self.controllerReady = controllerReady
         self.error = error
         self.gate = gate
     }
@@ -211,7 +394,7 @@ actor LightQueriesDouble: DeviceLightMaintenanceSource {
 
     func queryControllerUSBStatus() -> ControllerUSBObservation {
         queries += 1
-        return .init(connected: controllerReady, protocolReady: controllerReady)
+        return .init(connected: true, protocolReady: true)
     }
 
     func queryMicFirmwareStatus(target: DeviceFirmwareTarget) async throws -> MicFirmwareObservation {

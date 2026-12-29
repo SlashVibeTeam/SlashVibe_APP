@@ -84,7 +84,7 @@ enum FirmwareFailureDiagnosticsBuilder {
         // type name means this attempt could not write its own record.
         if diagnostics.contains(where: {
             $0.contains("activationUnverifiable") || $0.hasPrefix("activationJournalUnreadable(")
-                || $0.contains("MicFirmwareJournalError.unreadable")
+                || $0.contains("MicFirmwareJournalError.unreadable") || $0.contains("activationUnattributable")
         }) {
             return .resultUnknown
         }

@@ -41,7 +41,7 @@ Before downloading each package, fetch the manifest again. The same URL and SHA-
 | Installing | Download and installation each occupy half the progress range. Cancel only while waiting for controller enumeration. |
 | Restart or verification pending | Close or reconnect and recheck. Reconcile the journal against device facts. Once it concludes without the user, as done or as failed, the page reads the versions again, whatever verdict it held; a failure stays on screen during that check. |
 | Failed | Offer diagnostics if available. Retry ends the task, rechecks the plan and requires fresh user confirmation before writing. It ends only a failure already on screen: one that the recheck itself discovers is shown first. |
-| Earlier record unreadable | The failure page, titled as an unconfirmed update. Retry rechecks and writes nothing to the device. A record the device [can never answer for](device-firmware-update.md#observation-driven-convergence) shows no page of its own. |
+| Earlier record unreadable, or a TX/RX record [left to the user](device-firmware-update.md#when-a-pending-record-is-checked) | The failure page, titled as an unconfirmed update. Retry ends the task, rechecks and writes nothing to the device. If the Screen an RX record names comes back, the record concludes by itself and the page reads the versions again. A Screen record the device [can never answer for](device-firmware-update.md#observation-driven-convergence) shows no page of its own. |
 | Successful batch | Record completed targets only. Recompute against the latest manifest and identify skipped targets. |
 
 ## Software updates and reminders

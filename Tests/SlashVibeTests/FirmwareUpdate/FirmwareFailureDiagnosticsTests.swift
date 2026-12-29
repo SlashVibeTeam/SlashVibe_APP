@@ -111,6 +111,7 @@ struct FirmwareFailureDiagnosticsTests {
         #expect(kind(of: ScreenFirmwareActivationError.activationUnverifiable(
             imageVersion: "0.3.54", reasons: ["no resource evidence"])) == .resultUnknown)
         #expect(kind(of: MicFirmwareJournalError.unreadable("unsupported version")) == .resultUnknown)
+        #expect(kind(of: DeviceFirmwareUpdateError.activationUnattributable("no identity")) == .resultUnknown)
         #expect(FirmwareFailureDiagnosticsBuilder.classify(
             diagnostics: ["activationJournalUnreadable(bad record)"]) == .resultUnknown)
         // The same error reflected with its type name is this update failing to write its own record.

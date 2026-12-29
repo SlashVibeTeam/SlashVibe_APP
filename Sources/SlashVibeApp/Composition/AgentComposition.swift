@@ -134,12 +134,12 @@ enum AgentComposition {
             provider: maintenancePort,
             deviceInspector: screen.deviceEndpoint.renumbering(maintenancePort),
             deviceRestarter: screen.deviceEndpoint.renumbering(restarter: maintenancePort),
-            lightQueries: maintenancePort,
             currentScreenEndpoint: { [deviceEndpointStore] in
                 deviceEndpointStore.endpointRegistry[
                     DeviceEndpointStore.primaryScreenEndpointID
                 ]
             },
+            lightQueries: maintenancePort,
             isVoiceBusy: isVoiceBusy
         )
         let screenDebugControlHandler = ScreenDebugComposition.make(

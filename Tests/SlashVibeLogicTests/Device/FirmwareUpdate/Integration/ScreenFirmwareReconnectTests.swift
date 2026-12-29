@@ -282,11 +282,10 @@ struct ScreenFirmwareReconnectTests {
     }
 
     @Test(.bug(id: "pending-mic-update-never-checked",
-               "a controller or receiver update that ended unconfirmed stayed pending: nothing read the device again"),
-          arguments: [DeviceFirmwareTarget.tx, .rx])
-    func aPendingPeripheralUpdateIsConfirmedWhenTheScreenConnects(target: DeviceFirmwareTarget) async throws {
+               "a controller or receiver update that ended unconfirmed stayed pending: nothing read the device again"))
+    func aPendingReceiverUpdateIsConfirmedWhenItsScreenConnects() async throws {
         try await withBench { bench in
-            try await bench.micJournal.reserve(pendingMicRecord(target))
+            try await bench.micJournal.reserve(pendingMicRecord(.rx))
             await bench.peripherals.report(revision: pendingMicRevision)
 
             try await bench.connect(1, runningNewImage: true)
@@ -297,12 +296,29 @@ struct ScreenFirmwareReconnectTests {
         }
     }
 
-    @Test(arguments: [DeviceFirmwareTarget.tx, .rx])
-    func aPendingPeripheralUpdateIsReadOnlyAfterDictationEnds(target: DeviceFirmwareTarget) async throws {
+    @Test
+    func aPendingControllerUpdateIsLeftToTheUserWhenAScreenConnects() async throws {
+        try await withBench { bench in
+            try await bench.micJournal.reserve(pendingMicRecord(.tx))
+            await bench.peripherals.report(revision: pendingMicRevision)
+
+            try await bench.connect(1, runningNewImage: true)
+            await bench.checkFinished()
+            try await bench.connect(2, runningNewImage: true)
+            await bench.checkFinished()
+
+            #expect(await bench.peripherals.queries == 0)
+            #expect(try await bench.micJournal.load() == pendingMicRecord(.tx))
+            #expect(await bench.workflow.snapshot().phase == .failed)
+        }
+    }
+
+    @Test
+    func aPendingReceiverUpdateIsReadOnlyAfterDictationEnds() async throws {
         let dictation = DictationDouble()
         try await withBench(isVoiceBusy: { await dictation.isBusy },
                             sleep: { _ in await dictation.waited() }) { bench in
-            try await bench.micJournal.reserve(pendingMicRecord(target))
+            try await bench.micJournal.reserve(pendingMicRecord(.rx))
             await bench.peripherals.report(revision: pendingMicRevision)
 
             try await bench.connect(1, runningNewImage: true)
@@ -390,7 +406,9 @@ private final class ReconnectBench {
         micJournal = MicFirmwareActivationJournal(url: directory.appendingPathComponent("mic-activation.json"))
         let device = DeviceFirmwareUpdateCoordinator(
             screen: coordinator, controller: workflowEngine, screenInspector: unused, micInspector: unused,
-            provider: unused, journal: micJournal, lightQueries: peripherals, isVoiceBusy: isVoiceBusy,
+            provider: unused, journal: micJournal, lightQueries: peripherals,
+            currentScreenEndpoint: { [store] in store.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID] },
+            isVoiceBusy: isVoiceBusy,
             stableDuration: .zero, confirmationPollInterval: .milliseconds(10))
         workflow = DeviceFirmwareWorkflowCoordinator(
             device: device, screen: coordinator, controller: workflowEngine, display: workflowEngine)
@@ -477,7 +495,8 @@ private final class ReconnectBench {
             deviceInfo: ScreenDeviceInfo(
                 deviceID: "SlashVibe-AABB", firmwareVersion: "test", taskCapacity: 32, transportKind: .cdc,
                 supportsInputReturn: true, supportsSemanticInteraction: true),
-            bindingGeneration: .init(rawValue: generation))
+            bindingGeneration: .init(rawValue: generation),
+            deviceInstanceIdentity: .init(rawValue: testScreenIdentity))
     }
 }
 

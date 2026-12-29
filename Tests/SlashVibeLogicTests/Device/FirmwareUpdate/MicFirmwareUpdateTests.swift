@@ -29,6 +29,39 @@ struct MicFirmwareUpdateTests {
         #expect(try await pair.device.status(target: target).phase == .idle)
     }
 
+    @Test(arguments: [
+        (DeviceFirmwareTarget.rx, testScreenIdentity, testScreenIdentity), (.tx, testScreenIdentity, nil), (.rx, nil, nil),
+    ] as [(DeviceFirmwareTarget, String?, String?)])
+    func theRecordNamesTheScreenOnlyForAReceiverUpdate(
+        target: DeviceFirmwareTarget, attached: String?, recorded: String?
+    ) async throws {
+        let fixture = try MicImageFixture(target: target)
+        defer { fixture.remove() }
+        let journal = MicJournalDouble()
+        let pair = makeCoordinator(session: MicSessionDouble(staysOld: true), journal: journal,
+                                   timeout: .milliseconds(20), screenEndpoint: ScreenEndpointDouble(attached))
+
+        // Left unconfirmed, so the record stays to be looked at.
+        await #expect(throws: (any Error).self) { try await pair.device.install(target: target, imageURL: fixture.image) }
+
+        let pending = try #require(await journal.pending)
+        #expect(pending.screenIdentity?.rawValue == recorded)
+    }
+
+    @Test
+    func reconcilingAReceiverUpdateThroughAnotherScreenIsRefused() async throws {
+        let journal = MicJournalDouble()
+        try await journal.reserve(pendingMicRecord(.rx))
+        let pair = makeCoordinator(session: MicSessionDouble(initialRevision: pendingMicRevision), journal: journal,
+                                   screenEndpoint: ScreenEndpointDouble(otherScreenIdentity))
+
+        await #expect { try await pair.device.reconcile(target: .rx) } throws: {
+            String(reflecting: $0).contains("activationUnattributable")
+        }
+
+        #expect(await journal.pending == pendingMicRecord(.rx))
+    }
+
     @Test
     func reconcilingWithoutPendingWorkDoesNotCreateAPermanentLock() async throws {
         let pair = makeCoordinator(session: MicSessionDouble(), journal: MicJournalDouble())
@@ -881,7 +914,7 @@ private struct EmptyScreenJournal: ScreenFirmwareActivationJournalStore {
     func reserve(_ record: ScreenFirmwareActivationRecord) async throws -> ScreenFirmwareActivationReservation { .reserved }
     func resolve(operationID: UUID) async throws -> Bool { true }
 }
-func makeCoordinator(session: MicSessionDouble, journal: MicJournalDouble, timeout: Duration = .seconds(2), stableDuration: Duration = .zero,
+func makeCoordinator(session: MicSessionDouble, journal: any MicFirmwareActivationJournalStore, timeout: Duration = .seconds(2), stableDuration: Duration = .zero,
     pollInterval: Duration = .milliseconds(10),
     controller: any ControllerUSBSource = ReadyController(),
     screenInspector: any ScreenFirmwareImageInspector = ESP32P4FirmwareImageInspector(policy: .init(maximumImageSize: 5 * 1024 * 1024, allowedProjectNames: ["lvgl_demo_v9"])),
@@ -889,6 +922,7 @@ func makeCoordinator(session: MicSessionDouble, journal: MicJournalDouble, timeo
     isVoiceBusy: @escaping @Sendable () async -> Bool = { false },
     settleTimeout: Duration = .seconds(5),
     log: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in },
+    screenEndpoint: ScreenEndpointDouble = ScreenEndpointDouble(),
     screenJournal: (any ScreenFirmwareActivationJournalStore)? = nil)
     -> (device: DeviceFirmwareUpdateCoordinator, screen: ScreenFirmwareUpdateCoordinator) {
     let screen = ScreenFirmwareUpdateCoordinator(transfer: UnusedScreenTransfer(), deviceInspector: UnusedScreenInspector(),
@@ -897,7 +931,8 @@ func makeCoordinator(session: MicSessionDouble, journal: MicJournalDouble, timeo
         })
     let device = DeviceFirmwareUpdateCoordinator(screen: screen, controller: controller, screenInspector: screenInspector,
         micInspector: TXRXFirmwareImageInspector(), provider: session,
-        journal: journal, lightQueries: lightQueries, isVoiceBusy: isVoiceBusy, stableDuration: stableDuration,
+        journal: journal, lightQueries: lightQueries, currentScreenEndpoint: { await screenEndpoint.snapshot },
+        isVoiceBusy: isVoiceBusy, stableDuration: stableDuration,
         confirmationTimeout: { _ in timeout }, confirmationPollInterval: pollInterval,
         pendingCheckSettleTimeout: settleTimeout, log: log)
     return (device, screen)
@@ -906,6 +941,35 @@ func makeCoordinator(session: MicSessionDouble, journal: MicJournalDouble, timeo
 /// The fixture's image as the target's staged package; the inspector reads the manifest sidecar next to the image.
 private func stagedPackage(_ fixture: MicImageFixture) -> StagedDeviceFirmwareFiles {
     .init(imageURL: fixture.image, manifestURL: nil, totalBytes: Int64(fixture.bytes.count))
+}
+
+let testScreenIdentity = "A1B2C3D4E5F6"
+let otherScreenIdentity = "0102030405F6"
+
+/// The Screen's endpoint as the store publishes it.
+actor ScreenEndpointDouble {
+    private(set) var snapshot: DeviceEndpointSnapshot
+
+    init(_ identity: String? = testScreenIdentity, status: DeviceEndpointStatus = .ready) {
+        snapshot = Self.make(identity, status: status, generation: .init(rawValue: 1))
+    }
+
+    /// A new connection, with the named Screen on it.
+    func reconnect(_ identity: String?) {
+        snapshot = Self.make(identity, status: .ready, generation: snapshot.bindingGeneration.advanced())
+    }
+
+    func disconnect() {
+        snapshot = Self.make(nil, status: .disconnected, generation: snapshot.bindingGeneration)
+    }
+
+    private static func make(_ identity: String?, status: DeviceEndpointStatus,
+                             generation: EndpointBindingGeneration) -> DeviceEndpointSnapshot {
+        DeviceEndpointSnapshot(
+            descriptor: .init(logicalEndpointID: .init(rawValue: "primary-screen"),
+                              deviceInstanceIdentity: identity.map { .init(rawValue: $0) }, role: .screen),
+            bindingGeneration: generation, status: status)
+    }
 }
 
 actor MicTestGate {

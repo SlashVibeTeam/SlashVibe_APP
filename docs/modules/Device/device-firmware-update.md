@@ -90,17 +90,27 @@ A pending record, for the Screen (P4), the controller (TX) or the receiver (RX),
 
 New firmware verifies itself for up to 20 s after its first boot before it confirms or rolls back. A check on a new binding that leaves the outcome unknown is therefore repeated every 3 s, up to 8 more times, while that binding lasts. A newer binding starts over without waiting for the older one's repeats. While voice is busy, this check neither reads nor restarts the Screen; it waits, without using up its repeats. It waits the same way while another firmware operation holds the Screen, and reads once that operation has ended. Voice that starts during a check holds [the restart](#when-a-pending-record-is-checked) that check would send; the repeats send it once voice is idle. A check that still cannot conclude waits for the next binding or for the page.
 
-A TX or RX record is concluded by [`MicFirmwareActivationCheck`](../../../Sources/SlashVibeApplication/FirmwareUpdate/MicFirmwareActivationCheck.swift). It uses light queries only: nothing is written to the device and the Screen keeps its display session. TX is read once the controller reports ready; RX does not depend on the controller. It waits for one revision to hold, idle and non-zero, for 12 s:
+A TX or RX result may only be read from the device the image went into; read from another set, it would conclude and clear the first one's record. The Screen is told apart by its USB serial string. Every ready Screen's endpoint carries it, and an RX record stores the one the update went through, which also stands for the receiver inside. The controller reports no identity of its own, so a swapped controller cannot be noticed. The serial is never logged or copied into diagnostics.
+
+| Pending record and connected Screen | What happens |
+| --- | --- |
+| RX record naming the ready Screen | Read and concluded as below |
+| RX record naming a Screen, none ready | Result unknown; read at a later check |
+| Any TX record; an RX record naming no Screen (written by an earlier version, or none could be read at installation); a ready Screen that is another one or reports no serial | Nothing is read. The record is left to the user |
+
+A record left to the user is a failed task on the [failure page](#failure-diagnostics), titled as an unconfirmed update. It stays, and every install is refused, until the user ends the task with Retry or `reset-failed`; opening the page, a reconnect and automatic checks never archive it. Once it is archived, a check reads the versions and offers what they call for. So a controller update that ends unconfirmed, and a record written by an earlier version, take one Retry. Connecting the Screen an RX record names lets that record conclude by itself.
+
+[`MicFirmwareActivationCheck`](../../../Sources/SlashVibeApplication/FirmwareUpdate/MicFirmwareActivationCheck.swift) reads the receiver with light queries only: nothing is written to the device and the Screen keeps its display session. It does not depend on the controller. It waits for one revision to hold, idle and non-zero, for 12 s:
 
 | What holds | Result |
 | --- | --- |
 | The record's `revision` | Resolve journal; done |
 | Another `revision` | Resolve journal; report the update as failed; it can be retried |
-| Nothing: query error, controller not ready, `revision=0`, a non-idle state, or voice busy | Keep journal; the result stays unknown, with the reason in the diagnostic |
+| Nothing: query error, `revision=0`, a non-idle state, voice busy, or the Screen not ready or on a new connection | Keep journal; the result stays unknown, with the reason in the diagnostic |
 
 A record that cannot be cleared, after either conclusion or at the end of an installation, leaves the result unknown, never failed or succeeded; an `update` error line carries the file-system error and the next check reads it again.
 
-The 12 s must start within 5 s of the check, so a check takes about 17 s at most, plus the time of a last query that is still waiting for its own timeout. Voice stops the reads whatever asked for the check. While it runs, a status query made meanwhile waits for the same conclusion; other TX/RX operations, installs and `reset-failed` are refused as busy.
+The 12 s must start within 5 s of the check, so a check takes about 17 s at most, plus the time of a last query that is still waiting for its own timeout. Voice stops the reads whatever asked for the check. It is asked before every read and again before a result is accepted, and the result counts only if the named Screen is still on the connection it was on before the first read. While it runs, a status query made meanwhile waits for the same conclusion; other TX/RX operations, installs and `reset-failed` are refused as busy.
 
 Restart budget: besides the restart that follows END, one pending record gets at most two more, counted over every check until the app quits, so automatic checks cannot keep restarting a device that never boots the new image. An attempt counts even when it then fails, as a rebooting Screen often makes it, unless the error shows nothing was written: the Screen not ready, maintenance active, another restart in progress, or the connection it was meant for no longer current. Each counted attempt and the exhausted budget leave an `update` line in the log.
 
@@ -113,7 +123,7 @@ The restart that follows END reads the Screen first, on the new connection the r
 Boundaries:
 - **Corrupted journals.** On P4 refresh, an unreadable `screen-activation.json` is archived verbatim into `Archived/` and shown as an unknown earlier result, so the user can retry. An unreadable `mic-activation.json` returns an error, shown the same way, until Retry or `reset-failed` archives it.
 - **Archive trace.** Every archived journal leaves an `update` warning in the log with the original and archived file names, the image version for a readable Screen record, the reasons when the app archived it by itself, and that archiving confirms no result.
-- **TX/RX proof ceiling.** TX and RX expose no running-image digest; confirmation proves only a stable `revision` match.
+- **TX/RX proof ceiling.** TX and RX expose no running-image digest; confirmation proves only a stable `revision` match. The controller exposes no identity either.
 - **Mid-batch recovery.** Already completed targets are not reflashed on retry; incomplete targets retry according to live observation. Offline devices retain pending journals because local records cannot prove a slot switch.
 
 ## Failure diagnostics
@@ -134,7 +144,7 @@ Failure UI targets developers: one screenshot must identify the target, stage, e
 | `app` | App version, channel, macOS version (`FirmwareDiagnosticsHost`), and ISO-8601 timestamp | Always shown |
 
 - `ScreenFirmwareUpdateFailure` stores optional `diagnostic` (`String(reflecting: error)` as a stable grep key; `localizedDescription` serves user-facing messages). Screen, per-target, workflow snapshots, and `slashvibe-device-bridge` wire DTOs share this type, so CLI JSON exposes the same `failure.diagnostic` value.
-- An earlier record that cannot be read uses the failure page, but its title and conclusion say the previous update could not be confirmed. An `activationUnverifiable` result reaches that page only when `ota workflow-reconcile` asked for it.
+- An earlier record that cannot be read uses the failure page, but its title and conclusion say the previous update could not be confirmed. An `activationUnverifiable` result reaches that page only when `ota workflow-reconcile` asked for it. A TX/RX [record left to the user](#when-a-pending-record-is-checked) uses it too: `error` is `activationUnattributable` with the reason.
 - Pending commits (`outcomeUnknown`) and confirmed failures (`failed`) are rendered separately; see [firmware page states and buttons](update-distribution.md#firmware-page-states-and-buttons).
 - User-facing copy states only verified conclusions without guessing causes; the technical block stays untranslated and untruncated.
 
@@ -160,7 +170,7 @@ HELPER=./dist/SlashVibe.app/Contents/Resources/Helpers/slashvibe-device-bridge
 
 - **Arguments.** For TX and RX, omitting `--manifest` looks up `<image>.manifest.json` and fails if absent. P4 also needs a sidecar containing `sha256` and `layout_sha256`. Start an install only after preflight succeeds.
 - **`ota txusb`.** Borrows the CDC maintenance reservation over `screen-ota.sock`, sends `SVDBG:TXUSB STATUS` to wake P4's lazy USB Host, waits 3 seconds, then sends `SVDBG:TXUSB STATUS` and `SVDBG:TXUSB TEST`, finishing on a `SVDBG:TXUSB TEST ` line or `start=0` (8-second overall timeout) without flashing or restarting P4. `ok: true` reports only that the diagnostic exchange completed; judge TX readiness from `state`, `usb_now`, `enum`, `protocol`, and `cdc` in `diagnostics`, and treat `ESP_ERR_NOT_SUPPORTED` as an unsupported probe rather than an unplugged controller.
-- **Reconciliation and reset.** Single-target `ota reconcile --target <p4|tx|rx>` reads live device state against the existing journal without retransmitting or replaying END. `reset-failed` moves pending journals verbatim into `Archived/` in the same directory without sending BEGIN, END, or restart and without recording success. It is refused while maintenance is in progress or a TX/RX record is being read, and for a legacy bundle journal, which only a [device observation](#observation-driven-convergence) ends. The product assumes one device set per Mac; after an app restart, pending installs are verified directly through P4 without manual identity confirmation.
+- **Reconciliation and reset.** Single-target `ota reconcile --target <p4|tx|rx>` reads live device state against the existing journal without retransmitting or replaying END. `reconcile --target rx` is refused, and the record kept, when the record names another Screen than the connected one; for a TX record, or an RX record naming no Screen, the person asked and the version decides. `workflow-reconcile` applies only to a result shown as unknown, not to a [record left to the user](#when-a-pending-record-is-checked). `reset-failed` moves pending journals verbatim into `Archived/` in the same directory without sending BEGIN, END, or restart and without recording success. It is refused while maintenance is in progress or a TX/RX record is being read, and for a legacy bundle journal, which only a [device observation](#observation-driven-convergence) ends. The Screen's (P4) own record assumes one device set per Mac: after an app restart it is verified directly through P4 without identity confirmation.
 - **Control socket and constraints.** Commands talk to the app's private `screen-ota.sock`, enforcing peer UID, request ID, response size, and timeout checks. Workflow commands reject target and path flags and return `workflowSnapshot`; explicit `--target` commands return `deviceSnapshot`. Errors return JSON and a non-zero exit code; exiting the CLI does not cancel an accepted request. Because a maintenance reservation degrades the regular HostLink binding, connection health during installation follows maintenance disconnect events and write ownership rather than regular HostLink readiness. If macOS blocks a dev build from reading Desktop paths, copy the image and matching manifest into `~/Library/Application Support/SlashVibe/FirmwareUpdate/` first.
 
 ## Shipping mode and device inspection
