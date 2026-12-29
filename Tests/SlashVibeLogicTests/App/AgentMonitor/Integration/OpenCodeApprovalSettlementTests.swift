@@ -106,9 +106,10 @@ import Testing
         mutating func askInDirectoryB() async throws {
             try service.ask(requestID: "per_1", sessionID: "ses_b", directory: "B")
             try relayPluginFrames()
-            try #require(await eventuallyHolds("the approval can be answered on Screen") { [coordinator] in
+            let answerable = await eventuallyHolds("the approval can be answered on Screen") { [coordinator] in
                 await Self.card(of: coordinator)?.interaction?.kind == .approval
-            })
+            }
+            try #require(answerable)
         }
 
         /// Everything the plugin has sent since the last call, each frame on a relay connection of its own.
@@ -152,9 +153,10 @@ import Testing
         }
 
         func expectNothingToApprove() async throws {
-            try #require(await eventuallyHolds("the card stops asking for the approval") { [coordinator] in
+            let closed = await eventuallyHolds("the card stops asking for the approval") { [coordinator] in
                 await Self.card(of: coordinator)?.boardState == .run
-            })
+            }
+            try #require(closed)
             #expect(await Self.card(of: coordinator)?.interaction == nil)
         }
 
