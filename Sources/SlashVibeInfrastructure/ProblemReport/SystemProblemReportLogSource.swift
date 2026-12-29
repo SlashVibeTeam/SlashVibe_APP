@@ -64,8 +64,10 @@ public struct SystemProblemReportLogSource: ProblemReportLogSource {
         ) throws -> [ProblemReportLogEntry]? {
             do {
                 // This filter decides what is sent; the predicate of the store query only narrows the reading.
+                // Debug lines exist in Debug builds alone and may quote sessions and commands.
                 return try reader(since).filter {
                     $0.subsystem == LogSubsystem.identifier && processNames.contains($0.process) && $0.date >= since
+                        && $0.level != Self.name(of: .debug)
                 }
             } catch is CancellationError {
                 throw CancellationError()

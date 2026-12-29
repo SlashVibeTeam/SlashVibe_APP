@@ -11,10 +11,10 @@ private let environment = ProblemReportEnvironment(
 
 private func entry(
     _ message: String, secondsAgo: TimeInterval = 60, process: String = "SlashVibe",
-    subsystem: String = LogSubsystem.identifier
+    subsystem: String = LogSubsystem.identifier, level: String = "notice"
 ) -> ProblemReportLogEntry {
     ProblemReportLogEntry(
-        date: now.addingTimeInterval(-secondsAgo), level: "notice", subsystem: subsystem, category: "voice",
+        date: now.addingTimeInterval(-secondsAgo), level: level, subsystem: subsystem, category: "voice",
         process: process, processID: 7, message: message)
 }
 
@@ -116,7 +116,7 @@ struct ProblemReportLogSourceTests {
     }
 
     @Test
-    func aLineThatDoesNotShowThisAppAsItsOriginIsLeftOut() async throws {
+    func aLineThatIsNotShownSafeToSendIsLeftOut() async throws {
         let log = try await source(saved: { _ in
             [
                 entry("left out: no subsystem", subsystem: ""),
@@ -126,6 +126,7 @@ struct ProblemReportLogSourceTests {
                 entry("left out: system framework", subsystem: "com.apple.network"),
                 entry("left out: quotes \(LogSubsystem.identifier)", subsystem: "ai.slashvibe.desktop"),
                 entry("left out: other process", process: "xctest"),
+                entry("left out: debug line of a Debug build", level: "debug"),
                 entry("kept"),
             ]
         }).snapshot(environment)
