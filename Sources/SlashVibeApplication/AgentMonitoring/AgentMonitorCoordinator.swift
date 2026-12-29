@@ -222,7 +222,10 @@ public actor AgentMonitorCoordinator {
         // A source that confirms decisions itself keeps the request open until it does: a shared Codex terminal through its
         // pending list, OpenCode through its events, since its plugin can still fail to pass the answer on.
         let deliveryIsNotADecision: Bool = {
-            if submission.requestID.sessionID.product == .openCode { return true }
+            switch submission.requestID.sessionID.product {
+            case .openCode: return true
+            case .claudeCode, .codex, .grokBot: break
+            }
             guard case .present(let presence, _) = registry.sessions[submission.requestID.sessionID],
                   case .userInput(let input)? = presence.turns[submission.requestID.turnID]?.activityLog.activities.first(where: { $0.id == submission.requestID.activityID }),
                   case .approval(let request) = input.request else { return false }
