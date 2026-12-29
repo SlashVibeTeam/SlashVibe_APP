@@ -378,6 +378,7 @@ public final class CDCTransport: @unchecked Sendable {
         connectionStateBroadcaster.publish(ScreenConnectionState(
             phase: .degraded,
             bindingGeneration: EndpointBindingGeneration(rawValue: prepared.generation),
+            deviceInstanceIdentity: prepared.connection.deviceInstanceIdentity,
             reason: "Screen firmware maintenance session is active."
         ))
         guard await publishMaintenanceEvent(
@@ -1698,7 +1699,8 @@ public final class CDCTransport: @unchecked Sendable {
             phase: .ready,
             deviceInfo: deviceInfo,
             bindingGeneration: EndpointBindingGeneration(rawValue: generation),
-            physicalUSBRegistryID: connection.physicalUSBRegistryID
+            physicalUSBRegistryID: connection.physicalUSBRegistryID,
+            deviceInstanceIdentity: connection.deviceInstanceIdentity
         ))
         return nil
     }
@@ -2016,6 +2018,7 @@ public final class CDCTransport: @unchecked Sendable {
             connectionStateBroadcaster.publish(ScreenConnectionState(
                 phase: installation.reservation == nil ? .connecting : .degraded,
                 bindingGeneration: EndpointBindingGeneration(rawValue: installation.generation),
+                deviceInstanceIdentity: next.deviceInstanceIdentity,
                 reason: path
             ))
             startReadLoop(connection: next)

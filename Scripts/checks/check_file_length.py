@@ -68,7 +68,7 @@ FILE_BUDGETS: dict[str, int] = {
     "Sources/SlashVibeDeviceProtocols/USBHDLC/USBSnapshotTransaction.swift": 509,
     "Sources/SlashVibeDeviceRuntimeCore/DeviceRuntimeIPC/DeviceRuntimeIPCServer.swift": 575,
     "Sources/SlashVibeDeviceRuntimeCore/FirmwareUpdate/ScreenFirmwareUpdateControlServer.swift": 658,
-    "Sources/SlashVibeDeviceRuntimeCore/Transport/CDCTransport.swift": 2183,
+    "Sources/SlashVibeDeviceRuntimeCore/Transport/CDCTransport.swift": 2186,
     "Sources/SlashVibeDeviceRuntimeCore/Transport/POSIXCDCConnection.swift": 473,
     "Sources/SlashVibeInfrastructure/AgentMonitoring/Hooks/HookInstaller.swift": 600,
     "Sources/SlashVibeInfrastructure/AgentMonitoring/Providers/Claude/ClaudeObservationAdapter.swift": 415,

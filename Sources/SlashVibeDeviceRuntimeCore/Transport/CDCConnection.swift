@@ -1,9 +1,11 @@
 import Foundation
+import SlashVibeDeviceProtocols
 
 public protocol CDCConnection: AnyObject, Sendable {
     var bytes: AsyncStream<Data> { get }
     var ownershipPath: String? { get }
     var physicalUSBRegistryID: UInt64? { get }
+    var deviceInstanceIdentity: DeviceInstanceIdentity? { get }
 
     func open() async throws
     func close() async
@@ -17,6 +19,7 @@ public protocol CDCWriteTelemetry: AnyObject {
 public extension CDCConnection {
     var ownershipPath: String? { nil }
     var physicalUSBRegistryID: UInt64? { nil }
+    var deviceInstanceIdentity: DeviceInstanceIdentity? { nil }
 }
 
 protocol CDCConnectionOwnershipTransfer: CDCConnection {

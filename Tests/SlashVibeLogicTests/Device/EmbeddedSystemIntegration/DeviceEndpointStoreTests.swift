@@ -61,6 +61,27 @@ struct DeviceEndpointStoreTests {
     }
 
     @Test
+    func theScreensIdentityIsKnownForAsLongAsItsConnectionIs() {
+        let store = DeviceEndpointStore()
+        let screenID = DeviceEndpointStore.primaryScreenEndpointID
+        let identity = DeviceInstanceIdentity(rawValue: "A1B2C3D4E5F6")
+
+        store.ingestScreenConnectionState(ScreenConnectionState(
+            phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: .init(rawValue: 1),
+            deviceInstanceIdentity: identity))
+        #expect(store.snapshot[screenID]?.descriptor.deviceInstanceIdentity == identity)
+
+        // A maintenance session takes the connection under a new generation.
+        store.ingestScreenConnectionState(ScreenConnectionState(
+            phase: .degraded, bindingGeneration: .init(rawValue: 2), deviceInstanceIdentity: identity))
+        #expect(store.snapshot[screenID]?.descriptor.deviceInstanceIdentity == identity)
+
+        store.ingestScreenConnectionState(ScreenConnectionState(
+            phase: .disconnected, bindingGeneration: .init(rawValue: 2)))
+        #expect(store.snapshot[screenID]?.descriptor.deviceInstanceIdentity == nil)
+    }
+
+    @Test
     func independentReadersSeeCommittedBindingsWithoutWaitingForPresentation() async throws {
         let store = DeviceEndpointStore()
         var fast = store.makeEndpointStream().makeAsyncIterator()
