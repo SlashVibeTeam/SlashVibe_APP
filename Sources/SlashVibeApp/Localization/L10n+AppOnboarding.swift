@@ -20,6 +20,10 @@ extension L10n {
             String(localized: LocalizedStringResource("onboarding.agent.codex.hint", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
+        static var onboardingAgentCodexHookTurnedOff: String {
+            String(localized: LocalizedStringResource("onboarding.agent.codex.hookTurnedOff", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
         static var onboardingAgentCodexHooksDisabled: String {
             String(localized: LocalizedStringResource("onboarding.agent.codex.hooksDisabled", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }

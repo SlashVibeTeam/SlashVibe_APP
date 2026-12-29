@@ -86,6 +86,23 @@
         }
       }
     },
+    "onboarding.agent.codex.hookTurnedOff" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A SlashVibe hook is turned off in Codex. Type /hooks in Codex to turn it back on."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SlashVibe 的 hook 在 Codex 中被关闭。在 Codex 中输入 /hooks 重新打开。"
+          }
+        }
+      }
+    },
     "onboarding.agent.codex.trustHow" : {
       "extractionState" : "manual",
       "localizations" : {

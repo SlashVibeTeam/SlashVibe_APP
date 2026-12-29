@@ -186,6 +186,47 @@ import Testing
         #expect(notices.snapshot.entries.isEmpty)
     }
 
+    /// A handler the user turned off from Codex's `/hooks` is theirs to turn on again: the switch stays on however often the
+    /// patrol finds it, the row says where to do that, and the round after they do takes the text and the notice away.
+    @Test(.bug(id: "codex-disabled-hook-reads-as-connected", "A hook turned off in Codex left the switch reading connected"))
+    func aHookTurnedOffInCodexShowsOnTheRowUntilTheUserTurnsItBackOn() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let flagPath = try #require(spec.featureFlagPath)
+        let installer = sandbox.installer([spec])
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([String](), forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: installer)
+        let notices = NoticeCenter()
+        store.notices = notices
+        store.setEnabled(true, for: .codex)
+        while store.isInFlight(.codex) { await Task.yield() }
+        let connected = try String(contentsOfFile: flagPath, encoding: .utf8)
+        let header = try #require(connected.range(of: "[hooks.state.\"\(spec.configPath):permission_request:0:0\"]\n"))
+        var turnedOff = connected
+        turnedOff.insert(contentsOf: "enabled = false\n", at: header.upperBound)
+        try turnedOff.write(toFile: flagPath, atomically: true, encoding: .utf8)
+
+        for _ in 0..<3 {
+            let round = try #require(await installer.maintainHooks(
+                consentedProviders: store.enabledProviders, startup: false, during: .init()))
+            store.present(round.providers)
+            #expect(round.unhealthy.isEmpty)
+        }
+
+        #expect(store.isEnabled(.codex))
+        #expect(store.lastFailureText(for: .codex) == L10n.AppOnboarding.onboardingAgentCodexHookTurnedOff)
+
+        try connected.write(toFile: flagPath, atomically: true, encoding: .utf8)
+        let round = try #require(await installer.maintainHooks(
+            consentedProviders: store.enabledProviders, startup: false, during: .init()))
+        store.present(round.providers)
+
+        #expect(store.lastFailureText(for: .codex) == nil)
+        notices.setWindowVisible(true)
+        #expect(notices.snapshot.entries.isEmpty)
+    }
+
     /// The patrol runs every minute: a notice the user closed is not said again while the reason stays the same.
     @Test
     func aClosedNoticeIsNotRepeatedByTheNextRoundThatFailsTheSameWay() async throws {

@@ -151,11 +151,13 @@ extension HookInstaller {
         for (provider, result) in results {
             if case .failed = result, !remaining.contains(provider) { results[provider] = .unchanged }
         }
-        // Only patrols count failures. Hooks the user turned off in Codex's own configuration are no failed repair: only the
-        // user can undo that line, so the switch stays on and the round after the line is removed connects again.
+        // Only patrols count failures. Hooks the user turned off in Codex are no failed repair: only the user can turn them
+        // back on, so the switch stays on and the round after they do reads as healthy again.
         let unhealthy = startup ? [] : remaining.filter { provider in
-            if case .failed(InstallError.userDisabledCodexHooks)? = results[provider] { return false }
-            return true
+            switch results[provider] {
+            case .failed(InstallError.userDisabledCodexHooks)?, .failed(InstallError.userDisabledManagedCodexHook)?: false
+            default: true
+            }
         }
         return HookMaintenance(providers: results, unhealthy: unhealthy)
     }

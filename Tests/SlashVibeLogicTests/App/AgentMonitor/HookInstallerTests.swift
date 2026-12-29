@@ -573,7 +573,7 @@ import SlashVibeDomain
         let files = [hooks, flag, manifestURL]
         let previous = try files.map { try Data(contentsOf: $0) }
 
-        await #expect(throws: HookInstaller.InstallError.unsupportedConfiguration) {
+        await #expect(throws: HookInstaller.InstallError.userDisabledManagedCodexHook) {
             try await installer.installProvider(named: "codex")
         }
         #expect(try files.map { try Data(contentsOf: $0) } == previous)
@@ -581,6 +581,122 @@ import SlashVibeDomain
         try await installer.uninstallProvider(named: "codex")
         try await installer.installProvider(named: "codex")
         #expect(try #require(HookManifestJournal.load(url: manifestURL)).entries.map(\.provider) == ["codex"])
+    }
+
+    /// Ways `config.toml` turns one of our handlers off.
+    enum HandlerOff: Sendable, CaseIterable {
+        case plain, respelled, dotted, besideTheUsersHookTable
+
+        /// `config`, as connecting left it, with the handler of `key` turned off.
+        func apply(to config: String, key: String) throws -> String {
+            let header = try #require(config.range(of: "[hooks.state.\"\(key)\"]\n"))
+            var edited = config
+            switch self {
+            case .plain:
+                edited.insert(contentsOf: "enabled = false\n", at: header.upperBound)
+            case .respelled:
+                edited.insert(contentsOf: "\"enabled\" = false # off\n", at: header.upperBound)
+            case .dotted:
+                // The trust line that follows the header becomes a dotted key of `[hooks.state]` too.
+                edited.replaceSubrange(header, with: "[hooks.state]\n\"\(key)\".enabled = false\n\"\(key)\".")
+            case .besideTheUsersHookTable:
+                edited.insert(contentsOf: "enabled = false\n", at: header.upperBound)
+                edited = "[[hooks.PreToolUse]]\nmatcher = \"Bash\"\n" + edited
+            }
+            return edited
+        }
+    }
+
+    /// Codex connected, then our first handler turned off in `config.toml`.
+    private func connectCodexAndTurnOneHandlerOff(
+        _ spelling: HandlerOff
+    ) async throws -> (installer: HookInstaller, hooks: URL, config: URL, connected: String, turnedOff: String) {
+        let (installer, hooks, flag) = try await connectCodex()
+        let connected = try String(contentsOf: flag, encoding: .utf8)
+        let turnedOff = try spelling.apply(to: connected, key: "\(hooks.path):permission_request:0:0")
+        try Data(turnedOff.utf8).write(to: flag)
+        return (installer, hooks, flag, connected, turnedOff)
+    }
+
+    /// `.dotted` is left out: it respells the trust entry too, which the trust check reports on its own.
+    @Test(.bug(id: "codex-disabled-hook-reads-as-connected", "A hook turned off in Codex left the check healthy"),
+          arguments: [HandlerOff.plain, .respelled, .besideTheUsersHookTable])
+    func aHandlerTurnedOffInCodexIsNotReportedHealthy(_ spelling: HandlerOff) async throws {
+        let connection = try await connectCodexAndTurnOneHandlerOff(spelling)
+
+        let report = await connection.installer.startupHealthCheck(consentedProviders: ["codex"])
+
+        #expect(try #require(report.entries.first).status != .healthy)
+    }
+
+    @Test(.bug(id: "codex-disabled-hook-reads-as-connected", "A patrol must leave a hook turned off in Codex off"),
+          arguments: HandlerOff.allCases)
+    func patrolsReportAHandlerTurnedOffInCodexWithoutWritingUntilItIsBackOn(_ spelling: HandlerOff) async throws {
+        let (installer, hooks, flag, connected, turnedOff) = try await connectCodexAndTurnOneHandlerOff(spelling)
+        let originalHooks = try Data(contentsOf: hooks)
+        func patrol() async throws -> HookMaintenance {
+            try #require(await installer.maintainHooks(consentedProviders: ["codex"], startup: false, during: .init()))
+        }
+
+        for _ in 0..<3 {
+            let round = try await patrol()
+            guard case .failed(HookInstaller.InstallError.userDisabledManagedCodexHook)? = round.providers["codex"] else {
+                Issue.record("expected the turned-off hook, got \(String(describing: round.providers["codex"]))")
+                return
+            }
+            #expect(round.unhealthy.isEmpty)
+            #expect(try Data(contentsOf: hooks) == originalHooks)
+            #expect(try Data(contentsOf: flag) == Data(turnedOff.utf8))
+        }
+
+        // Turned on again: Codex sets `enabled = true` or drops the line. The dotted spelling carries the trust entry, so it
+        // goes back as a whole.
+        let turnedOn = spelling == .dotted ? connected : turnedOff.replacingOccurrences(of: "= false", with: "= true")
+        try Data(turnedOn.utf8).write(to: flag)
+        let healthy = try await patrol()
+
+        guard case .unchanged? = healthy.providers["codex"] else {
+            Issue.record("expected a healthy round, got \(String(describing: healthy.providers["codex"]))")
+            return
+        }
+        #expect(healthy.unhealthy.isEmpty)
+        #expect(try Data(contentsOf: flag) == Data(turnedOn.utf8))
+    }
+
+    /// Reapplying our entries appends them after other tools' hooks, under a key that holds no `enabled = false`.
+    @Test(.bug(id: "codex-disabled-hook-reads-as-connected", "Reapplying the hooks must not turn one back on"))
+    func theLaunchRepairKeepsAHandlerOffThatAnotherToolsHookWouldMove() async throws {
+        let (installer, hooks, flag, _, turnedOff) = try await connectCodexAndTurnOneHandlerOff(.plain)
+        var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: hooks)) as? [String: Any])
+        var events = try #require(root["hooks"] as? [String: Any])
+        let ours = try #require(events["PermissionRequest"] as? [Any])
+        events["PermissionRequest"] = ours + [["hooks": [["type": "command", "command": "other-tool"]]]]
+        root["hooks"] = events
+        try JSONSerialization.data(withJSONObject: root).write(to: hooks)
+        let originalHooks = try Data(contentsOf: hooks)
+
+        await #expect(throws: HookInstaller.InstallError.userDisabledManagedCodexHook) {
+            try await installer.installProvider(named: "codex")
+        }
+        _ = await installer.maintainHooks(consentedProviders: ["codex"], startup: true, during: .init())
+
+        #expect(try Data(contentsOf: hooks) == originalHooks)
+        #expect(try Data(contentsOf: flag) == Data(turnedOff.utf8))
+    }
+
+    @Test
+    func anotherToolsHandlerTurnedOffInCodexLeavesOurConnectionHealthy() async throws {
+        let flag = dir.appendingPathComponent("config.toml")
+        let spec = codexSpec(featureFlagPath: flag.path, managesHookTrust: true)
+        try Data(#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"other-tool"}]}]}}"#.utf8)
+            .write(to: URL(fileURLWithPath: spec.configPath))
+        try Data("[hooks.state.\"\(spec.configPath):pre_tool_use:0:0\"]\nenabled = false\n".utf8).write(to: flag)
+        let installer = makeCoordinator(providers: [spec], codexVersionProbe: { "codex-cli 0.149.1" })
+
+        try await installer.installProvider(named: "codex")
+
+        let report = await installer.startupHealthCheck(consentedProviders: ["codex"])
+        #expect(try #require(report.entries.first).status == .healthy)
     }
 
     @Test(.bug(id: "codex-disabled-preflight", "Disabled hooks must leave both provider files untouched"),

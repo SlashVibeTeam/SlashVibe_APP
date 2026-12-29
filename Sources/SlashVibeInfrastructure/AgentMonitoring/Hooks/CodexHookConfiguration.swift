@@ -2,23 +2,43 @@ import Foundation
 
 /// Adds the hooks flag to a user's `config.toml` without changing any other byte. Only what can affect that line is
 /// checked: statement boundaries, table headers, the shape of each assignment, and what sits under `features` and
-/// `hooks`. Ambiguity there, or a boundary that cannot be determined, is refused. So is a trust table in `managedKeys`
-/// that disables its hook: Codex would skip the handler while the app reads as connected.
+/// `hooks`. Ambiguity there, or a boundary that cannot be determined, is refused.
 enum CodexHookConfiguration {
     private static let unsupported = HookInstaller.InstallError.unsupportedConfiguration
 
-    /// Whether the user wrote `hooks = false`. A file that is missing or cannot be edited does not say so.
-    static func turnsHooksOff(_ data: Data?) -> Bool {
-        guard let data else { return false }
-        do {
-            _ = try prepare(data, installing: true)
-            return false
-        } catch {
-            return error as? HookInstaller.InstallError == .userDisabledCodexHooks
+    /// How the user turned SlashVibe's hooks off in Codex: all hooks by the feature flag, or one of the handlers in
+    /// `managedKeys` from `/hooks`. Codex skips them, so connect, the startup check and the patrol all ask this and leave the
+    /// choice alone. It reads more than `prepare` edits, so a file that refuses an edit elsewhere still says so; a missing,
+    /// non-UTF-8 or cut-off file says nothing.
+    static func userOptOut(in data: Data?, managedKeys: Set<String>) -> HookInstaller.InstallError? {
+        guard let data, let text = CodexConfigScanner.decode(data)?.text else { return nil }
+        let (statements, isComplete) = CodexConfigScanner.statements(text)
+        guard isComplete else { return nil }
+        // nil inside an element of an array of tables, and after a header that cannot be read.
+        var table: [String]? = []
+        var turnsManagedHookOff = false
+        for statement in statements {
+            switch statement.content {
+            case .blank, .comment, .unreadable(startsWithBracket: false):
+                continue
+            case .unreadable:
+                table = nil
+            case let .table(path, isArray):
+                table = isArray ? nil : path
+            case let .setting(key, valueRange, _):
+                guard let table, text[valueRange] == "false" else { continue }
+                let path = table + key
+                if path == ["hooks"] || path == ["features", "hooks"] { return .userDisabledCodexHooks }
+                if path.count == 4, path.starts(with: ["hooks", "state"]), managedKeys.contains(path[2]),
+                   path[3] == "enabled" {
+                    turnsManagedHookOff = true
+                }
+            }
         }
+        return turnsManagedHookOff ? .userDisabledManagedCodexHook : nil
     }
 
-    static func prepare(_ data: Data, installing: Bool, managedKeys: Set<String> = []) throws -> Data {
+    static func prepare(_ data: Data, installing: Bool) throws -> Data {
         guard let decoded = CodexConfigScanner.decode(data), !decoded.text.contains("\0") else { throw unsupported }
         let text = decoded.text
         let newline = text.contains("\r\n") ? "\r\n" : "\n"
@@ -68,15 +88,15 @@ enum CodexHookConfiguration {
                 if table.isEmpty && key[0] == "features" { throw unsupported }
                 if (table.isEmpty || table == ["features"]) && key[0] == "hooks" {
                     guard key.count == 1, flag == nil, let enabled = Bool(value) else { throw unsupported }
-                    if installing && !enabled { throw HookInstaller.InstallError.userDisabledCodexHooks }
+                    // `userOptOut` names this to the user; an install must not pass it either.
+                    guard enabled || !installing else { throw unsupported }
                     flag = enabled
                     isRootFlag = table.isEmpty
                 }
                 if table == ["hooks"] && key[0] == "state" { throw unsupported }
                 if table == ["hooks", "state"] { throw unsupported }
                 if table.first == "hooks" && table.count == 3 {
-                    guard key.count == 1, CodexHookTrustWriter.hookStateKeys.contains(key[0]), isScalar,
-                          !(managedKeys.contains(table[2]) && key[0] == "enabled" && value == "false")
+                    guard key.count == 1, CodexHookTrustWriter.hookStateKeys.contains(key[0]), isScalar
                     else { throw unsupported }
                 }
             }

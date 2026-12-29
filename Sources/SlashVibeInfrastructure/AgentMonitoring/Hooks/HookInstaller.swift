@@ -66,6 +66,8 @@ public actor HookInstaller {
         case unsupportedConfiguration, concurrentEdit, restoreFailed
         /// The user explicitly wrote `hooks = false` in config.toml: do not silently overwrite, tell the user to remove it themselves.
         case userDisabledCodexHooks
+        /// The user turned one of SlashVibe's handlers off from Codex's `/hooks`: only the user turns it back on.
+        case userDisabledManagedCodexHook
         /// A user file with the same name occupies the plugin directory: do not overwrite, do not write partially (inline red text tells the user to handle it).
         case pluginFileConflict([String])
         /// A configuration file exists but cannot be read (permissions, I/O). It is left as it is: replacing it would lose the
@@ -176,12 +178,14 @@ public actor HookInstaller {
                 )
             }
             guard case .healthy = health.status else { return health }
-            // Hooks turned off in config.toml are drift too: Codex runs none of them however complete hooks.json is, and the
-            // reinstall refuses with `userDisabledCodexHooks`, which gives the user the reason. A pending trust does not exempt them.
-            if let flagPath = spec.featureFlagPath, CodexHookConfiguration.turnsHooksOff(readConfig(at: flagPath)) {
+            // Hooks turned off in config.toml are drift too: Codex skips them however complete hooks.json is, and the reinstall
+            // refuses with the opt-out, which gives the user the reason. A pending trust does not exempt them.
+            if let flagPath = spec.featureFlagPath, CodexHookConfiguration.userOptOut(
+                in: readConfig(at: flagPath), managedKeys: codexHookKeys(spec, in: [readConfig(at: spec.configPath)])
+            ) != nil {
                 return HookHealthInspector.Report.ProviderHealth(
                     provider: health.provider,
-                    status: .drift(.init(missingEvents: ["codexHooksFlag"], staleCommand: false, relayBinaryMissing: false))
+                    status: .drift(.init(missingEvents: ["codexHooksOff"], staleCommand: false, relayBinaryMissing: false))
                 )
             }
             if let socketPath = spec.statusLineSocketPath,
@@ -559,9 +563,15 @@ public actor HookInstaller {
         var trustPendingReason: CodexTrustPendingReason?
         if let path = spec.featureFlagPath {
             var flags = try HookConfigFile(path)
+            // A handler is the user's to leave off where it stands now and where this write would put it: another tool's
+            // hook after ours makes the write move ours, which would turn it back on.
+            if let optOut = CodexHookConfiguration.userOptOut(
+                in: flags.original, managedKeys: codexHookKeys(spec, in: [file.original, json])
+            ) {
+                throw optOut
+            }
             let config = try CodexHookConfiguration.prepare(flags.original ?? Data(), installing: true)
             var updated = config
-            var trustKeys = Set<String>()
             if spec.managesHookTrust {
                 guard !spec.configPath.contains(where: { $0 == "\"" || $0 == "\\" || $0.isNewline }) else {
                     throw InstallError.unsupportedConfiguration
@@ -569,7 +579,6 @@ public actor HookInstaller {
                 do {
                     let entries = try CodexHookTrustWriter.trustEntries(
                         hooksJSONData: json, hooksJSONPath: spec.configPath, marker: marker)
-                    trustKeys = Set(entries.map(\.key))
                     try CodexHookTrustWriter.assertVersionSupported(
                         process: codexVersionProbe ?? CodexHookTrustWriter.runCodexVersionCommand)
                     updated = CodexHookTrustWriter.mergingTrustEntries(entries, intoConfigTomlData: config)
@@ -577,7 +586,7 @@ public actor HookInstaller {
                     trustPendingReason = codexTrustPendingReason(from: error)
                 }
             }
-            _ = try CodexHookConfiguration.prepare(updated, installing: false, managedKeys: trustKeys)
+            _ = try CodexHookConfiguration.prepare(updated, installing: false)
             flags.contents = updated
             changes.append(flags)
         }
@@ -637,6 +646,16 @@ public actor HookInstaller {
             configTomlData: readConfig(at: flagPath) ?? Data()
         )) ?? []
         return !missing.isEmpty
+    }
+
+    /// The keys Codex stores the state of our handlers under, for the handlers the hooks files hold. A missing file, or one
+    /// that is not hook config, holds none.
+    private func codexHookKeys(_ spec: ProviderSpec, in hooksFiles: [Data?]) -> Set<String> {
+        Set(hooksFiles.compactMap { $0 }.flatMap { data in
+            (try? CodexHookTrustWriter.trustEntries(
+                hooksJSONData: data, hooksJSONPath: spec.configPath, marker: "# slashvibe-\(spec.provider)-managed"
+            ))?.map(\.key) ?? []
+        })
     }
 
     private func readConfig(at path: String) -> Data? {
