@@ -68,7 +68,9 @@ struct OnboardingAgentList: View {
                     .saturation(selected ? 1 : 0)
                     // Grey alone leaves the coloured art far darker than the white glyphs; the lift levels them.
                     .brightness(selected ? 0 : 0.4)
-                    .opacity(selected ? 1 : (hovered == product ? 0.75 : 0.42))
+                    // A hovered icon must not outshine the selected one (the lifted grey is brighter than most art), so
+                    // that a click brightens or holds it instead of dimming it on release.
+                    .opacity(selected ? 1 : (hovered == product ? 0.55 : 0.42))
                 indicator(product, width: size)
                     .padding(.top, n(large ? 29 : 20))
                 Text(product.displayName)
@@ -91,10 +93,11 @@ struct OnboardingAgentList: View {
                 .disabled(isInFlight(product))
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: selected)
-        .animation(.linear(duration: 0.1), value: hovered)
+        .animation(reduceMotion ? nil : .linear(duration: 0.1), value: hovered)
     }
 
-    /// The line under an icon. While a switch is in flight a spinner stands in its place without taking more room.
+    /// The line under an icon. A switch still in flight after a moment puts a spinner in its place without taking more
+    /// room; until then the line stays.
     private func indicator(_ product: AgentProduct, width: CGFloat) -> some View {
         var color = isOn(product) ? Theme.Colors.logoAccent : Color(hex: 0x2E2E2E)
         var glow = isOn(product) ? Theme.Colors.logoAccent.opacity(0.55) : .clear
@@ -105,11 +108,16 @@ struct OnboardingAgentList: View {
                 (color, glow) = (Theme.Colors.waitOrange, .clear)
             }
         }
-        return Capsule().fill(color)
-            .frame(width: width, height: 3)
-            .shadow(color: glow, radius: 7)
-            .opacity(isInFlight(product) ? 0 : 1)
-            .overlay { if isInFlight(product) { SVBusyIndicator() } }
+        let motion: Animation? = reduceMotion ? nil : .easeOut(duration: 0.2)
+        return SVDelayedBusy(isBusy: isInFlight(product)) { showsBusy in
+            Capsule().fill(color)
+                .frame(width: width, height: 3)
+                .shadow(color: glow, radius: 7)
+                .opacity(showsBusy ? 0 : 1)
+                .overlay { if showsBusy { SVBusyIndicator().transition(.opacity) } }
+                .animation(motion, value: showsBusy)
+                .animation(motion, value: color)
+        }
     }
 
     private func isOn(_ product: AgentProduct) -> Bool {

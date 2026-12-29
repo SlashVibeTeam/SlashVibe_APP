@@ -24,7 +24,8 @@ final class HookIntegrationStore: ObservableObject {
     /// retry, and every startup check or patrol that reconciles Codex, so trust it could not write shows too.
     @Published private(set) var codexTrustPendingReason: CodexTrustPendingReason?
     /// User-readable reason for the most recent operation failure, attributed per provider (Settings shows it on that provider's
-    /// row, onboarding in a line naming it, whether it is on or off); a switch operation or a trust retry clears its provider's old text when it starts.
+    /// row, onboarding in a line naming it, whether it is on or off). A switch operation or a trust retry keeps its provider's
+    /// old text and notice until it has a result: success clears both, failure replaces both.
     @Published private(set) var lastFailureTexts: [String: String] = [:]
     /// Error floating window: so people also know when the settings page is not in front of them (a switch that fails elsewhere, a failed
     /// or automatically shut off integration from a background health check, a failed trust retry).
@@ -118,8 +119,6 @@ final class HookIntegrationStore: ObservableObject {
     func setEnabled(_ enabled: Bool, for provider: Provider) {
         guard !isInFlight(provider) else { return }
         guard enabled != isEnabled(provider) else { return }
-        lastFailureTexts[provider.rawValue] = nil
-        resolveNotice(provider)
         change(provider) {
             do {
                 if enabled {
@@ -136,6 +135,7 @@ final class HookIntegrationStore: ObservableObject {
                     }
                     self.removeConsent(provider.rawValue)
                 }
+                self.clearFailure(provider)
             } catch {
                 // A failed switch bounces back and does not persist consent; the error is presented explicitly (no silently pretending to succeed).
                 let text = Self.failureText(for: error)
@@ -161,10 +161,7 @@ final class HookIntegrationStore: ObservableObject {
                            body: text, detail: String(describing: error))
                 continue
             }
-            if lastFailureTexts[name] != nil {
-                lastFailureTexts[name] = nil
-                resolveNotice(provider)
-            }
+            if lastFailureTexts[name] != nil { clearFailure(provider) }
             guard provider == .codex else { continue }
             switch result {
             case .connected(let trustPending):
@@ -225,14 +222,13 @@ final class HookIntegrationStore: ObservableObject {
     func retryCodexTrust() {
         let provider = Provider.codex
         guard !isInFlight(provider) else { return }
-        lastFailureTexts[provider.rawValue] = nil
-        resolveNotice(provider)
         change(provider) {
             do {
                 let outcome = try await self.installer.installProvider(named: provider.rawValue)
                 self.codexTrustPendingReason = outcome.trustPendingReason
                 self.logTrustPendingIfAny(outcome.trustPendingReason, trigger: "retry")
                 self.insertConsent(provider.rawValue)
+                self.clearFailure(provider)
             } catch {
                 let text = Self.failureText(for: error)
                 self.lastFailureTexts[provider.rawValue] = text
@@ -256,6 +252,11 @@ final class HookIntegrationStore: ObservableObject {
             category: .agent,
             level: .warning
         )
+    }
+
+    private func clearFailure(_ provider: Provider) {
+        lastFailureTexts[provider.rawValue] = nil
+        resolveNotice(provider)
     }
 
     private func insertConsent(_ provider: String) {

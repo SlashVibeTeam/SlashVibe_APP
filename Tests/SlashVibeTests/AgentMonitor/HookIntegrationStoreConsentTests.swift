@@ -202,10 +202,7 @@ import Testing
         store.setEnabled(true, for: .codex)
         while store.isInFlight(.codex) { await Task.yield() }
         let connected = try String(contentsOfFile: flagPath, encoding: .utf8)
-        let header = try #require(connected.range(of: "[hooks.state.\"\(spec.configPath):permission_request:0:0\"]\n"))
-        var turnedOff = connected
-        turnedOff.insert(contentsOf: "enabled = false\n", at: header.upperBound)
-        try turnedOff.write(toFile: flagPath, atomically: true, encoding: .utf8)
+        try turningOneHandlerOff(connected, spec).write(toFile: flagPath, atomically: true, encoding: .utf8)
 
         for _ in 0..<3 {
             let round = try #require(await installer.maintainHooks(
@@ -225,6 +222,63 @@ import Testing
         #expect(store.lastFailureText(for: .codex) == nil)
         notices.setWindowVisible(true)
         #expect(notices.snapshot.entries.isEmpty)
+    }
+
+    /// The turned-off hook's reason is what the user acts on: it stays through a retry until that has a result, gives way to
+    /// what the retry failed on instead, and is gone once the switch is off or on again.
+    @Test(.bug(id: "onboarding-agent-switch-flicker",
+               "Retrying a failed connection blanked the reason and then showed it again"))
+    func theTurnedOffHookReasonStaysUntilARetryOrTheSwitchHasAResult() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let flagPath = try #require(spec.featureFlagPath)
+        let installer = sandbox.installer([spec])
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([String](), forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: installer)
+        let notices = NoticeCenter()
+        store.notices = notices
+        notices.setWindowVisible(true)
+        func shownNotices() -> [String?] { notices.snapshot.entries.flatMap(\.notices).map(\.content.body) }
+        func finishChange() async { while store.isInFlight(.codex) { await Task.yield() } }
+        store.setEnabled(true, for: .codex)
+        await finishChange()
+        let connected = try String(contentsOfFile: flagPath, encoding: .utf8)
+        let turnedOff = L10n.AppOnboarding.onboardingAgentCodexHookTurnedOff
+        let allOff = L10n.AppOnboarding.onboardingAgentCodexHooksDisabled
+
+        /// Runs a retry over `config`, which leaves `before` on screen while in flight and `after` once it has a result.
+        func retry(over config: String, keeps before: String, thenShows after: String?) async throws {
+            try config.write(toFile: flagPath, atomically: true, encoding: .utf8)
+            store.retryCodexTrust()
+            try #require(store.isInFlight(.codex))
+            #expect(store.lastFailureText(for: .codex) == before)
+            #expect(shownNotices() == [before])
+            await finishChange()
+            #expect(store.lastFailureText(for: .codex) == after)
+            #expect(shownNotices() == (after.map { [$0] } ?? []))
+        }
+
+        try turningOneHandlerOff(connected, spec).write(toFile: flagPath, atomically: true, encoding: .utf8)
+        store.present(try await launchCheck(installer, store.enabledProviders))
+        #expect(store.lastFailureText(for: .codex) == turnedOff)
+        try await retry(over: turningOneHandlerOff(connected, spec), keeps: turnedOff, thenShows: turnedOff)
+        try await retry(over: "[features]\nhooks = false\n", keeps: turnedOff, thenShows: allOff)
+        try await retry(over: connected, keeps: allOff, thenShows: nil)
+
+        try turningOneHandlerOff(connected, spec).write(toFile: flagPath, atomically: true, encoding: .utf8)
+        store.present(try await launchCheck(installer, store.enabledProviders))
+        store.setEnabled(false, for: .codex)
+        try #require(store.isInFlight(.codex))
+        #expect(store.lastFailureText(for: .codex) == turnedOff)
+        await finishChange()
+        #expect(store.lastFailureText(for: .codex) == nil)
+        #expect(shownNotices().isEmpty)
+
+        store.setEnabled(true, for: .codex)
+        await finishChange()
+        #expect(store.isEnabled(.codex))
+        #expect(store.lastFailureText(for: .codex) == nil)
     }
 
     /// The patrol runs every minute: a notice the user closed is not said again while the reason stays the same.
@@ -300,8 +354,39 @@ import Testing
         #expect(sandbox.managedText(spec).contains("slashvibe"))
     }
 
-    /// The Codex row shows a failure while its switch is on, so a trust retry that works leaves none of the last one's text.
-    @Test
+    /// The reason and its notice are what the user reads while they try again: they stay until the new attempt has a result.
+    @Test(.bug(id: "onboarding-agent-switch-flicker",
+               "Retrying a failed connection blanked the reason and then showed it again"))
+    func aRetryKeepsTheLastReasonOnScreenUntilItHasAResult() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let flagPath = try #require(spec.featureFlagPath)
+        try "[features]\nhooks = false\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([String](), forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: sandbox.installer([spec]))
+        let notices = NoticeCenter()
+        store.notices = notices
+        notices.setWindowVisible(true)
+        store.setEnabled(true, for: .codex)
+        while store.isInFlight(.codex) { await Task.yield() }
+        let reason = try #require(store.lastFailureText(for: .codex))
+
+        try "[features]\nhooks = true\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        store.setEnabled(true, for: .codex)
+        try #require(store.isInFlight(.codex))
+        #expect(store.lastFailureText(for: .codex) == reason)
+        #expect(notices.snapshot.entries.flatMap(\.notices).map(\.content.body) == [reason])
+
+        while store.isInFlight(.codex) { await Task.yield() }
+        #expect(store.lastFailureText(for: .codex) == nil)
+        #expect(notices.snapshot.entries.isEmpty)
+    }
+
+    /// The Codex row shows a failure while its switch is on, so a trust retry that works leaves none of the last one's text,
+    /// and it keeps that text until it has worked.
+    @Test(.bug(id: "onboarding-agent-switch-flicker",
+               "Retrying a failed connection blanked the reason and then showed it again"))
     func aTrustRetryThatWorksClearsTheReasonOfTheOneThatFailed() async throws {
         let sandbox = try Sandbox()
         let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
@@ -318,6 +403,8 @@ import Testing
 
         try "[features]\nhooks = true\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
         store.retryCodexTrust()
+        try #require(store.isInFlight(.codex))
+        #expect(store.lastFailureText(for: .codex) == L10n.AppOnboarding.onboardingAgentCodexHooksDisabled)
         while store.isInFlight(.codex) { await Task.yield() }
         #expect(store.lastFailureText(for: .codex) == nil)
     }
@@ -399,6 +486,14 @@ import Testing
         #expect(shown.contains(L10n.AppOnboarding.onboardingAgentAutoDisabled))
         #expect(chmod(spec.configPath, 0o644) == 0)
         #expect(try Data(contentsOf: URL(fileURLWithPath: spec.configPath)) == original)
+    }
+
+    /// `config.toml`, as connecting left it, with one of our handlers turned off from Codex's `/hooks`.
+    private func turningOneHandlerOff(_ connected: String, _ spec: HookInstaller.ProviderSpec) throws -> String {
+        let header = try #require(connected.range(of: "[hooks.state.\"\(spec.configPath):permission_request:0:0\"]\n"))
+        var turnedOff = connected
+        turnedOff.insert(contentsOf: "enabled = false\n", at: header.upperBound)
+        return turnedOff
     }
 
     /// The monitoring runtime's check at launch, returning what it hands to the store.

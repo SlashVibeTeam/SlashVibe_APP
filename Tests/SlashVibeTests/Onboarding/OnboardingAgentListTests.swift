@@ -49,6 +49,17 @@ struct OnboardingAgentListTests {
         #expect(contains(failed, fromHeight: 0.75, where: red))
     }
 
+    @Test(.bug(id: "onboarding-agent-switch-flicker",
+               "The line under an agent's icon vanished for a spinner as soon as its switch was clicked"))
+    func aConnectionThatHasOnlyJustStartedStillShowsTheLineUnderTheIcon() throws {
+        let store = makeUntouchedAgentStore()
+        let before = try render(store, appearance: .darkAqua, scheme: .dark)
+        store.setEnabled(true, for: .claudeCode)
+        try #require(store.isInFlight(.claudeCode))
+        let started = try render(store, appearance: .darkAqua, scheme: .dark)
+        #expect(started.tiffRepresentation == before.tiffRepresentation, "the page looks as it did before the click")
+    }
+
     private func render(_ store: HookIntegrationStore, appearance: NSAppearance.Name,
                         scheme: ColorScheme) throws -> NSBitmapImageRep {
         let host = NSHostingView(rootView: OnboardingAgentList(store: store)
