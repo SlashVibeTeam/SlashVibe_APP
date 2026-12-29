@@ -412,19 +412,14 @@ struct VoiceCaptureSessionRunnerTests {
             useAXApplicationContext: true,
             useScreenOCRContext: false
         )
-        // The start frame carries the AX lines only when they resolve before it is built, so the scene waits for them here.
-        let (axResolved, axResolvedSignal) = AsyncStream<Void>.makeStream()
         let runner = makeTestVoiceRunner(
             starter: starter,
             capabilities: TestFixtures.speechCapabilities(polishScenes: [Scene.ai.rawValue]),
             settings: settings,
             sceneClassifier: FixedAISceneClassifier(),
-            sceneCapturer: ImmediateAISceneCapturer(axLines: ["AX line"], identityWaitsFor: axResolved),
+            sceneCapturer: ImmediateAISceneCapturer(axLines: ["AX line"], identityFollowsScreenContext: true),
             minimumRecordingDuration: .zero,
-            delegate: delegate,
-            logHandler: { message, _ in
-                if message.hasPrefix("ax context resolved") { axResolvedSignal.finish() }
-            }
+            delegate: delegate
         )
 
         await runner.handleKeyDown(source: .onScreenButton)
@@ -1045,22 +1040,28 @@ private struct FixedSceneClassifier: SceneClassifier {
 private struct ImmediateAISceneCapturer: SceneEnvironmentSource {
     /// The AX lines produced by captureScreenContext; empty = capture-failure semantics (returns nil, consistent with the original stand-in).
     let axLines: [String]
-    /// The app identity is returned once this stream finishes; nil = at once.
-    let identityWaitsFor: AsyncStream<Void>?
+    /// true = the app identity is returned only after the runner has taken in the screen context.
+    let identityFollowsScreenContext: Bool
+    private let screenContextReturning = AsyncStream<Void>.makeStream()
 
-    init(axLines: [String] = [], identityWaitsFor: AsyncStream<Void>? = nil) {
+    init(axLines: [String] = [], identityFollowsScreenContext: Bool = false) {
         self.axLines = axLines
-        self.identityWaitsFor = identityWaitsFor
+        self.identityFollowsScreenContext = identityFollowsScreenContext
     }
 
+    @VoiceCaptureActor
     func captureAppIdentity(includeBrowserURL: Bool) async -> AppIdentity {
-        if let identityWaitsFor {
-            for await _ in identityWaitsFor {}
+        if identityFollowsScreenContext {
+            for await _ in screenContextReturning.stream {}
         }
         return AppIdentity(bundleId: "com.example.ai")
     }
 
+    @VoiceCaptureActor
     func captureScreenContext() async -> HostScreenTextContext? {
+        // Both methods and the runner share VoiceCaptureActor: the runner records this result before the released
+        // identity capture can resume, as long as nothing suspends between here and that record.
+        defer { screenContextReturning.continuation.finish() }
         guard !axLines.isEmpty else { return nil }
         return HostScreenTextContext(lines: axLines)
     }
