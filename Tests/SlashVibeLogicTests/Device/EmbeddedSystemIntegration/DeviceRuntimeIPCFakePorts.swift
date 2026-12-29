@@ -221,6 +221,7 @@ final class FakeMaintenanceTransport:
     var hasReservation: Bool { lock.withLock { reserved?.releaseCount == 0 } }
     private(set) var inspectionCount = 0
     private(set) var restartCount = 0
+    private(set) var restartGenerations: [EndpointBindingGeneration] = []
     var restartError: Error?
 
     init(acquisitionGate: AsyncStream<Void>?, releaseGate: AsyncStream<Void>?) {
@@ -259,9 +260,10 @@ final class FakeMaintenanceTransport:
         MicFirmwareObservation(state: 0, detail: 0, nextOffset: 0, maximumChunkSize: 192, revision: 0x01020304)
     }
 
-    func restartCurrentDevice() async throws {
+    func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) async throws {
         let failure = lock.withLock {
             restartCount += 1
+            restartGenerations.append(expectedGeneration)
             return restartError
         }
         if let failure { throw failure }

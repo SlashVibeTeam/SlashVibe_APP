@@ -145,7 +145,7 @@ struct ControlHandlerFixture: Sendable {
             deviceInspector: deviceInspector,
             activationJournal: journal,
             currentScreenEndpoint: { controlReadyScreenEndpoint() },
-            restartDevice: { await deviceRestarter.restartCurrentDevice() },
+            restartDevice: { await deviceRestarter.restartCurrentDevice(expectedGeneration: $0) },
             activationReconciliationAttempts: 1,
             sleep: { _ in }
         )
@@ -284,7 +284,7 @@ actor ControlDeviceInspectorDouble: ScreenFirmwareDeviceInspector {
 actor ControlDeviceRestarterDouble: ScreenFirmwareDeviceRestartPort {
     private var count = 0
 
-    func restartCurrentDevice() {
+    func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) {
         count += 1
     }
 
