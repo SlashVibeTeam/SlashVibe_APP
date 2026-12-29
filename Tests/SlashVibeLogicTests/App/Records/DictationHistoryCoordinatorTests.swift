@@ -370,6 +370,21 @@ struct DictationHistoryCoordinatorTests {
     }
 
     @Test
+    func aFailedExportIsLoggedWithoutTheDestinationFolder() async {
+        let store = MockDictationRecordStore()
+        let path = "/Users/someone/Private-Folder/take.wav"
+        await store.setExportError(CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: path]))
+        let logs = LogCapture()
+        let coordinator = DictationHistoryCoordinator(store: store, logHandler: { logs.handler($0, .warning) })
+
+        await #expect(throws: CocoaError.self) {
+            try await coordinator.exportAudio(id: UUID(), to: URL(fileURLWithPath: path))
+        }
+
+        #expect(logs.messages() == ["Recording export failed: NSCocoaErrorDomain 513"])
+    }
+
+    @Test
     func retryPromotesInterruptedRecordToDeliveredAndClearsTheMarker() async throws {
         let store = MockDictationRecordStore()
         let interrupted = makeStoredRecord(text: "First half", audioFileName: "interrupted.wav", interrupted: true)
@@ -436,6 +451,11 @@ actor MockDictationRecordStore: DictationRecordStore {
     private var records: [DictationRecord] = []
     private var shouldFail = false
     private var forceMissingAudio = false
+    private var exportError: (any Error)?
+
+    func setExportError(_ error: (any Error)?) {
+        exportError = error
+    }
 
     func setShouldFail(_ value: Bool) {
         shouldFail = value
@@ -498,7 +518,7 @@ actor MockDictationRecordStore: DictationRecordStore {
     }
 
     func exportAudio(id: UUID, to destination: URL) throws {
-        throw DictationRecordError.persistenceFailed
+        throw exportError ?? DictationRecordError.persistenceFailed
     }
 
     func audioFileURL(forFileName fileName: String) async -> URL? {

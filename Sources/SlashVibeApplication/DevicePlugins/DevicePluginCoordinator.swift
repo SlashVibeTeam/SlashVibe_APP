@@ -366,7 +366,7 @@ public actor DevicePluginCoordinator {
         do {
             try await assets.commitPackage(draft, replacing: replacing)
         } catch {
-            logHandler("plugin.install commit failed id=\(id) error=\(error)", .error)
+            logHandler("plugin.install commit failed id=\(id) error=\(error.logLabel)", .error)
             // The old directory is rolled back: an enabled plugin is immediately brought back on the old version.
             await process.reconcile(id)
             throw error
@@ -385,9 +385,7 @@ public actor DevicePluginCoordinator {
             await process.reconcile(id)
         }
         publishSnapshot()
-        logHandler(
-            "plugin.installed id=\(id) version=\(draft.manifest.version) replaced=\(replacing != nil)",
-            .info)
+        logHandler("plugin.installed id=\(id) replaced=\(replacing != nil)", .info)
         return id
     }
 

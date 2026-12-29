@@ -129,11 +129,11 @@ struct UpdateManifestClientTests {
 
 
     @Test
-    func loggedResponseSummaryCarriesTheSizeInsteadOfTheBody() throws {
+    func loggedResponseSummaryCarriesNeitherTheBodyNorTheContentTypeText() throws {
         let response = try #require(HTTPURLResponse(
-            url: Self.endpoint, statusCode: 502, httpVersion: nil, headerFields: ["Content-Type": "text/html"]))
+            url: Self.endpoint, statusCode: 502, httpVersion: nil, headerFields: ["Content-Type": "text/PRIVATE-MARKER"]))
         let body = Data("PRIVATE-MARKER".utf8)
 
-        #expect(UpdateManifestClient.responseSummary(response, data: body) == "status=502 contentType=text/html bytes=14")
+        #expect(UpdateManifestClient.responseSummary(response, data: body) == "status=502 json=false bytes=14")
     }
 }

@@ -76,8 +76,8 @@ final class DeviceFirmwareRenderer {
             return nil
         }
         guard let library = dlopen(url.path, RTLD_NOW | RTLD_LOCAL) else {
-            let detail = dlerror().map { String(cString: $0) } ?? "unknown"
-            Self.logUnavailable("reason=dlopen-failed detail=\(detail)")
+            // dlerror() quotes install paths, so only whether the file is there is recorded.
+            Self.logUnavailable("reason=dlopen-failed libraryExists=\(FileManager.default.fileExists(atPath: url.path))")
             return nil
         }
         func symbol<T>(_ name: String, as type: T.Type) -> T? {
