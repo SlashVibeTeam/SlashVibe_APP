@@ -10,6 +10,10 @@ The thread list tells SlashVibe what exists. A rollout supplies the history. The
 
 Manage `~/.codex/hooks.json` and the corresponding `trusted_hash` entries in `config.toml`. Codex 0.129+ skips untrusted handlers. If the format changes, compare a manual `/hooks` result. A version gate that defers trust verification must not count as failed repair. Resume verification when trust can be asserted.
 
+Connecting adds `hooks = true` under `[features]` and keeps unrelated TOML as written. It is refused when Codex has one of our hooks disabled, when `features` or `hooks` content is ambiguous, when a hook state value is an array, an inline table or runs past its line other than as a multi-line string, or where a value ends cannot be told. Disconnecting accepts any complete TOML and removes only our trust entries. It is refused, with nothing changed, when `config.toml` is cut off inside a multi-line value, one of our trust tables holds a line that cannot be read or such a hook state value (an unclosed one takes in the user's lines after it), or a broken `hooks.json` still names our entries.
+
+Trust tables and `trusted_hash` keys are matched by their decoded names, so any TOML spelling of a `[hooks.state."<key>"]` table counts, and a stale hash is replaced without rewriting the rest of its line. Trust written inline or as dotted keys is not supported and refuses a connect. Disconnecting a table that holds only hook state also takes the blank line before it, the one connecting writes.
+
 Only `PermissionRequest` blocks. Omit `SessionEnd` because Desktop also fires it on session switches.
 
 ### Perception

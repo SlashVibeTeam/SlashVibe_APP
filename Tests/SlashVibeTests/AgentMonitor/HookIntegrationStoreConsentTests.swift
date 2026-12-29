@@ -224,9 +224,9 @@ import Testing
         store.notices = notices
         store.setEnabled(true, for: .codex)
         while store.isInFlight(.codex) { await Task.yield() }
-        // The user's own setting, a value over several lines, added after connecting.
+        // The user's own hook, added after connecting: SlashVibe edits no file that holds `[[hooks.…]]` tables.
         let connected = try String(contentsOfFile: flagPath, encoding: .utf8)
-        try ("notify = [\n  \"/usr/bin/true\",\n]\n" + connected)
+        try ("[[hooks.PreToolUse]]\nmatcher = \"Bash\"\n" + connected)
             .write(toFile: flagPath, atomically: true, encoding: .utf8)
 
         store.present(try await launchCheck(installer, store.enabledProviders))
