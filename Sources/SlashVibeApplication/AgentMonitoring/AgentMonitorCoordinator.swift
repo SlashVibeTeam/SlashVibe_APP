@@ -418,7 +418,7 @@ public actor AgentMonitorCoordinator {
             if registry.isShown(id) {
                 endings.append(AgentObservation(
                     sessionID: id, occurredAt: timestamp, observedAt: timestamp,
-                    evidence: .directEvent, payload: .session(.ended)))
+                    evidence: .directEvent, payload: .session(.monitoringRevoked)))
             }
         }
         guard !endings.isEmpty || !routes.isEmpty else { return }
