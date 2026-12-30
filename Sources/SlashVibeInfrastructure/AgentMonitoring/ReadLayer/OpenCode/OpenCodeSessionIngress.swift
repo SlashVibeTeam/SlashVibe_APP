@@ -109,6 +109,13 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
         tracked
     }
 
+    /// Keep the index's discovery snapshot bounded without losing the deletion check for an older card.
+    public func reconcile() async {
+        guard isStarted, !isStopped else { return }
+        let tracking = tracked.reduce(into: [String: SessionManifestEntry]()) { $0[$1] = entries[$1] }
+        await index.reconcile(tracking: tracking)
+    }
+
     /// Engine tick: discover sessions from the manifest and keep re-issuing jump anchors for sessions that are "tracked ∪ shown by a TUI".
     ///
     /// Manifest discovery only populates sessions inside the session database; sessions rebuilt by live frames are not in the manifest

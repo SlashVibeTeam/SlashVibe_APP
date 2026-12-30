@@ -210,7 +210,7 @@ extension OpenCodeReadLayerWorld: IngressWorld {
 
     func reconcile() async {
         // The index delivers its entries to the ingress over a stream, and the discovery tick reads what landed, so let it land.
-        await index.reconcile()
+        await ingress.reconcile()
         try? await Task.sleep(for: .milliseconds(100))
         await refresh()
     }

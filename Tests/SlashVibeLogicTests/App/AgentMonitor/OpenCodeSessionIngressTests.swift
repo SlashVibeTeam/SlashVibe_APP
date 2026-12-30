@@ -331,6 +331,34 @@ import Testing
         #expect(await world.ingress.trackedSessionIDs().isEmpty)
     }
 
+    @Test(.bug(id: "opencode-deleted-session-past-discovery-limit"), arguments: [false, true])
+    func aTrackedSessionPastTheRowLimitEndsOnlyWhenDeletedOrArchived(archived: Bool) async throws {
+        let world = try await OpenCodeReadLayerWorld.make(
+            now: Self.now,
+            sessions: [(id: "ses-a", idleMSAgo: 10_000, archived: false)],
+            desktopAppRunning: true
+        )
+        defer { Task { await world.teardown() } }
+        await world.reconcile()
+        _ = await world.drainBatches()
+        try #require(await world.ingress.trackedSessionIDs() == ["ses-a"])
+
+        for i in 0..<OpenCodeSessionIndexOwner.deliveredRowsLimit {
+            try world.insertSession((id: "newer-\(i)", idleMSAgo: 1_000, archived: true))
+        }
+        await world.reconcile()
+        #expect(await world.drainBatches().isEmpty)
+        #expect(await world.ingress.trackedSessionIDs() == ["ses-a"])
+
+        try world.deleteSession("ses-a")
+        if archived { try world.insertSession((id: "ses-a", idleMSAgo: 10_000, archived: true)) }
+        await world.reconcile()
+
+        let ended = await world.drainBatches().flatMap { $0 }
+        #expect(ended.map(\.payload) == [.session(.ended)])
+        #expect(await world.ingress.trackedSessionIDs().isEmpty)
+    }
+
     @Test(arguments: AgentProgram.allCases)
     func overAgeSessionStopsBeingTrackedOnlyWhileAnAgentProgramRuns(_ program: AgentProgram) async throws {
         // A running agent program is the gate of over-age eviction (design/agents/opencode.md "Discovery"): with none a session past
