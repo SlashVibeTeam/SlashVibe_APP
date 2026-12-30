@@ -391,7 +391,7 @@ private struct PluginWebView: NSViewRepresentable {
                let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                 NSWorkspace.shared.open(url)
             } else {
-                SlashVibeLog.log("plugin.page navigation blocked scheme=\(url.scheme ?? "none") mainFrame=\(fromMainFrame)",
+                SlashVibeLog.log("plugin.page navigation blocked mainFrame=\(fromMainFrame)",
                                  category: .devicePlugin, level: .info)
             }
             decisionHandler(.cancel)

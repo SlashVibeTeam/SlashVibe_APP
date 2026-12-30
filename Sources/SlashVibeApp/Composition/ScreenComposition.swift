@@ -15,19 +15,36 @@ enum ScreenComposition {
         let screenCoordinator: ScreenCoordinator
     }
 
+    /// The coordinator talks only to the "current device endpoint": real device and simulated device are relayed through it.
+    /// It is made apart from the coordinator so that other readers of the device can have their replies numbered by it.
+    ///
     /// - Parameters:
-    ///   - monitor: observed for the snapshot, and answered through when the user answers a question or an approval on the device.
-    ///   - deviceEndpointStore: the endpoint registry the coordinator admits device events against.
     ///   - runtimePort, inputDiagnostics, pluginInput, projectionPort: the real device's ports; no device is connected while the simulated device is the current endpoint.
     ///   - simulatedDevice: nil when the host provides no simulated device.
-    static func make(
-        monitor: any AgentMonitorSnapshotSource & AgentMonitorResponsePort,
-        deviceEndpointStore: DeviceEndpointStore,
+    static func makeDeviceEndpoint(
         runtimePort: any ScreenRuntimeTransport,
         inputDiagnostics: any ScreenInputDiagnosticsPort,
         pluginInput: any DevicePluginInputSource,
         projectionPort: any DisplayProjectionTransport,
-        simulatedDevice: (any SimulatedEndpointLifecycle)?,
+        simulatedDevice: (any SimulatedEndpointLifecycle)?
+    ) -> ActiveDeviceEndpoint {
+        ActiveDeviceEndpoint(
+            transport: runtimePort,
+            projectionPublisher: DeviceRuntimeIPCProjectionPublisher(transport: projectionPort),
+            diagnostics: inputDiagnostics,
+            pluginInput: pluginInput,
+            simulated: simulatedDevice
+        )
+    }
+
+    /// - Parameters:
+    ///   - monitor: observed for the snapshot, and answered through when the user answers a question or an approval on the device.
+    ///   - deviceEndpointStore: the endpoint registry the coordinator admits device events against.
+    ///   - deviceEndpoint: the current device endpoint, from `makeDeviceEndpoint`.
+    static func make(
+        monitor: any AgentMonitorSnapshotSource & AgentMonitorResponsePort,
+        deviceEndpointStore: DeviceEndpointStore,
+        deviceEndpoint: ActiveDeviceEndpoint,
         voiceCoordinator: any DisplayVoiceStateSource,
         voiceInputHandler: ScreenCoordinator.VoiceInputHandler? = nil,
         screenOtherDictation: (any ScreenOtherDictationPort)? = nil,
@@ -45,14 +62,6 @@ enum ScreenComposition {
         keymapStepRunner: KeymapStepRunner? = nil,
         keymapBuiltinHandler: @escaping ScreenCoordinator.KeymapHandler = { _ in }
     ) -> Result {
-        // The coordinator talks only to the "current device endpoint": real device and simulated device are relayed through it.
-        let deviceEndpoint = ActiveDeviceEndpoint(
-            transport: runtimePort,
-            projectionPublisher: DeviceRuntimeIPCProjectionPublisher(transport: projectionPort),
-            diagnostics: inputDiagnostics,
-            pluginInput: pluginInput,
-            simulated: simulatedDevice
-        )
         let screenCoordinator = ScreenCoordinator(
             voiceCoordinator: voiceCoordinator,
             taskObservation: monitor,

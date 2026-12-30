@@ -62,6 +62,19 @@ import Testing
     }
 
     @Test
+    func anUnreadableBlobIsReportedWithoutItsFileName() throws {
+        let root = try Self.makeDir()
+        // The file name encodes the account id, and the system's error text quotes the file name.
+        let name = Self.blobName("\(Self.account).roster.last-roster")
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent(name), withDestinationURL: root.appendingPathComponent("absent"))
+
+        #expect(throws: GrokBotCacheError.formatMismatch("roster unreadable: NSCocoaErrorDomain 260")) {
+            try GrokBotCacheReader(root: root).read()
+        }
+    }
+
+    @Test
     func decodesBase32FileNames() {
         let key = "\(Self.account).roster.last-roster"
         #expect(GrokBotCacheReader.decodeKey(fileName: Self.blobName(key)) == key)

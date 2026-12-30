@@ -17,6 +17,16 @@ public enum DevicePluginConfigStoreError: Error, Sendable, Equatable {
     case unwritable(String)
 }
 
+public extension DevicePluginConfigStoreError {
+    /// The case name. A write failure's text quotes the file path and stays out of the system log.
+    var logLabel: String {
+        switch self {
+        case .unreadable: "unreadable"
+        case .unwritable: "unwritable"
+        }
+    }
+}
+
 /// Classification of validation and persistence failures for single-field writes; reason carries no config value (secrets are not logged).
 public enum DevicePluginConfigSaveError: Error, Sendable, Equatable {
     case unknownPlugin

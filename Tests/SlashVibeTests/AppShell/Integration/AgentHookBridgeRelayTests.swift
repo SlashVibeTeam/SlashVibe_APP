@@ -11,6 +11,25 @@ import Testing
 struct AgentHookBridgeRelayTests {
     @Test(arguments: [false, true])
     func relayCaptureTimeStaysWithinInvocationWindow(statusLine: Bool) async throws {
+        let payload = statusLine ? "timing" : String(repeating: "x", count: 512 * 1024)
+        let (sentAt, frame) = try await invokeRelay(sessionID: payload, statusLine: statusLine)
+        let received = try #require(JSONSerialization.jsonObject(with: frame.payload) as? [String: String])
+        #expect(received["session_id"]?.count == payload.count)
+        // capturedAt is generated after reading stdin; millisecond encoding allows quantization error under 1 ms.
+        // Truncating to whole seconds would make this time appear to occur before this input was sent.
+        #expect(frame.context.capturedAt.timeIntervalSince(sentAt) > -0.001)
+        #expect(frame.context.capturedAt.timeIntervalSince(frame.observedAt) < 0.001)
+    }
+
+    @Test(.bug(id: "large-hook-frame-dropped", "A large hook can run out of send time while the app waits between reads"))
+    func aLargeHookArrivesIntactWithinTheRelaysSendBudget() async throws {
+        let sessionID = String(repeating: "x", count: 2 * 1024 * 1024)
+        let (_, frame) = try await invokeRelay(sessionID: sessionID, statusLine: false)
+        let received = try #require(JSONSerialization.jsonObject(with: frame.payload) as? [String: String])
+        #expect(received["session_id"]?.utf8.count == sessionID.utf8.count)
+    }
+
+    private func invokeRelay(sessionID: String, statusLine: Bool) async throws -> (Date, HookIngestFrame) {
         let directory = URL(fileURLWithPath: "/tmp/sv-time-\(UUID().uuidString.prefix(6))")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -31,18 +50,14 @@ struct AgentHookBridgeRelayTests {
         try process.run()
         defer { if process.isRunning { process.terminate() } }
         let sentAt = Date()
-        let payload = statusLine ? "timing" : String(repeating: "x", count: 512 * 1024)
-        try stdin.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: ["session_id": payload]))
+        let input = try JSONSerialization.data(withJSONObject: ["session_id": sessionID])
+        try stdin.fileHandleForWriting.write(contentsOf: input)
         try stdin.fileHandleForWriting.close()
-        let (_, frame) = try #require(await nextHookFrame(from: transport.events))
-        let received = try #require(JSONSerialization.jsonObject(with: frame.payload) as? [String: String])
-        #expect(received["session_id"]?.count == payload.count)
-        // capturedAt is generated after reading stdin; millisecond encoding allows quantization error under 1 ms.
-        // Truncating to whole seconds would make this time appear to occur before this input was sent.
-        #expect(frame.context.capturedAt.timeIntervalSince(sentAt) > -0.001)
-        #expect(frame.context.capturedAt.timeIntervalSince(frame.observedAt) < 0.001)
-        try await waitForProcessExit(process)
+        let (_, frame) = try #require(await nextHookFrame(
+            from: transport.events, process: process, inputBytes: input.count))
+        try await waitForProcessExit(process, receivedPayloadBytes: frame.payload.count)
         #expect(process.terminationStatus == EXIT_SUCCESS)
+        return (sentAt, frame)
     }
 
     @Test
@@ -76,12 +91,9 @@ struct AgentHookBridgeRelayTests {
             #expect(output.exitCode == 0)
             #expect(output.stdout == input)
             #expect(output.stderr.isEmpty)
-            for _ in 0..<100 {
-                if await coordinator.currentSnapshotMap()["claude-code"]?.primary?.usedPercent == Double(used) { break }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            let snapshot = await coordinator.currentSnapshotMap()["claude-code"]
-            #expect(snapshot?.primary?.usedPercent == Double(used))
+            try #require(await eventuallyHolds("the status line reports \(used)% usage", timeout: .seconds(1)) {
+                await coordinator.currentSnapshotMap()["claude-code"]?.primary?.usedPercent == Double(used)
+            })
             await source.deactivate()
             #expect(!FileManager.default.fileExists(atPath: socketURL.path))
         }
@@ -237,7 +249,8 @@ struct AgentHookBridgeRelayTests {
         #expect(relay.output.fileHandleForReading.readDataToEndOfFile().isEmpty)
         let stderr = relay.error.fileHandleForReading.readDataToEndOfFile()
         #expect(String(data: stderr, encoding: .utf8)?.contains(#"unknown --source "grok""#) == true)
-        let frame = try? await nextHookFrame(from: await transport.events, timeout: .milliseconds(300))
+        let frame = try? await nextHookFrame(
+            from: await transport.events, process: relay.process, timeout: .milliseconds(300))
         #expect(frame == nil)
     }
 
@@ -272,9 +285,10 @@ struct AgentHookBridgeRelayTests {
         try relay.input.fileHandleForWriting.close()
 
         let frameStream = await transport.events
-        let (connectionID, _) = try #require(await nextHookFrame(from: frameStream))
+        let (connectionID, frame) = try #require(await nextHookFrame(
+            from: frameStream, process: relay.process, inputBytes: stdin.count))
         #expect(await transport.sendResponse(wire, on: connectionID))
-        try await waitForProcessExit(relay.process)
+        try await waitForProcessExit(relay.process, receivedPayloadBytes: frame.payload.count)
 
         let stdout = relay.output.fileHandleForReading.readDataToEndOfFile()
         let stderr = relay.error.fileHandleForReading.readDataToEndOfFile()
@@ -413,30 +427,33 @@ private func runStatusLine(_ command: String, input: Data) async throws -> Helpe
 
 private func waitForProcessExit(
     _ process: Process,
+    receivedPayloadBytes: Int? = nil,
     timeout: Duration = .seconds(5)
 ) async throws {
-    let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: timeout)
-
-    while process.isRunning && clock.now < deadline {
-        try await Task.sleep(for: .milliseconds(20))
-    }
-    guard !process.isRunning else {
+    let start = ContinuousClock.now
+    let exited = await eventuallyHolds("the relay helper exits", timeout: timeout) { !process.isRunning }
+    guard exited else {
+        let elapsed = start.duration(to: .now)
         process.terminate()
+        // wait-exempt: give the failed helper a grace period for SIGTERM before escalating to SIGKILL.
         for _ in 0..<50 where process.isRunning {
             try? await Task.sleep(for: .milliseconds(20))
         }
         if process.isRunning {
             Darwin.kill(process.processIdentifier, SIGKILL)
         }
-        throw AgentHookBridgeTestError.helperTimedOut
+        throw AgentHookBridgeTestError.exitTimedOut(
+            elapsed: elapsed, receivedPayloadBytes: receivedPayloadBytes)
     }
 }
 
 private func nextHookFrame(
     from stream: AsyncStream<HookTransportEvent>,
+    process: Process,
+    inputBytes: Int? = nil,
     timeout: Duration = .seconds(5)
 ) async throws -> (HookTransportConnectionID, HookIngestFrame)? {
+    let start = ContinuousClock.now
     // The wait for the frame reads the stream inside its group child. A child that awaited an unstructured task would not end
     // with `cancelAll()`, and the group would stay open for as long as no frame came.
     return try await withThrowingTaskGroup(
@@ -448,16 +465,16 @@ private func nextHookFrame(
         }
         group.addTask {
             try await Task.sleep(for: timeout)
-            throw AgentHookBridgeTestError.helperTimedOut
+            throw AgentHookBridgeTestError.frameTimedOut(
+                elapsed: start.duration(to: .now), inputBytes: inputBytes,
+                helperExitStatus: process.isRunning ? nil : process.terminationStatus)
         }
         defer { group.cancelAll() }
-        guard let result = try await group.next() else {
-            throw AgentHookBridgeTestError.helperTimedOut
-        }
-        return result
+        return try await group.next() ?? nil
     }
 }
 
 private enum AgentHookBridgeTestError: Error {
-    case helperTimedOut
+    case frameTimedOut(elapsed: Duration, inputBytes: Int?, helperExitStatus: Int32?)
+    case exitTimedOut(elapsed: Duration, receivedPayloadBytes: Int?)
 }

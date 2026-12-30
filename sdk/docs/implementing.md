@@ -179,7 +179,7 @@ without waiting longer than the budget allows.
 | Runtime | Watch out for |
 |---|---|
 | Node.js, Deno, Bun | A synchronous task longer than a few seconds starves `ping`. Use a worker thread or a child process. Do not call `process.exit()` from feature code: pending stdout may be lost and `deactivate` is skipped. |
-| Python | stdout is block-buffered when piped, so `print` output reaches the **Output** tab late or never. Use `print(..., flush=True)`, `sys.stdout.reconfigure(line_buffering=True)` or `python -u`. CPU-bound work holds the GIL and delays the event loop: use a process, not a thread. Register signal handlers before you start long waits. |
+| Python | stdout is block-buffered when piped, so `print` output reaches the **Output** tab late or never. Use `print(..., flush=True)`, `sys.stdout.reconfigure(line_buffering=True)` or `python -u`. CPU-bound work holds the GIL and delays the event loop: use a process, not a thread. Register signal handlers before you start long waits. The [python-counter](../../Examples/device-plugins/python-counter/README.md) example does this. |
 | Go, Rust | Signal handling and concurrency are cheap here; the common mistake is exiting from a goroutine or task without running cleanup. |
 | Swift | Drive the socket from a run loop or async task on the main actor and never block the main thread with `sleep` or a busy loop. Install `signal` handlers before starting the socket. |
 | JVM, .NET | Default signal handling exits without running your cleanup. Register a shutdown hook or `Console.CancelKeyPress` handler. |

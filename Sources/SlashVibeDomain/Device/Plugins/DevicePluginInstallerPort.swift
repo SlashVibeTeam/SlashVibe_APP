@@ -22,6 +22,19 @@ public enum DevicePluginInstallError: Error, Sendable, Equatable {
     case installFailed(String)
 }
 
+public extension DevicePluginInstallError {
+    /// The case, and for a manifest problem its field. The associated text quotes file paths and package contents and stays
+    /// out of the system log.
+    var logLabel: String {
+        switch self {
+        case .archiveUnreadable: "archiveUnreadable"
+        case .invalidStructure: "invalidStructure"
+        case .invalidManifest(let error): "invalidManifest \(error.logLabel)"
+        case .installFailed: "installFailed"
+        }
+    }
+}
+
 /// Asset package install/uninstall port: a package = same structure as the install directory (the zip unpacks to exactly one root directory containing a valid
 /// manifest.json); import only validates "the package itself" -- everything environment-dependent such as engine resolution and version satisfaction
 /// is deferred to launch-time diagnosis. The placement contract of commit includes stripping quarantine and normalizing the entry's executable bit.

@@ -79,7 +79,8 @@ struct DevicePluginCoordinatorTests {
     }
 
     private func makeEnvironment(
-        nap: @escaping @Sendable (TimeInterval) async throws -> Void = { _ in }
+        nap: @escaping @Sendable (TimeInterval) async throws -> Void = { _ in },
+        logHandler: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
     ) -> CoordinatorEnvironment {
         let manifests = StubDevicePluginManifestSource()
         let processHost = StubProcessHost()
@@ -97,6 +98,7 @@ struct DevicePluginCoordinatorTests {
             installer: installer,
             engineResolver: engineResolver,
             configuration: DevicePluginCoordinator.Configuration(restartBackoffSeconds: [0.5, 1]),
+            logHandler: logHandler,
             nap: nap)
         return CoordinatorEnvironment(
             coordinator: coordinator,
@@ -681,6 +683,23 @@ struct DevicePluginCoordinatorTests {
     }
 
     @Test
+    func protocolErrorDetailReachesThePluginLogPanelOnly() async throws {
+        let logs = LogCapture()
+        let environment = makeEnvironment(logHandler: logs.handler)
+        await environment.manifests.setOutcomes([.loaded(makePlugin(id: "a.alpha", folder: "alpha"))])
+
+        await environment.coordinator.start()
+        try #require(await eventuallyHolds { await environment.processHost.launchCount() == 1 })
+        await environment.linkServer.emit(.protocolError(pluginID: "a.alpha", detail: "invalidMessage: PRIVATE-MARKER"))
+
+        await eventuallyHolds {
+            await environment.coordinator.pluginLogLines(for: "a.alpha").contains { $0.text.contains("PRIVATE-MARKER") }
+        }
+        #expect(!logs.messages().contains { $0.contains("PRIVATE-MARKER") })
+        await environment.coordinator.stop()
+    }
+
+    @Test
     func clearPluginLogLinesDropsHistoryButKeepsCollecting() async throws {
         let environment = makeEnvironment()
         await environment.manifests.setOutcomes([.loaded(makePlugin(id: "a.alpha", folder: "alpha"))])
@@ -862,6 +881,35 @@ struct DevicePluginCoordinatorTests {
     }
 
     @Test
+    func installAndLaunchLogsCarryNeitherPathsNorTheManifestVersion() async throws {
+        let logs = LogCapture()
+        let environment = makeEnvironment(logHandler: logs.handler)
+        await environment.manifests.setOutcomes([.loaded(makePlugin(id: "a.old", folder: "old"))])
+        await environment.processHost.setLaunchError(.entryNotFound("/Users/someone/Private-Folder/run.sh"))
+        await environment.coordinator.start()
+        try #require(await eventuallyHolds {
+            logs.messages().contains("plugin.launch failed id=a.old error=entryNotFound")
+        })
+
+        try await environment.installer.setDraft(id: "a.new", version: "PRIVATE-MARKER")
+        await environment.installer.setCommitError(.installFailed("cannot move /Users/someone/Private-Folder"))
+        await #expect(throws: DevicePluginInstallError.self) {
+            _ = try await environment.coordinator.installPackage(archiveURL: URL(fileURLWithPath: "/tmp/pkg.zip"))
+        }
+        await environment.installer.setCommitError(nil)
+        _ = try await environment.coordinator.installPackage(archiveURL: URL(fileURLWithPath: "/tmp/pkg.zip"))
+
+        #expect(logs.messages().contains("plugin.install commit failed id=a.new error=installFailed"))
+        #expect(logs.messages().contains("plugin.installed id=a.new replaced=false"))
+        #expect(!logs.messages().contains { $0.contains("Private-Folder") || $0.contains("PRIVATE-MARKER") })
+        // The plugin's own log panel keeps the full text.
+        #expect(await eventuallyHolds {
+            await environment.coordinator.pluginLogLines(for: "a.old").contains { $0.text.contains("Private-Folder") }
+        })
+        await environment.coordinator.stop()
+    }
+
+    @Test
     func uninstallStopsProcessClearsStateAndRevokesToken() async throws {
         let environment = makeEnvironment()
         await environment.manifests.setOutcomes([
@@ -940,6 +988,34 @@ struct DevicePluginCoordinatorTests {
         #expect(command?.executableURL.path == "/Users/example/.nvm/bin/node")
         #expect(command?.arguments == ["run.sh"])
         await eventuallyHolds { await environment.collector.latestStatus(pluginID: "a.script")?.engineIssue == nil }
+        await environment.coordinator.stop()
+    }
+
+    @Test
+    func anUnresolvedEngineIsLoggedWithoutItsVersionText() async throws {
+        let logs = LogCapture()
+        let environment = makeEnvironment(logHandler: logs.handler)
+        let requirement = DevicePluginEngineRequirement(kind: .node, minimumVersion: "987.654")
+        await environment.manifests.setOutcomes([
+            .loaded(makePlugin(id: "a.script", folder: "script", engine: requirement)),
+            .loaded(try makeSpeechPlugin(id: "a.asr", engine: requirement)),
+        ])
+        await environment.engineResolver.setResolution(
+            .failed(.versionUnmet(requirement: requirement, foundVersion: "PRIVATE-MARKER")))
+
+        await environment.coordinator.start()
+        await #expect(throws: SpeechPluginLaunchError.self) {
+            _ = try await environment.coordinator.launch(pluginID: "a.asr")
+        }
+        await eventuallyHolds {
+            await environment.coordinator.pluginLogLines(for: "a.script").contains { $0.text.contains("PRIVATE-MARKER") }
+        }
+
+        #expect(logs.messages().filter { $0.contains("engine unresolved") }.sorted() == [
+            "plugin.engine unresolved id=a.script engine=node versionUnmet",
+            "plugin.speech engine unresolved id=a.asr engine=node versionUnmet",
+        ])
+        #expect(!logs.messages().contains { $0.contains("PRIVATE-MARKER") || $0.contains("987.654") })
         await environment.coordinator.stop()
     }
 

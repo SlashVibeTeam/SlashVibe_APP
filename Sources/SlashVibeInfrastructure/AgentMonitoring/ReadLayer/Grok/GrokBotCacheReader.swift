@@ -1,4 +1,5 @@
 import Foundation
+import SlashVibeDomain
 
 /// The Grok Bot local cache format does not match. A missing directory is not an error (see `GrokBotCacheReader.read()`).
 public enum GrokBotCacheError: Error, Equatable, Sendable {
@@ -51,7 +52,7 @@ public struct GrokBotCacheReader: Sendable {
         do {
             names = try FileManager.default.contentsOfDirectory(atPath: root.path)
         } catch {
-            throw .formatMismatch("cache directory unreadable: \(error.localizedDescription)")
+            throw .formatMismatch("cache directory unreadable: \(LogErrorLabel.describe(error))")
         }
         var rosterFile: URL?
         var transcripts: [String: URL] = [:]
@@ -99,7 +100,7 @@ public struct GrokBotCacheReader: Sendable {
         do {
             object = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
         } catch {
-            throw .formatMismatch("\(what) unreadable: \(error.localizedDescription)")
+            throw .formatMismatch("\(what) unreadable: \(LogErrorLabel.describe(error))")
         }
         guard let top = object as? [String: Any], let version = top["schemaVersion"] as? Int else {
             throw .formatMismatch("\(what) has no schemaVersion")

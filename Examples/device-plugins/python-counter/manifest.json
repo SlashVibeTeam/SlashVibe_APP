@@ -1,0 +1,10 @@
+{
+  "$schema": "../../../sdk/schemas/manifest.schema.json",
+  "id": "slashvibe.example.python-counter",
+  "displayName": "Python Counter",
+  "entry": "main.py",
+  "version": "1.0.0",
+  "author": "SlashVibe Examples",
+  "description": "A counter on the device screen, driven by the keys and the joystick. Python standard library only.",
+  "engine": { "type": "python", "version": "3.9" }
+}

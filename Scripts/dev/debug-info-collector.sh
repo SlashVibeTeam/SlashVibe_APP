@@ -53,7 +53,7 @@ AS="$HOME/Library/Application Support"; STORE="$AS/Claude-3p/claude-code-session
 
 # 5) Our unified log (48h, info level)
 /usr/bin/log show --last 48h --info \
-  --predicate 'subsystem == "ai.slashvibe.desktop" AND category IN {"agent","stats"}' \
+  --predicate 'subsystem BEGINSWITH "ai.slashvibe.desktop" AND category IN {"agent","stats"}' \
   > "$OUT/50-slashvibe-unified.log" 2>&1
 
 tar -czf "$OUT.tar.gz" -C "$OUT" . && rm -rf "$OUT"

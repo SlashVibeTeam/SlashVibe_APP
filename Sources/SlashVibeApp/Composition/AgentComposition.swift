@@ -57,8 +57,15 @@ enum AgentComposition {
             log: { SlashVibeLog.log($0, category: .voice, level: $1) }
         )
         weak var screenCoordinator: ScreenCoordinator?
+        let deviceEndpoint = ScreenComposition.makeDeviceEndpoint(
+            runtimePort: runtimePort,
+            inputDiagnostics: inputDiagnostics,
+            pluginInput: pluginInput,
+            projectionPort: projectionPort,
+            simulatedDevice: simulatedDevice
+        )
         let powerCoordinator = TXPowerCoordinator(
-            reader: DeviceRuntimeIPCDebugAdapter(transport: debugPort),
+            reader: deviceEndpoint.renumbering(DeviceRuntimeIPCDebugAdapter(transport: debugPort)),
             endpoints: deviceEndpointStore
         )
         let txPowerCoordinator = TXPowerModel(coordinator: powerCoordinator)
@@ -67,11 +74,7 @@ enum AgentComposition {
         let screen = ScreenComposition.make(
             monitor: monitor.coordinator,
             deviceEndpointStore: deviceEndpointStore,
-            runtimePort: runtimePort,
-            inputDiagnostics: inputDiagnostics,
-            pluginInput: pluginInput,
-            projectionPort: projectionPort,
-            simulatedDevice: simulatedDevice,
+            deviceEndpoint: deviceEndpoint,
             voiceCoordinator: deviceVoice,
             voiceInputHandler: { kind, target in
                 // Tutorial owns its capture target. The physical-control branch's contextual
@@ -132,8 +135,8 @@ enum AgentComposition {
         let isVoiceBusy: @Sendable () async -> Bool = { voiceCoordinator.isBusyForDeviceMaintenance }
         let screenFirmwareUpdate = ScreenFirmwareUpdateComposition.make(
             provider: maintenancePort,
-            deviceInspector: screen.deviceEndpoint.renumbering(maintenancePort),
-            deviceRestarter: screen.deviceEndpoint.renumbering(restarter: maintenancePort),
+            deviceInspector: deviceEndpoint.renumbering(maintenancePort),
+            deviceRestarter: deviceEndpoint.renumbering(restarter: maintenancePort),
             currentScreenEndpoint: { [deviceEndpointStore] in
                 deviceEndpointStore.endpointRegistry[
                     DeviceEndpointStore.primaryScreenEndpointID

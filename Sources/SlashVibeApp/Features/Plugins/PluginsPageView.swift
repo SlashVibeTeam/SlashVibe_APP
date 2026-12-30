@@ -92,9 +92,8 @@ struct PluginsPageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.Colors.mainBackground)
-        .task {
-            await model.load()
-        }
+        .modifier(PagePermissionPolling(permissions: appServices.permissions))
+        .task { await model.load() }
         // While the management page is visible, plugin process resources are sampled every 2 seconds: .task starts and stops automatically as the page appears/disappears,
         // and nothing is sampled when nobody is watching.
         .task {
@@ -694,7 +693,8 @@ struct PluginsPageView: View {
         SVSettingsRowStack {
             // The speech recognition plugin's context switches are managed by the host and every speech recognition plugin has them, the same copy as in Settings › Voice.
             if store.status(plugin.pluginID)?.isSpeechRecognition == true {
-                SpeechPluginContextSwitchRows(pluginID: plugin.pluginID, speechSettings: appServices.speechSettings)
+                SpeechPluginContextSwitchRows(pluginID: plugin.pluginID, speechSettings: appServices.speechSettings,
+                                              permissions: appServices.permissions, onboarding: appServices.onboarding)
             }
             PluginConfigForm(plugin: plugin) { key, value in
                 await model.setConfigValue(pluginID: plugin.pluginID, key: key, value: value)

@@ -24,7 +24,7 @@ Each rule ends in something the app really does.
 | Never block the event loop for more than a few seconds. CPU-heavy or synchronous work belongs in a worker thread or a child process. | The answer to the app's `ping` is late. The app kills the process and restarts it with a growing delay. |
 | Never call `process.exit()`. Return from `deactivate` and let the library exit. | Cleanup is skipped and the last lines of output are lost. |
 | `deactivate` finishes within 2 seconds: stop timers, end child processes. | `SIGTERM` after 2 s, `SIGKILL` after 5 s. |
-| Send pixel frames only between `sv.device.onVisible` and `onHidden`. With `sv.device.render`, the library takes care of resending. | A frame with no display session is a protocol violation: the connection closes. |
+| Send pixel frames only between `sv.device.onVisible` and `onHidden`. With `sv.device.render`, the library takes care of resending. | A frame with no display session is not shown: after the app ended your session it is dropped; if you never held one or stopped it yourself, the connection closes. |
 | Keep a component tree within 200 nodes, 50 items per list and 500 characters per string. | The whole tree is rejected. |
 | Treat `sv.device.onSelect(index)` as the truth for a list's `selected`, and use that index in the next tree. | A tree that sets `selected` to a new value moves the selection itself, over the user's joystick move. |
 | Keep state only through `context.state` or under `context.dataPath`. | The plugin directory is replaced on upgrade. |
@@ -80,7 +80,7 @@ The library: `node.md`.
 
    ```sh
    /usr/bin/log stream --level debug \
-     --predicate 'subsystem == "ai.slashvibe.desktop" AND category == "devicePlugin"'
+     --predicate 'subsystem BEGINSWITH "ai.slashvibe.desktop" AND category == "devicePlugin"'
    ```
 
 ## Verify before you report
@@ -114,6 +114,6 @@ Report what you verified and how, and what you could not verify.
 | **Restarting in N s** | The end of the Output tab; `heartbeat timed out` in the host log means the event loop was blocked |
 | **Can't start** | The plugin's page: the Node version it needs |
 | Running, nothing on the screen | Another plugin holds the screen, or no device and no preview: open the plugin's page on **Manage plugins** |
-| The connection keeps closing | `pluginLink.session rejected code=… detail=…` in the host log; `detail` names the rule |
+| The connection keeps closing | `pluginLink.session rejected code=… plugin=… detail=…` in the host log; `detail` names the rule |
 
 The full list is in the SDK's `troubleshooting.md`.

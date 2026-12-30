@@ -23,7 +23,7 @@ public final class HostDisplayPowerMonitor: @unchecked Sendable {
         let token: any NSObjectProtocol
     }
 
-    private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "displayPower")
+    private static let logger = Logger(subsystem: LogSubsystem.identifier, category: "displayPower")
     private let workspaceNotifications: NotificationCenter
     private let applicationNotifications: NotificationCenter
     private let readState: @Sendable () throws -> HostDisplayPowerState

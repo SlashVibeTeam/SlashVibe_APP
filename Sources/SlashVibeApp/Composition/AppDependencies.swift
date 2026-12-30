@@ -367,7 +367,7 @@ struct AppDependencies {
             screenSettingsCoordinator: agent.screenSettingsCoordinator,
             txPowerCoordinator: agent.txPowerCoordinator,
             screenBoardLEDCoordinator: ScreenLEDCoordinator(
-                port: deviceRuntime.boardLED, endpoints: deviceEndpointStore
+                port: agent.deviceEndpoint.renumbering(deviceRuntime.boardLED), endpoints: deviceEndpointStore
             ),
             wirelessHallCoordinator: agent.wirelessHallCoordinator,
             deviceInitializationCoordinator: agent.deviceInitializationCoordinator,
@@ -433,8 +433,9 @@ struct AppDependencies {
             keymapRecordingShield: KeymapRecordingShield { [rightCommandSource = physicalControls.rightCommandSource] in
                 rightCommandSource.setPaused($0)
             },
-            account: AccountComposition.makeCoordinator(authenticatedSession: speech.authenticatedSession)
-        )
+            account: AccountComposition.makeCoordinator(authenticatedSession: speech.authenticatedSession),
+            makeProblemReportModel: ProblemReportComposition.make(
+                authenticatedSession: speech.authenticatedSession, screen: agent.screenCoordinator))
 
         self.appServices.pluginNoticeFeed?.isDeveloperMode = {
             AppPreferenceStore.current.bool(forKey: AppPreferenceKeys.Developer.mode)

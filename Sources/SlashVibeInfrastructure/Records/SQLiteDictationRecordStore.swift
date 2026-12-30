@@ -172,7 +172,10 @@ public actor SQLiteDictationRecordStore: DictationRecordStore {
         try files.createDirectory(at: staging, withIntermediateDirectories: false)
         defer {
             do { try files.removeItem(at: staging) }
-            catch { SlashVibeLog.log("Recording export cleanup failed: \(error)", category: .voice, level: .warning) }
+            catch {
+                SlashVibeLog.log("Recording export cleanup failed: \(LogErrorLabel.describe(error))",
+                                 category: .voice, level: .warning)
+            }
         }
         let copy = staging.appendingPathComponent(source.lastPathComponent)
         try copyAudio(source, copy)

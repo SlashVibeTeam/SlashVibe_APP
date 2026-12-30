@@ -906,6 +906,36 @@ struct DeviceEndpointStoreTests {
         await coordinator.stop()
     }
 
+    /// The publisher may still hold the newer board and send it on its own, so the return has to reach it.
+    @Test
+    func aBoardThatReturnsToItsConfirmedContentIsPublishedAgainWhileTheNewerOneIsUnconfirmed() async throws {
+        let transport = EndpointTransportDouble()
+        let observation = AgentMonitorSnapshotObservationDouble()
+        let publisher = EndpointProjectionPublisherDouble()
+        let screen = makeScreenCoordinator(transport: transport, store: DeviceEndpointStore(), publisher: publisher,
+                                           taskObservation: observation)
+        let now = Date()
+        let done = endedPresence(sessionKey: "done", title: "Done",
+                                 state: .completed(TurnCompletion(endedAt: now.addingTimeInterval(-60))))
+        let failed = endedPresence(sessionKey: "failed", title: "Failed",
+                                   state: .failed(TurnCompletion(endedAt: now.addingTimeInterval(-30))))
+
+        await screen.start()
+        try await eventually { transport.startCallCount == 1 }
+        transport.emit(.init(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: .init(rawValue: 1)))
+        observation.emit(AgentMonitorSnapshot(presences: [done.id: done]))
+        try await eventually { publisher.lastSnapshot?.taskBoard?.cards.map(\.title) == ["Done"] }
+        publisher.commitLatest()
+        try await eventually { screen.snapshot.lastAppliedSequence == publisher.lastSnapshot?.sequence }
+
+        observation.emit(AgentMonitorSnapshot(presences: [done.id: done, failed.id: failed]))
+        try await eventually { publisher.lastSnapshot?.taskBoard?.cards.count == 2 }
+        observation.emit(AgentMonitorSnapshot(presences: [done.id: done]))
+
+        try await eventually { publisher.lastSnapshot?.taskBoard?.cards.map(\.title) == ["Done"] }
+        await screen.stop()
+    }
+
     @Test
     func returningFromScreenDetailRestoresTheApplicationCapturedBeforeHandoff() async throws {
         let transport = EndpointTransportDouble()

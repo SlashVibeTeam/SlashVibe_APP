@@ -37,7 +37,7 @@ public enum CGEventInputAdapter {
             }
             guard await postEscape(to: pid) else { return }
         }
-        SlashVibeLog.log("Agent stop shortcut dispatched to \(bundleIdentifier)", category: .display, level: .info)
+        SlashVibeLog.log("Agent stop shortcut dispatched", category: .display, level: .info)
     }
 
     /// Keep the last focus check and both key edges together with the app's other keyboard actions.

@@ -150,7 +150,7 @@ struct DeviceRuntimeIPCSessionLogTests {
     // MARK: - supervisor
 
     @Test
-    func supervisorLogsStderrAndExitReasonOnBootstrapFailure() async throws {
+    func supervisorLogsStderrSizeButNotItsTextOnBootstrapFailure() async throws {
         // Self-built fake helper: writes one stderr line then exits with a nonzero code, equivalent to a real helper failing at startup.
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("dr-ipc-fake-helper-\(UUID().uuidString)", isDirectory: true)
@@ -183,9 +183,10 @@ struct DeviceRuntimeIPCSessionLogTests {
         let entries = hostLogs.all()
         #expect(entries.contains {
             $0.message.contains("deviceRuntime.helper stderr pid=")
-                && $0.message.contains("fake-helper: cannot serve")
+                && $0.message.contains("bytes=26")
                 && $0.level == .notice
         })
+        #expect(!entries.contains { $0.message.contains("cannot serve") })
         #expect(entries.contains {
             $0.message.contains("deviceRuntime.helper exited unexpectedly pid=")
                 && $0.message.contains("exit=code(3)")
@@ -197,6 +198,27 @@ struct DeviceRuntimeIPCSessionLogTests {
                 && $0.message.contains("attempt=#1")
                 && $0.message.contains("next_in_ms=200")
         })
+    }
+
+    @Test
+    func aMissingHelperIsLoggedWithoutItsPath() async {
+        let hostLogs = LogCapture()
+        let client = DeviceRuntimeIPCClient(log: hostLogs.handler)
+        let supervisor = DeviceRuntimeHelperSupervisor(
+            client: client,
+            configuration: .init(
+                helperExecutableURL: URL(fileURLWithPath: "/tmp/Private-Folder/slashvibe-device-runtime"),
+                restartBackoffSeconds: [60]),
+            log: hostLogs.handler)
+
+        await supervisor.start()
+        await supervisor.stop()
+        await client.shutdown()
+
+        #expect(hostLogs.messages().contains {
+            $0.hasPrefix("deviceRuntime.helper launch failed pid=none") && $0.contains("reason=helperMissing")
+        })
+        #expect(!hostLogs.messages().contains { $0.contains("Private-Folder") })
     }
 
     // MARK: - Event queue overflow

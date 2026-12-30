@@ -408,6 +408,25 @@ struct ScreenCaptureControlTests {
         await clock.advanceAll()
     }
 
+    @Test
+    func aFailedConnectionIsLoggedWithoutTheSerialDevicePath() async throws {
+        let transport = FakeRuntimePort()
+        let logs = LogCapture()
+        let screen = ScreenCoordinator(
+            voiceCoordinator: IdleVoiceState(), transport: transport,
+            projectionPublisher: EndpointProjectionPublisherDouble(), endpointStore: DeviceEndpointStore(),
+            logHandler: logs.handler)
+        await screen.start()
+
+        transport.emit(ScreenConnectionState(phase: .failed, reason: "Cannot open /dev/cu.usbmodemPRIVATE1"))
+
+        try #require(await eventuallyHolds {
+            logs.messages().contains { $0.contains("connection state changed phase=failed") }
+        })
+        #expect(!logs.messages().contains { $0.contains("PRIVATE") })
+        await screen.stop()
+    }
+
     enum Gesture: CaseIterable, Sendable {
         case mappedHold, queuedHold, queuedTap, admittedHold, queuedCancel, unrelatedRecording
     }
