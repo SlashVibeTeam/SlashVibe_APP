@@ -154,7 +154,7 @@ The original request determines the Stripe mode and form. A price, tax or langua
 
 | Mode | Used for | Stripe.js |
 |---|---|---|
-| `checkout` | First purchase | Checkout Elements with Payment and Billing Address Elements, `confirm({redirect: "if_required"})`; the session's `change` event sends subtotal, tax and total to the summary column (tax reads "calculated from billing address" while the address is pending; without automatic tax the total shows directly) |
+| `checkout` | First purchase | Checkout Elements with Payment and Billing Address Elements, `confirm({redirect: "if_required"})`; the session's `change` event sends subtotal, tax and total to the summary column (tax reads "calculated from billing address" while the address is pending; without automatic tax the total shows directly). A tax amount of zero is labeled without a name or rate, because Stripe returns both even where it collects nothing, and the session does not say why |
 | `setup` | Change card or authorize a reservation | Payment Element and `confirmSetup({redirect: "if_required"})` |
 | `action` | Bank verification for an upgrade or retried charge (dialog) | `handleNextAction` |
 

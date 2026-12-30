@@ -13,7 +13,12 @@ public enum AppBundleIdentity {
         currentBundleIdentifier == expectedBundleIdentifier
     }
 
+    /// Stands in for the bundle path in the system log: the path can name the user's folders.
+    public static var isInApplications: Bool {
+        Bundle.main.bundlePath.hasPrefix("/Applications/")
+    }
+
     public static var launchDiagnostic: String {
-        "bundleID=\(currentBundleIdentifier ?? "nil") bundlePath=\(Bundle.main.bundlePath)"
+        "bundleID=\(currentBundleIdentifier ?? "nil") inApplications=\(isInApplications)"
     }
 }

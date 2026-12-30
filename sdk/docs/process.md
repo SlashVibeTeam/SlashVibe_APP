@@ -234,13 +234,13 @@ Useful lines:
 | Log line | Meaning |
 |---|---|
 | `plugin.launched id=… pid=…` | Your process started |
-| `plugin.engine unresolved id=… issue=…` | Engine missing or too old |
-| `plugin.launch failed id=… error=…` | Entry missing, not executable, or spawn failed |
+| `plugin.engine unresolved id=… engine=… notFound` / `… versionUnmet` | Engine missing or too old |
+| `plugin.launch failed id=… error=…` | `entryNotFound`: entry missing or not executable; `launchFailed`: spawn failed. The **Output** tab has the full text |
 | `pluginLink.session connected plugin=…` / `… ready plugin=…` | Handshake and readiness |
-| `pluginLink.session rejected code=… detail=…` | Protocol violation; `detail` names the rule |
+| `pluginLink.session rejected code=… plugin=… detail=…` | Protocol violation; `detail` names the rule. For a message that does not decode, it is `missingOp`, `unknownOp` or `invalidPayload` with the kind of error and the field; the full text is in the `message` of the `error` frame your plugin receives. After the handshake the app also writes it to the **Output** tab |
 | `pluginLink.session heartbeat timed out plugin=…` | A `pong` was late |
 | `plugin.exited id=… status=… restartAttempt=…` | Your process exited |
 | `plugin.display frame rejected id=… code=…` | A JPEG pixel frame was rejected |
-| `pluginLink.view rejected plugin=… detail=…` | A component tree (`displayView`) was rejected |
+| `pluginLink.view rejected plugin=… detail=…` | A component tree (`displayView`) was rejected. An unknown component is not named here; the **Output** tab names it |
 
-Config values and frame contents never appear in this log.
+Config values, frame contents and text your plugin sent never appear in this log.

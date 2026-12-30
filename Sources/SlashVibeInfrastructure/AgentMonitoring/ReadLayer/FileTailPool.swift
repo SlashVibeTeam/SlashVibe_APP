@@ -42,6 +42,7 @@ public final class FileTailPool: FileTailSource, @unchecked Sendable {
         max(2, min(6, ProcessInfo.processInfo.activeProcessorCount / 2))
     }
 
+    /// Lines are yielded while holding it, so that delivery order is read order; no termination callback may wait for it.
     private let lock = NSLock()
     private let catchUpGate = FileTailCatchUpGate(limit: FileTailPool.catchUpConcurrencyLimit)
     private var tracked: [URL: Tracking] = [:]
@@ -105,8 +106,10 @@ public final class FileTailPool: FileTailSource, @unchecked Sendable {
                 to: range.to
             )
         }
+        // Must not take `lock` in the callback itself: cancelling the consuming task runs it while the runtime holds that
+        // task's status lock, and a yield under `lock` waits for that same status lock.
         continuation.onTermination = { [weak self] _ in
-            self?.removeSubscriber(subscriberID, from: fileURL)
+            Task { [weak self] in self?.removeSubscriber(subscriberID, from: fileURL) }
         }
         return stream
     }
@@ -175,8 +178,7 @@ public final class FileTailPool: FileTailSource, @unchecked Sendable {
         }
         lock.unlock()
 
-        // finish() must be outside the lock: it synchronously calls back onTermination → removeSubscriber,
-        // and a finish inside the lock would deadlock with itself.
+        // These subscribers have left the table, so no other yield can reach them: finishing them needs no lock.
         for subscriber in vanishedSubscribers {
             subscriber.continuation.finish()
         }

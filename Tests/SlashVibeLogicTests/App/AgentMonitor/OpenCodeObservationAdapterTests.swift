@@ -44,6 +44,21 @@ import Testing
         }
     }
 
+    @Test
+    func unknownEventTypeStaysOutOfTheLoggedReason() throws {
+        let payload = Data(#"{"id":"e1","type":"PRIVATE-MARKER","created":0,"data":{}}"#.utf8)
+
+        let result = OpenCodeObservationAdapter.observations(
+            frameID: "frame", payload: payload, context: Self.context, deliveryMode: .fireAndForget, observedAt: Date())
+
+        guard case .failure(let rejection) = result else {
+            Issue.record("an unknown event type must be rejected")
+            return
+        }
+        #expect(rejection.reason == "unknown event type: PRIVATE-MARKER")
+        #expect(rejection.logReason == "unknown event type")
+    }
+
     // MARK: - Sessions and turns
 
     @Test

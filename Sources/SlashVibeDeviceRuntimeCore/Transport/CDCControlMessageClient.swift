@@ -1,5 +1,6 @@
 import Foundation
 import SlashVibeDeviceProtocols
+import SlashVibeDomain
 
 enum CDCControlMessageError: Error, Equatable, Sendable {
     /// `sys.protocol.hello` on this connection has not yet succeeded.
@@ -111,7 +112,7 @@ final class CDCControlMessageClient: @unchecked Sendable {
             inbound = try USBControlMessageCodec.decode(body)
         } catch {
             lock.withLock { malformedReplyCount += 1 }
-            configuration.log("Control message frame is not a valid message: \(error)")
+            configuration.log("Control message frame is not a valid message: \(LogErrorLabel.describe(error))")
             return
         }
         let receivedAt = DispatchTime.now().uptimeNanoseconds
