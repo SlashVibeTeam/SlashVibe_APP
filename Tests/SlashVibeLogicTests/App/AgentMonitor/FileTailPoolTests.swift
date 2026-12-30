@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SlashVibeDeviceProtocols
 import SlashVibeDomain
 @testable import SlashVibeInfrastructure
@@ -110,6 +111,45 @@ import Testing
 
         let increments = await probe.collect(max: 2, timeout: 2)
         #expect(increments.map(\.lines) == [["{\"n\":2}"]])
+    }
+
+    @Test(.bug(id: "tail-pool-cancel-during-tick-deadlock",
+               "Agent monitoring stopped updating for good when a session was archived while new lines were arriving"))
+    func cancellingASubscriberWhileARoundDeliversToItLetsTheRoundFinish() async throws {
+        // The cancellation races the delivery only while the consumer is suspended in the stream's `next()`, which cannot
+        // be observed: repeating the round after the first line has arrived makes it all but certain to be.
+        for round in 0..<10 {
+            let url = try writeFile(name: "cancel-\(round).jsonl", lines: ["{\"n\":1}"])
+            let fileManager = RoundHookFileManager()
+            let pool = FileTailPool(fileManager: fileManager)
+            let stream = pool.increments(for: url, startingAt: 0)
+            let received = OSAllocatedUnfairLock(initialState: false)
+            let consumer = Task {
+                for await _ in stream { received.withLock { $0 = true } }
+            }
+            pool.tick()
+            try #require(await eventuallyHolds("the first line arrives") { received.withLock { $0 } })
+
+            try appendLine("{\"n\":2}", to: url)
+            fileManager.runInNextRound {
+                let cancelled = DispatchSemaphore(value: 0)
+                Thread.detachNewThread {
+                    consumer.cancel()
+                    cancelled.signal()
+                }
+                // Bounded: a cancel that waits for the round must let the round go on to its delivery.
+                _ = cancelled.wait(timeout: .now() + 1)
+            }
+            let finished = OSAllocatedUnfairLock(initialState: false)
+            // Threads of their own: a deadlocked round must take neither the test nor the cooperative pool with it.
+            Thread.detachNewThread {
+                pool.tick()
+                finished.withLock { $0 = true }
+            }
+            // A deadlocked round never gives the pool's lock back: stop here without touching the pool or the consumer.
+            try #require(await eventuallyHolds("the round returns") { finished.withLock { $0 } })
+            await eventuallyHolds("the cancelled subscription is released") { pool.trackedPaths.isEmpty }
+        }
     }
 
     @Test
@@ -229,6 +269,24 @@ import Testing
         pool.tick()
         let increments = await tail.collect(max: 1, timeout: 2)
         #expect(increments.map(\.lines) == [["{\"n\":3}"]])
+    }
+
+    /// Runs an action once, inside the next round, at its check that a tracked path still exists.
+    private final class RoundHookFileManager: FileManager, @unchecked Sendable {
+        private let pending = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+
+        func runInNextRound(_ action: @escaping @Sendable () -> Void) {
+            pending.withLock { $0 = action }
+        }
+
+        override func fileExists(atPath path: String) -> Bool {
+            let action = pending.withLock { pending in
+                defer { pending = nil }
+                return pending
+            }
+            action?()
+            return super.fileExists(atPath: path)
+        }
     }
 
     /// One probe per stream (AsyncStream is single-consumer).
