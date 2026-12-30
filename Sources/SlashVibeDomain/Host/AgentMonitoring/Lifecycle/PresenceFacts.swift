@@ -73,6 +73,12 @@ public struct PresenceFacts: Sendable, Equatable {
 
     // MARK: - Criteria (computed, not persisted)
 
+    /// Whether the source ended the session after its latest contact. Such a session is not present, whatever holds it.
+    public var isSourceEnded: Bool {
+        guard let endedAt, let latest = latestContactAt else { return false }
+        return endedAt > latest
+    }
+
     /// Expiry = source-side end ?? the computed expiry of the last contact (arrival time + window).
     /// nil if never contacted.
     public func expiry(policy: PresenceWindowPolicy) -> Date? {
@@ -87,10 +93,7 @@ public struct PresenceFacts: Sendable, Equatable {
     /// For clock semantics see `JudgmentClocks`: the hold window follows the probe-beat clock (observation arrival does not advance it,
     /// so a GUI-held session is not declared dead by a mere observation gap), and the activity window follows the content clock.
     public func isPresent(_ clocks: JudgmentClocks, policy: PresenceWindowPolicy) -> Bool {
-        guard hasContact else { return false }
-        if let endedAt, let latest = latestContactAt, endedAt > latest {
-            return false
-        }
+        guard hasContact, !isSourceEnded else { return false }
         return isHeld(probeNow: clocks.probe, policy: policy) || isEmitting(now: clocks.content)
     }
 
@@ -106,10 +109,16 @@ public struct PresenceFacts: Sendable, Equatable {
         return !freshness.windowStale(lastActivityAt, now: clocks.content)
     }
 
+    /// Whether the window of the last hold contact covers `time`; false without a hold contact. A freeze is not counted: this asks
+    /// whether a holder was seen within its window, not whether the session is still presumed present.
+    public func holdCovers(_ time: Date) -> Bool {
+        guard let hold = holdContact else { return false }
+        return time < hold.arrivedAt.addingTimeInterval(hold.window)
+    }
+
     /// The hold contact is within the window (relative to the probe-beat clock). During a freeze the judgment is pinned at the freeze start (not seen
     /// is not declared dead); a continuous freeze beyond the cap = the whole probe surface of that session has died, and evaluation returns to the live clock.
     private func isHeld(probeNow: Date, policy: PresenceWindowPolicy) -> Bool {
-        guard let hold = holdContact else { return false }
         let effectiveNow: Date
         if let frozenSince {
             effectiveNow = probeNow.timeIntervalSince(frozenSince) >= policy.frozenCap
@@ -118,7 +127,7 @@ public struct PresenceFacts: Sendable, Equatable {
         } else {
             effectiveNow = probeNow
         }
-        return effectiveNow < hold.arrivedAt.addingTimeInterval(hold.window)
+        return holdCovers(effectiveNow)
     }
 
     /// The activity contact is within the window (content clock, arrival-time axis).

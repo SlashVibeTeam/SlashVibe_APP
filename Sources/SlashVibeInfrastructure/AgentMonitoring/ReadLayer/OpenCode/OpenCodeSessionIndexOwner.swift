@@ -6,8 +6,9 @@ import SQLite3
 /// OpenCode session manifest source: reads the authoritative session database `session_v2` of the background service.
 ///
 /// Shaped after the actor fan-out exemplar of `CodexThreadsIndexOwner`: each subscriber first receives the full snapshot and afterwards only changed rows;
-/// schema drift reports an explicit error and terminates the manifest stream. The only driver is TTL reconciliation (the engine's 3 s tick calls `reconcile()`) —
-/// the manifest serves only discovery and titles, and a 3 s latency does not affect live frames.
+/// schema drift reports an explicit error and terminates the manifest stream. The stream is driven by TTL reconciliation alone
+/// (the engine's 3 s tick calls `reconcile()`): it serves discovery and titles, where a 3 s latency does not affect live frames.
+/// A row's last turn is not in the stream; discovery reads it through `currentRows()`.
 ///
 /// - Column contract: `session_v2` is OpenCode's internal storage, and the schema adds and removes columns across versions (2.0.x has no
 ///   `time_busy`). The required columns are only `id`
@@ -17,23 +18,36 @@ import SQLite3
 /// - Activity time (design/agents/opencode.md "Discovery") takes `max(time_busy, time_idle)`: advanced only at turn start and end;
 ///   when both columns are missing the activity value is empty, and the discovery side skips it by `.skip` (the missing semantics of `OpenCodeSessionIngress.refresh()`
 ///   ). `time_updated` is advanced by renames and archiving and is not used as activity time.
-/// - Archived = `time_archived` non-empty; deleted = the whole row vanishes (no tombstone, ingress wraps up by tracked state).
+/// - A missing row or a non-null archive time ends a session. The listing limit only bounds discovery.
+///   A session the ingress still tracks needs a separate check on every round it is beyond the limit.
 /// - Opened with READWRITE and issuing only SELECT: a WAL database opened read-only fails when `-shm` is missing.
 public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
     struct Row: Equatable {
         let entry: SessionManifestEntry
         let directory: String?
+        /// Nil without `time_busy`, or without a `time_idle` column to tell a running turn from a finished one.
+        let lastTurn: LastTurn?
+    }
+
+    /// The last turn a row records (design/agents/opencode.md "Record reading"). `time_busy` starts it and, in milliseconds, is
+    /// also its live turn key; `time_idle` and `idle_outcome` end it. A starting turn leaves both as the turn before wrote them, so
+    /// an end earlier than the start is not its own: the turn is running.
+    struct LastTurn: Equatable {
+        let startedMS: Int64
+        let endedMS: Int64?
+        let outcome: String?
     }
 
     enum ReadOutcome {
-        case rows([Row], missingOptionals: Set<String>)
+        /// Unlisted sessions confirmed deleted or archived.
+        case rows([Row], ended: Set<String>, missingOptionals: Set<String>)
         case transientFailure
         case drift(String)
     }
 
     static let requiredColumns: Set<String> = ["id", "parent_id"]
     static let optionalColumns: Set<String> = [
-        "title", "directory", "time_busy", "time_idle", "time_archived",
+        "title", "directory", "time_busy", "time_idle", "idle_outcome", "time_archived",
     ]
     static let deliveredRowsLimit = 200
 
@@ -71,9 +85,12 @@ public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
         return stream
     }
 
-    /// Working directory of the session (used by the descriptor delivered on discovery).
-    public func directory(forSessionID sessionID: String) -> String? {
-        snapshot[sessionID]?.directory
+    /// The listed rows as they are now, by session id; nil when the database cannot be read this round. A read of its own: the
+    /// snapshot can be a tick old, and `reconcile()` returns at once while another one is reading.
+    func currentRows() async -> [String: Row]? {
+        guard isStarted, !isStopped, !hasReportedDrift, fileManager.fileExists(atPath: databaseURL.path),
+              case .rows(let rows, _, _) = await Self.readOutcome(databaseURL: databaseURL, known: []) else { return nil }
+        return Dictionary(rows.map { ($0.entry.sessionID.productSessionID, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     public func activate() async {
@@ -93,14 +110,19 @@ public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
     }
 
     public func reconcile() async {
+        await reconcile(tracking: [:])
+    }
+
+    func reconcile(tracking: [String: SessionManifestEntry]) async {
         guard isStarted, !isStopped, !hasReportedDrift, !isReconciling else { return }
         // OpenCode not installed / service never ran: no database file, equivalent to an empty manifest.
         guard fileManager.fileExists(atPath: databaseURL.path) else { return }
         isReconciling = true
         defer { isReconciling = false }
-        switch await Self.readOutcome(databaseURL: databaseURL) {
-        case .rows(let rows, let missingOptionals):
-            apply(rows)
+        let known = Set(snapshot.keys).union(tracking.keys)
+        switch await Self.readOutcome(databaseURL: databaseURL, known: known) {
+        case .rows(let rows, let ended, let missingOptionals):
+            apply(rows, ended: ended, tracking: tracking)
             if !missingOptionals.isEmpty, !hasReportedMissingOptionals {
                 hasReportedMissingOptionals = true
                 SlashVibeLog.log(
@@ -118,15 +140,19 @@ public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
         }
     }
 
-    private func apply(_ rows: [Row]) {
-        var seen = Set<String>()
+    private func apply(_ rows: [Row], ended: Set<String>, tracking: [String: SessionManifestEntry]) {
+        var listed: [String: Row] = [:]
         for row in rows {
             let id = row.entry.sessionID.productSessionID
-            seen.insert(id)
             if snapshot[id] != row { deliver(row.entry) }
-            snapshot[id] = row
+            listed[id] = row
         }
-        for id in snapshot.keys where !seen.contains(id) { snapshot[id] = nil }
+        for id in ended {
+            guard var entry = snapshot[id]?.entry ?? tracking[id], !entry.isArchived else { continue }
+            entry.isArchived = true
+            deliver(entry)
+        }
+        snapshot = listed
     }
 
     private func deliver(_ entry: SessionManifestEntry) {
@@ -147,7 +173,8 @@ public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
 
     // MARK: - Read the database (outside the actor)
 
-    nonisolated static func readOutcome(databaseURL: URL) async -> ReadOutcome {
+    /// `known`: ids to look up when the list no longer returns them, on the same connection.
+    nonisolated static func readOutcome(databaseURL: URL, known: Set<String>) async -> ReadOutcome {
         var connection: OpaquePointer?
         let openResult = sqlite3_open_v2(databaseURL.path, &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil)
         guard openResult == SQLITE_OK, let connection else {
@@ -175,7 +202,8 @@ public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
         case (false, false): activityOrder = "1"
         }
         let query = """
-        SELECT id, \(column("title")), \(column("directory")), \(column("time_busy")), \(column("time_idle")), \(column("time_archived")) FROM session_v2 \
+        SELECT id, \(column("title")), \(column("directory")), \(column("time_busy")), \(column("time_idle")), \
+        \(column("time_archived")), \(column("idle_outcome")) FROM session_v2 \
         WHERE parent_id IS NULL \
         ORDER BY \(activityOrder) DESC \
         LIMIT \(deliveredRowsLimit);
@@ -194,6 +222,11 @@ public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
                 let title = sqlite3_column_text(statement, 1).map { String(cString: $0) }
                     .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
                 let directory = sqlite3_column_text(statement, 2).map { String(cString: $0) }
+                let lastTurn = busy > 0 && columns.contains("time_idle") ? LastTurn(
+                    startedMS: busy,
+                    endedMS: idle >= busy ? idle : nil,
+                    outcome: sqlite3_column_text(statement, 6).map { String(cString: $0) }
+                ) : nil
                 rows.append(Row(
                     entry: SessionManifestEntry(
                         sessionID: SessionID(product: .openCode, productSessionID: String(cString: idText)),
@@ -202,13 +235,42 @@ public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
                         recordPath: databaseURL,
                         isArchived: sqlite3_column_type(statement, 5) != SQLITE_NULL
                     ),
-                    directory: directory.flatMap { $0.isEmpty ? nil : $0 }
+                    directory: directory.flatMap { $0.isEmpty ? nil : $0 },
+                    lastTurn: lastTurn
                 ))
             }
             step = sqlite3_step(statement)
         }
         // On interruption only partial rows were read: discard the whole round to avoid the diff wrongly clearing the snapshot.
-        return step == SQLITE_DONE ? .rows(rows, missingOptionals: missingOptionals) : .transientFailure
+        guard step == SQLITE_DONE else { return .transientFailure }
+        let unlisted = known.subtracting(rows.map { $0.entry.sessionID.productSessionID })
+        guard let ended = endedSessions(unlisted, connection, hasArchiveTime: columns.contains("time_archived")) else {
+            return .transientFailure
+        }
+        return .rows(rows, ended: ended, missingOptionals: missingOptionals)
+    }
+
+    /// A failed lookup says nothing about whether a tracked session ended.
+    private nonisolated static func endedSessions(
+        _ ids: Set<String>, _ connection: OpaquePointer, hasArchiveTime: Bool
+    ) -> Set<String>? {
+        if ids.isEmpty { return [] }
+        let query = "SELECT 1 FROM session_v2 WHERE id = ?" + (hasArchiveTime ? " AND time_archived IS NULL" : "")
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(connection, query, -1, &statement, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(statement) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        var missing = Set<String>()
+        for id in ids {
+            sqlite3_reset(statement)
+            guard sqlite3_bind_text(statement, 1, id, -1, transient) == SQLITE_OK else { return nil }
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: continue
+            case SQLITE_DONE: missing.insert(id)
+            default: return nil
+            }
+        }
+        return missing
     }
 
     /// Column names of `session_v2`; returns an empty set if the table does not exist, and nil if PRAGMA fails.

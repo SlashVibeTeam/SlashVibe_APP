@@ -29,6 +29,23 @@ public struct ClaudeSessionRegistryEntry: Sendable, Equatable {
     public let updatedAt: Date?
     /// Session name (entry `name`, written after a GUI / user rename), the fallback value for the manifest stream title.
     public let name: String?
+    /// What the process is doing (entry `status`): `idle` / `busy` / `waiting`, the last while any permission dialog of the
+    /// session is open (design/agents/claude.md "Permission dialogs").
+    public let status: String?
+    /// When `status` last changed (entry `statusUpdatedAt`, epoch ms).
+    public let statusUpdatedAt: Date?
+
+    /// Hosts whose status was measured to stay `waiting` while any dialog is unanswered. Elsewhere, such as an
+    /// interactive terminal, a blocking hook may hold a request with no dialog open, so the status shows no answer.
+    private static let dialogStatusEntrypoints: Set<String> = ["claude-desktop", "claude-desktop-3p"]
+
+    /// The time of the last change to a status that shows no dialog open; nil while one is, when the entry does not say,
+    /// or on a host where the status was not measured.
+    public var approvalDialogsClosedAt: Date? {
+        guard let entrypoint, Self.dialogStatusEntrypoints.contains(entrypoint),
+              status == "idle" || status == "busy" else { return nil }
+        return statusUpdatedAt
+    }
 
     public init(
         pid: Int32,
@@ -39,7 +56,9 @@ public struct ClaudeSessionRegistryEntry: Sendable, Equatable {
         updatedAt: Date? = nil,
         name: String? = nil,
         kind: String? = nil,
-        version: String? = nil
+        version: String? = nil,
+        status: String? = nil,
+        statusUpdatedAt: Date? = nil
     ) {
         self.pid = pid
         self.productSessionID = productSessionID
@@ -50,6 +69,8 @@ public struct ClaudeSessionRegistryEntry: Sendable, Equatable {
         self.name = name
         self.kind = kind
         self.version = version
+        self.status = status
+        self.statusUpdatedAt = statusUpdatedAt
     }
 }
 
@@ -136,7 +157,11 @@ public struct ClaudeSessionRegistryReader: @unchecked Sendable {
             },
             name: (object["name"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             kind: (object["kind"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-            version: (object["version"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            version: (object["version"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            status: (object["status"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            statusUpdatedAt: (object["statusUpdatedAt"] as? Double).map {
+                Date(timeIntervalSince1970: $0 / 1_000)
+            }
         )
     }
 }

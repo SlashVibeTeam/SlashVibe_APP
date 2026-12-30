@@ -9,7 +9,8 @@ import SlashVibeApplication
 /// - First report creates the binding: alive refreshes the hold window (= (tolerated absences + 1) × probe tick)
 /// - Afterwards: alive refreshes the hold window again; when the window expires (bestEffort 9s / authoritative 6s) → ended
 ///   phase (`endedAt` = expiry time computed on the spot, not persisted) + the display gate re-emits the card withdrawal
-/// - identity is only used for CLI window PID matching (a window PID change does not overwrite)
+/// - identity is only used for CLI window PID matching (a window PID change does not overwrite a hold that has not lapsed)
+/// - An unanswered request holds its session while the process running the asking turn is alive
 @Suite struct LivenessReducerTests {
 
     private let sessionID = SessionID(product: .codex, productSessionID: "liveness-session")
@@ -563,7 +564,7 @@ import SlashVibeApplication
     func cliBoundSessionEndsAfterWindowExpiryOnNilNotSeen() {
         // CLI window closed → absence carries no process identity and does not trigger the binding guard: wrap-up when the validity period expires (bestEffort
         // three-tick window) (CLI semantics of "leave the reachable domain → disappear from the list"; a window with identity whose
-        // PID changes is still rejected by the binding guard).
+        // PID changes is rejected by the binding guard only while that hold stands).
         var registry = makeRegistry()
         registry = LivenessReducer.reduce(alive(at: baseTime), in: registry).registry
 
@@ -791,6 +792,127 @@ import SlashVibeApplication
             Issue.record("expected ended phase after frozen cap")
             return
         }
+    }
+
+    // MARK: - An unanswered request holds its session
+
+    private let waitingID = SessionID(product: .openCode, productSessionID: "ses-a")
+
+    private var serviceRunning: ProcessLaunchTimeQuery { .alive(baseTime.addingTimeInterval(-100)) }
+
+    /// A live report of the OpenCode service, which is the process running every turn it reports.
+    private func fromService(_ payload: AgentObservationPayload, at offset: TimeInterval) -> AgentObservation {
+        let time = baseTime.addingTimeInterval(offset)
+        return AgentObservation(
+            sessionID: waitingID, occurredAt: time, observedAt: time, evidence: .directEvent, payload: payload,
+            executor: stampedExecutor(launchAt: baseTime.addingTimeInterval(-100)))
+    }
+
+    private func approval(_ update: UserInputActivityUpdate) -> AgentObservationPayload {
+        .activity(turnKey: "child", observation: .userInput(
+            UserInputActivityObservation(requestKey: "call_1", kind: .approval, update: update)))
+    }
+
+    /// A background subagent asks for an approval after its parent's turn has completed.
+    private func makeRegistryAwaitingSubagentApproval() -> AgentPresenceIndex {
+        let request = ApprovalRequestObservation(
+            toolActivityKey: "call_1", responseCapability: .writeBack,
+            prompt: ApprovalPrompt(operation: .shell(command: "make")))
+        let reports = [
+            fromService(.turn(turnKey: "main", parentTurnKey: nil,
+                              observation: .started(TurnStartObservation())), at: 0),
+            fromService(.turn(turnKey: "child", parentTurnKey: "main",
+                              observation: .started(TurnStartObservation(role: "subagent"))), at: 1),
+            fromService(.turn(turnKey: "main", parentTurnKey: nil,
+                              observation: .completed(TurnCompletionObservation())), at: 2),
+            fromService(approval(.requested(.approval(request))), at: 3),
+        ]
+        return reports.reduce(into: AgentPresenceIndex()) { registry, report in
+            registry = AgentObservationReducer.reduce(report, in: registry).registry
+        }
+    }
+
+    /// A probe result saying that nothing holds the session.
+    private func probedAbsent(
+        _ id: SessionID, at offset: TimeInterval, in registry: AgentPresenceIndex, service: ProcessLaunchTimeQuery
+    ) -> AgentPresenceIndex {
+        LivenessReducer.reduce(
+            SessionLivenessEvent(
+                sessionID: id, liveness: .absent(.bestEffort), checkedAt: baseTime.addingTimeInterval(offset)),
+            in: registry,
+            launchTimeOf: executorQuery(service)
+        ).registry
+    }
+
+    @Test(.bug(id: "waiting-session-hidden-once-no-terminal-showed-it",
+               "A session still waiting for an approval left the screen after its terminal moved on"))
+    func aSessionWaitingForApprovalStaysShownUntilTheRequestIsResolved() {
+        var registry = makeRegistryAwaitingSubagentApproval()
+        let window = AgentMonitorConstants.activityWindow
+
+        for offset in [4, window + 60, window + 600] {
+            registry = probedAbsent(waitingID, at: offset, in: registry, service: serviceRunning)
+        }
+        #expect(registry.isShown(waitingID))
+        #expect(registry[waitingID]?.presence.status == .needsApproval)
+
+        registry = AgentObservationReducer.reduce(
+            fromService(approval(.resolved(.resolvedAtSource)), at: window + 601), in: registry).registry
+        registry = probedAbsent(waitingID, at: 2 * window + 700, in: registry, service: serviceRunning)
+        #expect(!registry.isShown(waitingID))
+    }
+
+    enum UnheldRequest: Sendable, CaseIterable {
+        case serviceGone
+        case servicePIDReused
+        case serviceUnknown
+        case requestResolved
+        case sessionDeleted
+    }
+
+    @Test(arguments: UnheldRequest.allCases)
+    func aSessionLeavesTheScreenWhenNoRunningProcessStillAsks(row: UnheldRequest) {
+        var registry = makeRegistryAwaitingSubagentApproval()
+        var service = serviceRunning
+        switch row {
+        case .serviceGone:
+            service = .gone
+        case .servicePIDReused:
+            service = .alive(baseTime)
+        case .serviceUnknown:
+            service = .unknown
+        case .requestResolved:
+            registry = AgentObservationReducer.reduce(
+                fromService(approval(.resolved(.resolvedAtSource)), at: 4), in: registry).registry
+        case .sessionDeleted:
+            // A deletion read from the database keeps the request open, and the service that asked still runs.
+            let time = baseTime.addingTimeInterval(4)
+            registry = AgentObservationReducer.reduce(
+                AgentObservation(
+                    sessionID: waitingID, occurredAt: time, observedAt: time, evidence: .persistedRecord,
+                    payload: .session(.ended)),
+                in: registry).registry
+        }
+
+        registry = probedAbsent(
+            waitingID, at: AgentMonitorConstants.activityWindow + 60, in: registry, service: service)
+
+        #expect(!registry.isShown(waitingID))
+    }
+
+    @Test
+    func aWaitingSessionReturnsWhenAnotherSessionIsProbedFirstAfterSleep() {
+        var registry = makeRegistryAwaitingSubagentApproval()
+        registry = probedAbsent(waitingID, at: 4, in: registry, service: serviceRunning)
+        let other = SessionID(product: .openCode, productSessionID: "ses-b")
+        registry = AgentObservationReducer.reduce(directTurn(other, at: baseTime), in: registry).registry
+
+        // The first result after an hour of sleep advances the probe clock past every window of the waiting session.
+        registry = probedAbsent(other, at: 3_600, in: registry, service: serviceRunning)
+        #expect(!registry.isShown(waitingID))
+        registry = probedAbsent(waitingID, at: 3_600, in: registry, service: serviceRunning)
+
+        #expect(registry.isShown(waitingID))
     }
 
     private func directTurn(_ id: SessionID, at time: Date) -> AgentObservation {
