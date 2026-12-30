@@ -23,7 +23,7 @@ Each rule ends in something the app really does.
 |---|---|
 | Never block the main thread for more than a few seconds: no `Thread.sleep`, no busy loop, no synchronous network call. Heavy work goes to `DispatchQueue.global()`, and you return with `DispatchQueue.main.async`. | The answer to the app's `ping` is late. The app kills the process and restarts it with a growing delay. |
 | Use the library on the main thread only. Register handlers in `activate`. | The library asserts the thread and stops the process. |
-| Send frames only between `SlashVibe.Device.onVisible` and `onHidden`. Stop the frame timer in `onHidden` and in `deactivate`. | A frame with no display session is a protocol violation: the connection closes. |
+| Send frames only between `SlashVibe.Device.onVisible` and `onHidden`. Stop the frame timer in `onHidden` and in `deactivate`. | A frame with no display session is not shown: after the app ended your session it is dropped; if you never held one or stopped it yourself, the connection closes. |
 | Take the frame size and the byte limit from `SlashVibe.Device.parameters`. Never hard-code them. | A frame of the wrong size is rejected. |
 | Encode baseline JPEG: 8-bit, three components, from the `FFD8` marker to the `FFD9` marker. `CGImageDestination` on a bitmap without alpha does this. | A progressive or grayscale JPEG is rejected. |
 | The frame is the logical picture rotated 90° counter-clockwise. Draw in landscape coordinates through the transform in `renderFrame`. | The picture arrives upside down. |
