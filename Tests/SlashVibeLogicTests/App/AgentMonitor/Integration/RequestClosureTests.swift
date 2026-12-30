@@ -120,6 +120,42 @@ import Testing
                 "a re-delivered entry says nothing new")
     }
 
+    @Test(.bug(id: "claude-registry-status-in-public-log", "A new registry status appeared verbatim in a public warning"))
+    func unknownRegistryStatusesKeepTheirTextOutOfWarningsAndLeaveTheApprovalWaiting() async throws {
+        let logs = LogCapture()
+        let world = try await ClaudeReadLayerWorld.make(
+            registryLivePIDs: { [6001] }, registryStatusLog: logs.handler, clock: { Self.now }
+        ) { dirs in
+            _ = try ClaudeReadLayerWorld.writeTranscript(
+                dirs: dirs, name: Self.claude.productSessionID, lines: [Self.prompt(at: 0)], modifiedAt: Self.now)
+            try Self.writeRegistry(dirs, status: "waiting", at: 1)
+        }
+        defer { Task { await world.teardown() } }
+        var session = Session(id: Self.claude)
+        session.apply(await world.flatBatches())
+        world.tickTails()
+        session.apply(await world.flatBatches())
+        try session.requestCommand("make", id: "toolu_make", at: 2)
+        try #require(session.status == .needsApproval)
+
+        let statuses = ["PRIVATE-STATUS-ONE", "PRIVATE-STATUS-TWO"]
+        for (index, status) in statuses.enumerated() {
+            try Self.writeRegistry(world.dirs, status: status, at: 3 + Double(index))
+            try #require(await eventuallyHolds("the registry reads the new status") {
+                await world.registrySource.reconcile()
+                return await world.registrySource.rawSnapshot().value?.first?.status == status
+            })
+            session.apply(await world.flatBatches())
+        }
+
+        let warnings = logs.all().filter { $0.level == .warning }.map(\.message)
+        #expect(warnings.count == 1)
+        #expect(warnings.first?.contains("unknown status") == true)
+        #expect(logs.messages().allSatisfy { !$0.contains("PRIVATE-STATUS") })
+        #expect(try session.card().boardState == .approve)
+        #expect(session.pendingRequestKeys == ["toolu_make"])
+    }
+
     /// A question or plan can be recorded before its own dialog opens, and an approval asked after the status changed
     /// still has its dialog open.
     @Test
