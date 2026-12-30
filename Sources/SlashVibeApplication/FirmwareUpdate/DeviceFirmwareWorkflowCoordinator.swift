@@ -196,9 +196,10 @@ public actor DeviceFirmwareWorkflowCoordinator {
         } catch {
             fail(error, update: await device.snapshot())
             if error as? DeviceFirmwareDisplayError == .unsupported { return current }
-            // An undecided handoff (outcomeUnknown) does not light a failure page on the device screen: an undecided conclusion keeps the normal UI,
-            // and the wait is presented and automatically reconciled on the App side.
-            let displayPhase: DeviceFirmwareDisplayPhase = current.phase == .failed ? .failed : .hidden
+            // An undecided handoff (outcomeUnknown, or a record left to the user) does not light a failure page on the device screen: an undecided
+            // conclusion keeps the normal UI, and the wait is presented and automatically reconciled on the App side.
+            let isDecided = current.phase == .failed && current.failure?.keepsUnattributedRecord != true
+            let displayPhase: DeviceFirmwareDisplayPhase = isDecided ? .failed : .hidden
             // Display failure cannot erase the original installation error or journal.
             do { try await display.presentFirmwareWorkflow(.init(phase: displayPhase, total: current.plannedTargets.count)) }
             catch {

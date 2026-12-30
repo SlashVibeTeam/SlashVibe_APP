@@ -55,6 +55,7 @@ public actor ScreenFirmwareUpdateCoordinator {
         deviceInspector: any ScreenFirmwareDeviceInspector,
         activationJournal: any ScreenFirmwareActivationJournalStore,
         currentScreenEndpoint: @escaping @Sendable () async -> DeviceEndpointSnapshot? = { nil },
+        physicalScreenState: @escaping @Sendable () async -> ScreenConnectionState? = { nil },
         restartDevice: @escaping @Sendable (EndpointBindingGeneration) async throws -> Void = { _ in
             throw ScreenFirmwareDeviceRestartError.deviceNotReady
         },
@@ -81,7 +82,8 @@ public actor ScreenFirmwareUpdateCoordinator {
         activationCoordinator = ScreenFirmwareActivationCoordinator(
             journal: activationJournal,
             endSender: transfer,
-            currentScreenEndpoint: currentScreenEndpoint
+            currentScreenEndpoint: currentScreenEndpoint,
+            physicalScreenState: physicalScreenState
         )
     }
 
@@ -170,8 +172,8 @@ public actor ScreenFirmwareUpdateCoordinator {
             }
         case .outcomeUnknown(let record):
             // When the device cannot be observed, keep the intent and the UI presents it as "incomplete"; after reconnecting, the next refresh converges automatically.
-            // A record that could not be ended has published why; the generic wording would hide it.
-            if !convergence.endFailed {
+            // A record left to the user, or one that could not be ended, has published why; the generic wording would hide it.
+            if !convergence.hasPublishedWhy {
                 currentSnapshot = unresolvedSnapshot(record: record)
             }
         case .journalUnreadable(let detail):
@@ -266,9 +268,10 @@ public actor ScreenFirmwareUpdateCoordinator {
             await transfer.release()
             let activationStatus = await convergePendingActivation(
                 status: await activationCoordinator.status(), reservation: reservation).status
-            let requiresReconciliation = activationStatus.blocksInstallation
-            // When reconciliation has already given a device-side conclusion (not in effect / rollback / abort), keep that description
-            // and do not overwrite it with the transport layer's "commit result unknown".
+            let leftToTheUser = currentSnapshot.failure?.keepsUnattributedRecord == true
+            let requiresReconciliation = activationStatus.blocksInstallation && !leftToTheUser
+            // When reconciliation has already given a device-side conclusion (not in effect / rollback) or left the record to the
+            // user, keep that description and do not overwrite it with the transport layer's "commit result unknown".
             if requiresReconciliation || currentSnapshot.phase != .failed {
                 currentSnapshot = failedSnapshot(
                     image: image.metadata,
@@ -289,7 +292,7 @@ public actor ScreenFirmwareUpdateCoordinator {
     }
 
     /// Complete one product-state update: transfer, activation reboot, wait for the new binding to be healthy, and converge the undecided intent.
-    /// END is sent only once; failures after END are closed out by device observation — rollback, abort and not-in-effect throw a retryable failure directly,
+    /// END is sent only once; failures after END are closed out by device observation — rollback and not-in-effect throw a retryable failure directly,
     /// and the undecided intent is kept only when the device is unreadable or still self-verifying, left for the next observation to converge automatically.
     public func installAndActivate(
         image: ScreenFirmwareImageArtifact,
@@ -326,12 +329,16 @@ public actor ScreenFirmwareUpdateCoordinator {
                     return (activation, confirmation)
                 } catch is CancellationError {
                     throw CancellationError()
+                } catch let error as DeviceFirmwareUpdateError {
+                    // Not this Screen's update: another read gets the same answer, and the check of a later connection finds the
+                    // updated Screen.
+                    throw error
                 } catch let error as ScreenFirmwareActivationError {
                     switch error {
                     case .activationAwaitingRestart:
                         let observeAgain = await restartOnObservedBinding(operationID: activation.operationID)
                         if !observeAgain { lastError = error }
-                    case .activationRolledBack, .activationAborted, .activationNotApplied,
+                    case .activationRolledBack, .activationNotApplied,
                          .noPendingActivation, .activationJournalUnreadable:
                         // The conclusion is clear: this install did not take, so return a retryable failure immediately instead of idly waiting until timeout.
                         throw error
@@ -349,6 +356,9 @@ public actor ScreenFirmwareUpdateCoordinator {
                  ScreenFirmwareActivationError.activationNotApplied:
                 // The journal was cleared when the conclusion was produced, and it is presented as a retryable failure.
                 throw error
+            case DeviceFirmwareUpdateError.activationUnattributable:
+                publishLeftToTheUser(error)
+                throw error
             default:
                 // A transport-layer error does not override the reconciliation conclusion: only when the intent is still undecided is it marked pending confirmation.
                 if await activationCoordinator.status().blocksInstallation {
@@ -364,8 +374,8 @@ public actor ScreenFirmwareUpdateCoordinator {
     }
 
     /// The restart that follows a committed END. It is not counted against the restart budget, and goes only to a connection just
-    /// read as still awaiting it. Any other verdict ends here with no restart and no conclusion: the reconciliation that follows
-    /// reads again and concludes.
+    /// read as still awaiting it, of the Screen the image was written to. Any other verdict ends here with no restart and no
+    /// conclusion: the reconciliation that follows reads again and concludes.
     private func restartWhenReady(
         activation: ScreenFirmwareActivationRecord,
         reservation: OperationReservation
@@ -378,16 +388,19 @@ public actor ScreenFirmwareUpdateCoordinator {
                 try await sleep(activationReconciliationDelayNanoseconds)
             }
             let observation: ScreenFirmwareDeviceObservation
+            let verdict: ScreenFirmwareActivationVerdict
             do {
                 observation = try await deviceInspector.inspectCurrentDevice()
+                verdict = try await activationCoordinator.verdict(on: activation, observation: observation)
             } catch is CancellationError {
                 throw CancellationError()
+            } catch let error as DeviceFirmwareUpdateError {
+                throw error
             } catch {
                 lastError = error
                 continue
             }
-            guard ScreenFirmwareActivationVerifier.verdict(record: activation, observation: observation)
-                    == .awaitingRestart else { return }
+            guard verdict == .awaitingRestart else { return }
             if await restartBudget.isHeldByVoice(operationID: activation.operationID, records: !heldByVoice) {
                 heldByVoice = true
                 lastError = ScreenFirmwareActivationError.activationAwaitingRestart(
@@ -489,10 +502,11 @@ public actor ScreenFirmwareUpdateCoordinator {
     }
 
     /// An undecided intent converges automatically at every observable moment: a conclusion read clears it, and failing to read keeps it.
-    /// The conclusion always comes from device facts and does not wait for human confirmation.
+    /// The conclusion always comes from device facts and does not wait for human confirmation, except for a record that no read
+    /// can attribute to the connected Screen: that one is left to the user.
     private func convergePendingActivation(
         status: ScreenFirmwareActivationStatus, reservation: OperationReservation
-    ) async -> (status: ScreenFirmwareActivationStatus, endFailed: Bool) {
+    ) async -> (status: ScreenFirmwareActivationStatus, hasPublishedWhy: Bool) {
         guard case .outcomeUnknown(let record) = status else { return (status, false) }
         for attempt in 0..<activationConvergenceAttempts {
             if attempt > 0 {
@@ -516,7 +530,8 @@ public actor ScreenFirmwareUpdateCoordinator {
                 if attempt + 1 >= activationConvergenceAttempts {
                     return (await activationCoordinator.status(), false)
                 }
-            } catch ScreenFirmwareActivationError.activationOutcomeUnknown {
+            } catch ScreenFirmwareActivationError.activationOutcomeUnknown,
+                    DeviceFirmwareUpdateError.activationUnattributable {
                 return (await activationCoordinator.status(), true)
             } catch {
                 return (await activationCoordinator.status(), false)
@@ -563,8 +578,8 @@ public actor ScreenFirmwareUpdateCoordinator {
                 throw ScreenFirmwareActivationError.noPendingActivation
             case .journalUnreadable(let detail):
                 throw ScreenFirmwareActivationError.activationJournalUnreadable(detail)
-            case .outcomeUnknown:
-                break
+            case .outcomeUnknown(let record):
+                guard record.screenIdentity != nil else { throw DeviceFirmwareUpdateError.recordNamesNoScreen }
             }
             let observedDevice = try await observation()
             observedBinding = observedDevice.bindingGeneration
@@ -574,6 +589,10 @@ public actor ScreenFirmwareUpdateCoordinator {
             currentSnapshot = .idle
             return confirmation
         } catch {
+            if case DeviceFirmwareUpdateError.activationUnattributable = error {
+                publishLeftToTheUser(error)
+                throw error
+            }
             // An error with an undecided conclusion is an intermediate observation in the loop reconciliation: publishing a blocked snapshot would flash the waiting period into a
             // failure page, so the terminal state is left to the caller after the loop exits. A single manual reconciliation has no subsequent loop and is still published as undecided.
             if !publishesPendingOutcome,
@@ -596,11 +615,7 @@ public actor ScreenFirmwareUpdateCoordinator {
                 )
             } else {
                 switch error {
-                case ScreenFirmwareActivationError.activationUnverifiable:
-                    // The record is gone and there is nothing for the user to do: publish no failure.
-                    currentSnapshot = .idle
                 case ScreenFirmwareActivationError.activationRolledBack(let targetPartition),
-                     ScreenFirmwareActivationError.activationAborted(let targetPartition),
                      ScreenFirmwareActivationError.activationNotApplied(let targetPartition, _):
                     currentSnapshot = ScreenFirmwareUpdateSnapshot(
                         phase: .failed,
@@ -619,6 +634,11 @@ public actor ScreenFirmwareUpdateCoordinator {
             }
             throw error
         }
+    }
+
+    private func publishLeftToTheUser(_ error: any Error) {
+        currentSnapshot = failedSnapshot(
+            image: nil, progress: nil, targetPartition: nil, error: error, requiresReconciliation: false)
     }
 
     private func publishProgress(

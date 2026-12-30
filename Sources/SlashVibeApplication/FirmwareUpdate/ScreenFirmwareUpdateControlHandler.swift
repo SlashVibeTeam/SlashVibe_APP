@@ -119,11 +119,14 @@ public actor ScreenFirmwareUpdateControlHandler {
                 let artifact = try inspectImage(for: request)
                 let result = try await coordinator.installAndActivate(image: artifact)
                 let snapshot = await coordinator.snapshot()
+                // The CLI prints the response, so the identity, a USB serial, is left out of it.
+                var activation = result.activation
+                activation.screenIdentity = nil
                 return success(
                     id: request.id,
                     snapshot: snapshot,
                     image: artifact.metadata,
-                    activation: result.activation,
+                    activation: activation,
                     confirmation: result.confirmation
                 )
 

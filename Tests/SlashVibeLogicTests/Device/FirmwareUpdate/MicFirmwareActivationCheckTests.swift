@@ -339,12 +339,13 @@ struct MicFirmwareActivationCheckTests {
 private actor EndableScreenJournal: ScreenFirmwareActivationJournalStore {
     private var record: ScreenFirmwareActivationRecord? = .init(
         operationID: UUID(), imageSHA256: String(repeating: "ab", count: 32), imageProjectName: "slashvibe_screen",
-        imageVersion: "2.4.1", imageByteCount: 32, targetPartition: "ota_1", createdAt: Date(timeIntervalSince1970: 100))
+        imageVersion: "2.4.1", imageByteCount: 32, targetPartition: "ota_1", createdAt: Date(timeIntervalSince1970: 100),
+        screenIdentity: .init(rawValue: testScreenIdentity))
 
     func load() -> ScreenFirmwareActivationRecord? { record }
     func reserve(_ record: ScreenFirmwareActivationRecord) -> ScreenFirmwareActivationReservation { .reserved }
     func resolve(operationID: UUID) -> Bool { false }
-    func archiveFailedUpdate(reasons: [String]) { record = nil }
+    func archiveFailedUpdate() { record = nil }
 }
 
 private final class LoggedLevels: @unchecked Sendable {

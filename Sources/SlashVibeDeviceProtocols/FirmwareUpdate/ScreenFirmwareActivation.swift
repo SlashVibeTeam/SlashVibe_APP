@@ -75,6 +75,9 @@ public struct ScreenFirmwareActivationRecord: Codable, Sendable, Equatable {
     public let targetPartition: String
     public let createdAt: Date
     public var bundle: ScreenFirmwareBundleActivation?
+    /// The Screen the image was written to. Nil when it reported none, and in a record of an App that did not write it; only
+    /// the user ends such a record.
+    public var screenIdentity: DeviceInstanceIdentity?
 
     public init(
         operationID: UUID,
@@ -85,7 +88,8 @@ public struct ScreenFirmwareActivationRecord: Codable, Sendable, Equatable {
         targetPartition: String,
         createdAt: Date,
         bundle: ScreenFirmwareBundleActivation? = nil,
-        imageELFSHA256: String? = nil
+        imageELFSHA256: String? = nil,
+        screenIdentity: DeviceInstanceIdentity? = nil
     ) {
         self.operationID = operationID
         self.imageSHA256 = imageSHA256
@@ -96,6 +100,7 @@ public struct ScreenFirmwareActivationRecord: Codable, Sendable, Equatable {
         self.targetPartition = targetPartition
         self.createdAt = createdAt
         self.bundle = bundle
+        self.screenIdentity = screenIdentity
     }
 }
 
@@ -134,12 +139,11 @@ public protocol ScreenFirmwareActivationJournalStore: Sendable {
         _ record: ScreenFirmwareActivationRecord
     ) async throws -> ScreenFirmwareActivationReservation
     func resolve(operationID: UUID) async throws -> Bool
-    /// `reasons` say why the App ends a record by itself; a user's request has none.
-    func archiveFailedUpdate(reasons: [String]) async throws
+    func archiveFailedUpdate() async throws
 }
 
 public extension ScreenFirmwareActivationJournalStore {
-    func archiveFailedUpdate(reasons: [String]) async throws {
+    func archiveFailedUpdate() async throws {
         throw ScreenFirmwareActivationError.activationJournalUnreadable("The activation journal does not support archiving.")
     }
 }
@@ -165,13 +169,10 @@ public enum ScreenFirmwareActivationError: Error, Sendable, Equatable, Localized
     )
     case reconciliationInconclusive([String])
     case activationRolledBack(targetPartition: String)
-    case activationAborted(targetPartition: String)
     /// END has been committed and boot already points at the target slot; it takes effect only after reboot.
     case activationAwaitingRestart(targetPartition: String)
     /// The device is still running the original image; this install did not take effect; it can be reinstalled directly.
     case activationNotApplied(targetPartition: String, reasons: [String])
-    /// The device can never answer for this record. It has been archived, and its result stays unknown.
-    case activationUnverifiable(imageVersion: String, reasons: [String])
 
     public var errorDescription: String? {
         switch self {
@@ -192,14 +193,10 @@ public enum ScreenFirmwareActivationError: Error, Sendable, Equatable, Localized
             return "Screen firmware activation remains unresolved: \(reasons.joined(separator: "; "))"
         case .activationRolledBack(let targetPartition):
             return "Screen firmware activation rolled back from invalid partition \(targetPartition)."
-        case .activationAborted(let targetPartition):
-            return "Screen firmware bundle for \(targetPartition) was explicitly aborted before activation. A new installation can be started."
         case .activationAwaitingRestart(let targetPartition):
             return "Screen firmware is written to \(targetPartition) and takes effect after a restart."
         case .activationNotApplied(let targetPartition, let reasons):
             return "Screen firmware \(targetPartition) did not take effect: \(reasons.joined(separator: "; "))."
-        case .activationUnverifiable(let imageVersion, let reasons):
-            return "The result of the earlier Screen update to \(imageVersion) is unknown and cannot be checked on this device: \(reasons.joined(separator: "; ")). The record has been archived."
         }
     }
 

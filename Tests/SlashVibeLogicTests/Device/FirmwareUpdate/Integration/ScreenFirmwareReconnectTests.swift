@@ -22,6 +22,8 @@ struct ScreenFirmwareReconnectTests {
     func anUpdateIsConfirmedOnTheScreensNewConnection(comeback: Comeback) async throws {
         try await withBench { bench in
             try await bench.connect(3, runningNewImage: false)
+            // The check of this connection holds the coordinator, which refuses an install meanwhile.
+            await bench.checkFinished()
             bench.reboot.comeBack = { try await bench.comeBack(comeback) }
 
             _ = try await bench.coordinator.installAndActivate(image: reconnectArtifact())
@@ -92,6 +94,111 @@ struct ScreenFirmwareReconnectTests {
 
             // The refused restart cost nothing: both of the budget are still sent.
             #expect(bench.reboot.restarted == [.init(rawValue: 4), .init(rawValue: 4)])
+        }
+    }
+
+    @Test(.bug(id: "pending-update-answered-by-another-screen",
+               "a Screen connected in place of the updated one was restarted, or its version ended the other one's record"),
+          arguments: ScreenImage.allCases, [otherScreenIdentity, nil] as [String?])
+    func anUpdateWaitsForItsOwnScreen(replacementRuns: ScreenImage, replacement: String?) async throws {
+        try await withBench { bench in
+            _ = try await bench.journal.reserve(reconnectRecord())
+            bench.attached = replacement
+            for generation in UInt64(1)...2 {
+                try await bench.connect(generation, running: replacementRuns)
+                await bench.checkFinished()
+            }
+
+            #expect(bench.reboot.restarted == [])
+            #expect(bench.reboot.refused == [])
+            #expect(try await bench.journal.load() == reconnectRecord())
+            #expect(await bench.workflow.snapshot().failure?.keepsUnattributedRecord == true)
+
+            bench.attached = testScreenIdentity
+            bench.reboot.comeBack = { try await bench.comeBack(.sameRuntime) }
+            try await bench.connect(3, running: .awaitingRestart)
+
+            await eventuallyHolds { await !bench.hasPendingUpdate() }
+            await bench.checkFinished()
+            #expect(bench.reboot.restarted == [.init(rawValue: 3)])
+            #expect(await bench.workflow.snapshot().phase == .idle)
+        }
+    }
+
+    @Test(.bug(id: "pending-update-answered-by-another-screen",
+               "a Screen swapped in right after the image was written got the restart meant for the updated one"),
+          arguments: ScreenImage.allCases)
+    func aScreenSwappedInAfterTheCommitIsNeitherRestartedNorTakenForTheUpdatedOne(
+        replacementRuns: ScreenImage
+    ) async throws {
+        try await withBench { bench in
+            try await bench.connect(1, runningNewImage: false)
+            await bench.checkFinished()
+            bench.onUpdateSessionReleased = { bench.attached = otherScreenIdentity; return replacementRuns }
+
+            await #expect(throws: DeviceFirmwareUpdateError.self) {
+                try await bench.coordinator.installAndActivate(image: reconnectArtifact())
+            }
+            await bench.checkFinished()
+
+            #expect(bench.reboot.restarted == [])
+            #expect(bench.reboot.refused == [])
+            #expect(try await bench.journal.load()?.screenIdentity?.rawValue == testScreenIdentity)
+            #expect(await bench.coordinator.snapshot().failure?.keepsUnattributedRecord == true)
+
+            bench.attached = testScreenIdentity
+            try await bench.connect(4, runningNewImage: true)
+            await bench.checkFinished()
+            #expect(!(await bench.hasPendingUpdate()))
+            #expect(await bench.workflow.snapshot().phase == .idle)
+        }
+    }
+
+    @Test
+    func anUpdateThroughAScreenWithoutAnIdentityIsEndedOnlyByTheUser() async throws {
+        try await withBench { bench in
+            bench.attached = nil
+            try await bench.connect(1, runningNewImage: false)
+            await bench.checkFinished()
+
+            await #expect(throws: DeviceFirmwareUpdateError.self) {
+                try await bench.coordinator.installAndActivate(image: reconnectArtifact())
+            }
+            try await bench.connect(4, runningNewImage: true)
+            await bench.checkFinished()
+
+            #expect(bench.reboot.restarted == [])
+            #expect(await bench.hasPendingUpdate())
+            #expect(await bench.workflow.snapshot().failure?.keepsUnattributedRecord == true)
+
+            // Retry on the firmware page.
+            try await bench.workflow.resetFailedUpdate()
+
+            #expect(!(await bench.hasPendingUpdate()))
+            #expect(await bench.workflow.snapshot().phase == .idle)
+        }
+    }
+
+    @Test
+    func anUpdateIsConfirmedAfterTheSimulatedDeviceHeldTheEndpointDuringIt() async throws {
+        try await withBench { bench in
+            try await bench.connect(1, runningNewImage: false)
+            await bench.checkFinished()
+            bench.onPrepared = {
+                await bench.screenLeavesNormalService()
+                await bench.simulatedDeviceTakesOver()
+            }
+
+            await #expect(throws: (any Error).self) {
+                try await bench.coordinator.installAndActivate(image: reconnectArtifact())
+            }
+            #expect(try await bench.journal.load()?.screenIdentity?.rawValue == testScreenIdentity)
+
+            await bench.simulatedDeviceYields()
+            try await bench.connect(10, runningNewImage: true)
+            await bench.checkFinished()
+
+            #expect(!(await bench.hasPendingUpdate()))
         }
     }
 
@@ -353,8 +460,19 @@ struct ScreenFirmwareReconnectTests {
     }
 }
 
+/// What a connected Screen runs, against the update the record names.
+enum ScreenImage: CaseIterable, Sendable {
+    case awaitingRestart, updated, anotherVersion
+}
+
 @MainActor
 private final class ReconnectBench {
+    /// The USB serial of the Screen the next connection finds.
+    var attached: String? = testScreenIdentity
+    /// Runs when the update session has let the Screen go; says what the one connected next runs.
+    var onUpdateSessionReleased: (() -> ScreenImage)?
+    /// Runs once the image is written, before END.
+    var onPrepared: (() async -> Void)?
     let real = RuntimeTransportDouble()
     let screen = ScreenBehindTheRuntimeDouble()
     let reboot = RebootDouble()
@@ -368,6 +486,7 @@ private final class ReconnectBench {
     private let arbitration = AsyncStream<DeviceServiceAvailabilityObserver.Endpoint?>.makeStream()
     private let store = DeviceEndpointStore()
     private let registryFeed: Task<Void, Never>
+    private var simulatedDeviceHoldsTheEndpoint = false
 
     private var screenEndpoint: DeviceEndpointSnapshot? {
         store.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
@@ -388,12 +507,15 @@ private final class ReconnectBench {
         journal = ScreenFirmwareActivationJournal(
             fileURL: directory.appendingPathComponent("screen-activation.json"))
         coordinator = ScreenFirmwareUpdateCoordinator(
-            transfer: FirmwareTransferDouble(onRelease: { [reboot] in await reboot.releaseUpdateSession() }),
+            transfer: FirmwareTransferDouble(
+                onPrepared: { [reboot] in await reboot.imageWritten() },
+                onRelease: { [reboot] in await reboot.releaseUpdateSession() }),
             deviceInspector: endpoint.renumbering(screen),
             activationJournal: journal,
             currentScreenEndpoint: { [store] in
                 store.endpointRegistry[DeviceEndpointStore.primaryScreenEndpointID]
             },
+            physicalScreenState: { [endpoint] in await endpoint.physicalScreenState },
             restartDevice: { [restarter = endpoint.renumbering(restarter: reboot)] in
                 try await restarter.restartCurrentDevice(expectedGeneration: $0)
             },
@@ -415,6 +537,7 @@ private final class ReconnectBench {
         reconnect = ScreenFirmwareReconnectCoordinator(
             endpoints: store, workflow: workflow,
             isVoiceBusy: isVoiceBusy, recheckLimit: recheckLimit, sleep: sleep)
+        reboot.imagePrepared = { [weak self] in await self?.onPrepared?() }
         reboot.updateSessionReleased = { [weak self] in await self?.releaseUpdateSession() }
     }
 
@@ -439,30 +562,51 @@ private final class ReconnectBench {
 
     /// The runtime numbers a connection anew when an update session opens on it and again when it is released.
     private func releaseUpdateSession() async {
-        guard let opened = reboot.connection?.rawValue else { return }
+        guard let opened = reboot.connection?.rawValue, !simulatedDeviceHoldsTheEndpoint else { return }
+        reboot.connection = .init(rawValue: opened + 1)
+        await screenLeavesNormalService()
+        let running = onUpdateSessionReleased?() ?? .awaitingRestart
+        do { try await connect(opened + 2, running: running) } catch { Issue.record(error) }
+    }
+
+    /// The state of an open connection an update session holds or a restart is ending; it still names the Screen.
+    func screenLeavesNormalService() async {
         real.connections.continuation.yield(ScreenConnectionState(
-            phase: .degraded, bindingGeneration: .init(rawValue: opened + 1)))
+            phase: .degraded, bindingGeneration: reboot.connection,
+            deviceInstanceIdentity: attached.map { .init(rawValue: $0) }))
         await screenIs(.degraded)
-        do { try await connect(opened + 2, runningNewImage: false) } catch { Issue.record(error) }
     }
 
     /// The simulated device takes the endpoint and hands it back.
     func passThroughTheSimulatedDevice() async throws {
-        real.connections.continuation.yield(ScreenConnectionState(
-            phase: .degraded, bindingGeneration: reboot.connection))
-        await screenIs(.degraded)
+        await screenLeavesNormalService()
+        await simulatedDeviceTakesOver()
+        await simulatedDeviceYields()
+    }
+
+    func simulatedDeviceTakesOver() async {
         arbitration.continuation.yield(.simulator)
-        await screenIs(.ready)
+        await eventuallyHolds("the simulated device holds the endpoint") { [store] in
+            store.endpointState.isLoopback
+        }
+        simulatedDeviceHoldsTheEndpoint = true
+    }
+
+    func simulatedDeviceYields() async {
         arbitration.continuation.yield(.physicalDevice)
         // The simulated device yields as disconnected; the physical one is bound again by its next ready connection.
         await screenIs(.disconnected)
+        simulatedDeviceHoldsTheEndpoint = false
     }
 
     /// The runtime opens a connection with `generation` of its own counter and finds the Screen running the given image.
     func connect(_ generation: UInt64, runningNewImage: Bool) async throws {
+        try await connect(generation, running: runningNewImage ? .updated : .awaitingRestart)
+    }
+
+    func connect(_ generation: UInt64, running image: ScreenImage) async throws {
         reboot.connection = .init(rawValue: generation)
-        await screen.connected(
-            generation: .init(rawValue: generation), runningNewImage: runningNewImage)
+        await screen.connected(generation: .init(rawValue: generation), running: image)
         let previous = screenEndpoint?.bindingGeneration
         real.connections.continuation.yield(readyState(generation))
         await eventuallyHolds("the Screen binds again on connection \(generation)") { [self] in
@@ -496,7 +640,7 @@ private final class ReconnectBench {
                 deviceID: "SlashVibe-AABB", firmwareVersion: "test", taskCapacity: 32, transportKind: .cdc,
                 supportsInputReturn: true, supportsSemanticInteraction: true),
             bindingGeneration: .init(rawValue: generation),
-            deviceInstanceIdentity: .init(rawValue: testScreenIdentity))
+            deviceInstanceIdentity: attached.map { .init(rawValue: $0) })
     }
 }
 
@@ -505,7 +649,7 @@ private actor ScreenBehindTheRuntimeDouble: ScreenFirmwareDeviceInspector {
     private(set) var reads: [EndpointBindingGeneration] = []
     var inspections: Int { reads.count }
     private var generation: EndpointBindingGeneration?
-    private var runningNewImage = false
+    private var image = ScreenImage.awaitingRestart
     private var verifyingReads = 0
     private var nextRead: (@Sendable () async -> Void)?
 
@@ -515,9 +659,9 @@ private actor ScreenBehindTheRuntimeDouble: ScreenFirmwareDeviceInspector {
     /// The next `reads` inspections find the image still verifying itself.
     func verifyingItself(reads: Int) { verifyingReads = reads }
 
-    func connected(generation: EndpointBindingGeneration, runningNewImage: Bool) {
+    func connected(generation: EndpointBindingGeneration, running image: ScreenImage) {
         self.generation = generation
-        self.runningNewImage = runningNewImage
+        self.image = image
     }
 
     func queryRunningFirmwareVersion() throws -> String { throw ScreenFirmwareDeviceInspectionError.deviceNotReady }
@@ -534,9 +678,9 @@ private actor ScreenBehindTheRuntimeDouble: ScreenFirmwareDeviceInspector {
         return ScreenFirmwareDeviceObservation(
             bindingGeneration: generation,
             applicationName: "slashvibe_screen",
-            version: runningNewImage ? "2.4.1" : "2.4.0",
-            runningPartition: runningNewImage ? "ota_1" : "ota_0",
-            configuredPartition: "ota_1",
+            version: image == .updated ? "2.4.1" : "2.4.0",
+            runningPartition: image == .updated ? "ota_1" : "ota_0",
+            configuredPartition: image == .anotherVersion ? "ota_0" : "ota_1",
             health: .init(state: verifying ? "pending_verify" : "valid", pendingVerify: verifying))
     }
 }
@@ -628,8 +772,10 @@ private final class RebootDouble: ScreenFirmwareDeviceRestartPort {
     /// Runs while the request is on its way to the runtime.
     var beforeAccepting: (() async throws -> Void)?
     var comeBack: (() async throws -> Void)?
+    var imagePrepared: (() async -> Void)?
     var updateSessionReleased: (() async -> Void)?
 
+    func imageWritten() async { await imagePrepared?() }
     func releaseUpdateSession() async { await updateSessionReleased?() }
 
     func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) async throws {
@@ -681,5 +827,6 @@ private func reconnectRecord() -> ScreenFirmwareActivationRecord {
         imageVersion: "2.4.1",
         imageByteCount: 32,
         targetPartition: "ota_1",
-        createdAt: Date(timeIntervalSince1970: 100))
+        createdAt: Date(timeIntervalSince1970: 100),
+        screenIdentity: .init(rawValue: testScreenIdentity))
 }

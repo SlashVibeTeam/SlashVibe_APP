@@ -38,6 +38,7 @@ enum ScreenFirmwareUpdateComposition {
             deviceInspector: deviceInspector,
             activationJournal: journal,
             currentScreenEndpoint: currentScreenEndpoint,
+            physicalScreenState: physicalScreenState,
             restartDevice: {
                 try await deviceRestarter.restartCurrentDevice(expectedGeneration: $0)
             },

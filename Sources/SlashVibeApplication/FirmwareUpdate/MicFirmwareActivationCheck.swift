@@ -28,19 +28,18 @@ struct MicFirmwareActivationCheck: Sendable {
     /// The failed task to show for a record that no read can attribute to the device it was made on; nil for one a read may
     /// conclude, also while no Screen is ready. Reads nothing from the device.
     func unattributable(_ record: MicFirmwareActivationRecord) async -> ScreenFirmwareUpdateFailure? {
-        let reason: String
+        let error: DeviceFirmwareUpdateError
         if record.image.target == .tx {
-            reason = "The controller reports no identity, so another controller cannot be told apart."
+            error = .activationUnattributable(
+                "The controller reports no identity, so another controller cannot be told apart.")
         } else if record.screenIdentity == nil {
-            reason = "The update did not record which Screen it went through."
+            error = .recordNamesNoScreen
         } else {
             guard let attached = await physicalScreenState(), attached.phase == .ready,
-                  attached.deviceInstanceIdentity != record.screenIdentity else { return nil }
-            reason = attached.deviceInstanceIdentity == nil
-                ? "The connected Screen reports no identity."
-                : "The update went through another Screen than the one connected."
+                  let mismatch = DeviceFirmwareUpdateError.unattributable(
+                    recorded: record.screenIdentity, attached: attached.deviceInstanceIdentity) else { return nil }
+            error = mismatch
         }
-        let error = DeviceFirmwareUpdateError.activationUnattributable(reason)
         return .init(description: error.localizedDescription, requiresReconciliation: false,
                      diagnostic: String(reflecting: error))
     }

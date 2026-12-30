@@ -108,8 +108,6 @@ struct FirmwareFailureDiagnosticsTests {
             targetPartition: "ota_1")) == .incomplete)
         #expect(kind(of: ScreenFirmwareActivationError.reconciliationInconclusive(["pending"])) == .incomplete)
 
-        #expect(kind(of: ScreenFirmwareActivationError.activationUnverifiable(
-            imageVersion: "0.3.54", reasons: ["no resource evidence"])) == .resultUnknown)
         #expect(kind(of: MicFirmwareJournalError.unreadable("unsupported version")) == .resultUnknown)
         #expect(kind(of: DeviceFirmwareUpdateError.activationUnattributable("no identity")) == .resultUnknown)
         #expect(FirmwareFailureDiagnosticsBuilder.classify(

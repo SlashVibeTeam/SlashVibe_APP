@@ -909,7 +909,7 @@ struct UnusedScreenInspector: ScreenFirmwareDeviceInspector {
     func inspectCurrentDevice() async throws -> ScreenFirmwareDeviceObservation { throw DeviceFirmwareUpdateError.invalidRequest("unused") }
 }
 struct EmptyScreenJournal: ScreenFirmwareActivationJournalStore {
-    func archiveFailedUpdate(reasons: [String]) async throws {}
+    func archiveFailedUpdate() async throws {}
     func load() async throws -> ScreenFirmwareActivationRecord? { nil }
     func reserve(_ record: ScreenFirmwareActivationRecord) async throws -> ScreenFirmwareActivationReservation { .reserved }
     func resolve(operationID: UUID) async throws -> Bool { true }
@@ -942,9 +942,6 @@ func makeCoordinator(session: MicSessionDouble, journal: any MicFirmwareActivati
 private func stagedPackage(_ fixture: MicImageFixture) -> StagedDeviceFirmwareFiles {
     .init(imageURL: fixture.image, manifestURL: nil, totalBytes: Int64(fixture.bytes.count))
 }
-
-let testScreenIdentity = "A1B2C3D4E5F6"
-let otherScreenIdentity = "0102030405F6"
 
 /// The physical Screen's own connection state.
 actor ScreenEndpointDouble {
