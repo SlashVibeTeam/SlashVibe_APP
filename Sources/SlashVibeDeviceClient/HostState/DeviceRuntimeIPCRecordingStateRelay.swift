@@ -7,7 +7,7 @@ import SlashVibeDeviceProtocols
 /// The lock serializes capture, connection changes and writer ownership. No IPC or task cancellation
 /// runs under the lock, so capture can enqueue both edges even while the previous write is waiting.
 public final class DeviceRuntimeIPCRecordingStateRelay: DictationRecordingCuePort, @unchecked Sendable {
-    private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "recordingState")
+    private static let logger = Logger(subsystem: LogSubsystem.identifier, category: "recordingState")
     private let connectionStates: AsyncStream<ScreenConnectionState>
     private let send: @Sendable (USBRecordingState, EndpointBindingGeneration) async throws -> Void
     private let lock = NSLock()

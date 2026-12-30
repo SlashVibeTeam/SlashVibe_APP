@@ -80,7 +80,7 @@ The library: `node.md`.
 
    ```sh
    /usr/bin/log stream --level debug \
-     --predicate 'subsystem == "ai.slashvibe.desktop" AND category == "devicePlugin"'
+     --predicate 'subsystem BEGINSWITH "ai.slashvibe.desktop" AND category == "devicePlugin"'
    ```
 
 ## Verify before you report

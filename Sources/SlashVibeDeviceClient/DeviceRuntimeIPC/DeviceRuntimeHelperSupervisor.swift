@@ -36,7 +36,7 @@ public actor DeviceRuntimeHelperSupervisor {
         case attachTimedOut(String)
     }
 
-    static let helperName = "slashvibe-device-runtime"
+    public static let helperName = "slashvibe-device-runtime"
 
 
     private let client: DeviceRuntimeIPCClient

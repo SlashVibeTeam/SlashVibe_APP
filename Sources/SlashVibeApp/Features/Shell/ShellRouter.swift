@@ -18,15 +18,61 @@ final class ShellRouter: ObservableObject {
         /// Edit the billing address.
         case billingAddress
         case contact
+        case problemReport
         case signOut
         case rerunGuide
     }
 
-    @Published var overlay: Overlay?
+    @Published private(set) var overlay: Overlay?
+    private var accountMenuAfterReport = false
 
-    func present(_ overlay: Overlay) { self.overlay = overlay }
-    func toggle(_ overlay: Overlay) { self.overlay = self.overlay == overlay ? nil : overlay }
-    func dismiss() { overlay = nil }
+    func present(_ overlay: Overlay) {
+        // Replacing the report with a browser sign-in result would discard the draft or cancel the upload.
+        if overlay == .accountMenu {
+            accountMenuAfterReport = self.overlay == .problemReport
+            if accountMenuAfterReport { return }
+        }
+        self.overlay = overlay
+    }
+
+    func toggle(_ overlay: Overlay) {
+        if self.overlay == overlay { dismiss() }
+        else { present(overlay) }
+    }
+
+    func dismiss() {
+        let next: Overlay? = accountMenuAfterReport ? .accountMenu : nil
+        accountMenuAfterReport = false
+        overlay = next
+    }
+
+    func applyMenuNavigation(
+        _ menu: AppMenuNavigation, showPage: (NavItemID) -> Void, showSettings: (SettingsChapter) -> Void
+    ) {
+        // Keep the latest menu request in its owner until the user closes the report, including its receipt.
+        guard overlay != .problemReport, let destination = menu.destination else { return }
+        switch destination {
+        case .page(let page):
+            showPage(page)
+        case .settings(let chapter):
+            dismiss()
+            showSettings(chapter)
+        case .rerun:
+            present(.rerunGuide)
+        #if DEBUG
+        case .preview, .diagnostics:
+            return
+        #endif
+        }
+        menu.destination = nil
+    }
+
+    /// What a "Report a bug" entry does. Nil in a build without problem reports, and an entry without an action is not
+    /// drawn.
+    func reportBugAction(_ makeModel: (@MainActor () -> ProblemReportModel)?) -> (() -> Void)? {
+        guard makeModel != nil else { return nil }
+        return { [weak self] in self?.present(.problemReport) }
+    }
 }
 
 private struct ShellRouterKey: EnvironmentKey {
