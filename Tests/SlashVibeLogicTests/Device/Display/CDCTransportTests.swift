@@ -635,8 +635,11 @@ struct CDCTransportTests {
 
         await #expect(throws: error, "\(label)") { try await transport.readTXBattery() }
         // Being unable to read the battery is the result of this one request: the connection stays as usual and other reads remain usable.
-        #expect(states.latest { $0.phase == .ready }?.bindingGeneration == EndpointBindingGeneration(rawValue: 1))
-        #expect(!states.values.contains { $0.phase == .disconnected })
+        // A new subscription starts with the current state; a link that had dropped would be disconnected or on a later generation.
+        var current = transport.connectionStates.makeAsyncIterator()
+        let state = try #require(await current.next())
+        #expect(state.phase == .ready)
+        #expect(state.bindingGeneration == EndpointBindingGeneration(rawValue: 1))
     }
 
     @Test
