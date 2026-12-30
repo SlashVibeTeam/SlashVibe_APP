@@ -19,6 +19,61 @@
 # notification as the completion signal; the first printed line names the live
 # log for mid-run progress. See the header comments in the callers.
 
+# Every xcodebuild of a test run builds the app that hosts tests under its own identity, so sourcing this file must
+# precede them all. An inherited XCODE_XCCONFIG_FILE is replaced.
+if [[ ! -f "$ROOT_DIR/Config/TestHost.xcconfig" ]]; then
+    print -u2 -r -- "error: $ROOT_DIR/Config/TestHost.xcconfig is missing; without it the test host takes the installed app's bundle identifier"
+    exit 2
+fi
+export XCODE_XCCONFIG_FILE="$ROOT_DIR/Config/TestHost.xcconfig"
+
+# test-without-building runs the products as they were built, and a host under any other identifier costs the installed app its
+# Accessibility grant. Callers whose run will launch the host call this before their first phase. The build settings give the
+# product path wherever Xcode keeps the build; a host that cannot be located is not run.
+require_test_host_products() {
+    [[ "$ACTION" == "test-without-building" ]] || return 0
+
+    local expected
+    expected="$(sed -n 's/^SLASHVIBE_TEST_BUNDLE_IDENTIFIER_SlashVibe = //p' "$XCODE_XCCONFIG_FILE")"
+    if [[ -z "$expected" ]]; then
+        print -u2 -r -- "error: $XCODE_XCCONFIG_FILE does not name the test host's bundle identifier"
+        exit 2
+    fi
+
+    local settings_log="$RESULT_DIR/build-settings.log"
+    local app
+    app="$(xcodebuild \
+        -project "$PROJECT_PATH" \
+        -scheme "$HOSTED_SCHEME" \
+        -configuration "$XCODE_CONFIGURATION" \
+        "${DERIVED_DATA_ARGS[@]}" \
+        -destination 'platform=macOS' \
+        -skipMacroValidation \
+        -skipPackageUpdates \
+        -showBuildSettings -json 2> "$settings_log" \
+        | python3 -c 'import json, sys
+for entry in json.load(sys.stdin):
+    if entry["target"] == "SlashVibe":
+        settings = entry["buildSettings"]
+        print(settings["BUILT_PRODUCTS_DIR"] + "/" + settings["WRAPPER_NAME"])
+        break
+else:
+    sys.exit("no SlashVibe target in the build settings")' 2>> "$settings_log")" || {
+        print -u2 -r -- "error: cannot locate the built test host; run once without --without-building. xcodebuild said:"
+        tail -n 20 "$settings_log" >&2
+        exit 2
+    }
+    # No product at all: xcodebuild reports that itself.
+    [[ -d "$app" ]] || return 0
+
+    local actual
+    actual="$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" || actual="unknown"
+    [[ "$actual" != "$expected" ]] || return 0
+    print -u2 -r -- "error: the bundle identifier of $app is $actual, not the test host's $expected; running it would reset the installed app's permissions."
+    print -u2 -r -- "Run once without --without-building to rebuild it."
+    exit 2
+}
+
 record_metric() {
     print -r -- "$1"$'\t'"$2"$'\t'"$3" >> "$METRICS_FILE"
 }
