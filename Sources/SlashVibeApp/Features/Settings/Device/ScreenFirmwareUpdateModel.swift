@@ -185,9 +185,8 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
         }
         if shouldResetFailure {
             do {
-                try await coordinator.resetFailedUpdate()
+                try await endTask()
                 var value = uiState
-                value.snapshot = await coordinator.snapshot()
                 value.isChecking = value.snapshot.phase == .idle
                 uiState = value
                 guard value.snapshot.phase == .idle else { return }
@@ -214,6 +213,19 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
         uiState = done
     }
 
+    private func endTask() async throws {
+        // The stream keeps only the latest snapshot. Reflect the reset's preparing phase here too, so an
+        // immediate return to idle cannot be mistaken for the device confirming a pending install.
+        uiState.snapshot.phase = .preparing
+        do {
+            try await coordinator.resetFailedUpdate()
+        } catch {
+            uiState.snapshot = await coordinator.snapshot()
+            throw error
+        }
+        uiState.snapshot = await coordinator.snapshot()
+    }
+
     func execute(_ action: ScreenFirmwareUpdateAction) async {
         do {
             switch action {
@@ -224,7 +236,7 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
             case .cancelWaiting: await coordinator.cancelWaiting()
             case .resetFailed:
                 guard uiState.canResetFailure else { return }
-                try await coordinator.resetFailedUpdate()
+                try await endTask()
             case .refresh:
                 await runCheck(resetFailure: true)
             }

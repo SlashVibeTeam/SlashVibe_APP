@@ -52,21 +52,24 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(await coordinator.resets == 0)
     }
 
-    @Test(arguments: [DeviceFirmwareWorkflowPhase.failed, .outcomeUnknown])
+    @Test(.bug(id: "explicit-reset-cleared-current-plan",
+               "ending an unconfirmed task cleared an available plan as if the device confirmed the install"),
+          arguments: [DeviceFirmwareWorkflowPhase.failed, .outcomeUnknown])
     func failedTaskHasAnExitThatRestoresTheInstallButton(phase: DeviceFirmwareWorkflowPhase) async {
         let coordinator = WorkflowModelDouble(phase: phase)
         let remote = RemoteFlowModelDouble(outcome: .adjudicated)
         let model = ScreenFirmwareUpdateModel(coordinator: coordinator,
             remoteFlow: remote, isServiceActive: { true })
-        let subscription = Task { await model.start() }
-        defer { subscription.cancel() }
-        await waitHydrated(model)
+        await model.start()
+        await waitUntil { model.uiState.snapshot.phase == phase }
         #expect(model.uiState.canResetFailure)
         // Ending a failed task falls back to the precondition segment: the install button recovers with the remote availability arbitration, and installation is not triggered automatically.
         await remote.settleUpdate()
+        await waitUntil { model.uiState.remote.status == .update(setID: "s1", targets: [.p4]) }
         await model.execute(.resetFailed)
         await waitUntil { [model] in model.uiState.snapshot.phase == .idle }
         #expect(await coordinator.resets == 1)
+        #expect(model.concludedInstallCheck == nil)
         #expect(model.uiState.canInstall)
         #expect(!model.uiState.canResetFailure)
         #expect(await remote.stageStarts == 0)
