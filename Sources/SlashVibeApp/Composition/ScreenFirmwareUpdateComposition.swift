@@ -22,6 +22,7 @@ enum ScreenFirmwareUpdateComposition {
         deviceInspector: any ScreenFirmwareDeviceInspector,
         deviceRestarter: any ScreenFirmwareDeviceRestartPort,
         currentScreenEndpoint: @escaping @Sendable () async -> DeviceEndpointSnapshot?,
+        physicalScreenState: @escaping @Sendable () async -> ScreenConnectionState?,
         isVoiceBusy: @escaping @Sendable () async -> Bool,
         journalURL: URL = activationJournalURL(),
 
@@ -36,6 +37,7 @@ enum ScreenFirmwareUpdateComposition {
             deviceInspector: deviceInspector,
             activationJournal: journal,
             currentScreenEndpoint: currentScreenEndpoint,
+            physicalScreenState: physicalScreenState,
             restartDevice: {
                 try await deviceRestarter.restartCurrentDevice(expectedGeneration: $0)
             },

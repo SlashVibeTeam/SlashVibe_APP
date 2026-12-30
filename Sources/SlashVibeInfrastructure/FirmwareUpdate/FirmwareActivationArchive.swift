@@ -1,10 +1,10 @@
 import Darwin
 import Foundation
 
-/// Ends a record, on the user's request or because the device can never answer for it: the original is archived as is,
+/// Ends a record, on the user's request or because it cannot be read: the original is archived as is,
 /// not written as "upgrade succeeded", and the device is not operated.
 enum FirmwareActivationArchive {
-    static func move(_ source: URL, imageVersion: String? = nil, reasons: [String] = []) throws {
+    static func move(_ source: URL, imageVersion: String? = nil) throws {
         guard FileManager.default.fileExists(atPath: source.path) else { return }
         let directory = source.deletingLastPathComponent().appendingPathComponent("Archived", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -16,9 +16,8 @@ enum FirmwareActivationArchive {
         }
         // A resolved journal is archived through here too, so the line states what archiving proves, not what was known.
         let image = imageVersion.map { " for image \($0)" } ?? ""
-        let why = reasons.isEmpty ? "" : " The App archived it by itself: \(reasons.joined(separator: "; "))."
         SlashVibeLog.log(
-            "Archived firmware update record \(source.lastPathComponent)\(image) as \(destination.lastPathComponent); archiving does not confirm its result.\(why)",
+            "Archived firmware update record \(source.lastPathComponent)\(image) as \(destination.lastPathComponent); archiving does not confirm its result.",
             category: .update, level: .warning)
         for url in [directory, source.deletingLastPathComponent()] {
             let fd = open(url.path, O_RDONLY | O_CLOEXEC)

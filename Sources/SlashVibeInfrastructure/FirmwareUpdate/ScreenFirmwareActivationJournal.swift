@@ -33,10 +33,10 @@ public actor ScreenFirmwareActivationJournal: ScreenFirmwareActivationJournalSto
         }
     }
 
-    public func archiveFailedUpdate(reasons: [String] = []) async throws {
+    public func archiveFailedUpdate() async throws {
         // An unreadable record has nothing to name, and is archived all the same.
         let record = try? load()
-        do { try FirmwareActivationArchive.move(fileURL, imageVersion: record?.imageVersion, reasons: reasons) }
+        do { try FirmwareActivationArchive.move(fileURL, imageVersion: record?.imageVersion) }
         catch {
             let operation = record?.operationID.uuidString ?? "unreadable"
             // Reconnect checks retry a failing archive; one line per record is enough.

@@ -35,6 +35,25 @@ struct CDCTransportMaintenanceTests {
         await transport.stop()
     }
 
+    /// A peripheral update is written while the session is held, so that is when the Screen's identity is read.
+    @Test
+    func theScreensIdentityStaysWithItsConnectionThroughAMaintenanceSession() async throws {
+        let identity = DeviceInstanceIdentity(rawValue: "A1B2C3D4E5F6")
+        let connection = CDCConnectionDouble(deviceInstanceIdentity: identity)
+        let transport = makeTransport(connection: connection)
+        let states = CDCStateRecorder(stream: transport.connectionStates)
+        await transport.start()
+        try await establishRuntimeBinding(states: states)
+        #expect(states.latest { $0.phase == .ready }?.deviceInstanceIdentity == identity)
+
+        let session = try await transport.acquireFirmwareUpdateSession()
+
+        try await screenLinkEventually { states.contains(phase: .degraded, generation: 2) }
+        #expect(states.latest { $0.phase == .degraded }?.deviceInstanceIdentity == identity)
+        await session.release()
+        await transport.stop()
+    }
+
     @Test
     func queuedRuntimeWriteIsFencedWhenMaintenanceCancelsInFlightWriter() async throws {
         let connection = CDCConnectionDouble()

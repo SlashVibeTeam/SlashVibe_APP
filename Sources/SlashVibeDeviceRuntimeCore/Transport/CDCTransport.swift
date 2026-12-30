@@ -378,6 +378,7 @@ public final class CDCTransport: @unchecked Sendable {
         connectionStateBroadcaster.publish(ScreenConnectionState(
             phase: .degraded,
             bindingGeneration: EndpointBindingGeneration(rawValue: prepared.generation),
+            deviceInstanceIdentity: prepared.connection.deviceInstanceIdentity,
             reason: "Screen firmware maintenance session is active."
         ))
         guard await publishMaintenanceEvent(
@@ -1698,7 +1699,8 @@ public final class CDCTransport: @unchecked Sendable {
             phase: .ready,
             deviceInfo: deviceInfo,
             bindingGeneration: EndpointBindingGeneration(rawValue: generation),
-            physicalUSBRegistryID: connection.physicalUSBRegistryID
+            physicalUSBRegistryID: connection.physicalUSBRegistryID,
+            deviceInstanceIdentity: connection.deviceInstanceIdentity
         ))
         return nil
     }
@@ -1897,8 +1899,8 @@ public final class CDCTransport: @unchecked Sendable {
             return selectPathLocked(from: candidates)
         }
         guard let path = selectedPath else {
-            let message = reset.reservation.map {
-                "Waiting for the reserved CDC endpoint at \($0.expectedPath)."
+            let message = reset.reservation.map { _ in
+                "Waiting for the reserved CDC endpoint."
             } ?? "No CDC display serial device found."
             connectionStateBroadcaster.publish(ScreenConnectionState(phase: .disconnected, reason: message))
             if let reservation = reset.reservation {
@@ -2016,6 +2018,7 @@ public final class CDCTransport: @unchecked Sendable {
             connectionStateBroadcaster.publish(ScreenConnectionState(
                 phase: installation.reservation == nil ? .connecting : .degraded,
                 bindingGeneration: EndpointBindingGeneration(rawValue: installation.generation),
+                deviceInstanceIdentity: next.deviceInstanceIdentity,
                 reason: path
             ))
             startReadLoop(connection: next)

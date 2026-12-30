@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import SlashVibeDeviceProtocols
 import Testing
 @testable import SlashVibeInfrastructure
@@ -187,16 +188,39 @@ struct POSIXCDCConnectionExclusivityTests {
         }
     }
 
+    @Test(arguments: [
+        ("A1B2C3D4E5F6", "A1B2C3D4E5F6", "A1B2C3D4E5F6"), ("A1B2C3D4E5F6", "0102030405F6", nil), ("", "", nil),
+    ] as [(String, String, String?)])
+    func theUnitIsIdentifiedOnlyWhenTheSameSerialAnswersOnBothSidesOfTheOpen(
+        before: String, after: String, identified: String?
+    ) async throws {
+        let serials = OSAllocatedUnfairLock(initialState: [before, after])
+        let directory = makeLockDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let connection = makeConnection(FakePOSIXCDCSystemCalls(), lockDirectory: directory, resolveUSBDevice: { path in
+            CDCPortCandidate(path: path, physicalUSBRegistryID: 7,
+                             serialNumber: serials.withLock { $0.removeFirst() })
+        })
+
+        try await connection.open()
+
+        #expect(connection.deviceInstanceIdentity?.rawValue == identified)
+        await connection.close()
+        #expect(connection.deviceInstanceIdentity == nil)
+    }
+
     private func makeConnection(
         _ fake: FakePOSIXCDCSystemCalls,
         path: String? = nil,
-        lockDirectory: URL? = nil
+        lockDirectory: URL? = nil,
+        resolveUSBDevice: @escaping @Sendable (String) -> CDCPortCandidate? = { _ in nil }
     ) -> POSIXCDCConnection {
         POSIXCDCConnection(
             path: path ?? testPath,
             systemCalls: fake.systemCalls,
             startsReadLoop: false,
-            ownershipLeaseDirectory: lockDirectory ?? makeLockDirectory()
+            ownershipLeaseDirectory: lockDirectory ?? makeLockDirectory(),
+            resolveUSBDevice: resolveUSBDevice
         )
     }
 
