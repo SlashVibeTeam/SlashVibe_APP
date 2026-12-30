@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// The one way SlashVibe changes an agent's configuration file (design/mechanisms.md "Hook installation").
@@ -10,14 +11,20 @@ import Foundation
 /// replaced. A copy takes the file's own permissions, since a configuration can hold keys the user keeps from other accounts.
 /// A change whose copy cannot be written is not made.
 struct HookConfigFile {
+    /// The file whose bytes were inspected also supplies the access rules, even when it is an older backup.
+    struct CopySource {
+        let url: URL
+        let data: Data
+    }
+
     /// The path the agent reads. Errors and copies are named after it.
     let path: String
     /// What is read and written: the end of the link chain for a linked configuration.
     let url: URL
     let original: Data?
     var contents: Data?
-    /// The user's own file, set by the caller to be kept if there is no original yet.
-    var userOriginal: Data?
+    var current: CopySource? { original.map { CopySource(url: url, data: $0) } }
+    var userOriginal: CopySource?
     private let backupURL: URL
 
     private static let backupSuffix = "slashvibe-backup"
@@ -35,18 +42,19 @@ struct HookConfigFile {
         contents = original
     }
 
-    /// A directory in the original's place is not one: writing the original then fails.
+    /// A link to the rolling backup would lose the original on the very next write. An occupied slot that is not a
+    /// regular file fails the exclusive rename below.
     var hasOriginal: Bool {
-        var isDirectory: ObjCBool = false
+        var info = stat()
         let copy = URL(fileURLWithPath: path).appendingPathExtension(Self.originalSuffix)
-        return FileManager.default.fileExists(atPath: copy.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+        return lstat(copy.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
     }
 
     /// The rolling backup already there; nil = there is none. One that cannot be read may be the only copy of the user's file,
     /// so it fails like a copy that cannot be written.
-    func previousBackup() throws -> Data? {
+    func previousBackup() throws -> CopySource? {
         do {
-            return try Self.read(backupURL, of: path)
+            return try Self.read(backupURL, of: path).map { CopySource(url: backupURL, data: $0) }
         } catch HookInstaller.InstallError.configUnreadable(_, let reason) {
             throw HookInstaller.InstallError.backupFailed(path: path, reason: reason)
         } catch {
@@ -58,12 +66,13 @@ struct HookConfigFile {
     static func apply(_ files: [Self], using manager: FileManager, finish: () throws -> Void = {}) throws -> [Self] {
         // Originals first: a backup below may overwrite the only copy of the user's file.
         for file in files where !file.hasOriginal {
-            try file.copy(file.userOriginal, to: URL(fileURLWithPath: file.path).appendingPathExtension(originalSuffix))
+            let destination = URL(fileURLWithPath: file.path).appendingPathExtension(originalSuffix)
+            try file.copy(file.userOriginal, to: destination, replacing: false)
         }
         let changes = files.filter { $0.contents != $0.original }
         for file in changes {
             try file.check(file.original)
-            try file.copy(file.original, to: file.backupURL)
+            try file.copy(file.current, to: file.backupURL, replacing: true)
         }
         var written: [Self] = []
         do {
@@ -125,16 +134,67 @@ struct HookConfigFile {
         throw HookInstaller.InstallError.configUnreadable(path: url.path, reason: HookInstaller.InstallError.reason(of: POSIXError(.ELOOP)))
     }
 
-    /// The permissions are set on every write: an atomic write keeps those of a copy already there.
-    private func copy(_ data: Data?, to destination: URL) throws {
-        guard let data else { return }
+    /// A parent directory may grant access through inherited ACLs even for mode 0600. Isolate the copy before any
+    /// content is written, then publish it in one rename. Another writer's original always wins.
+    private func copy(_ source: CopySource?, to destination: URL, replacing: Bool) throws {
+        guard let source else { return }
         do {
-            try data.write(to: destination, options: .atomic)
-            let permissions = try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions]
-            try FileManager.default.setAttributes([.posixPermissions: permissions ?? 0o600], ofItemAtPath: destination.path)
+            let directory = destination.deletingLastPathComponent()
+                .appendingPathComponent(".slashvibe-\(UUID().uuidString)", isDirectory: true)
+            guard mkdir(directory.path, 0o700) == 0 else { throw Self.fileError() }
+            defer {
+                do { try FileManager.default.removeItem(at: directory) }
+                catch { SlashVibeLog.log("Could not remove the private hook copy directory", category: .agent, level: .warning) }
+            }
+            guard let empty = acl_init(0) else { throw Self.fileError() }
+            defer { acl_free(UnsafeMutableRawPointer(empty)) }
+            guard acl_set_file(directory.path, ACL_TYPE_EXTENDED, empty) == 0 else { throw Self.fileError() }
+            let staged = directory.appendingPathComponent("copy")
+            try Self.stage(source, at: staged)
+            if replacing, let previous = userOriginal, previous.url == backupURL {
+                guard try previousBackup()?.data == previous.data else { throw HookInstaller.InstallError.concurrentEdit }
+            }
+            let flags = replacing ? 0 : UInt32(RENAME_EXCL)
+            guard renamex_np(staged.path, destination.path, flags) == 0 else { throw Self.fileError() }
+        } catch let error as HookInstaller.InstallError {
+            throw error
         } catch {
             throw HookInstaller.InstallError.backupFailed(path: path, reason: HookInstaller.InstallError.reason(of: error))
         }
+    }
+
+    private static func stage(_ source: CopySource, at staged: URL) throws {
+        let input = Darwin.open(source.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard input >= 0 else { throw fileError() }
+        defer { Darwin.close(input) }
+        // Use the source security descriptor intact, including entries inherited at its original location.
+        guard let security = filesec_init() else { throw fileError() }
+        defer { filesec_free(security) }
+        var before = stat()
+        guard fstatx_np(input, &before, security) == 0 else { throw fileError() }
+        guard before.st_mode & S_IFMT == S_IFREG else { throw HookInstaller.InstallError.concurrentEdit }
+
+        let output = Darwin.open(staged.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode_t(0o600))
+        guard output >= 0 else { throw fileError() }
+        defer { Darwin.close(output) }
+        // Establish the source's access rules on the empty file before copying the first byte.
+        var copied = stat()
+        guard fchmodx_np(output, security) == 0, fstat(output, &copied) == 0 else { throw fileError() }
+        guard copied.st_mode == before.st_mode, copied.st_uid == before.st_uid, copied.st_gid == before.st_gid else {
+            throw POSIXError(.EPERM)
+        }
+        guard fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else { throw fileError() }
+        var after = stat()
+        guard try Data(contentsOf: staged) == source.data,
+              lstat(source.url.path, &after) == 0, before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
+              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec else {
+            throw HookInstaller.InstallError.concurrentEdit
+        }
+    }
+
+    private static func fileError() -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 
     private func check(_ expected: Data?) throws {

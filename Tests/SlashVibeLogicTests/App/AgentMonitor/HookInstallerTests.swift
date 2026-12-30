@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SlashVibeDeviceProtocols
 import Testing
@@ -1467,13 +1468,27 @@ import SlashVibeDomain
 
     /// Connected by a version that kept only the rolling backup: while that backup still holds the user's own file, it becomes
     /// the original before it is overwritten. `config.toml` carries no marker, so none is claimed for it.
-    @Test(arguments: FirstChangeAfterUpgrade.allCases)
-    func anEarlierConnectionKeepsTheOriginalItsBackupStillHolds(_ first: FirstChangeAfterUpgrade) async throws {
+    @Test(.bug(id: "private-hook-original-after-upgrade", "Migrating a backup could make it readable by other accounts"),
+          arguments: FirstChangeAfterUpgrade.allCases, [0o600, 0o644])
+    func anEarlierConnectionKeepsTheOriginalItsBackupStillHolds(
+        _ first: FirstChangeAfterUpgrade, liveMode: Int
+    ) async throws {
+        let manager = FileManager.default
+        defer {
+            do { try manager.removeItem(at: dir) }
+            catch { Issue.record(error) }
+        }
         let flagPath = dir.appendingPathComponent("codex-config.toml").path
         let codex = codexSpec(featureFlagPath: flagPath)
         let userHooks = Data("{\"theme\":\"dark\"}".utf8)
         try installConfigToDisk(codex)
-        try userHooks.write(to: URL(fileURLWithPath: codex.configPath + ".slashvibe-backup"))
+        // The user may have made the current configuration shareable since the original was saved.
+        let backup = codex.configPath + ".slashvibe-backup"
+        let original = codex.configPath + ".slashvibe-original"
+        try userHooks.write(to: URL(fileURLWithPath: backup))
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup)
+        try manager.setAttributes([.posixPermissions: liveMode], ofItemAtPath: codex.configPath)
+        try #require(!manager.fileExists(atPath: original))
         try Data("[features]\nhooks = true\n".utf8).write(to: URL(fileURLWithPath: flagPath))
         try HookManifestJournal.save(
             .init(version: 1, slashvibeVersion: "test", installedAt: Date(), entries: [try manifestEntry(for: codex)]),
@@ -1488,8 +1503,9 @@ import SlashVibeDomain
             try await coordinator.uninstallProvider(named: "codex")
         }
 
-        #expect(FileManager.default.contents(atPath: codex.configPath + ".slashvibe-original") == userHooks)
-        #expect(!FileManager.default.fileExists(atPath: flagPath + ".slashvibe-original"))
+        try #require(manager.contents(atPath: original) == userHooks)
+        #expect(try manager.attributesOfItem(atPath: original)[.posixPermissions] as? Int == 0o600)
+        #expect(!manager.fileExists(atPath: flagPath + ".slashvibe-original"))
     }
 
     /// The earlier version's backup already holds SlashVibe's hooks, so the user's own file is gone and no original is claimed.
@@ -1515,15 +1531,24 @@ import SlashVibeDomain
 
     /// No configuration file is changed without its original: when the one of `config.toml` cannot be written, the connection
     /// fails and neither file changes.
-    @Test
-    func aFileIsNotChangedWhenItsOriginalCannotBeWritten() async throws {
+    @Test(.bug(id: "private-hook-original-after-upgrade", "A link to the rolling backup cannot keep the original"),
+          arguments: [false, true])
+    func aFileIsNotChangedWhenItsOriginalCannotBeWritten(linkToBackup: Bool) async throws {
         let flagPath = dir.appendingPathComponent("codex-config.toml").path
         let codex = codexSpec(featureFlagPath: flagPath)
         let userHooks = Data("{\"theme\":\"dark\"}".utf8)
         let userToml = Data("model = \"o3\"\n".utf8)
         try userHooks.write(to: URL(fileURLWithPath: codex.configPath))
         try userToml.write(to: URL(fileURLWithPath: flagPath))
-        try FileManager.default.createDirectory(atPath: flagPath + ".slashvibe-original", withIntermediateDirectories: true)
+        let original = flagPath + ".slashvibe-original"
+        let backup = flagPath + ".slashvibe-backup"
+        let earlier = Data("model = \"earlier\"\n".utf8)
+        if linkToBackup {
+            try earlier.write(to: URL(fileURLWithPath: backup))
+            try FileManager.default.createSymbolicLink(atPath: original, withDestinationPath: backup)
+        } else {
+            try FileManager.default.createDirectory(atPath: original, withIntermediateDirectories: true)
+        }
 
         await #expect {
             try await makeCoordinator(providers: [codex]).installProvider(named: "codex")
@@ -1534,6 +1559,10 @@ import SlashVibeDomain
 
         #expect(try Data(contentsOf: URL(fileURLWithPath: codex.configPath)) == userHooks)
         #expect(try Data(contentsOf: URL(fileURLWithPath: flagPath)) == userToml)
+        if linkToBackup {
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: original) == backup)
+            #expect(FileManager.default.contents(atPath: backup) == earlier)
+        }
     }
 
     /// The earlier version's backup may be the only copy of the user's file: one that cannot be read is not overwritten, and
@@ -1700,16 +1729,60 @@ import SlashVibeDomain
     func aPrivateConfigurationHasAPrivateBackup() async throws {
         let claude = claudeSpec()
         let backupPath = claude.configPath + ".slashvibe-backup"
-        try Data("{\"env\":{\"KEY\":\"secret\"}}".utf8).write(to: URL(fileURLWithPath: claude.configPath))
+        let original = Data("{\"env\":{\"KEY\":\"secret\"}}".utf8)
+        try original.write(to: URL(fileURLWithPath: claude.configPath))
         try Data("{}".utf8).write(to: URL(fileURLWithPath: backupPath))
         #expect(chmod(claude.configPath, 0o600) == 0)
         #expect(chmod(backupPath, 0o644) == 0)
 
         try await makeCoordinator(providers: [claude]).installProvider(named: "claude")
 
-        for path in [backupPath, claude.configPath + ".slashvibe-original", claude.configPath] {
+        for path in [backupPath, claude.configPath + ".slashvibe-original"] {
+            #expect(FileManager.default.contents(atPath: path) == original)
             #expect(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int == 0o600)
         }
+        #expect(try FileManager.default.attributesOfItem(atPath: claude.configPath)[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test(.bug(id: "private-hook-original-after-upgrade", "Copies must keep the file's access rules even in a shared directory"),
+          arguments: [false, true])
+    func copiesKeepTheConfigurationsOwnAccessRules(inherited: Bool) async throws {
+        let claude = claudeSpec()
+        let manager = FileManager.default
+        defer {
+            do { try manager.removeItem(at: dir) }
+            catch { Issue.record(error) }
+        }
+        if inherited { try setAccessRule("deny,file_inherit,only_inherit:execute", at: dir.path) }
+        try Data("{\"theme\":\"dark\"}".utf8).write(to: URL(fileURLWithPath: claude.configPath))
+        try manager.setAttributes([.posixPermissions: 0o640], ofItemAtPath: claude.configPath)
+        if !inherited { try setAccessRule("deny:execute", at: claude.configPath) }
+        let expected = try accessRules(at: claude.configPath)
+        // New files in the directory would normally inherit an extra grant.
+        try setAccessRule("allow,file_inherit,directory_inherit:read", at: dir.path)
+
+        try await makeCoordinator(providers: [claude]).installProvider(named: "claude")
+
+        for suffix in [".slashvibe-backup", ".slashvibe-original"] {
+            let path = claude.configPath + suffix
+            #expect(try manager.attributesOfItem(atPath: path)[.posixPermissions] as? Int == 0o640)
+            #expect(try accessRules(at: path) == expected)
+        }
+    }
+
+    private func setAccessRule(_ rule: String, at path: String) throws {
+        let text = "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:\(rule)\n"
+        let acl = try #require(acl_from_text(text))
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        try #require(acl_set_file(path, ACL_TYPE_EXTENDED, acl) == 0)
+    }
+
+    private func accessRules(at path: String) throws -> String {
+        let acl = try #require(acl_get_file(path, ACL_TYPE_EXTENDED))
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        let text = try #require(acl_to_text(acl, nil))
+        defer { acl_free(text) }
+        return String(cString: text)
     }
 
     /// No configuration file is changed without its backup: when the backup cannot be written, install and uninstall both fail

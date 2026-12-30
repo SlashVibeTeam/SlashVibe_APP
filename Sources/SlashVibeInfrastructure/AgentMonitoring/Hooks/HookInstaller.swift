@@ -443,11 +443,11 @@ public actor HookInstaller {
     /// taken as the user's. With one, as an earlier version left it, only the hooks file's rolling backup can still be.
     private func markUserOriginals(_ files: inout [HookConfigFile]) throws {
         guard files[0].original.map(HookConfigInstaller.holdsManagedEntry) == true else {
-            for index in files.indices { files[index].userOriginal = files[index].original }
+            for index in files.indices { files[index].userOriginal = files[index].current }
             return
         }
         guard !files[0].hasOriginal, let previous = try files[0].previousBackup(),
-              !HookConfigInstaller.holdsManagedEntry(previous) else { return }
+              !HookConfigInstaller.holdsManagedEntry(previous.data) else { return }
         files[0].userOriginal = previous
     }
 
