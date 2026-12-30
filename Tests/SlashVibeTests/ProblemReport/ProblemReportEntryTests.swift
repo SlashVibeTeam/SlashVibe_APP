@@ -19,14 +19,16 @@ struct ProblemReportEntryTests {
         #expect(!offersAnEntry)
     }
 
-    @Test
-    func theReportActionOpensTheDialog() throws {
+    @Test(.bug(id: "problem-report-during-onboarding", "Standalone Settings offered a report it could not present"))
+    func onlySettingsWithADialogHostOffersAReport() throws {
+        let standalone = SettingsContinuousView(initialChapter: .about, onBack: {})
+        #expect(standalone.onReportBug == nil)
+
         let router = ShellRouter()
-        let makeModel: @MainActor () -> ProblemReportModel = { preconditionFailure("the dialog makes the model, not the entry") }
-        let action = try #require(router.reportBugAction(makeModel))
-
-        action()
-
+        let action = router.reportBugAction { preconditionFailure("Only the dialog creates a report") }
+        let settings = SettingsContinuousView(initialChapter: .about, onReportBug: action, onBack: {})
+        let report = try #require(settings.onReportBug)
+        report()
         #expect(router.overlay == .problemReport)
     }
 

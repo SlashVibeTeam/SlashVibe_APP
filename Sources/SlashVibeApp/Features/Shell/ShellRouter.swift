@@ -46,6 +46,27 @@ final class ShellRouter: ObservableObject {
         overlay = next
     }
 
+    func applyMenuNavigation(
+        _ menu: AppMenuNavigation, showPage: (NavItemID) -> Void, showSettings: (SettingsChapter) -> Void
+    ) {
+        // Keep the latest menu request in its owner until the user closes the report, including its receipt.
+        guard overlay != .problemReport, let destination = menu.destination else { return }
+        switch destination {
+        case .page(let page):
+            showPage(page)
+        case .settings(let chapter):
+            dismiss()
+            showSettings(chapter)
+        case .rerun:
+            present(.rerunGuide)
+        #if DEBUG
+        case .preview, .diagnostics:
+            return
+        #endif
+        }
+        menu.destination = nil
+    }
+
     /// What a "Report a bug" entry does. Nil in a build without problem reports, and an entry without an action is not
     /// drawn.
     func reportBugAction(_ makeModel: (@MainActor () -> ProblemReportModel)?) -> (() -> Void)? {

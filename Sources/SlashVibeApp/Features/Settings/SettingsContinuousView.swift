@@ -11,10 +11,11 @@ struct SettingsContinuousView: View {
 
     @Environment(\.locale) private var interfaceLocale
     @EnvironmentObject private var appServices: AppServices
-    @Environment(\.shellRouter) private var shellRouter
     @AppStorage(AppPreferenceKeys.Developer.mode, store: AppPreferenceStore.current) private var developerMode = false
     @ObservedObject private var deviceWindow = DeviceWindowPresence.shared
     let initialChapter: SettingsChapter
+    /// Standalone Settings during onboarding has no report dialog host.
+    var onReportBug: (() -> Void)? = nil
     let onBack: () -> Void
     @State private var selected = SettingsChapter.landing
     @State private var navigating = false
@@ -399,9 +400,9 @@ struct SettingsContinuousView: View {
                             SVSmallButton(title: AppCopy.aboutEmailSupport) { NSWorkspace.shared.open(SupportLinks.gmailCompose) }
                                 .help(SupportLinks.email)
                         }
-                        if let reportBug = shellRouter?.reportBugAction(appServices.makeProblemReportModel) {
+                        if let onReportBug {
                             SVSettingsRow(title: AppCopy.problemReportTitle) {
-                                SVSmallButton(title: AppCopy.problemReportAction, action: reportBug)
+                                SVSmallButton(title: AppCopy.problemReportAction, action: onReportBug)
                             }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)

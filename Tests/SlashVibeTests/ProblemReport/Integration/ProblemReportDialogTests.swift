@@ -128,6 +128,47 @@ struct ProblemReportDialogTests {
         #expect(router.overlay == nil)
     }
 
+    @Test(.bug(id: "problem-report-menu-navigation", "Opening Settings interrupted a draft or an upload"),
+          arguments: [false, true], [false, true])
+    func settingsWaitsForTheReportAndAnySignInResult(sending: Bool, signIn: Bool) async throws {
+        let log = ProblemReportLog(text: "header\n", gzip: Data([1]), scope: .last24Hours)
+        let upload = PendingUpload()
+        let model = ProblemReportModel(environment: environment, logSource: ScriptedLogSource(log), uploader: upload)
+        let router = ShellRouter()
+        let window = makeWindow(router, model, onClose: router.dismiss)
+        defer { window.orderOut(nil); model.close() }
+        try #require(await eventuallyHolds { await model.canSend })
+        model.userDescription = "Keep this draft"
+        if sending { model.send() }
+        if signIn { router.present(.accountMenu) }
+
+        let menu = AppMenuNavigation()
+        var visits: [SettingsChapter] = []
+        func apply() {
+            router.applyMenuNavigation(menu, showPage: { _ in Issue.record("Unexpected page") },
+                                       showSettings: { visits.append($0) })
+        }
+        menu.destination = .settings(.about)
+        apply()
+        try #require(router.overlay == .problemReport)
+        #expect(visits.isEmpty)
+        #expect(model.userDescription == "Keep this draft")
+        if sending {
+            upload.receipt.continuation.yield("SV-42")
+            try #require(await eventuallyHolds { await model.sendState == .sent(reportID: "SV-42") })
+        }
+        router.dismiss()
+        if signIn {
+            #expect(router.overlay == .accountMenu)
+            #expect(visits.isEmpty)
+            router.dismiss()
+        }
+        apply()
+        apply()
+        #expect(visits == [.about])
+        #expect(router.overlay == nil)
+    }
+
     @Test
     func theWaitTheUserIsToldNeverEndsBeforeTheBackends() {
         #expect(ProblemReportDialog.waitMinutes(seconds: 0) == 1)

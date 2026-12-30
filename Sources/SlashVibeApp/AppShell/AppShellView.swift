@@ -31,7 +31,10 @@ struct AppShellView: View {
         let _ = interfaceLocale
         Group {
             if showSettings {
-                SettingsContinuousView(initialChapter: settingsAnchor) { showSettings = false }
+                SettingsContinuousView(initialChapter: settingsAnchor,
+                                       onReportBug: router.reportBugAction(appServices.makeProblemReportModel)) {
+                    showSettings = false
+                }
                     .id(settingsAnchor)
             } else {
                 mainShell
@@ -70,6 +73,11 @@ struct AppShellView: View {
             Task { @MainActor in presentAccountMenuIfRequested() }
         }
         .onReceive(menuNavigation.$destination) { _ in
+            Task { @MainActor in applyMenuNavigation() }
+        }
+        .onReceive(router.$overlay) { overlay in
+            // A sign-in result queued behind the report gets its turn before a pending menu command.
+            guard overlay == nil, menuNavigation.destination != nil else { return }
             Task { @MainActor in applyMenuNavigation() }
         }
     }
@@ -170,25 +178,13 @@ struct AppShellView: View {
     }
 
     private func applyMenuNavigation() {
-        guard let destination = menuNavigation.destination else { return }
-        switch destination {
-        case .page(let page):
+        router.applyMenuNavigation(menuNavigation, showPage: { page in
             selectedNavItem = page
             showSettings = false
-        case .settings(let chapter):
-            openSettings(chapter)
-        case .rerun:
-            router.present(.rerunGuide)
-        #if DEBUG
-        case .preview, .diagnostics:
-            return
-        #endif
-        }
-        menuNavigation.destination = nil
+        }, showSettings: openSettings)
     }
 
     private func openSettings(_ chapter: SettingsChapter) {
-        router.dismiss()
         settingsAnchor = chapter
         showSettings = true
     }
