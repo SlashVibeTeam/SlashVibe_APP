@@ -91,12 +91,9 @@ struct AgentHookBridgeRelayTests {
             #expect(output.exitCode == 0)
             #expect(output.stdout == input)
             #expect(output.stderr.isEmpty)
-            for _ in 0..<100 {
-                if await coordinator.currentSnapshotMap()["claude-code"]?.primary?.usedPercent == Double(used) { break }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            let snapshot = await coordinator.currentSnapshotMap()["claude-code"]
-            #expect(snapshot?.primary?.usedPercent == Double(used))
+            try #require(await eventuallyHolds("the status line reports \(used)% usage", timeout: .seconds(1)) {
+                await coordinator.currentSnapshotMap()["claude-code"]?.primary?.usedPercent == Double(used)
+            })
             await source.deactivate()
             #expect(!FileManager.default.fileExists(atPath: socketURL.path))
         }
@@ -433,16 +430,12 @@ private func waitForProcessExit(
     receivedPayloadBytes: Int? = nil,
     timeout: Duration = .seconds(5)
 ) async throws {
-    let clock = ContinuousClock()
-    let start = clock.now
-    let deadline = start.advanced(by: timeout)
-
-    while process.isRunning && clock.now < deadline {
-        try await Task.sleep(for: .milliseconds(20))
-    }
-    guard !process.isRunning else {
-        let elapsed = start.duration(to: clock.now)
+    let start = ContinuousClock.now
+    let exited = await eventuallyHolds("the relay helper exits", timeout: timeout) { !process.isRunning }
+    guard exited else {
+        let elapsed = start.duration(to: .now)
         process.terminate()
+        // wait-exempt: give the failed helper a grace period for SIGTERM before escalating to SIGKILL.
         for _ in 0..<50 where process.isRunning {
             try? await Task.sleep(for: .milliseconds(20))
         }

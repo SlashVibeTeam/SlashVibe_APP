@@ -31,4 +31,4 @@
 - Related: [[architecture/testing]]
 - Implemented by: `Tests/SlashVibeTests/Support/AgentMonitoring/UnixSocketProbe.swift`
 - Tests: `Tests/SlashVibeTests/AgentMonitor/Integration/AgentMonitoringRuntimeTests.swift`
-- Tests: `Tests/SlashVibeTests/AppShell/AgentHookBridgeRelayTests.swift`
+- Tests: `Tests/SlashVibeTests/AppShell/Integration/AgentHookBridgeRelayTests.swift`
