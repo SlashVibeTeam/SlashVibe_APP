@@ -226,12 +226,49 @@ struct DevicePluginProcessHostTests {
 
         _ = try await host.launch(plugin: plugin, command: DevicePluginLaunchCommand(executableURL: plugin.directory.appendingPathComponent(plugin.manifest.entry)), environment: [:])
 
-        // The residual line is flushed after the process exits (EOF), and waiting for it to appear means both stdout lines are complete. A real process
-        // spawn + draining two pipes has large wall-clock fluctuation under full parallel-shard load, so this case relaxes its budget separately.
+        // Each pipe drains independently. Seeing the last stdout fragment says nothing about stderr.
         try await waitUntil(timeout: 30) {
-            await collector.hasLine(pluginID: "a.talker", stream: .standardOutput, "tail without newline")
+            let tail = await collector.hasLine(pluginID: "a.talker", stream: .standardOutput, "tail without newline")
+            let error = await collector.hasLine(pluginID: "a.talker", stream: .standardError, "oops")
+            return tail && error
         }
         #expect(await collector.lines(pluginID: "a.talker", stream: .standardOutput) == ["first", "tail without newline"])
         #expect(await collector.lines(pluginID: "a.talker", stream: .standardError) == ["oops"])
+    }
+
+    @Test(.bug(id: "plugin-output-pipe-order", "The last output fragment can be lost when EOF overtakes a read"))
+    func concurrentPluginsKeepTheirOutputInOrderThroughTheFinalPartialLine() async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 {
+                group.addTask { try await self.checkOutputBurst() }
+            }
+            try await group.waitForAll()
+        }
+    }
+
+    private func checkOutputBurst() async throws {
+        let host = DevicePluginProcessHost()
+        let collector = OutputCollector()
+        await collector.collect(host.outputEvents)
+        let count = 8192
+        let plugin = try makeScriptPlugin(
+            id: "a.burst",
+            script: """
+            #!/bin/sh
+            exec /usr/bin/awk 'BEGIN { for (i = 0; i < \(count); i++) printf "%0128d\\n", i; printf "done" }'
+            """)
+        defer { try? FileManager.default.removeItem(at: plugin.directory) }
+        let command = DevicePluginLaunchCommand(executableURL: plugin.directory.appendingPathComponent(plugin.manifest.entry))
+        _ = try await host.launch(plugin: plugin, command: command, environment: [:])
+        try #require(await eventuallyHolds("all plugin lines and the final fragment reach the output stream") {
+            await collector.lines(pluginID: "a.burst", stream: .standardOutput).count >= count + 1
+        })
+        let lines = await collector.lines(pluginID: "a.burst", stream: .standardOutput)
+        #expect(lines.count == count + 1)
+        #expect(lines.last == "done")
+        let firstMismatch = lines.dropLast().enumerated().first { index, line in
+            line.utf8.count != 128 || Int(line) != index
+        }?.offset
+        #expect(firstMismatch == nil)
     }
 }

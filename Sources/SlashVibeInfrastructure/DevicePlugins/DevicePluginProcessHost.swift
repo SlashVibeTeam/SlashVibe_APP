@@ -21,8 +21,6 @@ public actor DevicePluginProcessHost: DevicePluginProcessHostPort {
     /// Output generations advance per plugin: a new launch immediately invalidates the in-flight data of the old process -- under a restart race, the late output of the old
     /// process does not mix into the new process's log (at the cost that residual partial lines of the old process may be lost on a quick restart).
     private var outputGenerations: [String: Int] = [:]
-    /// Line-splitting buffer per (plugin, stream): temporary storage for partial lines across read calls.
-    private var pendingLines: [String: [DevicePluginOutputStream: [UInt8]]] = [:]
 
     public init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
@@ -79,8 +77,6 @@ public actor DevicePluginProcessHost: DevicePluginProcessHostPort {
         processes[pluginID] = process
         outputGenerations[pluginID, default: 0] += 1
         let generation = outputGenerations[pluginID] ?? 0
-        // The new process's line-splitting buffer starts from zero; residual partial lines of the old process are invalidated by generation and not continued.
-        pendingLines[pluginID] = [:]
         installReader(
             stdoutPipe.fileHandleForReading,
             stream: .standardOutput,
@@ -125,56 +121,49 @@ public actor DevicePluginProcessHost: DevicePluginProcessHostPort {
         pluginID: String,
         generation: Int
     ) {
-        // readabilityHandler is called back on a libdispatch queue: carry only Sendable values into the actor.
-        // Empty availableData means EOF -- the handler must be removed synchronously on the callback thread: after EOF
-        // Foundation keeps triggering the callback, and if we waited for the actor side's first EOF task to remove it, under high load
-        // a large number of empty-read tasks would pile up and drag down pipe delivery.
-        handle.readabilityHandler = { [weak self] handle in
+        // One consumer per pipe preserves read order. A task per callback can let EOF overtake the last bytes.
+        let (chunks, writer) = AsyncStream.makeStream(of: Data.self)
+        handle.readabilityHandler = { handle in
             let data = handle.availableData
-            let reachedEOF = data.isEmpty
-            if reachedEOF {
+            if data.isEmpty {
+                // Foundation keeps reporting EOF until the callback removes itself.
                 handle.readabilityHandler = nil
+                writer.finish()
+            } else {
+                writer.yield(data)
             }
-            Task {
-                await self?.receiveOutput(
-                    pluginID: pluginID,
-                    stream: stream,
-                    data: data,
-                    handle: handle,
-                    generation: generation)
+        }
+        Task { [weak self] in
+            defer {
+                do {
+                    try handle.close()
+                } catch {
+                    SlashVibeLog.log("Plugin output pipe close failed code=\((error as NSError).code)",
+                                     category: .devicePlugin, level: .warning)
+                }
+            }
+            var pending: [UInt8] = []
+            for await data in chunks {
+                let lines = Self.completeLines(in: data, pending: &pending)
+                if !lines.isEmpty {
+                    await self?.forwardOutput(lines, pluginID: pluginID, stream: stream, generation: generation)
+                }
+            }
+            if !pending.isEmpty {
+                await self?.forwardOutput(
+                    [String(decoding: pending, as: UTF8.self)], pluginID: pluginID, stream: stream, generation: generation)
             }
         }
     }
 
-    private func receiveOutput(
-        pluginID: String,
-        stream: DevicePluginOutputStream,
-        data: Data,
-        handle: FileHandle,
-        generation: Int
+    private func forwardOutput(
+        _ lines: [String], pluginID: String, stream: DevicePluginOutputStream, generation: Int
     ) {
-        guard outputGenerations[pluginID] == generation else {
-            // Late data of an old process: EOF still has to wrap up the read end (prevent handle leaks); residual partial lines are not flushed,
-            // and pendingLines is not touched -- it already holds the new process's line-splitting buffer.
-            if data.isEmpty {
-                closeReader(handle: handle)
-            }
-            return
-        }
-        guard !data.isEmpty else {
-            // EOF: the residual partial line lands as the last line, and the read end is wrapped up. Handler removal happens on the callback thread, and here
-            // it is removed once more as a safeguard (when a repeated EOF task arrives the residual line has already been removed, idempotent).
-            if let remainder = pendingLines[pluginID]?.removeValue(forKey: stream), !remainder.isEmpty {
-                outputContinuation.yield(
-                    DevicePluginOutputEvent(
-                        pluginID: pluginID,
-                        stream: stream,
-                        lines: [String(decoding: remainder, as: UTF8.self)]))
-            }
-            closeReader(handle: handle)
-            return
-        }
-        var buffer = pendingLines[pluginID]?[stream] ?? []
+        guard outputGenerations[pluginID] == generation else { return }
+        outputContinuation.yield(DevicePluginOutputEvent(pluginID: pluginID, stream: stream, lines: lines))
+    }
+
+    private static func completeLines(in data: Data, pending buffer: inout [UInt8]) -> [String] {
         buffer.append(contentsOf: data)
         var lines: [String] = []
         while let newline = buffer.firstIndex(of: 0x0A) {
@@ -185,14 +174,6 @@ public actor DevicePluginProcessHost: DevicePluginProcessHostPort {
             lines.append(String(decoding: buffer.prefix(Self.maxPendingLineBytes), as: UTF8.self))
             buffer.removeFirst(Self.maxPendingLineBytes)
         }
-        pendingLines[pluginID, default: [:]][stream] = buffer
-        if !lines.isEmpty {
-            outputContinuation.yield(DevicePluginOutputEvent(pluginID: pluginID, stream: stream, lines: lines))
-        }
-    }
-
-    private func closeReader(handle: FileHandle) {
-        handle.readabilityHandler = nil
-        try? handle.close()
+        return lines
     }
 }
