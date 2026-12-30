@@ -17,6 +17,7 @@ A bug button in the sidebar's bottom status row, left of the update button (the 
 
 - A click on the dimmed window does not close it, so typed words are not lost by accident. Esc, the close button and Cancel do.
 - While a report is on its way the description cannot be edited, and Esc, the close button and Cancel are unavailable.
+- If browser sign-in finishes outside Settings, the account menu waits for the user to close the report. The draft stays in place and an upload can finish and show its receipt.
 - Send waits for the log to be read, and for a description within the limit. It does not require opening the preview.
 - The eye button shows the text the upload carries, and the size beside it is the size of that text, not of the compressed file.
 - The dialog says how far back the log reaches, or that it could not be read, without naming a cause.

@@ -23,11 +23,28 @@ final class ShellRouter: ObservableObject {
         case rerunGuide
     }
 
-    @Published var overlay: Overlay?
+    @Published private(set) var overlay: Overlay?
+    private var accountMenuAfterReport = false
 
-    func present(_ overlay: Overlay) { self.overlay = overlay }
-    func toggle(_ overlay: Overlay) { self.overlay = self.overlay == overlay ? nil : overlay }
-    func dismiss() { overlay = nil }
+    func present(_ overlay: Overlay) {
+        // Replacing the report with a browser sign-in result would discard the draft or cancel the upload.
+        if overlay == .accountMenu {
+            accountMenuAfterReport = self.overlay == .problemReport
+            if accountMenuAfterReport { return }
+        }
+        self.overlay = overlay
+    }
+
+    func toggle(_ overlay: Overlay) {
+        if self.overlay == overlay { dismiss() }
+        else { present(overlay) }
+    }
+
+    func dismiss() {
+        let next: Overlay? = accountMenuAfterReport ? .accountMenu : nil
+        accountMenuAfterReport = false
+        overlay = next
+    }
 
     /// What a "Report a bug" entry does. Nil in a build without problem reports, and an entry without an action is not
     /// drawn.

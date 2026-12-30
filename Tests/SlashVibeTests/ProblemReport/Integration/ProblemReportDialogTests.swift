@@ -30,28 +30,25 @@ private final class ScriptedLogSource: ProblemReportLogSource {
     }
 }
 
-/// Never answers: the report stays on its way.
-private struct SilentUploader: ProblemReportUploadPort {
+/// Keeps a report on its way until the dialog receives a receipt or closes.
+private struct PendingUpload: ProblemReportUploadPort {
+    let receipt = AsyncStream<String>.makeStream()
+
     func upload(_: ProblemReport) async throws -> String {
-        for await _ in AsyncStream<Never>.makeStream().stream {}
+        for await id in receipt.stream { return id }
         throw CancellationError()
     }
 }
 
-@MainActor
-private final class Presentation: ObservableObject {
-    @Published var isPresented = true
-    var closeCount = 0
-}
-
 private struct PresentedDialog: View {
-    @ObservedObject var presentation: Presentation
+    @ObservedObject var router: ShellRouter
     let model: ProblemReportModel
+    let onClose: () -> Void
 
     var body: some View {
         ZStack {
-            if presentation.isPresented {
-                ProblemReportDialog(makeModel: { model }, isSignedIn: false) { presentation.closeCount += 1 }
+            if router.overlay == .problemReport {
+                ProblemReportDialog(makeModel: { model }, isSignedIn: false, onClose: onClose)
             }
         }
     }
@@ -65,12 +62,12 @@ struct ProblemReportDialogTests {
     @Test
     func theDialogReadsTheLogWhileItIsOpenAndStopsWhenItGoesAway() async throws {
         let source = ScriptedLogSource(nil)
-        let presentation = Presentation()
-        let window = makeWindow(presentation, model(source))
+        let router = ShellRouter()
+        let window = makeWindow(router, model(source), onClose: router.dismiss)
         defer { window.orderOut(nil) }
         try #require(await eventuallyHolds { source.isReading })
 
-        presentation.isPresented = false
+        router.dismiss()
 
         await eventuallyHolds("the log stops being read") { source.wasCancelled }
     }
@@ -79,8 +76,8 @@ struct ProblemReportDialogTests {
     func aReportOnItsWayCannotBeEditedOrClosed() async throws {
         let log = ProblemReportLog(text: "header\n", gzip: Data([1]), scope: .last24Hours)
         let model = model(ScriptedLogSource(log))
-        let presentation = Presentation()
-        let window = makeWindow(presentation, model)
+        var closeCount = 0
+        let window = makeWindow(ShellRouter(), model) { closeCount += 1 }
         defer { window.orderOut(nil) }
         try #require(await eventuallyHolds { await model.canSend })
         let field = try #require(textView(in: window.contentView))
@@ -88,7 +85,7 @@ struct ProblemReportDialogTests {
         let takesTyping = await typingChanges(model, in: window)
         try #require(takesTyping)
         #expect(SVModalEscapeRouter.shared.consumes(try escape(in: window)))
-        #expect(presentation.closeCount == 1)
+        #expect(closeCount == 1)
 
         model.send()
 
@@ -98,8 +95,37 @@ struct ProblemReportDialogTests {
         // The field still has the keyboard: the keys reach it and are refused.
         #expect(window.firstResponder === field)
         #expect(SVModalEscapeRouter.shared.consumes(try escape(in: window)))
-        #expect(presentation.closeCount == 1)
+        #expect(closeCount == 1)
         model.close()
+    }
+
+    @Test(.bug(id: "problem-report-sign-in-result"), arguments: [false, true])
+    func aBrowserSignInResultWaitsUntilTheUserClosesTheReport(sending: Bool) async throws {
+        let log = ProblemReportLog(text: "header\n", gzip: Data([1]), scope: .last24Hours)
+        let upload = PendingUpload()
+        let model = ProblemReportModel(environment: environment, logSource: ScriptedLogSource(log), uploader: upload)
+        let router = ShellRouter()
+        let window = makeWindow(router, model, onClose: router.dismiss)
+        defer { window.orderOut(nil); model.close() }
+        try #require(await eventuallyHolds { await model.canSend })
+        model.userDescription = "Keep this draft"
+        if sending { model.send() }
+
+        // The request delivered by AppShellView when the browser returns outside Settings.
+        router.present(.accountMenu)
+
+        try #require(router.overlay == .problemReport)
+        #expect(model.userDescription == "Keep this draft")
+        if sending {
+            try #require(model.sendState == .sending)
+            upload.receipt.continuation.yield("SV-42")
+            try #require(await eventuallyHolds { await model.sendState == .sent(reportID: "SV-42") })
+        }
+        #expect(router.overlay == .problemReport)
+        router.dismiss()
+        #expect(router.overlay == .accountMenu)
+        router.dismiss()
+        #expect(router.overlay == nil)
     }
 
     @Test
@@ -117,14 +143,15 @@ struct ProblemReportDialogTests {
     }
 
     private func model(_ source: ScriptedLogSource) -> ProblemReportModel {
-        ProblemReportModel(environment: environment, logSource: source, uploader: SilentUploader())
+        ProblemReportModel(environment: environment, logSource: source, uploader: PendingUpload())
     }
 
-    private func makeWindow(_ presentation: Presentation, _ model: ProblemReportModel) -> NSWindow {
+    private func makeWindow(_ router: ShellRouter, _ model: ProblemReportModel, onClose: @escaping () -> Void) -> NSWindow {
+        router.present(.problemReport)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.canvas),
             styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: PresentedDialog(presentation: presentation, model: model)
+        window.contentView = NSHostingView(rootView: PresentedDialog(router: router, model: model, onClose: onClose)
             .frame(width: Self.canvas.width, height: Self.canvas.height)
             .appLockedAppearance())
         window.orderFrontRegardless()
