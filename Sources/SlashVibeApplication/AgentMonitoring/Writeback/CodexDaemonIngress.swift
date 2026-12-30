@@ -184,7 +184,12 @@ public actor CodexDaemonIngress {
             if capability == .sourceOnly { unavailable.append(inputID) }
             batch.append(Self.observation(inputID, kind: .approval, at: now, update: .requested(.approval(observation))))
         }
-        for removed in (known[id] ?? []).subtracting(current) {
+        // After a pause the registry still holds read-only approvals. The first successful sync can settle
+        // those owned by the daemon, even when its current list is empty. Hook approvals have their own source.
+        let previous = known[id] ?? Set(presence.turns.values.flatMap { turn in
+            turn.inputInbox.pendingApprovals.compactMap { $0.resolutionAuthority == .source ? $0.id : nil }
+        })
+        for removed in previous.subtracting(current) {
             published.removeValue(forKey: removed)
             batch.append(Self.observation(removed, kind: removed.kind, at: now, update: .resolved(.resolvedAtSource)))
         }

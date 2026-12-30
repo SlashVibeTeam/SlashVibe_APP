@@ -72,6 +72,7 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
     /// `ClaudeProcessDetector` / `ProcessStartTime`, and tests inject fakes).
     private let livePIDs: @Sendable () -> [Int32]
     private let processStartTime: @Sendable (pid_t) -> Date?
+    private let logStatus: @Sendable (String, LogLevel) -> Void
     private var consumerTask: Task<Void, Never>?
     private var isStarted = false
     private var isStopped = false
@@ -94,7 +95,7 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
     private var suspectRunLength = 0
     private var isEventPathSuspected = false
 
-    /// Values already reported by drift observation (entrypoint / kind / version), each value reported once.
+    /// Unknown statuses share a single key so no third-party status text is retained for diagnostics.
     private var reportedDrift: Set<String> = []
 
     /// Calibrated value domain of entrypoint (extracted from the claude 2.1.308 binary: the union of the entry-mapping switch,
@@ -125,7 +126,8 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
         fileManager: FileManager = .default,
         watcherLatency: TimeInterval = 0.5,
         livePIDs: @escaping @Sendable () -> [Int32],
-        processStartTime: @escaping @Sendable (pid_t) -> Date? = { ProcessStartTime.forPID($0) }
+        processStartTime: @escaping @Sendable (pid_t) -> Date? = { ProcessStartTime.forPID($0) },
+        logStatus: @escaping @Sendable (String, LogLevel) -> Void = { SlashVibeLog.log($0, category: .agent, level: $1) }
     ) {
         self.reader = ClaudeSessionRegistryReader(
             directoryURL: directoryURL,
@@ -135,6 +137,7 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
         self.fileManager = fileManager
         self.livePIDs = livePIDs
         self.processStartTime = processStartTime
+        self.logStatus = logStatus
         self.watcher = DirectoryEventWatcher(rootURL: directoryURL, latency: watcherLatency)
     }
 
@@ -356,7 +359,7 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
 
     /// Drift observation (isolated section, no IO): entrypoint / kind / status outside the calibrated value domain → warning
     /// (the entry is still let through under the blacklist policy, and the warning prompts recalibration); each new version value → info
-    /// (a new CLI version is on the scene and the judgment-logic calibration needs re-checking). Each value reported once.
+    /// (a new CLI version is on the scene and the judgment-logic calibration needs re-checking).
     private func logDriftIfNeeded(in entries: [ClaudeSessionRegistryEntry]) {
         for entry in entries {
             if let entrypoint = entry.entrypoint,
@@ -379,12 +382,8 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
             }
             if let status = entry.status,
                !Self.calibratedStatuses.contains(status),
-               reportedDrift.insert("status:\(status)").inserted {
-                SlashVibeLog.log(
-                    "registry.drift unknown status=\(status) (dialog state left unknown; recalibrate)",
-                    category: .agent,
-                    level: .warning
-                )
+               reportedDrift.insert("status").inserted {
+                logStatus("registry.drift unknown status (recalibrate dialog detection)", .warning)
             }
             if let version = entry.version,
                reportedDrift.insert("version:\(version)").inserted {
