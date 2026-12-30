@@ -107,14 +107,14 @@ public actor DevicePluginAssetCoordinator {
             case .failed(let directoryName, let error):
                 failures.append(DevicePluginScanFailure(
                     directoryName: directoryName, reason: String(describing: error)))
-                logHandler("plugin.scan failed directory=\(directoryName) error=\(error)", .warning)
+                logHandler("plugin.scan failed error=\(error.logLabel)", .warning)
             case .loaded(let plugin):
                 // The manifest id is the sole identity: for duplicate ids only the first directory is kept; the later ones are recorded as conflicts.
                 if diskByID[plugin.manifest.id] != nil {
                     failures.append(DevicePluginScanFailure(
                         directoryName: plugin.directory.lastPathComponent,
                         reason: "duplicate manifest id \(plugin.manifest.id)"))
-                    logHandler("plugin.scan duplicate id=\(plugin.manifest.id) directory=\(plugin.directory.lastPathComponent) skipped", .warning)
+                    logHandler("plugin.scan duplicate id=\(plugin.manifest.id) skipped", .warning)
                 } else {
                     diskByID[plugin.manifest.id] = plugin
                 }
@@ -239,7 +239,7 @@ public actor DevicePluginAssetCoordinator {
         do {
             try await installer.uninstall(directory: plugin.directory, pluginID: pluginID)
         } catch {
-            logHandler("plugin.uninstall failed id=\(pluginID) error=\(error)", .error)
+            logHandler("plugin.uninstall failed id=\(pluginID) error=\(error.logLabel)", .error)
             throw error
         }
         await forgetEnablement(pluginID: pluginID)
@@ -306,7 +306,7 @@ public actor DevicePluginAssetCoordinator {
             try await configStore.save(pluginID: id, values: effective)
         } catch {
             // A materialization failure is a degraded path, not a blocker: the process launches as usual, and the plugin copes with an old file or a read failure itself.
-            logHandler("plugin.config materialize failed id=\(id) error=\(error)", .error)
+            logHandler("plugin.config materialize failed id=\(id) error=\(error.logLabel)", .error)
         }
     }
 
@@ -361,7 +361,7 @@ public actor DevicePluginAssetCoordinator {
     /// Every SlashVibe build run by the same macOS user shares the file, so the other fields are taken from the disk, not from this run's memory: a field
     /// another build changed since this run started is kept. When the file is missing or unreadable the merge base is this run's effective
     /// values. Effect semantics belong to the running plugin: it decides whether to read once at startup or watch the file (plugin-link-v1
-    /// "config injection and effect"). Logs carry only the plugin id and key, never the value. An unreadable
+    /// "config injection and effect"). Logs carry only the plugin id: the key is manifest text and the value can be a secret. An unreadable
     /// original file is rewritten by this, and the read-failure marker is cleared with it.
     public func setConfigValue(
         pluginID: String,
@@ -392,7 +392,7 @@ public actor DevicePluginAssetCoordinator {
             merged = try await configStore.load(pluginID: pluginID)
                 .map { Self.effectiveValues(fields: plugin.manifest.config, stored: $0) } ?? current
         } catch {
-            logHandler("plugin.config reread failed id=\(pluginID) key=\(key) error=\(error) — merging into this run's values", .error)
+            logHandler("plugin.config reread failed id=\(pluginID) error=\(error.logLabel) — merging into this run's values", .error)
             merged = current
         }
         merged[key] = value
@@ -403,6 +403,6 @@ public actor DevicePluginAssetCoordinator {
         }
         configValuesByPlugin[pluginID] = merged
         unreadableConfigPlugins.remove(pluginID)
-        logHandler("plugin.config saved id=\(pluginID) key=\(key)", .info)
+        logHandler("plugin.config saved id=\(pluginID)", .info)
     }
 }

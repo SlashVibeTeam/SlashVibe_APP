@@ -17,8 +17,7 @@ public struct AXDictationEditObserver: DictationEditSource {
     static let maxPastedCharacters = 12_000
     static let maxFieldCharacters = 200_000
 
-    /// The outcome of one watch, for local diagnostics only (it carries no text). `app` is the target app's bundle id, nil
-    /// when it cannot be read.
+    /// The outcome of one watch, for local diagnostics only (it carries no text).
     public enum Outcome: String, Sendable {
         /// A change was read and handed to word extraction.
         case corrected
@@ -40,22 +39,20 @@ public struct AXDictationEditObserver: DictationEditSource {
 
     public func observeEdits(afterPasting pastedText: String) async -> DictationCorrection? {
         guard !pastedText.isEmpty, pastedText.count <= Self.maxPastedCharacters else { return nil }
-        guard AXIsProcessTrusted() else { Self.log(.notTrusted, app: nil); return nil }
+        guard AXIsProcessTrusted() else { Self.log(.notTrusted); return nil }
         guard let element = Self.focusedExternalElement(), !Self.isSecure(element.element) else {
-            Self.log(.noTextField, app: nil)
+            Self.log(.noTextField)
             return nil
         }
-        let app = NSRunningApplication(processIdentifier: element.pid)?.bundleIdentifier
         let (outcome, correction) = await observe(element, pastedText: pastedText)
-        Self.log(outcome, app: app)
+        Self.log(outcome)
         return correction
     }
 
-    /// Logged at notice level (the system keeps it), so it can later show why nothing was learned in an app. Only the
-    /// outcome and bundle id are logged, never any text.
-    static func log(_ outcome: Outcome, app: String?) {
-        SlashVibeLog.log("auto-learn observation outcome=\(outcome.rawValue) app=\(app ?? "unknown")",
-                         category: .voice, level: .notice)
+    /// Logged at notice level (the system keeps it), so it can later show why nothing was learned. Only the outcome is
+    /// logged, never any text or the target app.
+    static func log(_ outcome: Outcome) {
+        SlashVibeLog.log("auto-learn observation outcome=\(outcome.rawValue)", category: .voice, level: .notice)
     }
 
     private func observe(_ element: FocusedElement, pastedText: String) async -> (Outcome, DictationCorrection?) {

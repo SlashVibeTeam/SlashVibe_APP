@@ -1842,7 +1842,7 @@ public final class CDCTransport: @unchecked Sendable {
             await ownershipTransitionLock.release()
             return
         }
-        Self.transportLogger.notice("HostLink reconnect generation=\(reset.generation) reason=\(reason, privacy: .public)")
+        Self.transportLogger.notice("HostLink reconnect generation=\(reset.generation) reason=\(CDCLinkDiagnostics.logReason(reason), privacy: .public)")
         // The per-second retry for "no device" is not a link event; only when a connection was actually torn down is the verdict recorded.
         if reset.connection != nil {
             CDCLinkDiagnostics.shared.incident(

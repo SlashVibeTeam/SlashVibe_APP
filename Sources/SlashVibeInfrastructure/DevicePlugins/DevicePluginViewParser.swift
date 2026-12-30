@@ -5,7 +5,16 @@ import SlashVibeDomain
 /// PluginLink JSON payload ↔ Domain shapes: page messages pass through (`PluginValue`) and the component-tree device UI
 /// (`DevicePluginView`, the component catalog of plugin-link-v1 "Component-tree device UI").
 enum DevicePluginViewParser {
-    struct TreeError: Error, Equatable { let message: String }
+    struct TreeError: Error, Equatable {
+        let message: String
+        /// `message` without anything quoted from the plugin's tree, for the system log.
+        let logReason: String
+
+        init(message: String, logReason: String? = nil) {
+            self.message = message
+            self.logReason = logReason ?? message
+        }
+    }
 
     /// Component tree limits (plugin-link-v1 "Component-tree device UI"): a tree is laid out into one frame on the main thread,
     /// and when exceeded the whole tree is rejected, a frame-rejected notification is sent and the connection stays.
@@ -127,7 +136,7 @@ enum DevicePluginViewParser {
             }
             return .hints(hints)
         default:
-            throw TreeError(message: "unknown component \(type)")
+            throw TreeError(message: "unknown component \(type)", logReason: "unknown component")
         }
     }
 }

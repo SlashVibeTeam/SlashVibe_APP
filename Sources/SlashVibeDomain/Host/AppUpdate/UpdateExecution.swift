@@ -46,6 +46,18 @@ public enum AppPackageInstallError: Error, Sendable, Equatable {
     case installFailed(String)
 }
 
+public extension AppPackageInstallError {
+    /// The case name. The associated text and mount point quote tool output and folder names and stay out of the system log.
+    var logLabel: String {
+        switch self {
+        case .dmgMountFailed: "dmgMountFailed"
+        case .appNotFound: "appNotFound"
+        case .verificationFailed: "verificationFailed"
+        case .installFailed: "installFailed"
+        }
+    }
+}
+
 public enum AppPackageInstallOutcome: Sendable, Equatable {
     /// Replaced in place, appURL points to the new version .app; the restart action is initiated by the App layer.
     case installed(appURL: URL)

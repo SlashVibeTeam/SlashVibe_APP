@@ -19,10 +19,10 @@ public enum SpeechFailure: Error, Sendable, Equatable {
     /// language in Settings". The app never picks another language for the user.
     case languageUnsupported(language: String)
 
-    /// Server messages can contain user text. Only the local category is public.
+    /// Server messages can contain user text. Only the local category and the server's error code are public.
     public var diagnosticName: String {
         switch self {
-        case .server: "server"
+        case .server(let code, _): "server(code: \(code))"
         case .languageUnsupported: "languageUnsupported"
         case .networkUnavailable: "networkUnavailable"
         case .credentialsUnavailable: "credentialsUnavailable"
@@ -50,5 +50,29 @@ public enum SpeechFailure: Error, Sendable, Equatable {
     public var isLanguageUnsupported: Bool {
         if case .languageUnsupported = self { return true }
         return false
+    }
+}
+
+public extension SpeechFailure {
+    /// The only description of a speech error that may reach the system log: the case and the error code. The
+    /// `message` beside a server code is server or plugin text, and an error of an unknown type may quote a response.
+    static func logLabel(for error: any Error) -> String {
+        switch error {
+        case let failure as SpeechFailure:
+            return failure.diagnosticName
+        case let startError as SpeechSessionStartError:
+            if case .server(let code, _) = startError { return "server(code: \(code))" }
+            return "\(startError)"
+        case let capabilitiesError as SpeechCapabilitiesError:
+            if case .server(let code, _) = capabilitiesError { return "server(code: \(code))" }
+            return "\(capabilitiesError)"
+        case let authError as AuthTokenError:
+            return "\(authError)"
+        case let rulesError as SceneRulesError:
+            if case .server(let code, _) = rulesError { return "server(code: \(code))" }
+            return "\(rulesError)"
+        default:
+            return LogErrorLabel.describe(error)
+        }
     }
 }

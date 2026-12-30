@@ -51,7 +51,9 @@ struct DevicePluginAssetCoordinatorTests {
         let installer: StubDevicePluginInstaller
     }
 
-    private func makeEnvironment() -> Environment {
+    private func makeEnvironment(
+        logHandler: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
+    ) -> Environment {
         let manifests = StubDevicePluginManifestSource()
         let configStore = StubDevicePluginConfigStore()
         let enablement = StubDevicePluginEnablementStore()
@@ -60,7 +62,8 @@ struct DevicePluginAssetCoordinatorTests {
             manifestSource: manifests,
             installer: installer,
             configStore: configStore,
-            enablementStore: enablement)
+            enablementStore: enablement,
+            logHandler: logHandler)
         return Environment(
             assets: assets,
             manifests: manifests,
@@ -95,6 +98,61 @@ struct DevicePluginAssetCoordinatorTests {
         #expect(failures.map(\.directoryName) == ["broken", "two"])
         #expect(failures[0].reason.contains("manifestMissing"))
         #expect(failures[1].reason.contains("duplicate"))
+    }
+
+    @Test
+    func scanLogsNameTheFailureWithoutFolderNamesOrManifestText() async {
+        let logs = LogCapture()
+        let environment = makeEnvironment(logHandler: logs.handler)
+        await environment.manifests.setOutcomes([
+            .failed(directoryName: "Private-Folder",
+                    error: .invalidField(field: "config[PRIVATE-KEY].type", reason: "PRIVATE-MARKER")),
+            .loaded(makePlugin(id: "a.dup", folder: "one")),
+            .loaded(makePlugin(id: "a.dup", folder: "Private-Folder-Two")),
+        ])
+
+        await environment.assets.start()
+
+        #expect(logs.messages() == [
+            "plugin.scan failed error=invalidField config[].type",
+            "plugin.scan duplicate id=a.dup skipped",
+        ])
+    }
+
+    @Test
+    func anUninstallFailureIsLoggedByKindWithoutTheErrorText() async throws {
+        let logs = LogCapture()
+        let environment = makeEnvironment(logHandler: logs.handler)
+        await environment.manifests.setOutcomes([.loaded(makePlugin(id: "a.alpha", folder: "alpha"))])
+        await environment.assets.start()
+
+        await environment.installer.setUninstallError(.installFailed("cannot remove /Users/someone/Private-Folder"))
+        await #expect(throws: DevicePluginInstallError.self) {
+            try await environment.assets.uninstall(pluginID: "a.alpha")
+        }
+
+        let messages = logs.messages()
+        #expect(messages.contains("plugin.uninstall failed id=a.alpha error=installFailed"))
+        #expect(!messages.contains { $0.contains("Private-Folder") })
+    }
+
+    @Test
+    func configLogsNameThePluginWithoutTheManifestKey() async throws {
+        let logs = LogCapture()
+        let environment = makeEnvironment(logHandler: logs.handler)
+        let field = try DevicePluginConfigField(key: "PRIVATE-KEY", title: "Key", kind: .string)
+        await environment.manifests.setOutcomes([
+            .loaded(makePlugin(id: "a.alpha", folder: "alpha", config: [field])),
+        ])
+        await environment.assets.start()
+
+        try await environment.assets.setConfigValue(pluginID: "a.alpha", key: "PRIVATE-KEY", value: .string("x"))
+        await environment.configStore.setLoadError(.unreadable("not a values object"))
+        try await environment.assets.setConfigValue(pluginID: "a.alpha", key: "PRIVATE-KEY", value: .string("y"))
+
+        #expect(logs.messages().contains("plugin.config saved id=a.alpha"))
+        #expect(logs.messages().contains { $0.hasPrefix("plugin.config reread failed id=a.alpha error=") })
+        #expect(!logs.messages().contains { $0.contains("PRIVATE-KEY") })
     }
 
     @Test

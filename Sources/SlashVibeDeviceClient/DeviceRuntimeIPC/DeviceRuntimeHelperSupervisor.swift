@@ -38,8 +38,6 @@ public actor DeviceRuntimeHelperSupervisor {
 
     static let helperName = "slashvibe-device-runtime"
 
-    /// Upper limit of a single stderr forward: only a fallback for runaway output; a start failure or fatal runtime error has only a line or two.
-    private static let maximumStderrChunkBytes = 4096
 
     private let client: DeviceRuntimeIPCClient
     private let configuration: Configuration
@@ -144,8 +142,17 @@ public actor DeviceRuntimeHelperSupervisor {
             cleanupSocketDirectory()
             let delay = scheduleRestart()
             log(
-                "deviceRuntime.helper launch failed pid=\(Self.describe(spawnedProcess?.processIdentifier)) attempt=#\(attemptNumber) reason=\(reason) next_in_ms=\(Self.milliseconds(delay))",
+                "deviceRuntime.helper launch failed pid=\(Self.describe(spawnedProcess?.processIdentifier)) attempt=#\(attemptNumber) reason=\(Self.logLabel(for: error)) next_in_ms=\(Self.milliseconds(delay))",
                 .error)
+        }
+    }
+
+    /// What the log says about a failed launch: this file's own cases carry paths, and another error's text can too.
+    private static func logLabel(for error: any Error) -> String {
+        switch error {
+        case SupervisorError.helperMissing: "helperMissing"
+        case SupervisorError.attachTimedOut: "attachTimedOut"
+        default: LogErrorLabel.describe(error)
         }
     }
 
@@ -231,11 +238,11 @@ public actor DeviceRuntimeHelperSupervisor {
         return process
     }
 
-    /// Forward the helper's stderr into the unified log: start failures and fatal runtime errors are written only to stderr, and a release build launched from
-    /// Finder inherits a stderr nobody can read. Take notice rather than error — stderr also carries
-    /// by-design fallback notes (such as the CLI socket being held by another process of the same user), and process-level faults are logged by the exit line as
-    /// error. readabilityHandler calls back on a libdispatch queue; after EOF Foundation keeps
-    /// firing the callback, so the handler must be removed synchronously on the callback thread.
+    /// Record that the helper wrote to stderr, by size only: the text can come from the Swift runtime or a system framework and can quote
+    /// anything, so it never reaches the system log. The helper logs its own failures itself, and the text of a fatal runtime error is in
+    /// the macOS crash report. Notice rather than error: process-level faults are logged by the exit line as error.
+    /// The pipe must still be drained, or a full buffer blocks the helper. readabilityHandler calls back on a libdispatch queue; after
+    /// EOF Foundation keeps firing the callback, so the handler must be removed synchronously on the callback thread.
     private func forwardStderr(_ handle: FileHandle, pid: Int32) {
         let log = log
         handle.readabilityHandler = { handle in
@@ -245,13 +252,7 @@ public actor DeviceRuntimeHelperSupervisor {
                 try? handle.close()
                 return
             }
-            var text = String(decoding: data.prefix(Self.maximumStderrChunkBytes), as: UTF8.self)
-            if data.count > Self.maximumStderrChunkBytes {
-                text += "…"
-            }
-            log(
-                "deviceRuntime.helper stderr pid=\(pid) \(text.trimmingCharacters(in: .newlines))",
-                .notice)
+            log("deviceRuntime.helper stderr pid=\(pid) bytes=\(data.count)", .notice)
         }
     }
 

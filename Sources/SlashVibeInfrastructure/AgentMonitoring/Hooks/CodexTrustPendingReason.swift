@@ -20,4 +20,10 @@ public enum CodexTrustPendingReason: Sendable, Equatable {
         case .trustWriteFailed: return "trustWriteFailed"
         }
     }
+
+    /// The system log's form of `diagnosticText`: the unparsed `--version` output is third-party text and stays out.
+    public var logLabel: String {
+        if case .codexVersionUnparsable = self { return "codexVersionUnparsable" }
+        return diagnosticText
+    }
 }
