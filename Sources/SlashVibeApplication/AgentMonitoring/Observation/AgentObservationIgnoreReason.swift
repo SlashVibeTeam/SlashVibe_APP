@@ -16,4 +16,7 @@ public enum AgentObservationIgnoreReason: Sendable, Equatable {
 
     /// The current scenario can no longer wait for started, and only an activity terminal that cannot be reduced was received.
     case activityStartMissing
+
+    /// `.seen` for a request that is not a reply wait: only an answer ends it.
+    case notAReplyWait
 }

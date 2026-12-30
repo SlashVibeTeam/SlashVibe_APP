@@ -7,13 +7,13 @@ import SlashVibeDomain
 ///
 /// The transcript is the on-disk truth: hooks exist only when SlashVibe is installed and the app is running, while the transcript
 /// is already written to disk when the session happens. Coverage:
-/// - human `user` + `promptId` → turn start (turnKey = promptId).
-/// - A human line whose `turnPromptId` differs from its `promptId` was copied into a rewound conversation: it starts no turn.
+/// - `user` + `promptId` → turn start (turnKey = promptId), whatever the line's `origin`: Claude also starts turns on its
+///   own, for another session's message or a finished background task, and sends the `UserPromptSubmit` hook for them with
+///   the same id. The two channels must agree on the current turn, or the reducer ignores what is placed on the other one.
+/// - A `user` line whose `turnPromptId` differs from its `promptId` was copied into a rewound conversation: it starts no turn.
 /// - `assistant.message.content[].tool_use` → tool / question start.
 /// - `user.message.content[].tool_result` → tool end; `toolUseResult.answers`
 ///   also proves that AskUserQuestion has been answered on the source side.
-/// - Missing origin is let through: `/compact` and context-compression injection likewise have no origin but are real new turns;
-///   those with origin and kind != human (peer / task-notification) are skipped.
 /// - `ai-title` / `custom-title` → session title update (fields are camelCase `aiTitle` /
 ///   `customTitle`; written asynchronously by Claude, often missing at discovery, completed by ingress via reverse location).
 ///
@@ -30,11 +30,25 @@ public enum ClaudeTranscriptParser {
         public var titleUpdate: String?
         public var cwdUpdate: String?
         public var turnKeyUpdate: String?
+        /// `uuid` of a main-chain assistant line of the current turn: the line a desktop turn summary names
+        /// (`summarizes_uuid`, design/agents/claude.md "Reply wait").
+        public var assistantLineID: String?
+        /// What the line's next-step box call (`mcp__ccd_turn__wrap_up`) puts under the reply; nil when the line has no
+        /// such call. The turn's latest call is the one the box shows.
+        public var nextStep: NextStep?
         /// The line is history copied into a rewound conversation's transcript: it starts no turn, and the assistant lines
         /// after it belong to no turn until the next turn start (design/agents/claude.md "Follow").
         public var leavesTurn = false
 
         public init() {}
+    }
+
+    /// What a next-step box call offers the user.
+    public enum NextStep: Sendable, Equatable {
+        /// The call carries no `actions`.
+        case noChoices
+        /// The call carries `actions`, which become buttons; `ask` is its question, nil when it has none.
+        case choices(ask: String?)
     }
 
     /// Parse one line. Assistant lines carry no promptId, and are attributed using the currentTurnKey maintained by ingress.
@@ -120,12 +134,7 @@ public enum ClaudeTranscriptParser {
             return
         }
         guard let promptID = object["promptId"] as? String, !promptID.isEmpty else { return }
-        // Missing origin is let through (/compact and compression injection have no origin but are real new turns);
-        // non-human lines with origin (peer / task-notification) are not user turns.
-        if let origin = object["origin"] as? [String: Any], origin["kind"] as? String != "human" {
-            return
-        }
-        // A rewound conversation's transcript opens with the earlier history copied in. Claude stamps the copied human
+        // A rewound conversation's transcript opens with the earlier history copied in. Claude stamps the copied prompt
         // lines with the new turn's `promptId` and keeps each line's own turn in `turnPromptId`; read as a turn start,
         // the copied turn's end would complete the new turn before it runs.
         if let ownTurn = nonEmpty(object["turnPromptId"] as? String), ownTurn != promptID {
@@ -173,6 +182,7 @@ public enum ClaudeTranscriptParser {
               let turnKey = currentTurnKey else {
             return
         }
+        output.assistantLineID = nonEmpty(object["uuid"] as? String)
         // Turn completion signal: `message.stop_reason == "end_turn"` (carried by both the thinking / text lines,
         // with the reducer idempotent on terminal state; interrupted turns lack this field, so no misjudgment). Emit only when the line carries a text block
         // — thinking comes first and text later, avoiding the thinking line landing completed(text: nil) first
@@ -190,6 +200,7 @@ public enum ClaudeTranscriptParser {
             ))
         }
         guard let blocks = messageBlocks(object["message"]) else { return }
+        output.nextStep = nextStep(blocks)
         for block in blocks where block["type"] as? String == "tool_use" {
             guard let activityKey = nonEmpty(block["id"] as? String),
                   let toolName = nonEmpty(block["name"] as? String),
@@ -233,6 +244,19 @@ public enum ClaudeTranscriptParser {
                 ))
             }
         }
+    }
+
+    /// Claude Desktop's next-step box: the desktop app gives the agent a `wrap_up` tool whose `actions` become buttons under
+    /// its reply (design/agents/claude.md "Reply wait"). The tool is the desktop app's own, with no compatibility promise.
+    static let nextStepToolName = "mcp__ccd_turn__wrap_up"
+
+    private static func nextStep(_ blocks: [[String: Any]]) -> NextStep? {
+        guard let call = blocks.last(where: {
+            $0["type"] as? String == "tool_use" && $0["name"] as? String == nextStepToolName
+        }) else { return nil }
+        let input = call["input"] as? [String: Any]
+        guard (input?["actions"] as? [Any])?.isEmpty == false else { return .noChoices }
+        return .choices(ask: nonEmpty(input?["ask"] as? String).map { String($0.prefix(1_200)) })
     }
 
     private static func parseToolResults(

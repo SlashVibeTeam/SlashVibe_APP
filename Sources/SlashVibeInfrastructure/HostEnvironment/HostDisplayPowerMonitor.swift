@@ -289,7 +289,7 @@ public final class HostDisplayPowerMonitor: @unchecked Sendable {
         return Set(displays.prefix(Int(count)))
     }
 
-    private static func readSystemState() throws -> HostDisplayPowerState {
+    static func readSystemState() throws -> HostDisplayPowerState {
         let displays = try readOnlineDisplayIDs()
         return try aggregate(displays.map { CGDisplayIsAsleep($0) != 0 })
     }

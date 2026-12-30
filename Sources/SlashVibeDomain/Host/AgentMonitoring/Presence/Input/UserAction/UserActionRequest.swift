@@ -2,17 +2,22 @@ import Foundation
 
 /// A reminder request whose main action the user must complete outside SlashVibe.
 ///
-/// Covers the two non-approval forms of MCP elicitation: a form that jumps to the main window, and original-app identity
-/// verification. Opening a link (urlAction) builds no card and only records an ignore reason (codex-contracts.md
-/// "Monitoring point catalog", the MCP login link row). SlashVibe can at most cancel the request on
+/// Covers three requests: an MCP elicitation form that jumps to the main window, an MCP original-app identity
+/// verification, and an agent that ended its turn waiting for the user's reply (Claude's reply wait,
+/// design/agents/claude.md). Opening a link (urlAction) builds no card and only records an ignore reason
+/// (codex-contracts.md "Monitoring point catalog", the MCP login link row). SlashVibe can at most cancel the request on
 /// the user's behalf (decline / cancel); completing the main action must go to the location indicated by
 /// destination.
 public struct UserActionRequest: Sendable, Equatable {
+    /// Requester contract: the requestKey of a reply wait carries this prefix (`ClaudeReplyWaitTracker` builds it) and no
+    /// other user action's does. It tells the reply from a request of the agent's tools that reaches a completed turn.
+    public static let replyWaitKeyPrefix = "claude-reply-wait:"
+
     public let id: UserInputID
     public let requestedAt: Date
 
-    /// The name of the MCP server that initiated the request (wire params `serverName`).
-    /// The basis for the card face attributing "who is asking the user to act"; constant within the same request identity.
+    /// Who asks the user to act: the MCP server that initiated the request (wire params `serverName`), or the agent
+    /// itself for a reply wait. The basis for the card face attribution; constant within the same request identity.
     public let server: String
 
     /// The current response capability confirmed by Application reconciliation;

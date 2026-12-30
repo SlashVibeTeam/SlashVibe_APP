@@ -42,7 +42,8 @@ public enum PresenceInput {
     /// the disposition of one observation relative to an ended record (derived: previously contacted ∧ now not present).
     /// The content fold consumes this judgment to perform a reset or refuse the merge, and does not read the contact ledger directly.
     public enum ContentDecision: Sendable, Equatable {
-        /// The record is present or never contacted: normal content merge.
+        /// Normal content merge: the record is present or never contacted, or it has ended and the input touches only its
+        /// reply wait (the pending wait's resolution, or a declaration of a session whose wait is pending or was seen).
         case merge
         /// The record has ended and this one cannot reopen it: the content fold refuses the merge. `duplicate` true means
         /// replay / duplicate (non-direct evidence and fact time not earlier than the expiry), otherwise it is stale.
@@ -87,6 +88,9 @@ public enum PresenceInput {
         if row.facts.isPresent(index.judgmentClocks(for: observation.sessionID.product), policy: policy) {
             return .merge
         }
+        if resolvesReplyWait(observation, in: index) {
+            return .merge
+        }
         let expiry = row.facts.expiry(policy: policy) ?? .distantPast
         let duplicate = observation.evidence != .directEvent && observation.occurredAt >= expiry
         guard observation.evidence == .directEvent, observation.occurredAt >= expiry else {
@@ -96,9 +100,29 @@ public enum PresenceInput {
         case .session(.ended), .session(.monitoringRevoked), .session(.approvalPolicy), .session(.surface),
              .session(.approvalDialogsClosed):
             return .stale(duplicate: duplicate)
-        case .session, .turn, .activity:
+        case .session(.started), .session(.descriptor), .session(.jumpAnchor):
+            // Opening or resuming the conversation answers nothing, and the source does not send the wait again: a
+            // rebuild would lose it, and with it that the user has seen it.
+            return holdsReplyWait(observation.sessionID, in: index) ? .merge : .revive
+        case .turn, .activity:
             return .revive
         }
+    }
+
+    private static func holdsReplyWait(_ sessionID: SessionID, in index: AgentPresenceIndex) -> Bool {
+        guard let turn = index.allPresences[sessionID]?.currentMainTurn, case .completed = turn.state else { return false }
+        return turn.activityLog.isReplyWaitSeen
+            || turn.inputInbox.pendingUserActions.contains { AgentObservationReducer.isReplyWait($0.id, on: turn) }
+    }
+
+    /// The end of a pending reply wait is merged into an ended record too: the session end keeps the wait, a probe can bring
+    /// it back on screen, and the source reports the end of a wait only once. It is no contact, so it reopens nothing.
+    private static func resolvesReplyWait(_ observation: AgentObservation, in index: AgentPresenceIndex) -> Bool {
+        guard case .activity(let turnKey, .userInput(let input)) = observation.payload,
+              case .resolved = input.update,
+              let turn = index.allPresences[observation.sessionID]?
+                  .turns[TurnID(sessionID: observation.sessionID, turnKey: turnKey)] else { return false }
+        return AgentObservationReducer.acceptsAfterTurnEnd(input, turn: turn)
     }
 
     /// Record the input onto the presence row's contact ledger (`SessionPresenceRecord.facts`).

@@ -80,6 +80,34 @@ import Testing
     }
 
     @Test
+    func unrecognizedTurnSummaryIsReportedOnceAsDrift() async throws {
+        // A status_category the reader does not know is no reply wait; the owner leaves one warning, without the value,
+        // however many entries carry it and however often the store is read again.
+        let orgDir = storeDir
+            .appendingPathComponent("account-uuid", isDirectory: true)
+            .appendingPathComponent("org-uuid", isDirectory: true)
+        try FileManager.default.createDirectory(at: orgDir, withIntermediateDirectories: true)
+        for cliSessionID in ["drift-1", "drift-2"] {
+            let entry: [String: Any] = [
+                "sessionId": "local_\(cliSessionID)",
+                "cliSessionId": cliSessionID,
+                "cwd": "/tmp/proj",
+                "postTurnSummary": ["status_category": "on_hold", "needs_action": "", "summarizes_uuid": "line-1"],
+            ]
+            try Data(try JSONSerialization.data(withJSONObject: entry))
+                .write(to: orgDir.appendingPathComponent("local_\(cliSessionID).json"))
+        }
+        let source = ClaudeGUISessionStoreOwner(directoryURL: storeDir, projectsRootURL: projectsRoot)
+        defer { Task { await source.shutdown() } }
+
+        await source.activate()
+        await eventuallyHolds("the store has been read") { await source.guiSnapshot().isRead }
+        await source.reconcile()
+
+        #expect(await source.reportedDriftReasons() == ["postTurnSummary with an unknown status_category"])
+    }
+
+    @Test
     func guiFireSessionIDStripsLocalPrefixAndSkipsArchived() async throws {
         // jump fire reverse lookup:
         // GUI `sessionId` with the `local_` prefix stripped (the GUI's in-memory dedup key); archived / entry missing /

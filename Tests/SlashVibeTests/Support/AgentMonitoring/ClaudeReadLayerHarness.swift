@@ -80,6 +80,10 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
         livePIDs: @escaping @Sendable () -> [Int32] = { [6001] },
         appRunning: any AgentAppRunStateSource = MutableAppRunning(false),
         anchorResolver: @escaping @Sendable (SessionID) async -> JumpAnchor? = { _ in nil },
+        conversationSight: @escaping @Sendable (String) async -> ClaudeConversationSight = { _ in
+            .notSeen(reason: "not driven by this test")
+        },
+        claudeActivations: @escaping @Sendable () -> AsyncStream<Void> = { AsyncStream { $0.finish() } },
         registryLivePIDs: @escaping @Sendable () -> [Int32] = { [] },
         registryProcessStartTime: @escaping @Sendable (pid_t) -> Date? = { _ in nil },
         clock: @escaping @Sendable () -> Date = { Date() },
@@ -132,6 +136,8 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
             tailPool: tailPool,
             reachability: reachability,
             anchorResolver: anchorResolver,
+            conversationSight: conversationSight,
+            claudeActivations: claudeActivations,
             clock: clock
         )
         await ingress.activate()
@@ -289,7 +295,8 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
             .write(to: dirs.sessionsDir.appendingPathComponent("\(pid).json"))
     }
 
-    /// Writes a GUI store entry: `<guiStoreDir>/<account>/<org>/local_<sid>.json`.
+    /// Writes a GUI store entry: `<guiStoreDir>/<account>/<org>/local_<sid>.json`. `extraFields` adds or overrides
+    /// top-level keys (the turn summary fields of a reply wait, for example).
     @discardableResult
     static func writeGuiEntry(
         dirs: ClaudeReadLayerFixtureDirs,
@@ -300,7 +307,8 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
         createdAt: Date? = nil,
         isArchived: Bool = false,
         guiSessionID: String? = nil,
-        priorCliSessionIDs: [String] = []
+        priorCliSessionIDs: [String] = [],
+        extraFields: [String: Any] = [:]
     ) throws -> URL {
         let guiSessionID = guiSessionID ?? cliSessionID
         let orgDir = dirs.guiStoreDir
@@ -321,6 +329,7 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
         if let createdAt {
             entry["createdAt"] = createdAt.timeIntervalSince1970 * 1_000
         }
+        entry.merge(extraFields) { _, extra in extra }
         let url = orgDir.appendingPathComponent("local_\(guiSessionID).json")
         try Data(try JSONSerialization.data(withJSONObject: entry)).write(to: url)
         return url

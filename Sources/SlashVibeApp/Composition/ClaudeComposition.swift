@@ -22,6 +22,12 @@ enum ClaudeComposition {
             bundleIdentifier: AgentAppRunningDetector.claudeDesktopBundleIdentifier)
         /// When a process started: the probe binds a session to the process that holds it by pid and launch time.
         var processStartTime: @Sendable (pid_t) -> Date? = { ProcessStartTime.forPID($0) }
+        /// Whether a desktop conversation is what the user is looking at, by its GUI session id, and each time the desktop
+        /// app comes to the front: together they decide whether a reply wait was seen without being opened.
+        var conversationSight: @Sendable (String) async -> ClaudeConversationSight = {
+            await ClaudeConversationSight.read(guiSessionID: $0)
+        }
+        var claudeActivations: @Sendable () -> AsyncStream<Void> = { ClaudeConversationSight.claudeActivations() }
         /// The statusLine usage integration: its socket and its cache, and where the desktop app keeps its usage.
         var statusLineSocket: URL = AgentMonitorPaths.claudeStatusLineSocketURL()
         var quotaCacheFile: URL = AgentMonitorPaths.stateDirectory().appendingPathComponent("claude-quota-cache.json")
@@ -64,7 +70,9 @@ enum ClaudeComposition {
             registryManifest: registrySource,
             tailPool: fileTailPool,
             reachability: reachability,
-            anchorResolver: { [anchorResolver] sessionID in await anchorResolver.anchor(for: sessionID) }
+            anchorResolver: { [anchorResolver] sessionID in await anchorResolver.anchor(for: sessionID) },
+            conversationSight: inputs.conversationSight,
+            claudeActivations: inputs.claudeActivations
         )
         // Engine registration (done when Composition assembles an owner; the engine knows no business logic): the 3s group is the tail,
         // the 10s group the GUI store / registry TTL.

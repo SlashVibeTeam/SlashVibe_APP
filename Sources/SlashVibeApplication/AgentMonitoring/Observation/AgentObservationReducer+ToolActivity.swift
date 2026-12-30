@@ -31,9 +31,13 @@ extension AgentObservationReducer {
             // Late terminal activity fills in history (design/reduction.md "Activity"): when the turn is terminal,
             // a late .ended / .failed of an existing tool is let through, for the merge rules to handle (for example,
             // the .aborted placeholder produced by force-close is refined by the real terminal state), and it closes a
-            // plan approval the completed turn kept. A new activity start and late updates of userInput are still rejected.
+            // plan approval the completed turn kept. A new activity start is still rejected, and so is every user-input
+            // update but those of a reply wait (`acceptsAfterTurnEnd`).
             if case .tool = activityObs, isTerminalUpdate, existsInLog {
                 // fall through to reduceTool
+            } else if case .userInput(let uiObs) = activityObs,
+                      Self.acceptsAfterTurnEnd(uiObs, turn: turn) {
+                // fall through to reduceUserInput
             } else {
                 return ignore(observation, reason: .turnAlreadyTerminal, in: registry)
             }
@@ -52,6 +56,29 @@ extension AgentObservationReducer {
                 turn: turn, observationState: observationState,
                 presence: presence, in: registry
             )
+        }
+    }
+
+    /// A reply wait: the agent ended its turn waiting for the user's reply, asked as a user action on the completed turn
+    /// under a reply-wait key (design/reduction.md "How a turn ends"). The turn's end and the session's end do not answer
+    /// it; the user seeing it does (`UserInputResolution.seen`). Any other user action there, such as an MCP request that
+    /// arrives late, is none.
+    static func isReplyWait(_ id: UserInputID, on turn: Turn) -> Bool {
+        guard case .completed = turn.state else { return false }
+        return id.kind == .userAction && id.requestKey.hasPrefix(UserActionRequest.replyWaitKeyPrefix)
+    }
+
+    /// The user-input updates a terminal turn still takes: a reply wait, and its resolution while it is pending.
+    static func acceptsAfterTurnEnd(_ uiObs: UserInputActivityObservation, turn: Turn) -> Bool {
+        let id = UserInputID(turnID: turn.id, kind: uiObs.kind, requestKey: uiObs.requestKey)
+        guard isReplyWait(id, on: turn) else { return false }
+        switch uiObs.update {
+        case .requested:
+            return true
+        case .resolved:
+            return turn.activityLog.findUserInput(activityID: id.activityID)?.isPending == true
+        case .questionAnswers:
+            return false
         }
     }
 

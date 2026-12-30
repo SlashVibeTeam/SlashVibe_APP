@@ -32,7 +32,7 @@ Discover from a live registry match or running Desktop membership. Missing activ
 | GUI member with no transcript | Use creation time or discovery time for the start. Age by list activity or discovery time. Archive ends the card. |
 | Tracked transcript | Disappearance ends the session. Archive alone leaves retirement to liveness. |
 | Desktop rewind | End the ID listed in `priorCliSessionIds` immediately. Its old transcript survives and would otherwise leave two cards. |
-| Copied history in a rewound transcript | A human line whose `turnPromptId` differs from its `promptId` starts no turn, and the assistant lines after it belong to no turn until the next turn start. Claude stamps copied lines with the new turn's `promptId`, so the copied `end_turn` would otherwise complete the new turn and every request in it would be refused. A copied line without a `turnPromptId` is not recognized. |
+| Copied history in a rewound transcript | A `user` line whose `turnPromptId` differs from its `promptId` starts no turn, and the assistant lines after it belong to no turn until the next turn start. Claude stamps copied lines with the new turn's `promptId`, so the copied `end_turn` would otherwise complete the new turn and every request in it would be refused. A copied line without a `turnPromptId` is not recognized. |
 
 ### Record reading
 
@@ -40,12 +40,12 @@ Replay from the last main prompt or the beginning if absent. Skip sidechains. A 
 
 | Transcript evidence | Meaning |
 |---|---|
-| Human or unspecified origin with `promptId` | Start a turn. Exclude tool results and interruption messages even though they also use the user role. A line copied by a desktop rewind starts no turn ([Follow](#follow)) but still counts as a prompt. |
+| `user` line with `promptId`, whatever its `origin` | Start a turn. Another session's message and a finished background task start turns too, and `UserPromptSubmit` reports them with the same ID, so both channels name the same current turn. Exclude tool results and interruption messages even though they also use the user role. A line copied by a desktop rewind starts no turn ([Follow](#follow)). |
 | Assistant `tool_use`, then user `tool_result` | Tool start and end. `toolUseResult.answers` resolves a question. |
 | `ai-title` or `custom-title` | Session title |
 | Assistant `end_turn` with reply text | Completion |
 
-A turn's prompt is all text blocks of the line, joined. `ClaudeUserPromptText` removes the context Claude Code and the desktop app inject into the user message (`system-reminder`, `side-sessions-event`, `task-notification`, `artifact-view-context`, `<artifact-content-authored-by-others/>`, `command-message`, local command and shell output, a `<!-- reply` comment) before the 1,200-character cap; the `UserPromptSubmit` hook prompt follows the same rule. Pasted text, a slash command's name and arguments, shell input and another session's message lose only their tags. An unknown tag, or a context tag inside a typed line, stays as text. A prompt with nothing typed left has no prompt.
+A turn's prompt is all text blocks of the line, joined. `ClaudeUserPromptText` removes the context Claude Code and the desktop app inject into the user message (`system-reminder`, `side-sessions-event`, `task-notification`, `artifact-view-context`, `<artifact-content-authored-by-others/>`, `command-message`, local command and shell output, a `<!-- reply` comment) before the 1,200-character cap; the `UserPromptSubmit` hook prompt follows the same rule. Pasted text, a slash command's name and arguments, shell input and another session's message lose only their tags; a peer session's message also loses the sentence the transcript puts before it and the instructions after it. An unknown tag, or a context tag inside a typed line, stays as text. A prompt with nothing typed left has no prompt.
 
 ### Live events
 
@@ -55,7 +55,7 @@ Take `permission_mode` from handled events except elicitation and its result. Th
 
 ## How events become turns
 
-Use session, human prompt and tool-use IDs. Permission requests omit tool IDs. Match the same turn's preceding tool by name and operation. Use a question's native ID or its text.
+Use session, prompt and tool-use IDs. Permission requests omit tool IDs. Match the same turn's preceding tool by name and operation. Use a question's native ID or its text.
 
 ### Judgment
 
@@ -87,6 +87,31 @@ A blocking `ExitPlanMode` permits [plan decisions](../reduction.md#plan-approval
 
 Unknown options send nothing. Successful submission or the matching tool's success or failure closes the request.
 
+#### Reply wait
+
+A Desktop turn can end asking the user, with choices in the next-step box or in plain text. The choices are in the transcript; a plain ask is marked only in the conversation's `local_*.json`. A terminal session has no list entry, so a CLI card stays completed with the reply text.
+
+| List entry field | Meaning |
+|---|---|
+| `postTurnSummary` | Written seconds after a turn ends: `status_category` (`completed`, `review_ready`, `blocked`), `needs_action` (the ask) and `summarizes_uuid` (the assistant line it describes) |
+| `lastAssistantUuid`, `lastAssistantCliSessionId` | The latest assistant line and its CLI session |
+| `turnOpenAt` | A number while a turn is open. Absent or null means closed. |
+| `lastTurnEdgeAt`, `lastFocusedAt` | Epoch ms of the latest turn edge, and of the user navigating into the conversation or its page going from hidden to visible (the window was covered, hidden or minimized), not of the window only getting focus |
+
+- **Current.** An archived conversation, an open turn, or a `lastAssistantCliSessionId` (when present) other than the entry's rules out every wait. Otherwise `ClaudeGUIReplyWait` reads a `blocked` summary as a wait when it describes `lastAssistantUuid`. Anything else is no blocked summary, and so is an unknown shape or category, which logs one `claudeGuiStore.drift` warning per reason; the reason names the kind of drift, never the unknown value.
+- **Placement.** `ClaudeReplyWaitTracker` re-decides after every transcript batch and list delivery. It places the wait on the current main turn only after the transcript shows that turn completed and the Mac has been [read](#reply-wait), and only with a list entry that rules nothing out. A turn with [choices](#reply-wait) and an ask needs no summary: the wait names the latest main-chain assistant line. Any other turn needs a blocked summary whose `summarizes_uuid` is that line, so a stale summary never lands on a later turn. The request is a `sourceOnly` user action keyed `claude-reply-wait:<assistant line uuid>#<n>` with the call's `ask` or the summary's `needs_action`, dated when the reply came out and accepted by a completed turn ([turn rules](../reduction.md#turn)). The `claude-reply-wait:` prefix is what sets it apart from an MCP form or URL request, which names the main turn and is refused once that turn completed. A blocked summary written later for the same line is the same wait.
+- **Choices.** Desktop's `mcp__ccd_turn__wrap_up` tool turns its `actions` into buttons under its `ask`. `ClaudeTranscriptParser` reads each such call, and the turn's last one decides whether the turn offers choices. Choices without an `ask` wait only through a blocked summary. A prompt that follows the completion under the same turn ID, as older Claude Code wrote a reply, starts over: the earlier choices no longer count. The device cannot press them and offers Open on Mac.
+- **Seen.** A reply the user has seen stops waiting, with or without choices, and its card is IDLE rather than READY. It resolves as `seen`, and [only a later reply](../reduction.md#how-a-turn-ends) waits again. Anything unreadable is not seen; a `replyWait.unseen` log line says why. Two things count:
+
+| Seen | Read from |
+|---|---|
+| Opened on the Mac since the turn ended | `lastFocusedAt` later than `lastTurnEdgeAt`, in an entry whose `lastAssistantUuid` is the reply's line |
+| In front | Read when the transcript first shows the completion, also once after an app restart, and again while the reply waits each time Claude becomes the frontmost app: the screen is neither locked nor asleep and Claude is frontmost with its Accessibility focus in this conversation's page. The newest `lastFocusedAt` does not say this: Desktop keeps it when the user goes to another page. |
+
+Only the Mac stamp is persisted, in Desktop's file. That a reply was found in front is kept in memory, so after an app restart it can wait again, until its conversation is found in front again.
+
+- **End.** Besides being seen, a new main turn replaces it. Whatever rules out every wait, archive and an open turn included, resolves it at source, and so does a reply under the same turn ID. A wait from a summary also resolves when the summary stops being current. A missing list entry is unknown, not an end. A session end does not end a reply wait, and resuming the conversation or switching monitoring off and on keeps it, seen or not ([rules](../reduction.md#how-a-turn-ends)). A restarted tail resends the placed wait after its replay shows the turn's end.
+
 #### JumpAnchor
 
 A hook can supply the application or terminal. At discovery prefer the live registry's terminal via its TTY and parents, then a matching Desktop entry. A held session may have no jump target. Later Desktop membership can fill that gap. A later terminal attachment does not replace a target.
@@ -103,7 +128,7 @@ Follow [shared consent](../mechanisms.md#startup-pause-and-exit). Disabling Clau
 
 ### Side channels
 
-Count only main human prompts as defined [above](#record-reading). Count usage from observed transcript lines.
+Count only the main prompts the user sent: a [turn start](#record-reading) whose `origin` is human or unspecified, and a prompt a desktop rewind copied. Count usage from observed transcript lines.
 
 #### Quota observation (Claude statusLine)
 
@@ -118,7 +143,7 @@ Preserve the user's original command, streams and exit status. Restore it on uni
 | Recurring source | Purpose |
 |---|---|
 | Claude process and Desktop, `~/.claude/sessions/<pid>.json` | Presence and terminal ownership |
-| `~/Library/Application Support/Claude*/claude-code-sessions/**/local_*.json` | List and return target |
+| `~/Library/Application Support/Claude*/claude-code-sessions/**/local_*.json` | List, return target and reply wait |
 | `~/.claude/projects/**/*.jsonl` | Turns and usage |
 | Settings, `state/claude-code.sock` and `state/claude-quota.sock` | Hook health and separate event and quota channels |
 | `state/claude-quota-cache.json` (0600, 16 KiB), Desktop `Cache/Cache_Data/*_0` and `plan-usage-history.json` | Restore and reconcile quota |

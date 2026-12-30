@@ -51,6 +51,8 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
     private var isReconciling = false
     /// State edge of the manifest truncation log (log once on entering the truncated state, reset on leaving).
     private var hasLoggedManifestTruncation = false
+    /// Reply-wait summaries the reader did not recognize (format drift), each reason reported once.
+    private var reportedDrift: Set<String> = []
 
     public init(
         directoryURL: URL,
@@ -281,6 +283,7 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
         for entry in manifest {
             seenKeys.insert(entry.cliSessionID)
             snapshotByCliSessionID[entry.cliSessionID] = entry
+            logDriftIfNeeded(entry)
             deliver(manifestEntry(for: entry))
         }
         for key in snapshotByCliSessionID.keys where !seenKeys.contains(key) {
@@ -299,6 +302,7 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
                 }
                 continue
             }
+            logDriftIfNeeded(entry)
             snapshotByCliSessionID[entry.cliSessionID] = entry
             deliver(manifestEntry(for: entry))
             trimManifest()
@@ -348,6 +352,23 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
         } else if !truncated {
             hasLoggedManifestTruncation = false
         }
+    }
+
+    /// Drift observation (isolated section, no IO): a `postTurnSummary` the reader does not recognize places no reply
+    /// wait, and a warning per reason says that the desktop app's list format moved.
+    private func logDriftIfNeeded(_ entry: ClaudeCodeGUISessionEntry) {
+        guard case .unrecognized(let reason) = entry.replyWait,
+              reportedDrift.insert(reason).inserted else { return }
+        SlashVibeLog.log(
+            "claudeGuiStore.drift \(reason) (the summary places no reply wait; recalibrate the summary reading)",
+            category: .agent,
+            level: .warning
+        )
+    }
+
+    /// Test observation surface: the drift reasons already reported.
+    func reportedDriftReasons() -> Set<String> {
+        reportedDrift
     }
 
     private func manifestEntry(for entry: ClaudeCodeGUISessionEntry) -> SessionManifestEntry {

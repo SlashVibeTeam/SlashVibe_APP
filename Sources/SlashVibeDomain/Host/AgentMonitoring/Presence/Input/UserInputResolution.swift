@@ -2,8 +2,9 @@ import Foundation
 
 /// The reason a user input request has stopped waiting.
 ///
-/// A resolution can be produced only after a SlashVibe writeback succeeds or the source explicitly reports the request resolved.
-/// Presence records the business result, not which UI the user used to complete the operation.
+/// A resolution can be produced only after a SlashVibe writeback succeeds, the source explicitly reports the request resolved,
+/// or the user has seen a reply wait. Presence records the business result, not which UI the user used to complete the
+/// operation.
 public enum UserInputResolution: Sendable, Equatable {
     /// Approval was resolved with an explicit decision; the result can come from SlashVibe or the original agent.
     case approval(decision: ApprovalDecision, at: Date)
@@ -17,10 +18,14 @@ public enum UserInputResolution: Sendable, Equatable {
     /// The request is no longer waiting in the original agent, but the specific answer or decision is unknown.
     case resolvedAtSource(at: Date)
 
+    /// A reply wait (a user action on a completed turn) the user has seen. Nothing was answered, and it does not wait
+    /// again (design/reduction.md "How a turn ends").
+    case seen(at: Date)
+
     public var resolvedAt: Date {
         switch self {
         case .approval(_, let at), .questionAnswered(let at),
-             .userActionDismissed(_, let at), .resolvedAtSource(let at):
+             .userActionDismissed(_, let at), .resolvedAtSource(let at), .seen(let at):
             return at
         }
     }

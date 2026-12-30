@@ -117,6 +117,130 @@ import SlashVibeDomain
         #expect(ClaudeCodeGUISessionStoreReader(directoryURL: root).readSessions() == .read([]))
     }
 
+    /// Desktop's `postTurnSummary` against the entry's own turn fields: only a blocked summary of the latest assistant
+    /// line, with no turn open, in a conversation not archived, is a reply wait; a summary the reader does not know, or
+    /// a blocked one whose turn fields cannot be compared, is drift, never a wait. The conversation counts as opened on the Mac
+    /// only when the user navigated into it after the turn ended.
+    enum SummaryRow: String, CaseIterable, Sendable {
+        case blockedCurrent
+        case blockedSummaryOfAnEarlierLine
+        case blockedWhileATurnIsOpen
+        case blockedForAnotherCliSession
+        case completed
+        case reviewReady
+        case unknownCategory
+        case summaryNotAnObject
+        case blockedWithoutAsk
+        case blockedWithoutLastAssistantUuid
+        case blockedWithNullTurnOpenAt
+        case blockedWithTurnOpenAtOfAnotherType
+        case blockedInAnArchivedConversation
+        case blockedOpenedAfterTheTurnEnded
+        case blockedOpenedBeforeTheTurnEnded
+        case blockedOpenedWithoutATurnEdge
+        case absent
+
+        var fields: [String: Any] {
+            var fields: [String: Any] = [
+                "cliSessionId": "cli-1",
+                "lastAssistantUuid": "line-2",
+                "lastAssistantCliSessionId": "cli-1",
+            ]
+            func summary(_ category: String, ask: String = "", line: String = "line-2") -> [String: Any] {
+                ["status_category": category, "needs_action": ask, "status_detail": "", "summarizes_uuid": line]
+            }
+            switch self {
+            case .blockedCurrent:
+                fields["postTurnSummary"] = summary("blocked", ask: "Choose a database to continue.")
+            case .blockedSummaryOfAnEarlierLine:
+                fields["postTurnSummary"] = summary("blocked", ask: "Choose a database to continue.", line: "line-1")
+            case .blockedWhileATurnIsOpen:
+                fields["postTurnSummary"] = summary("blocked", ask: "Choose a database to continue.")
+                fields["turnOpenAt"] = 1_783_000_000_000.0
+            case .blockedForAnotherCliSession:
+                fields["postTurnSummary"] = summary("blocked", ask: "Choose a database to continue.")
+                fields["lastAssistantCliSessionId"] = "cli-0"
+            case .completed:
+                fields["postTurnSummary"] = summary("completed")
+            case .reviewReady:
+                fields["postTurnSummary"] = summary("review_ready")
+            case .unknownCategory:
+                fields["postTurnSummary"] = summary("on_hold", ask: "Choose a database to continue.")
+            case .summaryNotAnObject:
+                fields["postTurnSummary"] = "blocked"
+            case .blockedWithoutAsk:
+                fields["postTurnSummary"] = summary("blocked")
+            case .blockedWithoutLastAssistantUuid:
+                fields["postTurnSummary"] = summary("blocked", ask: "Choose a database to continue.")
+                fields["lastAssistantUuid"] = nil
+            case .blockedWithNullTurnOpenAt:
+                fields["postTurnSummary"] = summary("blocked", ask: "Choose a database to continue.")
+                fields["turnOpenAt"] = NSNull()
+            case .blockedWithTurnOpenAtOfAnotherType:
+                fields["postTurnSummary"] = summary("blocked", ask: "Choose a database to continue.")
+                fields["turnOpenAt"] = "1783000000000"
+            case .blockedInAnArchivedConversation:
+                fields["postTurnSummary"] = summary("blocked", ask: "Choose a database to continue.")
+                fields["isArchived"] = true
+            case .blockedOpenedAfterTheTurnEnded:
+                fields["postTurnSummary"] = summary("blocked", ask: "Choose a database to continue.")
+                fields["lastTurnEdgeAt"] = 1_783_000_000_000.0
+                fields["lastFocusedAt"] = 1_783_000_060_000.0
+            case .blockedOpenedBeforeTheTurnEnded:
+                fields["postTurnSummary"] = summary("blocked", ask: "Choose a database to continue.")
+                fields["lastTurnEdgeAt"] = 1_783_000_000_000.0
+                fields["lastFocusedAt"] = 1_782_999_940_000.0
+            case .blockedOpenedWithoutATurnEdge:
+                fields["postTurnSummary"] = summary("blocked", ask: "Choose a database to continue.")
+                fields["lastFocusedAt"] = 1_783_000_060_000.0
+            case .absent:
+                break
+            }
+            return fields
+        }
+
+        var opened: ClaudeGUIOpened {
+            switch self {
+            case .blockedOpenedAfterTheTurnEnded: .sinceTurnEnd(replyLineID: "line-2")
+            case .blockedOpenedWithoutATurnEdge: .unreadable(reason: "no lastTurnEdgeAt number")
+            default: .notSinceTurnEnd
+            }
+        }
+
+        var expected: ClaudeGUIReplyWait {
+            switch self {
+            case .blockedCurrent, .blockedWithNullTurnOpenAt, .blockedOpenedBeforeTheTurnEnded,
+                 .blockedOpenedWithoutATurnEdge, .blockedOpenedAfterTheTurnEnded:
+                .waiting(ask: "Choose a database to continue.", summarizedLineID: "line-2")
+            case .blockedWhileATurnIsOpen, .blockedForAnotherCliSession, .blockedInAnArchivedConversation:
+                .ruledOut
+            case .blockedSummaryOfAnEarlierLine, .completed, .reviewReady, .absent:
+                .none
+            case .unknownCategory:
+                .unrecognized("postTurnSummary with an unknown status_category")
+            case .summaryNotAnObject:
+                .unrecognized("postTurnSummary without a status_category string")
+            case .blockedWithoutAsk:
+                .unrecognized("blocked postTurnSummary without needs_action or summarizes_uuid")
+            case .blockedWithoutLastAssistantUuid:
+                .unrecognized("blocked postTurnSummary without lastAssistantUuid")
+            case .blockedWithTurnOpenAtOfAnotherType:
+                .unrecognized("blocked postTurnSummary with a turnOpenAt that is neither a number nor null")
+            }
+        }
+    }
+
+    @Test(arguments: SummaryRow.allCases)
+    func turnSummaryIsAReplyWaitOnlyWhenBlockedAndCurrent(row: SummaryRow) throws {
+        let root = try makeStoreDir()
+        try writeEntry(root: root, account: "a", org: "o", name: "local_cli-1.json", fields: row.fields)
+
+        let entry = try #require(ClaudeCodeGUISessionStoreReader(directoryURL: root).readAllSessions().value?.first)
+
+        #expect(entry.replyWait == row.expected)
+        #expect(entry.opened == row.opened)
+    }
+
     // MARK: - Helpers
 
     private func makeStoreDir() throws -> URL {

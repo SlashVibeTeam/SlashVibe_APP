@@ -26,7 +26,7 @@ public struct AgentTaskBoardProjection: Sendable {
     private func screenStatus(for presence: AgentPresence) -> PresenceStatus {
         if presence.status == .completed,
            let endedAt = Self.completionDate(of: presence),
-           endedAt <= readyCompletionAfter {
+           endedAt <= readyCompletionAfter || presence.currentMainTurn?.activityLog.isReplyWaitSeen == true {
             return .ready // Domain ready maps to Screen IDLE, not Screen READY.
         }
         return presence.status

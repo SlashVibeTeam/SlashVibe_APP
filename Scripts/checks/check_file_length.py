@@ -71,6 +71,7 @@ FILE_BUDGETS: dict[str, int] = {
     "Sources/SlashVibeDeviceRuntimeCore/Transport/POSIXCDCConnection.swift": 473,
     "Sources/SlashVibeInfrastructure/AgentMonitoring/Hooks/HookInstaller.swift": 600,
     "Sources/SlashVibeInfrastructure/AgentMonitoring/Providers/Claude/ClaudeObservationAdapter.swift": 415,
+    "Sources/SlashVibeInfrastructure/AgentMonitoring/ReadLayer/Claude/ClaudeTranscriptIngress.swift": 434,
     "Sources/SlashVibeInfrastructure/AgentMonitoring/ReadLayer/Codex/CodexRolloutParser.swift": 612,
     "Sources/SlashVibeInfrastructure/DevicePlugins/DevicePluginLinkServer.swift": 696,
     "Sources/SlashVibeInfrastructure/Voice/FocusedTextTranscriptPublisher.swift": 657,

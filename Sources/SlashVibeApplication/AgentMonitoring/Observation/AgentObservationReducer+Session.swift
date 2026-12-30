@@ -351,8 +351,8 @@ extension AgentObservationReducer {
         observationState: SessionObservationState,
         in registry: AgentPresenceIndex
     ) -> AgentObservationReduction {
-        let (closed, drainIDs) = resolvingPendingInputs(of: presence, reportedBy: observation) {
-            guard case .approval(let approval) = $0 else { return false }
+        let (closed, drainIDs) = resolvingPendingInputs(of: presence, reportedBy: observation) { request, _ in
+            guard case .approval(let approval) = request else { return false }
             return approval.resolutionAuthority == .toolOrSource && approval.requestedAt < observation.occurredAt
         }
         return commit(
@@ -369,7 +369,7 @@ extension AgentObservationReducer {
     static func resolvingPendingInputs(
         of presence: AgentPresence,
         reportedBy report: AgentObservation,
-        where isOver: (UserInputRequest) -> Bool = { _ in true }
+        where isOver: (UserInputRequest, Turn) -> Bool
     ) -> (presence: AgentPresence, closed: Set<UserInputID>) {
         var next = presence
         var closed: Set<UserInputID> = []
@@ -377,7 +377,8 @@ extension AgentObservationReducer {
             // Two processes can hold one session: what one reports does not answer what another still asks.
             if let asker = turn.executor, let reporter = report.executor,
                (asker.pid, asker.launchTime) != (reporter.pid, reporter.launchTime) { continue }
-            closed.formUnion(turn.activityLog.resolvePendingUserInputs(at: report.occurredAt, where: isOver))
+            let asked = turn
+            closed.formUnion(turn.activityLog.resolvePendingUserInputs(at: report.occurredAt) { isOver($0, asked) })
             next = next.replacingTurn(turn)
         }
         return (next, closed)
@@ -391,7 +392,9 @@ extension AgentObservationReducer {
     ///
     /// An end the source reports directly is final, so it closes what is still pending: a probe can bring the sealed content
     /// back on screen. An end read from persisted records may be temporary (a record file that vanished and returns) and keeps
-    /// the requests, as does turning the provider off, which the source knows nothing about.
+    /// the requests, as does turning the provider off, which the source knows nothing about. A reply wait (`isReplyWait`)
+    /// stays through every one of these: its turn is over and the user can still reply, also after the desktop app ended the
+    /// process of an idle conversation, and its source does not send it again.
     static func endSession(
         _ observation: AgentObservation,
         presence: AgentPresence,
@@ -410,7 +413,9 @@ extension AgentObservationReducer {
         if registry.hasEverBeenInContact(observation.sessionID) {
             sourceEndAt = observation.occurredAt
             if observation.evidence == .directEvent, observation.payload == .session(.ended) {
-                let (closed, drainIDs) = resolvingPendingInputs(of: presence, reportedBy: observation)
+                let (closed, drainIDs) = resolvingPendingInputs(of: presence, reportedBy: observation) { request, turn in
+                    !isReplyWait(request.id, on: turn)
+                }
                 if !drainIDs.isEmpty {
                     next.upsert(presence: closed, state: observationState)
                     effects.append(.drainResponseRoutes(requestIDs: drainIDs))

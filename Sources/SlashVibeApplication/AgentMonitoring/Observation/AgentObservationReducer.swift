@@ -105,7 +105,8 @@ public enum AgentObservationReducer {
     ///   no earlier than the expiry (source-side end ?? computed expiry): the whole record is reset (both rows deleted)
     ///   and then rebuilt from this input by the content row creation rules — a direct activity message then goes on screen via the presence fold recording activity
     ///   contact, and a SessionStart bundle only builds a candidate and waits for evidence. The reset comes before bookkeeping, so that the rebuilt
-    ///   presence row can carry the revival contact;
+    ///   presence row can carry the revival contact. While a reply wait is pending or once it was seen, a SessionStart bundle merges
+    ///   into the ended record instead of resetting it;
     /// - Inputs that cannot reopen (persisted evidence, direct earlier than the expiry, duplicate end / policy snapshot /
     ///   session shape) are refused merging: during the end-not-flipped period old content is sealed, and neither persisted replay nor late traffic gets in.
     /// - The session descriptor (title, working directory) outlives the reset: it names the session, not its content, and the

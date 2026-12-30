@@ -43,6 +43,23 @@ public struct TurnActivityLog: Sendable, Equatable {
         return UserInputInbox(requests: requests, questionAnswers: questionAnswers)
     }
 
+    /// When the user last saw a reply wait of this turn; nil when none was seen.
+    public var replyWaitSeenAt: Date? {
+        activities.compactMap { activity -> Date? in
+            guard case .userInput(let input) = activity, case .seen(let date)? = input.resolution else { return nil }
+            return date
+        }.max()
+    }
+
+    /// Whether the user has seen the turn's latest reply wait: one was seen, and no user action was asked after that.
+    public var isReplyWaitSeen: Bool {
+        guard let seenAt = replyWaitSeenAt else { return false }
+        return !activities.contains { activity in
+            guard case .userInput(let input) = activity, input.request.kind == .userAction else { return false }
+            return input.requestedAt > seenAt
+        }
+    }
+
     /// Insert a new activity; when the same ID exists, merge in place without changing the first-appearance order.
     public mutating func upsert(_ activity: TurnActivity) {
         precondition(

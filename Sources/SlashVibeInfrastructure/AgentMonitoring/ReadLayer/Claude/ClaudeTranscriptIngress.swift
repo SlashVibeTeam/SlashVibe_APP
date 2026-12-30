@@ -46,6 +46,13 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
     /// Jump anchor derivation: registry → pid → tty/host → JumpAnchor, including the GUI deep link
     /// fallback; if none can be derived → nil (an honest none).
     private let anchorResolver: @Sendable (SessionID) async -> JumpAnchor?
+    /// Whether a desktop conversation is what the user is looking at now, asked by its GUI session id when its reply comes
+    /// out and, while it still waits, when Claude comes to the front (design/agents/claude.md "Reply wait"). It must answer
+    /// within a second: at turn end the session's tail waits for it.
+    private let conversationSight: @Sendable (String) async -> ClaudeConversationSight
+    /// One element each time the desktop app becomes the frontmost app. Asked for on every activation of this ingress and
+    /// consumed until it is deactivated.
+    private let claudeActivations: @Sendable () -> AsyncStream<Void>
 
     private var tracked: [String: TrackedTranscript] = [:]
     /// GUI-only sessions (manifest entry `recordPath == nil` — there is a GUI session file but no derivable
@@ -76,6 +83,8 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         /// The latest `approvalDialogsClosedAt` sent on; the manifest re-delivers it with every entry.
         var approvalDialogsClosedAt: Date?
         var tailTask: Task<Void, Never>?
+        /// Whether the current turn waits for the user's reply.
+        var replyWait = ClaudeReplyWaitTracker()
     }
 
     private struct TrackedGUIOnlySession {
@@ -99,6 +108,10 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         tailPool: FileTailPool,
         reachability: ClaudeReachabilityDetector,
         anchorResolver: @escaping @Sendable (SessionID) async -> JumpAnchor? = { _ in nil },
+        conversationSight: @escaping @Sendable (String) async -> ClaudeConversationSight = { _ in
+            .notSeen(reason: "what the Mac shows is unknown")
+        },
+        claudeActivations: @escaping @Sendable () -> AsyncStream<Void> = { AsyncStream { $0.finish() } },
         clock: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.guiManifests = guiManifests
@@ -106,6 +119,8 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         self.tailPool = tailPool
         self.reachability = reachability
         self.anchorResolver = anchorResolver
+        self.conversationSight = conversationSight
+        self.claudeActivations = claudeActivations
         self.clock = clock
 
         let (stream, continuation) = AsyncStream.makeStream(of: [AgentObservation].self)
@@ -146,12 +161,20 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
                 await self.admit(entry, origin: .registry, now: self.clock())
             }
         }
-        consumerTasks = guiTasks + [registryTask]
+        let activations = claudeActivations()
+        let activationTask = Task { [weak self] in
+            for await _ in activations {
+                guard let self else { return }
+                await self.rereadWaitingReplies()
+            }
+        }
+        consumerTasks = guiTasks + [registryTask, activationTask]
     }
 
-    /// Gate deactivated: stop manifest consumption and all tail subscriptions, keeping the `batches` continuation for reuse on
-    /// reactivation. The tracked table is kept (the disk is still the source of truth), and on reactivation `activate()` reattaches tail
-    /// subscriptions and the manifest stream's TTL reconciliation refreshes activity times.
+    /// Gate deactivated: stop manifest and activation consumption and all tail subscriptions, keeping the `batches`
+    /// continuation for reuse on reactivation. The tracked table is kept (the disk is still the source of truth), and on
+    /// reactivation `activate()` reattaches tail subscriptions and the manifest stream's TTL reconciliation refreshes
+    /// activity times.
     public func deactivate() async {
         isStarted = false
         let tasks = consumerTasks
@@ -211,6 +234,7 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         }
         if origin == .gui {
             await endSessionsLeft(byConversationOf: sessionKey, now: now)
+            await reconcileReplyWait(sessionKey: sessionKey, now: now)
         }
     }
 
@@ -485,17 +509,16 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         let task = Task { [weak self] in
             for await increment in increments {
                 guard let self else { return }
-                await self.consume(
-                    lines: increment.lines,
-                    sessionKey: sessionKey,
-                    now: self.clock()
-                )
+                let now = self.clock()
+                await self.consume(lines: increment.lines, sessionKey: sessionKey, now: now)
+                await self.reconcileReplyWait(sessionKey: sessionKey, now: now)
             }
             // A consumer-initiated stop (stop / eviction / shutdown) does not count as file vanished.
             guard !Task.isCancelled else { return }
             await self?.handleTailEnded(sessionKey: sessionKey)
         }
         tracked[sessionKey]?.tailTask = task
+        tracked[sessionKey]?.replyWait.restartReplay()
     }
 
     /// Line increments → parser → observation batch (one batch per session; the reducer is idempotent, and batch boundaries across sessions
@@ -512,6 +535,7 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
                 currentTurnKey: updated.currentTurnKey
             )
             batch.append(contentsOf: output.observations)
+            updated.replyWait.read(output, previousTurnKey: updated.currentTurnKey)
             if let turnKey = output.turnKeyUpdate {
                 updated.currentTurnKey = turnKey
             }
@@ -528,6 +552,44 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         tracked[sessionKey] = updated
         if !batch.isEmpty {
             batchesContinuation.yield(batch)
+        }
+    }
+
+    // MARK: - Reply wait
+
+    /// Re-decides the session's reply wait (`ClaudeReplyWaitTracker`) after a transcript batch or a GUI list delivery.
+    /// The list entry is read first: the tail can advance the tracked state and eviction can drop it during that read.
+    private func reconcileReplyWait(sessionKey: String, now: Date) async {
+        let entry = await guiSessionEntry(forCliSessionID: sessionKey)
+        guard var session = tracked[sessionKey] else { return }
+        // Only a listed conversation can be in front, so one the list has not delivered yet is read once it has.
+        if let entry, let reply = session.replyWait.takeUnreadTurnEnd(currentTurnKey: session.currentTurnKey) {
+            tracked[sessionKey] = session
+            let sight = await conversationSight(entry.sessionID)
+            // The read suspends: the tracker takes the answer only for the reply it was asked for, and the wait is
+            // decided again from what the transcript and the list say now.
+            tracked[sessionKey]?.replyWait.noteSight(sight, replyLineID: reply)
+            return await reconcileReplyWait(sessionKey: sessionKey, now: now)
+        }
+        let sessionID = SessionID(product: .claudeCode, productSessionID: sessionKey)
+        let batch = session.replyWait.reconcile(entry, currentTurnKey: session.currentTurnKey, sessionID: sessionID, now: now)
+        tracked[sessionKey] = session
+        if !batch.isEmpty { batchesContinuation.yield(batch) }
+    }
+
+    /// Claude came to the front, which by itself stamps nothing in the list. Each reply still waiting is looked for, the
+    /// newest first, until one is in front: only one conversation can be. A Claude that answers slowly ends the round.
+    private func rereadWaitingReplies() async {
+        let waiting = tracked.compactMap { sessionKey, session in
+            session.replyWait.unseenReply(currentTurnKey: session.currentTurnKey).map { (sessionKey: sessionKey, reply: $0) }
+        }.sorted { $0.reply.repliedAt > $1.reply.repliedAt }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        for (sessionKey, reply) in waiting {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+            guard let entry = await guiSessionEntry(forCliSessionID: sessionKey),
+                  await conversationSight(entry.sessionID) == .inFront, !Task.isCancelled else { continue }
+            tracked[sessionKey]?.replyWait.noteSight(.inFront, replyLineID: reply.lineID)
+            return await reconcileReplyWait(sessionKey: sessionKey, now: clock())
         }
     }
 }

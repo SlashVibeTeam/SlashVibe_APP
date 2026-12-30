@@ -62,6 +62,7 @@ public struct UserInputActivityObservation: Sendable, Equatable, Codable {
         case (.approval, .resolved(.approval)),
              (.question, .resolved(.questionAnswered)),
              (.userAction, .resolved(.userActionDismissed)),
+             (.userAction, .resolved(.seen)),
              (_, .resolved(.resolvedAtSource)):
             break
 
