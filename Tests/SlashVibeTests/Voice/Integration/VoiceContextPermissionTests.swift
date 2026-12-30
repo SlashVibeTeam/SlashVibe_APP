@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import SlashVibeApp
 
@@ -9,7 +10,7 @@ enum VoiceContextSwitch: CaseIterable {
     case pluginAX, cloudAX, pluginOCR, cloudOCR
 }
 
-@Suite
+@Suite(.serialized)
 @MainActor
 struct VoiceContextPermissionTests {
     @Test(.bug(id: "voice-context-switch-dead-after-prompt",
@@ -119,6 +120,73 @@ struct VoiceContextPermissionTests {
         #expect(!page.isOn(contextSwitch))
         #expect(page.openedPanes.isEmpty)
     }
+
+    @Test(.bug(id: "plugin-ocr-grant-after-return", "An earlier control could change a saved preference during restart"),
+          arguments: [false, true], [false, true])
+    func returningWithAScreenGrantLocksThePluginSwitchWithoutChangingItsPreference(
+        saved: Bool, firstCheckPending: Bool
+    ) async throws {
+        let mac = FakeMac()
+        let firstCheck = AsyncStream<Bool>.makeStream()
+        defer { firstCheck.continuation.finish() }
+        let permissions = OnboardingPermissionMonitor(
+            openSettingsPane: { mac.openedPanes.append($0.absoluteString) },
+            accessibilityCheck: { true }, screenRecordingCheck: { false },
+            freshScreenRecordingCheck: {
+                mac.freshChecks += 1
+                if firstCheckPending && mac.freshChecks == 1 {
+                    for await result in firstCheck.stream { return result }
+                    return false
+                }
+                return mac.screenRecording
+            })
+        let defaults = makeEphemeralDefaults().defaults
+        let settings = SpeechSettingsStore(defaults: defaults)
+        let onboarding = OnboardingStateStore(defaults: defaults, screenRecordingGrantedAtLaunch: false)
+        let plugin = "example.speech"
+        settings.setUseScreenOCRContext(true)
+        var switches = settings.contextSwitches(pluginID: plugin)
+        switches.screenOCR = saved
+        settings.setContextSwitches(switches, pluginID: plugin)
+        let rows = SpeechPluginContextSwitchRows(pluginID: plugin, speechSettings: settings,
+                                                 permissions: permissions, onboarding: onboarding)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 240),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: rows.modifier(PagePermissionPolling(permissions: permissions)))
+        window.orderFrontRegardless()
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+        try #require(await eventuallyHolds("First check on entering Plugins") { await mac.freshChecks > 0 })
+        let earlierControl = rows.screenText
+        try #require(earlierControl.wrappedValue == saved)
+
+        mac.screenRecording = true
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        firstCheck.continuation.yield(false)
+        // A control can deliver its pending edit before the fresh process has replied.
+        earlierControl.wrappedValue = !saved
+        #expect(settings.contextSwitches(pluginID: plugin).screenOCR == saved)
+        try #require(await eventuallyHolds("The shared monitor sees the grant on return") {
+            await permissions.screenRecording == .granted
+        })
+
+        #expect(!rows.screenText.wrappedValue)
+        earlierControl.wrappedValue = !saved
+        #expect(settings.contextSwitches(pluginID: plugin).screenOCR == saved)
+
+        mac.screenRecording = false
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        try #require(await eventuallyHolds("Revocation ends the restart wait") {
+            await permissions.screenRecording == .denied
+        })
+        #expect(rows.screenText.wrappedValue == saved)
+        rows.screenText.wrappedValue = !saved
+        #expect(settings.contextSwitches(pluginID: plugin).screenOCR == !saved)
+        #expect(mac.openedPanes.isEmpty)
+        #expect(permissions.guidedPermission == nil)
+    }
 }
 
 /// What the Mac has granted and which panes the app asked it to open.
@@ -126,6 +194,7 @@ struct VoiceContextPermissionTests {
 private final class FakeMac {
     var accessibility = false
     var screenRecording = false
+    var freshChecks = 0
     var openedPanes: [String] = []
 }
 

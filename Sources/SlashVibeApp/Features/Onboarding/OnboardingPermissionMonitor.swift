@@ -49,7 +49,8 @@ final class OnboardingPermissionMonitor: ObservableObject {
     private let screenRecordingCheck: () -> Bool
     private let freshScreenRecordingCheck: () async throws -> Bool
     private var freshScreenRecording: ScreenRecordingAccess = .denied
-    private var screenRefreshTask: Task<Void, Never>?
+    @Published private var screenRefreshTask: Task<Void, Never>?
+    var isCheckingScreenRecording: Bool { screenRefreshTask != nil }
     private var returnToAppCancellable: AnyCancellable?
     private var windowCloseCancellable: AnyCancellable?
     private weak var permissionWindow: NSWindow?
@@ -95,6 +96,8 @@ final class OnboardingPermissionMonitor: ObservableObject {
         returnToAppCancellable = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in
                 self?.restoreRequestedWindowOnReturn()
+                // A check started before the user visited System Settings cannot settle the return.
+                self?.cancelScreenRecordingCheck()
                 self?.poll()
                 self?.scheduleFreshScreenRecordingCheck()
             }
@@ -132,8 +135,7 @@ final class OnboardingPermissionMonitor: ObservableObject {
         returnToAppCancellable = nil
         windowCloseCancellable?.cancel()
         windowCloseCancellable = nil
-        screenRefreshTask?.cancel()
-        screenRefreshTask = nil
+        cancelScreenRecordingCheck()
         if let window = permissionWindow, let previousWindowLevel, window.level != previousWindowLevel {
             window.level = previousWindowLevel
         }
@@ -189,6 +191,12 @@ final class OnboardingPermissionMonitor: ObservableObject {
         }
         freshScreenRecording = .unverified(previouslyGranted: screenRecording.previouslyGranted)
         poll()
+    }
+
+    private func cancelScreenRecordingCheck() {
+        guard let screenRefreshTask else { return }
+        screenRefreshTask.cancel()
+        self.screenRefreshTask = nil
     }
 
     private func scheduleFreshScreenRecordingCheck() {
