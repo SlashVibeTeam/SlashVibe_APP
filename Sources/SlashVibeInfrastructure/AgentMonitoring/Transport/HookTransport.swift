@@ -336,30 +336,42 @@ public actor HookTransport: HookFrameSource {
         while !Task.isCancelled {
             let bytesRead = read(fd, &chunk, chunk.count)
             if bytesRead > 0 {
-                lineBuffer.append(contentsOf: chunk.prefix(bytesRead))
-                while let newlineIndex = lineBuffer.firstIndex(of: 0x0A) {
-                    let lineData = lineBuffer.prefix(upTo: newlineIndex)
-                    lineBuffer.removeSubrange(...newlineIndex)
-                    if let frame = Self.parseEnvelope(
-                        lineData: lineData, product: product, emitterAncestry: emitterAncestry)
-                    {
-                        await emitFrame(frame, on: connectionID)
-                    } else {
+                // The buffered prefix has no newline. Rescanning it on every read can exhaust the relay's send budget.
+                var unread = chunk.prefix(bytesRead)
+                while let newline = unread.firstIndex(of: 0x0A) {
+                    lineBuffer.append(contentsOf: unread[..<newline])
+                    guard let frame = Self.parseEnvelope(
+                        lineData: lineBuffer, product: product, emitterAncestry: emitterAncestry)
+                    else {
                         SlashVibeLog.log("Malformed hook envelope, releasing relay", category: .agent, level: .warning)
                         await unregisterAndNotifyLost(connectionID)
                         return
                     }
+                    lineBuffer.removeAll()
+                    unread = unread[(newline + 1)...]
+                    await emitFrame(frame, on: connectionID)
                 }
+                lineBuffer.append(contentsOf: unread)
                 continue
             }
             if bytesRead == 0 {
+                if !lineBuffer.isEmpty, !Task.isCancelled {
+                    SlashVibeLog.log(
+                        "Hook relay closed before the end of a frame, receivedBytes=\(lineBuffer.count)",
+                        category: .agent, level: .warning)
+                }
                 await unregisterAndNotifyLost(connectionID)
                 return
             }
-            if errno == EAGAIN || errno == EWOULDBLOCK {
+            let error = errno
+            if error == EINTR { continue }
+            if error == EAGAIN || error == EWOULDBLOCK {
                 try? await Task.sleep(for: .milliseconds(25))
                 continue
             }
+            SlashVibeLog.log(
+                "Hook relay read failed, errno=\(error) receivedBytes=\(lineBuffer.count)",
+                category: .agent, level: .warning)
             await unregisterAndNotifyLost(connectionID)
             return
         }

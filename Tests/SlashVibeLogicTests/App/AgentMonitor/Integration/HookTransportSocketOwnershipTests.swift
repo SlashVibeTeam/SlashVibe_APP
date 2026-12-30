@@ -144,7 +144,7 @@ import SlashVibeInfrastructure
 
         let firstPeer = try openConnection(to: path)
         defer { close(firstPeer) }
-        try sendEnvelope(on: firstPeer, promptID: "first")
+        try sendEnvelopes(on: firstPeer, "first")
         let first = try #require(await nextFrame(from: frames))
         #expect(first.1.context.cwd == "/tmp/first")
 
@@ -154,10 +154,31 @@ import SlashVibeInfrastructure
 
         let secondPeer = try openConnection(to: path)
         defer { close(secondPeer) }
-        try sendEnvelope(on: secondPeer, promptID: "second")
+        try sendEnvelopes(on: secondPeer, "second")
         let second = try #require(await nextFrame(from: frames))
         #expect(second.0 != first.0)
         #expect(second.1.context.cwd == "/tmp/second")
+    }
+
+    @Test
+    func aSplitEnvelopeAndItsNeighboursArriveInOrderOnOneConnection() async throws {
+        let path = dir.appendingPathComponent("burst.sock").path
+        let transport = HookTransport(sockets: [.codex: URL(fileURLWithPath: path)])
+        let frames = await transport.events
+        await transport.activate()
+        defer { Task { await transport.shutdown() } }
+
+        try await UnixSocketProbe.waitUntilTakingConnections(atPath: path, "the transport takes connections")
+        let fd = try openConnection(to: path)
+        defer { close(fd) }
+        let middle = String(repeating: "m", count: 2_500)
+        try sendEnvelopes(on: fd, "first", middle, "last")
+        let first = try #require(await nextFrame(from: frames))
+        let second = try #require(await nextFrame(from: frames))
+        let last = try #require(await nextFrame(from: frames))
+        #expect(first.1.context.cwd == "/tmp/first")
+        #expect(second.1.context.cwd == "/tmp/\(middle)")
+        #expect(last.1.context.cwd == "/tmp/last")
     }
 
     @Test
@@ -171,7 +192,7 @@ import SlashVibeInfrastructure
         try await UnixSocketProbe.waitUntilTakingConnections(atPath: path, "the transport takes connections")
         let peerFD = try openConnection(to: path)
         defer { close(peerFD) }
-        try sendEnvelope(on: peerFD, promptID: "write")
+        try sendEnvelopes(on: peerFD, "write")
         let frame = try #require(await nextFrame(from: frames))
 
         let payload = Data(repeating: 0x41, count: 512 * 1024)
@@ -184,12 +205,14 @@ import SlashVibeInfrastructure
     private func sendEnvelope(to path: String, promptID: String) throws {
         let fd = try openConnection(to: path)
         defer { close(fd) }
-        try sendEnvelope(on: fd, promptID: promptID)
+        try sendEnvelopes(on: fd, promptID)
     }
 
-    private func sendEnvelope(on fd: Int32, promptID: String) throws {
-        let envelope = "{\"payload\":{\"prompt_id\":\"\(promptID)\"},\"context\":{\"captured_at\":\"2026-01-01T00:00:00Z\",\"cwd\":\"/tmp/\(promptID)\"},\"deliveryMode\":\"fireAndForget\"}\n"
-        let data = Data(envelope.utf8)
+    private func sendEnvelopes(on fd: Int32, _ promptIDs: String...) throws {
+        let envelopes = promptIDs.map { promptID in
+            "{\"payload\":{\"prompt_id\":\"\(promptID)\"},\"context\":{\"captured_at\":\"2026-01-01T00:00:00Z\",\"cwd\":\"/tmp/\(promptID)\"},\"deliveryMode\":\"fireAndForget\"}\n"
+        }.joined()
+        let data = Data(envelopes.utf8)
         let sent = data.withUnsafeBytes { buffer in
             write(fd, buffer.baseAddress!, buffer.count)
         }
