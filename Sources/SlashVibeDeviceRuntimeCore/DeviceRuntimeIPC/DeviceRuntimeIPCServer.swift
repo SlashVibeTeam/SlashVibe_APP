@@ -445,7 +445,8 @@ public actor DeviceRuntimeIPCServer {
         case .maintenanceInspectCurrentDevice:
             return DeviceRuntimeIPCJSON.encode(try await ports.maintenance.inspectCurrentDevice())
         case .maintenanceRestartCurrentDevice:
-            try await ports.maintenance.restartCurrentDevice()
+            try await ports.maintenance.restartCurrentDevice(
+                expectedGeneration: DeviceRuntimeIPCJSON.decode(EndpointBindingGeneration.self, from: args))
             return nil
         case .maintenanceQueryRunningFirmwareVersion:
             return DeviceRuntimeIPCJSON.encode(try await ports.maintenance.queryRunningFirmwareVersion())

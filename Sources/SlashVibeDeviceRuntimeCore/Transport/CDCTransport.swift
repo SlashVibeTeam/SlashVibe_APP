@@ -378,6 +378,7 @@ public final class CDCTransport: @unchecked Sendable {
         connectionStateBroadcaster.publish(ScreenConnectionState(
             phase: .degraded,
             bindingGeneration: EndpointBindingGeneration(rawValue: prepared.generation),
+            deviceInstanceIdentity: prepared.connection.deviceInstanceIdentity,
             reason: "Screen firmware maintenance session is active."
         ))
         guard await publishMaintenanceEvent(
@@ -835,11 +836,13 @@ public final class CDCTransport: @unchecked Sendable {
     private func writeFrame(
         _ frame: USBHDLCFrame,
         to connection: any CDCConnection,
-        permit: CDCWritePermit
+        permit: CDCWritePermit,
+        onBytesPossiblyWritten: @escaping @Sendable () -> Void = {}
     ) async throws {
         do {
             try await writer.write(
-                USBHDLCFrameCodec.encode(frame), to: connection, permit: permit, priority: .control)
+                USBHDLCFrameCodec.encode(frame), to: connection, permit: permit, priority: .control,
+                onBytesPossiblyWritten: onBytesPossiblyWritten)
         } catch {
             if !Self.isFencedWriteError(error) {
                 await handleConnectionFailure(
@@ -1188,7 +1191,7 @@ public final class CDCTransport: @unchecked Sendable {
         }
     }
 
-    func restartCurrentDevice() async throws {
+    func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) async throws {
         let prepared = try stateLock.withLock { () throws -> (
             connection: any CDCConnection,
             binding: SessionBinding,
@@ -1200,6 +1203,10 @@ public final class CDCTransport: @unchecked Sendable {
             guard let connection, let binding = currentSessionBindingLocked() else {
                 throw ScreenFirmwareDeviceRestartError.deviceNotReady
             }
+            // Compared under the lock that hands out the permit: the permit then fences the write to this connection.
+            guard binding.generation == expectedGeneration.rawValue else {
+                throw ScreenFirmwareDeviceRestartError.notSent
+            }
             let permit = try runtimeWritePermitLocked(for: connection)
             return (connection, binding, permit)
         }
@@ -1208,19 +1215,18 @@ public final class CDCTransport: @unchecked Sendable {
         guard stateLock.withLock({
             currentFirmwareBindingLocked() == prepared.binding
                 && permitMatchesCurrentOwnershipLocked(prepared.permit)
-        }) else { throw ScreenFirmwareDeviceRestartError.bindingChanged }
+        }) else { throw ScreenFirmwareDeviceRestartError.notSent }
 
+        let possiblyWritten = OSAllocatedUnfairLock(initialState: false)
         do {
             try await writeFrame(
                 USBHDLCFrame(address: .debug, body: Data(CDCDebugTextMapper.firmwareRestartCommand.utf8)),
-                to: prepared.connection, permit: prepared.permit)
-        } catch is CancellationError {
-            throw CancellationError()
+                to: prepared.connection, permit: prepared.permit,
+                onBytesPossiblyWritten: { possiblyWritten.withLock { $0 = true } })
         } catch {
-            if !Self.isFencedWriteError(error) {
-                throw ScreenFirmwareDeviceRestartError.writeFailed(error.localizedDescription)
-            }
-            throw ScreenFirmwareDeviceRestartError.bindingChanged
+            // With no byte written the Screen cannot have taken the command, whatever ended the write.
+            guard possiblyWritten.withLock({ $0 }) else { throw ScreenFirmwareDeviceRestartError.notSent }
+            throw error is CancellationError ? error : ScreenFirmwareDeviceRestartError.writeFailed(error.localizedDescription)
         }
 
         try await registration.box.wait(timeout: firmwareInspectionTimeout)
@@ -1693,7 +1699,8 @@ public final class CDCTransport: @unchecked Sendable {
             phase: .ready,
             deviceInfo: deviceInfo,
             bindingGeneration: EndpointBindingGeneration(rawValue: generation),
-            physicalUSBRegistryID: connection.physicalUSBRegistryID
+            physicalUSBRegistryID: connection.physicalUSBRegistryID,
+            deviceInstanceIdentity: connection.deviceInstanceIdentity
         ))
         return nil
     }
@@ -1892,8 +1899,8 @@ public final class CDCTransport: @unchecked Sendable {
             return selectPathLocked(from: candidates)
         }
         guard let path = selectedPath else {
-            let message = reset.reservation.map {
-                "Waiting for the reserved CDC endpoint at \($0.expectedPath)."
+            let message = reset.reservation.map { _ in
+                "Waiting for the reserved CDC endpoint."
             } ?? "No CDC display serial device found."
             connectionStateBroadcaster.publish(ScreenConnectionState(phase: .disconnected, reason: message))
             if let reservation = reset.reservation {
@@ -2011,6 +2018,7 @@ public final class CDCTransport: @unchecked Sendable {
             connectionStateBroadcaster.publish(ScreenConnectionState(
                 phase: installation.reservation == nil ? .connecting : .degraded,
                 bindingGeneration: EndpointBindingGeneration(rawValue: installation.generation),
+                deviceInstanceIdentity: next.deviceInstanceIdentity,
                 reason: path
             ))
             startReadLoop(connection: next)

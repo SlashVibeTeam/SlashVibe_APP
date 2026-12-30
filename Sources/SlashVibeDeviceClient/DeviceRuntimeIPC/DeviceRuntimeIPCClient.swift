@@ -54,6 +54,7 @@ enum DeviceRuntimeIPCClientMapping {
                 return ScreenFirmwareDeviceRestartError.operationAlreadyInProgress
             case "responseTimeout": return ScreenFirmwareDeviceRestartError.responseTimeout
             case "bindingChanged": return ScreenFirmwareDeviceRestartError.bindingChanged
+            case "notSent": return ScreenFirmwareDeviceRestartError.notSent
             case "writeFailed": return ScreenFirmwareDeviceRestartError.writeFailed(payload)
             default: return error
             }

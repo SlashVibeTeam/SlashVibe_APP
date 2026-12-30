@@ -8,8 +8,8 @@ import SlashVibeDeviceProtocols
 public enum FirmwareUpdatePresentationPhase: Hashable, Sendable {
     /// Not checked: no live-read check has been initiated yet (page opened awaiting the automatic check, or yielding during voice activity).
     case notChecked
-    /// Checking: an optimistic UI state (the model sets it during the refreshLive() await), covering
-    /// both the three-target probing and the manifest verdict.
+    /// Checking: an optimistic UI state the model sets for the whole of a check, covering the re-read of a pending record,
+    /// the three-target probing and the manifest verdict.
     case checking
     /// Screen (P4) offline — the only whole-page state. TX/RX both bridge through P4, so when P4 is absent nothing is known about them,
     /// and "not connected" is not shown per target to avoid misleading (the controller may be plugged in on the Screen just fine).

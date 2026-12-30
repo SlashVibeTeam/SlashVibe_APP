@@ -315,6 +315,7 @@ struct ScreenFirmwareActivationCoordinatorTests {
         let firstCoordinator = ScreenFirmwareActivationCoordinator(
             journal: ScreenFirmwareActivationJournal(fileURL: fileURL),
             endSender: sender,
+            physicalScreenState: { connectedScreen() },
             now: { activationRecord().createdAt },
             makeOperationID: { activationRecord().operationID }
         )
@@ -621,7 +622,8 @@ private func activationRecord() -> ScreenFirmwareActivationRecord {
         imageVersion: firmwareMetadata().version,
         imageByteCount: firmwareMetadata().byteCount,
         targetPartition: "ota_1",
-        createdAt: Date(timeIntervalSince1970: 100)
+        createdAt: Date(timeIntervalSince1970: 100),
+        screenIdentity: .init(rawValue: testScreenIdentity)
     )
 }
 
@@ -645,6 +647,7 @@ private func readyScreenEndpoint(
     DeviceEndpointSnapshot(
         descriptor: EndpointDescriptor(
             logicalEndpointID: LogicalEndpointID(rawValue: "primary-screen"),
+            deviceInstanceIdentity: .init(rawValue: testScreenIdentity),
             role: .screen
         ),
         bindingGeneration: generation,

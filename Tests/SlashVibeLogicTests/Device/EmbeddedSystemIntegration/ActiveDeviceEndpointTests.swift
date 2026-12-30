@@ -11,10 +11,10 @@ struct ActiveDeviceEndpointTests {
     @Test(.bug(id: "simulated-endpoint-generation-blocks-real-device-rebind",
                "after the simulated device took over, the real device came back with a smaller generation from its runtime counter and was treated as stale by the endpoint registry and could not bind"))
     func realDeviceBindsAgainAfterTheSimulatedDeviceYields() async throws {
-        let real = RealTransportStub()
-        let simulated = SimulatedEndpointStub()
+        let real = RuntimeTransportDouble()
+        let simulated = SimulatedEndpointDouble()
         let endpoint = ActiveDeviceEndpoint(
-            transport: real, projectionPublisher: RealPublisherStub(), diagnostics: real, pluginInput: real,
+            transport: real, projectionPublisher: ProjectionPortDouble(), diagnostics: real, pluginInput: real,
             simulated: simulated)
         let arbitration = AsyncStream<DeviceServiceAvailabilityObserver.Endpoint?>.makeStream()
         endpoint.follow(arbitration.stream)
@@ -53,9 +53,9 @@ struct ActiveDeviceEndpointTests {
 
     @Test
     func trafficFollowsTheEndpointThatOwnsTheBindingGeneration() async throws {
-        let real = RealTransportStub()
-        let realPublisher = RealPublisherStub()
-        let simulated = SimulatedEndpointStub()
+        let real = RuntimeTransportDouble()
+        let realPublisher = ProjectionPortDouble()
+        let simulated = SimulatedEndpointDouble()
         let endpoint = ActiveDeviceEndpoint(
             transport: real, projectionPublisher: realPublisher, diagnostics: real, pluginInput: real,
             simulated: simulated)
@@ -110,10 +110,10 @@ struct ActiveDeviceEndpointTests {
     @Test(.bug(id: "real-input-diagnostics-rejected-after-simulated-takeover",
                "after the simulated device yielded, the real device input diagnostics still carried the runtime original generation and were rejected by the coordinator generation gate"))
     func realInputDiagnosticsCarryTheGenerationTheCoordinatorSees() async throws {
-        let real = RealTransportStub()
-        let simulated = SimulatedEndpointStub()
+        let real = RuntimeTransportDouble()
+        let simulated = SimulatedEndpointDouble()
         let endpoint = ActiveDeviceEndpoint(
-            transport: real, projectionPublisher: RealPublisherStub(), diagnostics: real, pluginInput: real,
+            transport: real, projectionPublisher: ProjectionPortDouble(), diagnostics: real, pluginInput: real,
             simulated: simulated)
         let arbitration = AsyncStream<DeviceServiceAvailabilityObserver.Endpoint?>.makeStream()
         endpoint.follow(arbitration.stream)
@@ -153,10 +153,10 @@ struct ActiveDeviceEndpointTests {
     @Test(.bug(id: "simulated-device-plugin-input-never-multiplexed",
                "plugin input is taken only from the real-device runtime: key presses in the window cannot reach the plugin in the slot while the simulated device holds the endpoint"))
     func pluginInputFollowsTheEndpointThatOwnsTheBindingGeneration() async throws {
-        let real = RealTransportStub()
-        let simulated = SimulatedEndpointStub()
+        let real = RuntimeTransportDouble()
+        let simulated = SimulatedEndpointDouble()
         let endpoint = ActiveDeviceEndpoint(
-            transport: real, projectionPublisher: RealPublisherStub(), diagnostics: real, pluginInput: real,
+            transport: real, projectionPublisher: ProjectionPortDouble(), diagnostics: real, pluginInput: real,
             simulated: simulated)
         let arbitration = AsyncStream<DeviceServiceAvailabilityObserver.Endpoint?>.makeStream()
         endpoint.follow(arbitration.stream)
@@ -178,6 +178,36 @@ struct ActiveDeviceEndpointTests {
         try await eventually { simulated.bindingGeneration == nil }
         real.pluginInput.continuation.yield(event)
         try await eventually { pluginInput.values.count == 2 }
+    }
+
+    @Test(.bug(id: "same-generation-after-simulated-takeover",
+               "the Screen came back on the generation it left with, was renumbered onto the simulated device's and was rejected"))
+    func screenBindsAgainOnAnUnchangedRuntimeGenerationAfterTheSimulatedDevice() async throws {
+        let real = RuntimeTransportDouble()
+        let simulated = SimulatedEndpointDouble()
+        let endpoint = ActiveDeviceEndpoint(
+            transport: real, projectionPublisher: ProjectionPortDouble(), diagnostics: real, pluginInput: real,
+            simulated: simulated)
+        let arbitration = AsyncStream<DeviceServiceAvailabilityObserver.Endpoint?>.makeStream()
+        endpoint.follow(arbitration.stream)
+        let states = StreamCollector(endpoint.connectionStates)
+
+        real.connections.continuation.yield(readyState(1))
+        try await eventually { states.values.last?.phase == .ready }
+        real.connections.continuation.yield(ScreenConnectionState(
+            phase: .degraded, bindingGeneration: generation(1)))
+        try await eventually { states.values.last?.phase == .degraded }
+        arbitration.continuation.yield(.simulator)
+        try await eventually { simulated.bindingGeneration == generation(2) }
+
+        real.connections.continuation.yield(readyState(1))
+        arbitration.continuation.yield(.physicalDevice)
+
+        try await eventually {
+            states.values.last?.phase == .ready && states.values.last?.bindingGeneration == generation(3)
+        }
+        try await endpoint.sendUserActionResult(userActionResult, expectedGeneration: generation(3))
+        #expect(real.userActionGenerations == [generation(1)])
     }
 }
 
@@ -257,106 +287,5 @@ private final class StreamCollector<Element: Sendable>: @unchecked Sendable {
         for _ in 0..<quietMilliseconds where values.count == initial {
             try? await Task.sleep(for: .milliseconds(1))
         }
-    }
-}
-
-/// Stand-in for the real-device runtime port: state, upstream events, input diagnostics and plugin input are fed by the test, and received requests are recorded.
-private final class RealTransportStub: ScreenRuntimeTransport, ScreenInputDiagnosticsPort,
-    DevicePluginInputSource, @unchecked Sendable {
-    let inbound = AsyncStream<ScreenInboundObservation>.makeStream()
-    let connections = AsyncStream<ScreenConnectionState>.makeStream()
-    let diagnostics = AsyncStream<ScreenDebugInputDiagnosticsObservation>.makeStream()
-    let pluginInput = AsyncStream<DevicePluginDisplayInputEvent>.makeStream()
-    var inboundEvents: AsyncStream<ScreenInboundObservation> { inbound.stream }
-    var connectionStates: AsyncStream<ScreenConnectionState> { connections.stream }
-    var inputDiagnostics: AsyncStream<ScreenDebugInputDiagnosticsObservation> { diagnostics.stream }
-    var pluginInputEvents: AsyncStream<DevicePluginDisplayInputEvent> { pluginInput.stream }
-    let supportsFragmentation = true
-    let supportsBidirectionalEvents = true
-    private let lock = NSLock()
-    private var storedUserActionGenerations: [EndpointBindingGeneration] = []
-    private var storedDiagnosticRequests = 0
-    var userActionGenerations: [EndpointBindingGeneration] { lock.withLock { storedUserActionGenerations } }
-    var diagnosticRequests: Int { lock.withLock { storedDiagnosticRequests } }
-
-    func requestInputDiagnostics() async throws {
-        lock.withLock { storedDiagnosticRequests += 1 }
-    }
-
-    func start() async {}
-    func stop() async {}
-    func sendInputCommand(_ input: ScreenInputEventKind) async throws {}
-    func sendUserActionResult(
-        _ result: USBUserActionResult, expectedGeneration: EndpointBindingGeneration
-    ) async throws {
-        lock.withLock { storedUserActionGenerations.append(expectedGeneration) }
-    }
-    func sendOtherDictationResult(
-        _ result: USBOtherDictationResult, expectedGeneration: EndpointBindingGeneration
-    ) async throws {}
-}
-
-private final class RealPublisherStub: DisplayProjectionPort, @unchecked Sendable {
-    private let lock = NSLock()
-    private var storedGenerations: [UInt64] = []
-    let source = AsyncStream<DisplayProjectionCommit>.makeStream()
-    var commits: AsyncStream<DisplayProjectionCommit> { source.stream }
-    var generations: [UInt64] { lock.withLock { storedGenerations } }
-
-    func publish(_ envelope: DisplayProjectionEnvelope) async -> DisplayProjectionReceipt {
-        lock.withLock { storedGenerations.append(envelope.bindingGeneration.rawValue) }
-        return .submitted
-    }
-}
-
-/// Stand-in for the simulated-device endpoint: records the generation given by the arbiter; upstream events, commit receipts, input diagnostics and plugin input are fed by the test.
-private final class SimulatedEndpointStub: SimulatedEndpointLifecycle, @unchecked Sendable {
-    let inbound = AsyncStream<ScreenInboundObservation>.makeStream()
-    let commitSource = AsyncStream<DisplayProjectionCommit>.makeStream()
-    let diagnostics = AsyncStream<ScreenDebugInputDiagnosticsObservation>.makeStream()
-    let pluginInput = AsyncStream<DevicePluginDisplayInputEvent>.makeStream()
-    let connectionHub = AsyncStreamFanout<ScreenConnectionState>()
-    var inboundEvents: AsyncStream<ScreenInboundObservation> { inbound.stream }
-    var connectionStates: AsyncStream<ScreenConnectionState> { connectionHub.subscribe(.bufferingNewest(1)) }
-    var commits: AsyncStream<DisplayProjectionCommit> { commitSource.stream }
-    var inputDiagnostics: AsyncStream<ScreenDebugInputDiagnosticsObservation> { diagnostics.stream }
-    var pluginInputEvents: AsyncStream<DevicePluginDisplayInputEvent> { pluginInput.stream }
-    private let lock = NSLock()
-    private var storedGeneration: EndpointBindingGeneration?
-    private var storedEnvelopes: [DisplayProjectionEnvelope] = []
-    private var storedDiagnosticRequests = 0
-    var bindingGeneration: EndpointBindingGeneration? { lock.withLock { storedGeneration } }
-    var published: [DisplayProjectionEnvelope] { lock.withLock { storedEnvelopes } }
-    var diagnosticRequests: Int { lock.withLock { storedDiagnosticRequests } }
-
-    func activate(bindingGeneration: EndpointBindingGeneration) async {
-        lock.withLock { storedGeneration = bindingGeneration }
-    }
-
-    func deactivate() async {
-        lock.withLock { storedGeneration = nil }
-    }
-
-    func requestInputDiagnostics() async throws {
-        lock.withLock { storedDiagnosticRequests += 1 }
-    }
-    let deviceInfo = ScreenDeviceInfo(
-        deviceID: "SlashVibe-Simulator", firmwareVersion: "mirror", taskCapacity: 32, transportKind: .loopback,
-        supportsInputReturn: true, supportsSemanticInteraction: true)
-    let supportsFragmentation = false
-    let supportsBidirectionalEvents = true
-
-    func start() async {}
-    func stop() async {}
-    func sendInputCommand(_ input: ScreenInputEventKind) async throws {}
-    func sendUserActionResult(
-        _ result: USBUserActionResult, expectedGeneration: EndpointBindingGeneration
-    ) async throws {}
-    func sendOtherDictationResult(
-        _ result: USBOtherDictationResult, expectedGeneration: EndpointBindingGeneration
-    ) async throws {}
-    func publish(_ envelope: DisplayProjectionEnvelope) async -> DisplayProjectionReceipt {
-        lock.withLock { storedEnvelopes.append(envelope) }
-        return .submitted
     }
 }

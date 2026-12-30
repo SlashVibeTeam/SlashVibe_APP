@@ -7,7 +7,7 @@ import Testing
 
 @Suite
 struct ScreenFirmwareUpdateCoordinatorTests {
-    @Test(arguments: ["timeout", "bindingChanged", "writeFailure", "notReady", "cancelled"])
+    @Test(arguments: ["timeout", "bindingChanged", "writeFailure", "notReady", "notSent", "cancelled"])
     func restartFailureAfterEndNeverRepeatsActivation(failure: String) async throws {
         let error: any Error
         switch failure {
@@ -15,25 +15,31 @@ struct ScreenFirmwareUpdateCoordinatorTests {
         case "bindingChanged": error = ScreenFirmwareDeviceRestartError.bindingChanged
         case "writeFailure": error = ScreenFirmwareDeviceRestartError.writeFailed("USB removed")
         case "notReady": error = ScreenFirmwareDeviceRestartError.deviceNotReady
+        case "notSent": error = ScreenFirmwareDeviceRestartError.notSent
         default: error = CancellationError()
         }
         let transfer = FirmwareTransferDouble()
         let journal = UpdateJournalDouble()
         let restarter = FirmwareDeviceRestarterDouble(failure: error)
         let coordinator = ScreenFirmwareUpdateCoordinator(transfer: transfer,
-            deviceInspector: FirmwareDeviceInspectorDouble(), activationJournal: journal,
+            deviceInspector: AutomaticActivationInspectorDouble(
+                observations: [updateDeviceObservation(version: "2.4.0")]
+                    + Array(repeating: awaitingRestartObservation(), count: 3)),
+            activationJournal: journal,
             currentScreenEndpoint: { updateReadyScreenEndpoint() },
-            restartDevice: { try await restarter.restartCurrentDevice() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) },
             activationReconciliationAttempts: 3, sleep: { _ in })
         await #expect(throws: (any Error).self) { try await coordinator.installAndActivate(image: updateArtifact(byteCount: 32)) }
-        #expect(await restarter.restartCount() == (failure == "notReady" ? 3 : 1))
+        #expect(await restarter.restartCount() == (["notReady", "notSent"].contains(failure) ? 3 : 1))
         #expect(await transfer.endCount() == 1)
         #expect(await transfer.releaseCount() == 1)
         #expect(await journal.current() != nil)
         #expect(await coordinator.snapshot().phase == .outcomeUnknown)
         let recovered = ScreenFirmwareUpdateCoordinator(transfer: transfer,
             deviceInspector: FirmwareDeviceInspectorDouble(observation: updateDeviceObservation()),
-            activationJournal: journal, currentScreenEndpoint: { updateReadyScreenEndpoint() })
+            activationJournal: journal, currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() })
         _ = try await recovered.reconcileCurrentDevice()
         #expect(await journal.current() == nil)
         #expect(await transfer.endCount() == 1)
@@ -46,12 +52,14 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             runningPartition: defect == "wrongPartition" ? "ota_0" : "ota_1", configuredPartition: "ota_1",
             health: defect == "missingHealth" ? nil : .init(state: defect == "pendingVerify" ? "pending_verify" : "valid", pendingVerify: defect == "pendingVerify"))
         let observed: ScreenFirmwareDeviceObservation? = defect == "disconnected" ? nil : bad
-        let inspector = AutomaticActivationInspectorDouble(observations: [updateDeviceObservation(version: "2.4.0"), observed, observed, observed])
+        let inspector = AutomaticActivationInspectorDouble(observations: [
+            updateDeviceObservation(version: "2.4.0"), awaitingRestartObservation(), observed, observed, observed])
         let transfer = FirmwareTransferDouble()
         let journal = UpdateJournalDouble()
         let coordinator = ScreenFirmwareUpdateCoordinator(transfer: transfer, deviceInspector: inspector,
             activationJournal: journal, currentScreenEndpoint: { updateReadyScreenEndpoint() },
-            restartDevice: {}, activationReconciliationAttempts: 3, sleep: { _ in })
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { _ in }, activationReconciliationAttempts: 3, sleep: { _ in })
         await #expect(throws: (any Error).self) { try await coordinator.installAndActivate(image: updateArtifact(byteCount: 32)) }
         // Defects the device evidence can conclude on (version mismatch, missing health info) are cleared as "not in effect";
         // defects that need a restart or are still self-proving keep the pending intent.
@@ -243,7 +251,8 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             deviceInspector: inspector,
             activationJournal: journal,
             currentScreenEndpoint: { updateReadyScreenEndpoint() },
-            restartDevice: { try await restarter.restartCurrentDevice() }
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) }
         )
         let refresh = Task { await coordinator.refreshActivationStatus() }
         await journal.waitUntilFirstLoadStarts()
@@ -300,7 +309,8 @@ struct ScreenFirmwareUpdateCoordinatorTests {
         let coordinator = ScreenFirmwareUpdateCoordinator(
             transfer: transfer,
             deviceInspector: FirmwareDeviceInspectorDouble(),
-            activationJournal: journal
+            activationJournal: journal,
+            physicalScreenState: { connectedScreen() }
         )
 
         await #expect(throws: ScreenFirmwareActivationError.self) {
@@ -377,7 +387,8 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             transfer: FirmwareTransferDouble(),
             deviceInspector: inspector,
             activationJournal: journal,
-            currentScreenEndpoint: { updateReadyScreenEndpoint() }
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() }
         )
 
         let confirmation = try await coordinator.reconcileCurrentDevice()
@@ -410,7 +421,8 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             transfer: FirmwareTransferDouble(),
             deviceInspector: FirmwareDeviceInspectorDouble(observation: observation),
             activationJournal: journal,
-            currentScreenEndpoint: { updateReadyScreenEndpoint() }
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() }
         )
 
         await #expect(throws: ScreenFirmwareActivationError.activationRolledBack(
@@ -433,7 +445,8 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             transfer: FirmwareTransferDouble(),
             deviceInspector: inspector,
             activationJournal: UpdateJournalDouble(),
-            currentScreenEndpoint: { updateReadyScreenEndpoint() }
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() }
         )
 
         await #expect(throws: ScreenFirmwareActivationError.noPendingActivation) {
@@ -451,7 +464,8 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             transfer: FirmwareTransferDouble(),
             deviceInspector: inspector,
             activationJournal: journal,
-            currentScreenEndpoint: { updateReadyScreenEndpoint() }
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() }
         )
         let record = try await coordinator.install(image: artifact)
         await inspector.setError(ScreenFirmwareDeviceInspectionError.responseTimeout)
@@ -478,7 +492,8 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             transfer: FirmwareTransferDouble(),
             deviceInspector: FirmwareDeviceInspectorDouble(observation: staleObservation),
             activationJournal: journal,
-            currentScreenEndpoint: { updateReadyScreenEndpoint() }
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() }
         )
 
         await #expect(throws: ScreenFirmwareActivationError.deviceObservationNotCurrent(
@@ -511,7 +526,8 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             transfer: transfer,
             deviceInspector: inspector,
             activationJournal: journal,
-            currentScreenEndpoint: { updateReadyScreenEndpoint() }
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() }
         )
 
         await #expect(throws: ScreenFirmwareUpdateError.activationBlocked(.outcomeUnknown(pending))) {
@@ -542,16 +558,17 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             configuredPartition: "ota_1",
             health: .init(state: "pending_verify", pendingVerify: true)
         )
-        let inspector = AutomaticActivationInspectorDouble(
-            observations: [updateDeviceObservation(version: "2.4.0"), nil, pending, updateDeviceObservation()]
-        )
+        let inspector = AutomaticActivationInspectorDouble(observations: [
+            updateDeviceObservation(version: "2.4.0"), awaitingRestartObservation(), awaitingRestartObservation(),
+            nil, pending, updateDeviceObservation()])
         let restarter = FirmwareDeviceRestarterDouble(notReadyAttempts: 1)
         let coordinator = ScreenFirmwareUpdateCoordinator(
             transfer: transfer,
             deviceInspector: inspector,
             activationJournal: journal,
             currentScreenEndpoint: { updateReadyScreenEndpoint() },
-            restartDevice: { try await restarter.restartCurrentDevice() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) },
             activationReconciliationAttempts: 3,
             activationReconciliationDelayNanoseconds: 0,
             sleep: { _ in }
@@ -563,15 +580,14 @@ struct ScreenFirmwareUpdateCoordinatorTests {
 
         #expect(result.confirmation.observation == updateDeviceObservation())
         #expect(await restarter.restartCount() == 2)
-        #expect(await inspector.inspectionCount() == 4)
+        #expect(await inspector.inspectionCount() == 6)
         #expect(await journal.current() == nil)
         #expect(await coordinator.snapshot() == .idle)
     }
 
-    /// The quota for re-sending a restart is consumed only by restart commands actually written out: a send failure (unreadable during the device restart window)
-    /// is not counted, and the next observation round continues re-sending.
-    @Test
-    func committedRestartSendFailuresDoNotConsumeTheRestartBudget() async throws {
+    /// A refusal that proves nothing was written does not count against the restart budget, and the next observation round sends it again.
+    @Test(arguments: [ScreenFirmwareDeviceRestartError.deviceNotReady, .maintenanceActive, .operationAlreadyInProgress, .notSent])
+    func restartsThatWroteNothingDoNotConsumeTheRestartBudget(_ refusal: ScreenFirmwareDeviceRestartError) async throws {
         let transfer = FirmwareTransferDouble()
         let journal = UpdateJournalDouble()
         let inspector = AutomaticActivationInspectorDouble(observations: [
@@ -581,11 +597,12 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             awaitingRestartObservation(),
             awaitingRestartObservation(),
             awaitingRestartObservation(),
+            awaitingRestartObservation(),
         ])
         let restarter = ScriptedRestarterDouble(results: [
             .success(()),
-            .failure(ScreenFirmwareDeviceRestartError.deviceNotReady),
-            .failure(ScreenFirmwareDeviceRestartError.deviceNotReady),
+            .failure(refusal),
+            .failure(refusal),
             .success(()),
             .success(()),
         ])
@@ -594,7 +611,8 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             deviceInspector: inspector,
             activationJournal: journal,
             currentScreenEndpoint: { updateReadyScreenEndpoint() },
-            restartDevice: { try await restarter.restartCurrentDevice() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) },
             activationReconciliationAttempts: 5,
             activationReconciliationDelayNanoseconds: 0,
             sleep: { _ in }
@@ -608,19 +626,78 @@ struct ScreenFirmwareUpdateCoordinatorTests {
         #expect(await coordinator.snapshot().phase == .outcomeUnknown)
         #expect(await journal.current() != nil)
     }
+    @Test(.bug(id: "committed-restart-loop-across-reconnects",
+               "a device that never boots the new image was restarted two more times by every later check"))
+    func theRestartLimitBelongsToThePendingUpdateNotToOneCheck() async throws {
+        let journal = UpdateJournalDouble()
+        let inspector = AutomaticActivationInspectorDouble(
+            observations: [updateDeviceObservation(version: "2.4.0")]
+                + Array(repeating: awaitingRestartObservation(), count: 12))
+        let restarter = FirmwareDeviceRestarterDouble()
+        let coordinator = ScreenFirmwareUpdateCoordinator(
+            transfer: FirmwareTransferDouble(),
+            deviceInspector: inspector,
+            activationJournal: journal,
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) },
+            activationReconciliationAttempts: 3,
+            activationReconciliationDelayNanoseconds: 0,
+            sleep: { _ in }
+        )
+
+        await #expect(throws: (any Error).self) {
+            try await coordinator.installAndActivate(image: updateArtifact(byteCount: 32))
+        }
+        for _ in 0..<3 {
+            await coordinator.refreshActivationStatus()
+        }
+
+        // The restart that follows the commit, and two more for a device that stayed on the old image.
+        #expect(await restarter.restartCount() == 3)
+        #expect(await journal.current() != nil)
+        #expect(await coordinator.snapshot().phase == .outcomeUnknown)
+    }
+
+    @Test(.bug(id: "committed-restart-loop-across-reconnects",
+               "a device that rebooted before answering the restart was restarted again by every later check"))
+    func aRestartTheDeviceNeverAnswersSpendsTheBudget() async throws {
+        let journal = UpdateJournalDouble(record: updateActivationRecord())
+        let restarter = FirmwareDeviceRestarterDouble(failure: ScreenFirmwareDeviceRestartError.responseTimeout)
+        let coordinator = ScreenFirmwareUpdateCoordinator(
+            transfer: FirmwareTransferDouble(),
+            deviceInspector: AutomaticActivationInspectorDouble(
+                observations: Array(repeating: awaitingRestartObservation(), count: 12)),
+            activationJournal: journal,
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) },
+            activationReconciliationDelayNanoseconds: 0,
+            sleep: { _ in }
+        )
+
+        for _ in 0..<4 {
+            await coordinator.refreshActivationStatus()
+        }
+
+        #expect(await restarter.restartCount() == 2)
+        #expect(await journal.current() != nil)
+        #expect(await coordinator.snapshot().phase == .outcomeUnknown)
+    }
+
     @Test
     func automaticActivationInheritsReservationForRestartAndReconciliation() async throws {
         let transfer = FirmwareTransferDouble()
-        let inspector = AutomaticActivationInspectorDouble(
-            observations: [updateDeviceObservation(version: "2.4.0"), updateDeviceObservation()]
-        )
+        let inspector = AutomaticActivationInspectorDouble(observations: [
+            updateDeviceObservation(version: "2.4.0"), awaitingRestartObservation(), updateDeviceObservation()])
         let restarter = FirmwareDeviceRestarterDouble(blockRestart: true)
         let coordinator = ScreenFirmwareUpdateCoordinator(
             transfer: transfer,
             deviceInspector: inspector,
             activationJournal: UpdateJournalDouble(),
             currentScreenEndpoint: { updateReadyScreenEndpoint() },
-            restartDevice: { try await restarter.restartCurrentDevice() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) },
             activationReconciliationAttempts: 1,
             activationReconciliationDelayNanoseconds: 0,
             sleep: { _ in }
@@ -637,13 +714,155 @@ struct ScreenFirmwareUpdateCoordinatorTests {
             _ = try await coordinator.reconcileCurrentDevice()
         }
         #expect(await transfer.prepareCount() == 1)
-        #expect(await inspector.inspectionCount() == 1)
+        #expect(await inspector.inspectionCount() == 2)
 
         await restarter.resumeRestart()
         let result = try await activation.value
         #expect(result.confirmation.observation == updateDeviceObservation())
         #expect(await restarter.restartCount() == 1)
-        #expect(await inspector.inspectionCount() == 2)
+        #expect(await inspector.inspectionCount() == 3)
+    }
+
+    @Test
+    func aScreenAlreadyRunningTheNewImageAfterTheCommitIsNotRestarted() async throws {
+        let restarter = FirmwareDeviceRestarterDouble()
+        let coordinator = ScreenFirmwareUpdateCoordinator(
+            transfer: FirmwareTransferDouble(),
+            deviceInspector: AutomaticActivationInspectorDouble(observations: [
+                updateDeviceObservation(version: "2.4.0"), updateDeviceObservation(), updateDeviceObservation()]),
+            activationJournal: UpdateJournalDouble(),
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) },
+            activationReconciliationAttempts: 3, sleep: { _ in })
+
+        let result = try await coordinator.installAndActivate(image: updateArtifact(byteCount: 32))
+
+        #expect(result.confirmation.observation == updateDeviceObservation())
+        #expect(await restarter.restartCount() == 0)
+    }
+
+    @Test(.bug(id: "restart-hits-replacement-screen",
+               "after an unsent restart the next one has to go to the connection the next read came from"))
+    func anUnsentRestartAfterTheCommitFollowsTheNextRead() async throws {
+        let transfer = FirmwareTransferDouble()
+        let journal = UpdateJournalDouble()
+        let restarter = ScriptedRestarterDouble(results: [
+            .failure(ScreenFirmwareDeviceRestartError.notSent), .success(())])
+        let coordinator = ScreenFirmwareUpdateCoordinator(
+            transfer: transfer,
+            deviceInspector: AutomaticActivationInspectorDouble(observations: [
+                updateDeviceObservation(version: "2.4.0"), awaitingRestartObservation(),
+                awaitingRestartObservation(generation: 6),
+                updateDeviceObservation(generation: .init(rawValue: 6))]),
+            activationJournal: journal,
+            // The first restart is not sent because the Screen has a new connection.
+            currentScreenEndpoint: {
+                updateReadyScreenEndpoint(generation: await restarter.generations.isEmpty ? 4 : 6)
+            },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) },
+            activationReconciliationAttempts: 3, sleep: { _ in })
+
+        _ = try await coordinator.installAndActivate(image: updateArtifact(byteCount: 32))
+
+        #expect(await restarter.generations == [.init(rawValue: 4), .init(rawValue: 6)])
+        #expect(await transfer.endCount() == 1)
+        #expect(await journal.current() == nil)
+    }
+
+    @Test
+    func theRestartAfterTheCommitIsSentOnceTheScreenCanBeRead() async throws {
+        let restarter = FirmwareDeviceRestarterDouble()
+        let coordinator = ScreenFirmwareUpdateCoordinator(
+            transfer: FirmwareTransferDouble(),
+            deviceInspector: AutomaticActivationInspectorDouble(observations: [
+                updateDeviceObservation(version: "2.4.0"), nil, awaitingRestartObservation(), updateDeviceObservation()]),
+            activationJournal: UpdateJournalDouble(),
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) },
+            activationReconciliationAttempts: 3, sleep: { _ in })
+
+        _ = try await coordinator.installAndActivate(image: updateArtifact(byteCount: 32))
+
+        #expect(await restarter.restartCount() == 1)
+    }
+
+    @Test(.bug(id: "committed-update-restart-during-dictation",
+               "the restart that follows a committed update cut off a dictation under way"))
+    func theRestartAfterTheCommitWaitsForDictationToEnd() async throws {
+        let dictation = DictationAnswers(busyFor: 2)
+        let restarter = FirmwareDeviceRestarterDouble()
+        let coordinator = ScreenFirmwareUpdateCoordinator(
+            transfer: FirmwareTransferDouble(),
+            deviceInspector: AutomaticActivationInspectorDouble(
+                observations: [updateDeviceObservation(version: "2.4.0")]
+                    + Array(repeating: awaitingRestartObservation(), count: 3) + [updateDeviceObservation()]),
+            activationJournal: UpdateJournalDouble(),
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) },
+            isVoiceBusy: { await dictation.isBusy() },
+            activationReconciliationAttempts: 3, sleep: { _ in })
+
+        _ = try await coordinator.installAndActivate(image: updateArtifact(byteCount: 32))
+
+        #expect(await restarter.restartCount() == 1)
+        #expect(await dictation.asked == 3)
+    }
+
+    @Test(.bug(id: "committed-update-restart-during-dictation",
+               "the restart that follows a committed update cut off a dictation under way"))
+    func aDictationThatOutlastsTheInstallLeavesTheRestartToALaterCheck() async throws {
+        let dictation = DictationAnswers(busyFor: 3)
+        let journal = UpdateJournalDouble()
+        let restarter = FirmwareDeviceRestarterDouble()
+        let coordinator = ScreenFirmwareUpdateCoordinator(
+            transfer: FirmwareTransferDouble(),
+            deviceInspector: AutomaticActivationInspectorDouble(
+                observations: [updateDeviceObservation(version: "2.4.0")]
+                    + Array(repeating: awaitingRestartObservation(), count: 6)),
+            activationJournal: journal,
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) },
+            isVoiceBusy: { await dictation.isBusy() },
+            activationReconciliationAttempts: 3, sleep: { _ in })
+
+        await #expect(throws: ScreenFirmwareActivationError.activationAwaitingRestart(targetPartition: "ota_1")) {
+            try await coordinator.installAndActivate(image: updateArtifact(byteCount: 32))
+        }
+        #expect(await restarter.restartCount() == 0)
+        #expect(await journal.current() != nil)
+        #expect(await coordinator.snapshot().phase == .outcomeUnknown)
+
+        await coordinator.refreshActivationStatus()
+
+        // The held restart cost nothing: both of the budget are sent.
+        #expect(await restarter.restartCount() == 2)
+    }
+
+    @Test
+    func aRestartAskedForByHandGoesToTheConnectionTheScreenIsOnNow() async throws {
+        let restarter = ScriptedRestarterDouble(results: [.success(())])
+        let connected = ScreenFirmwareUpdateCoordinator(
+            transfer: FirmwareTransferDouble(), deviceInspector: FirmwareDeviceInspectorDouble(),
+            activationJournal: UpdateJournalDouble(),
+            currentScreenEndpoint: { updateReadyScreenEndpoint() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) })
+        let unconnected = ScreenFirmwareUpdateCoordinator(
+            transfer: FirmwareTransferDouble(), deviceInspector: FirmwareDeviceInspectorDouble(),
+            activationJournal: UpdateJournalDouble(),
+            restartDevice: { try await restarter.restartCurrentDevice(expectedGeneration: $0) })
+
+        try await connected.restartCurrentDevice()
+        await #expect(throws: ScreenFirmwareDeviceRestartError.deviceNotReady) {
+            try await unconnected.restartCurrentDevice()
+        }
+
+        #expect(await restarter.generations == [.init(rawValue: 4)])
     }
 }
 
@@ -673,13 +892,15 @@ actor AutomaticActivationInspectorDouble: ScreenFirmwareDeviceInspector {
 actor ScriptedRestarterDouble: ScreenFirmwareDeviceRestartPort {
     private var results: [Result<Void, any Error>]
     private var count = 0
+    private(set) var generations: [EndpointBindingGeneration] = []
 
     init(results: [Result<Void, any Error>]) {
         self.results = results
     }
 
-    func restartCurrentDevice() async throws {
+    func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) async throws {
         count += 1
+        generations.append(expectedGeneration)
         guard !results.isEmpty else {
             preconditionFailure("Unexpected restart call #\(count) beyond the script")
         }
@@ -703,7 +924,7 @@ actor FirmwareDeviceRestarterDouble: ScreenFirmwareDeviceRestartPort {
         self.blockRestart = blockRestart
     }
 
-    func restartCurrentDevice() async throws {
+    func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) async throws {
         count += 1
         restartStarted = true
         if blockRestart {
@@ -802,6 +1023,8 @@ actor FirmwareTransferDouble: ScreenFirmwareTransferPort {
     private let prepareError: (any Error)?
     private let endError: (any Error)?
     private let blockPreparation: Bool
+    private let onPrepared: @Sendable () async -> Void
+    private let onRelease: @Sendable () async -> Void
 
     private var contents: Data?
     private var preparationCount = 0
@@ -813,11 +1036,15 @@ actor FirmwareTransferDouble: ScreenFirmwareTransferPort {
     init(
         prepareError: (any Error)? = nil,
         endError: (any Error)? = nil,
-        blockPreparation: Bool = false
+        blockPreparation: Bool = false,
+        onPrepared: @escaping @Sendable () async -> Void = {},
+        onRelease: @escaping @Sendable () async -> Void = {}
     ) {
         self.prepareError = prepareError
         self.endError = endError
         self.blockPreparation = blockPreparation
+        self.onPrepared = onPrepared
+        self.onRelease = onRelease
     }
 
     func prepare(
@@ -841,6 +1068,7 @@ actor FirmwareTransferDouble: ScreenFirmwareTransferPort {
             completedByteCount: image.contents.count,
             totalByteCount: image.contents.count
         ))
+        await onPrepared()
         return ScreenFirmwarePreparedTransfer(
             targetPartition: "ota_1",
             progress: .init(
@@ -855,8 +1083,9 @@ actor FirmwareTransferDouble: ScreenFirmwareTransferPort {
         if let endError { throw endError }
     }
 
-    func release() {
+    func release() async {
         recordedReleaseCount += 1
+        await onRelease()
     }
 
     func waitUntilPreparationStarts() async {
@@ -872,6 +1101,19 @@ actor FirmwareTransferDouble: ScreenFirmwareTransferPort {
     func prepareCount() -> Int { preparationCount }
     func endCount() -> Int { recordedEndCount }
     func releaseCount() -> Int { recordedReleaseCount }
+}
+
+/// Voice that is busy for the first `busyFor` times it is asked.
+actor DictationAnswers {
+    private let busyFor: Int
+    private(set) var asked = 0
+
+    init(busyFor: Int) { self.busyFor = busyFor }
+
+    func isBusy() -> Bool {
+        asked += 1
+        return asked <= busyFor
+    }
 }
 
 actor UpdateJournalDouble: ScreenFirmwareActivationJournalStore {
@@ -967,7 +1209,8 @@ private func updateActivationRecord() -> ScreenFirmwareActivationRecord {
         imageVersion: "2.4.1",
         imageByteCount: 32,
         targetPartition: "ota_1",
-        createdAt: Date(timeIntervalSince1970: 100)
+        createdAt: Date(timeIntervalSince1970: 100),
+        screenIdentity: .init(rawValue: testScreenIdentity)
     )
 }
 
@@ -986,9 +1229,9 @@ private func updateDeviceObservation(
 }
 
 /// Observation where boot already points at the target slot (ota_1) while the device is still running in the original slot: verdict is awaitingRestart.
-private func awaitingRestartObservation() -> ScreenFirmwareDeviceObservation {
+private func awaitingRestartObservation(generation: UInt64 = 4) -> ScreenFirmwareDeviceObservation {
     ScreenFirmwareDeviceObservation(
-        bindingGeneration: .init(rawValue: 4),
+        bindingGeneration: .init(rawValue: generation),
         applicationName: "slashvibe_screen",
         version: "2.4.0",
         runningPartition: "ota_0",
@@ -997,13 +1240,14 @@ private func awaitingRestartObservation() -> ScreenFirmwareDeviceObservation {
     )
 }
 
-private func updateReadyScreenEndpoint() -> DeviceEndpointSnapshot {
+private func updateReadyScreenEndpoint(generation: UInt64 = 4) -> DeviceEndpointSnapshot {
     DeviceEndpointSnapshot(
         descriptor: EndpointDescriptor(
             logicalEndpointID: LogicalEndpointID(rawValue: "primary-screen"),
+            deviceInstanceIdentity: .init(rawValue: testScreenIdentity),
             role: .screen
         ),
-        bindingGeneration: EndpointBindingGeneration(rawValue: 4),
+        bindingGeneration: EndpointBindingGeneration(rawValue: generation),
         status: .ready
     )
 }

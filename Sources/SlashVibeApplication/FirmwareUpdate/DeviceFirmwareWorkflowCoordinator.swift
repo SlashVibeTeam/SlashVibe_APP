@@ -48,19 +48,30 @@ public actor DeviceFirmwareWorkflowCoordinator {
     }
 
     public func refresh() async {
-        guard task == nil else { return }
+        _ = await refreshUnlessHeld()
+    }
+
+    /// `refresh()`, answering false when another operation held the device and nothing was read.
+    func refreshUnlessHeld() async -> Bool {
+        guard task == nil else { return false }
         do {
-            let pending = try await device.status(target: .p4)
-            guard task == nil else { return }
+            guard let pending = try await device.statusUnlessHeld(target: .p4), task == nil else { return false }
             var value = current
+            // A record only the user can end replaces whatever failure is shown, and gives way once it concludes.
+            let recordShown = value.failure?.keepsUnattributedRecord == true
             if pending.failure?.requiresReconciliation == true {
                 value.phase = .outcomeUnknown; value.currentTarget = pending.target
                 value.currentUpdate = pending; value.failure = pending.failure
-            } else if value.phase == .outcomeUnknown {
+            } else if pending.phase == .failed, value.phase == .idle || value.phase == .outcomeUnknown
+                        || recordShown || pending.failure?.keepsUnattributedRecord == true {
+                value.phase = .failed; value.currentTarget = pending.target
+                value.currentUpdate = pending; value.failure = pending.failure
+            } else if value.phase == .outcomeUnknown || recordShown {
                 value.phase = .idle; value.failure = nil
             }
             commit(value)
         } catch { fail(error, update: nil) }
+        return true
     }
 
     /// files: the staged packages of the batch, one per planned target. The package bytes already on disk are the first half of the unified progress.
@@ -151,6 +162,13 @@ public actor DeviceFirmwareWorkflowCoordinator {
                 var blocked = current; blocked.currentTarget = pending.target; commit(blocked)
                 throw DeviceFirmwareUpdateError.unresolvedActivation
             }
+            // Every install is refused until the user ends this task, so nothing is shown on the device or sent to it.
+            guard pending.failure?.keepsUnattributedRecord != true else {
+                var blocked = current; blocked.phase = .failed; blocked.currentTarget = pending.target
+                blocked.currentUpdate = pending; blocked.failure = pending.failure
+                commit(blocked)
+                return current
+            }
             guard !package.isEmpty else {
                 value.phase = .idle; commit(value)
                 return current
@@ -178,9 +196,10 @@ public actor DeviceFirmwareWorkflowCoordinator {
         } catch {
             fail(error, update: await device.snapshot())
             if error as? DeviceFirmwareDisplayError == .unsupported { return current }
-            // An undecided handoff (outcomeUnknown) does not light a failure page on the device screen: an undecided conclusion keeps the normal UI,
-            // and the wait is presented and automatically reconciled on the App side.
-            let displayPhase: DeviceFirmwareDisplayPhase = current.phase == .failed ? .failed : .hidden
+            // An undecided handoff (outcomeUnknown, or a record left to the user) does not light a failure page on the device screen: an undecided
+            // conclusion keeps the normal UI, and the wait is presented and automatically reconciled on the App side.
+            let isDecided = current.phase == .failed && current.failure?.keepsUnattributedRecord != true
+            let displayPhase: DeviceFirmwareDisplayPhase = isDecided ? .failed : .hidden
             // Display failure cannot erase the original installation error or journal.
             do { try await display.presentFirmwareWorkflow(.init(phase: displayPhase, total: current.plannedTargets.count)) }
             catch {

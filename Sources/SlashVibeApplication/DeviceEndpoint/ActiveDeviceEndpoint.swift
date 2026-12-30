@@ -165,6 +165,29 @@ public final class ActiveDeviceEndpoint:
         }
     }
 
+    /// The physical Screen's own latest connection state, with the runtime's numbering, also while the simulated device
+    /// holds the endpoint. nil until the runtime has published one.
+    public var physicalScreenState: ScreenConnectionState? {
+        get async { await route.latestRealState }
+    }
+
+    var simulatedDeviceHolds: Bool {
+        get async { await route.activeEndpoint() == .simulator }
+    }
+
+    /// The number this endpoint gives the binding the runtime numbered `generation`, for a reply that skips the forwarded streams.
+    /// nil while the simulated device holds the endpoint.
+    func forwardedGeneration(_ generation: EndpointBindingGeneration) async -> EndpointBindingGeneration? {
+        await route.forwarded(generation)
+    }
+
+    /// The reverse of `forwardedGeneration`, for a request that skips the forwarded streams.
+    /// nil when `generation` is not a binding of the physical device.
+    func runtimeGeneration(_ generation: EndpointBindingGeneration) async -> EndpointBindingGeneration? {
+        guard case .real(let runtime) = await route.target(for: generation) else { return nil }
+        return runtime
+    }
+
     public func sendUserActionResult(
         _ result: USBUserActionResult,
         expectedGeneration: EndpointBindingGeneration
@@ -238,7 +261,7 @@ private actor EndpointRoute {
     private let pluginInput: AsyncStreamFanout<DevicePluginDisplayInputEvent>
 
     private var active: Endpoint?
-    private var latestRealState: ScreenConnectionState?
+    private(set) var latestRealState: ScreenConnectionState?
     /// Remains a floor after deactivation. A late simulator result must never route to USB.
     private var simulatedGeneration = EndpointBindingGeneration.initial
     /// The largest binding generation already handed to the coordinator.
@@ -351,6 +374,11 @@ private actor EndpointRoute {
     func realPluginInput(_ event: DevicePluginDisplayInputEvent) {
         guard active != .simulator else { return }
         pluginInput.yield(event)
+    }
+
+    func forwarded(_ generation: EndpointBindingGeneration) -> EndpointBindingGeneration? {
+        guard active != .simulator, rebased(generation) > simulatedGeneration else { return nil }
+        return rebased(generation)
     }
 
     /// Converts the real device's connection generation to the one the coordinator sees; shared by connection state, upstream events and input diagnostics.

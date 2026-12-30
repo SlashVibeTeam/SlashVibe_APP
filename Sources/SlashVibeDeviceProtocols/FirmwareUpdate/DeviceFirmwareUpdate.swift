@@ -51,6 +51,7 @@ public enum DeviceFirmwareUpdateError: Error, Sendable, Equatable, LocalizedErro
     case invalidRequest(String)
     case unresolvedActivation
     case installationUnverified
+    case activationUnattributable(String)
 
     public var errorDescription: String? {
         switch self {
@@ -58,6 +59,31 @@ public enum DeviceFirmwareUpdateError: Error, Sendable, Equatable, LocalizedErro
         case .invalidRequest(let reason): reason
         case .unresolvedActivation: "Verify the pending device activation, or end the failed task before retrying."
         case .installationUnverified: "The target revision was not continuously confirmed. Verify the result, or end the failed task before retrying."
+        case .activationUnattributable(let reason):
+            "The last update cannot be confirmed automatically. \(reason) End the failed task to check the versions again."
         }
+    }
+}
+
+public extension DeviceFirmwareUpdateError {
+    /// For a pending record that names no Screen: nothing read from any Screen can answer for it.
+    static let recordNamesNoScreen = activationUnattributable("The update did not record which Screen it went through.")
+
+    /// Why the `attached` Screen cannot answer for an update that went through the `recorded` one; nil when it can.
+    static func unattributable(recorded: DeviceInstanceIdentity?, attached: DeviceInstanceIdentity?) -> Self? {
+        guard let recorded else { return recordNamesNoScreen }
+        guard let attached else { return .activationUnattributable("The connected Screen reports no identity.") }
+        guard attached == recorded else {
+            return .activationUnattributable("The update went through another Screen than the one connected.")
+        }
+        return nil
+    }
+}
+
+public extension ScreenFirmwareUpdateFailure {
+    /// The failed task shown for a record that no read can attribute to the connected device: the record stays until the
+    /// user ends the task, and every install is refused until then.
+    var keepsUnattributedRecord: Bool {
+        !requiresReconciliation && diagnostic?.contains("activationUnattributable") == true
     }
 }

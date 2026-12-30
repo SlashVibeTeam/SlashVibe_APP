@@ -6,6 +6,7 @@ public actor ScreenFirmwareActivationCoordinator {
     private let journal: any ScreenFirmwareActivationJournalStore
     private let endSender: any ScreenFirmwareActivationEndPort
     private let currentScreenEndpoint: @Sendable () async -> DeviceEndpointSnapshot?
+    private let physicalScreenState: @Sendable () async -> ScreenConnectionState?
     private let now: @Sendable () -> Date
     private let makeOperationID: @Sendable () -> UUID
 
@@ -16,12 +17,14 @@ public actor ScreenFirmwareActivationCoordinator {
         journal: any ScreenFirmwareActivationJournalStore,
         endSender: any ScreenFirmwareActivationEndPort,
         currentScreenEndpoint: @escaping @Sendable () async -> DeviceEndpointSnapshot? = { nil },
+        physicalScreenState: @escaping @Sendable () async -> ScreenConnectionState? = { nil },
         now: @escaping @Sendable () -> Date = Date.init,
         makeOperationID: @escaping @Sendable () -> UUID = UUID.init
     ) {
         self.journal = journal
         self.endSender = endSender
         self.currentScreenEndpoint = currentScreenEndpoint
+        self.physicalScreenState = physicalScreenState
         self.now = now
         self.makeOperationID = makeOperationID
     }
@@ -37,15 +40,13 @@ public actor ScreenFirmwareActivationCoordinator {
         }
     }
 
+    /// Ends the record with its result unknown.
     public func archiveFailedUpdate() async throws {
         guard !activationInProgress, !reconciliationInProgress else {
             throw ScreenFirmwareActivationError.activationAlreadyInProgress
         }
         reconciliationInProgress = true
         defer { reconciliationInProgress = false }
-        if let record = try? await journal.load(), record.bundle != nil {
-            throw ScreenFirmwareActivationError.pendingActivationRequiresReconciliation(record.operationID)
-        }
         try await journal.archiveFailedUpdate()
     }
 
@@ -60,6 +61,9 @@ public actor ScreenFirmwareActivationCoordinator {
         activationInProgress = true
         defer { activationInProgress = false }
 
+        // Read while the update session holds the connection the image went to. The registry would show the simulated device
+        // when that one holds the endpoint meanwhile.
+        let screenIdentity = await physicalScreenState()?.deviceInstanceIdentity
         let record = ScreenFirmwareActivationRecord(
             operationID: makeOperationID(),
             imageSHA256: image.sha256,
@@ -68,7 +72,8 @@ public actor ScreenFirmwareActivationCoordinator {
             imageByteCount: image.byteCount,
             targetPartition: targetPartition,
             createdAt: now(),
-            imageELFSHA256: image.elfSHA256
+            imageELFSHA256: image.elfSHA256,
+            screenIdentity: screenIdentity
         )
 
         do {
@@ -119,13 +124,7 @@ public actor ScreenFirmwareActivationCoordinator {
             )
         }
 
-        let verdict = ScreenFirmwareActivationVerifier.verdict(
-            record: record,
-            observation: observation
-        )
-        try await validateCurrentBinding(for: observation)
-
-        switch verdict {
+        switch try await verdict(on: record, observation: observation) {
         case .installed:
             try await resolveJournal(record: record)
             return ScreenFirmwareActivationConfirmation(
@@ -141,11 +140,6 @@ public actor ScreenFirmwareActivationCoordinator {
             throw ScreenFirmwareActivationError.activationRolledBack(
                 targetPartition: targetPartition
             )
-        case .abortedBeforeActivation(let targetPartition):
-            try await resolveJournal(record: record)
-            throw ScreenFirmwareActivationError.activationAborted(
-                targetPartition: targetPartition
-            )
         case .notApplied(let targetPartition, let reasons):
             try await resolveJournal(record: record)
             throw ScreenFirmwareActivationError.activationNotApplied(
@@ -155,6 +149,18 @@ public actor ScreenFirmwareActivationCoordinator {
         case .inconclusive(let reasons):
             throw ScreenFirmwareActivationError.reconciliationInconclusive(reasons)
         }
+    }
+
+    /// The only way a device read becomes a verdict on a record, for concluding it and for restarting the Screen alike.
+    /// Throws when the read is not of the current connection, or the Screen on that connection is not the one the record names.
+    func verdict(
+        on record: ScreenFirmwareActivationRecord,
+        observation: ScreenFirmwareDeviceObservation
+    ) async throws -> ScreenFirmwareActivationVerdict {
+        let screen = try await currentEndpoint(of: observation)
+        if let error = DeviceFirmwareUpdateError.unattributable(
+            recorded: record.screenIdentity, attached: screen.descriptor.deviceInstanceIdentity) { throw error }
+        return ScreenFirmwareActivationVerifier.verdict(record: record, observation: observation)
     }
 
     private func resolveJournal(record: ScreenFirmwareActivationRecord) async throws {
@@ -173,19 +179,20 @@ public actor ScreenFirmwareActivationCoordinator {
         }
     }
 
-    private func validateCurrentBinding(
-        for observation: ScreenFirmwareDeviceObservation
-    ) async throws {
+    private func currentEndpoint(
+        of observation: ScreenFirmwareDeviceObservation
+    ) async throws -> DeviceEndpointSnapshot {
         let endpoint = await currentScreenEndpoint()
         let endpointStatusAccepted = endpoint?.status == .ready
             || (endpoint?.status == .degraded && observation.isLegacyFactory)
-        guard endpoint?.descriptor.role == .screen,
+        guard let endpoint, endpoint.descriptor.role == .screen,
               endpointStatusAccepted,
-              endpoint?.bindingGeneration == observation.bindingGeneration else {
+              endpoint.bindingGeneration == observation.bindingGeneration else {
             throw ScreenFirmwareActivationError.deviceObservationNotCurrent(
                 expected: endpoint?.bindingGeneration,
                 received: observation.bindingGeneration
             )
         }
+        return endpoint
     }
 }

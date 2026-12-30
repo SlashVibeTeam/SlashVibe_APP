@@ -24,8 +24,12 @@ public struct LogicalEndpointID: RawRepresentable, Hashable, Sendable, Codable {
     }
 }
 
-public struct DeviceInstanceIdentity: RawRepresentable, Hashable, Sendable, Codable {
+/// Printing it, also inside another value or an error, never shows it: the identity of a Screen is its USB serial.
+public struct DeviceInstanceIdentity: RawRepresentable, Hashable, Sendable, Codable, CustomStringConvertible,
+    CustomDebugStringConvertible {
     public let rawValue: String
+    public var description: String { "<device identity>" }
+    public var debugDescription: String { description }
 
     public init(rawValue: String) {
         precondition(!rawValue.isEmpty, "DeviceInstanceIdentity must not be empty")

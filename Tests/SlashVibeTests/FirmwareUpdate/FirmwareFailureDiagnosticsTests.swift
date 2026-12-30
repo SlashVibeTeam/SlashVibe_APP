@@ -107,6 +107,14 @@ struct FirmwareFailureDiagnosticsTests {
         #expect(kind(of: ScreenFirmwareActivationError.activationRolledBack(
             targetPartition: "ota_1")) == .incomplete)
         #expect(kind(of: ScreenFirmwareActivationError.reconciliationInconclusive(["pending"])) == .incomplete)
+
+        #expect(kind(of: MicFirmwareJournalError.unreadable("unsupported version")) == .resultUnknown)
+        #expect(kind(of: DeviceFirmwareUpdateError.activationUnattributable("no identity")) == .resultUnknown)
+        #expect(FirmwareFailureDiagnosticsBuilder.classify(
+            diagnostics: ["activationJournalUnreadable(bad record)"]) == .resultUnknown)
+        // The same error reflected with its type name is this update failing to write its own record.
+        #expect(kind(of: ScreenFirmwareActivationError.activationJournalUnreadable("disk full")) == .incomplete)
+        #expect(FirmwareFailureDiagnostics.Kind.resultUnknown.allowsRetry)
     }
 
     private func kind(of error: any Error) -> FirmwareFailureDiagnostics.Kind {

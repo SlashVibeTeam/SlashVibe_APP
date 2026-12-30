@@ -33,12 +33,15 @@ Before downloading each package, fetch the manifest again. The same URL and SHA-
 
 ## Firmware page states and buttons
 
+**Refresh device status** and **Retry** show the checking state at once, over a failed or pending result too, while any pending record is read again. A second press starts no other check.
+
 | Situation | Safe next step |
 |---|---|
 | Network or server error during download | Retry download. Withdrawal, checksum mismatch or rejected layout requires a fresh check. |
 | Installing | Download and installation each occupy half the progress range. Cancel only while waiting for controller enumeration. |
-| Restart or verification pending | Close or reconnect and recheck. Reconcile the journal against device facts. |
-| Failed | Offer diagnostics if available. Retry rechecks the plan and requires fresh user confirmation before writing. |
+| Restart or verification pending | Close or reconnect and recheck. Reconcile the journal against device facts. When the record concludes, discard the previous plan and read the versions again. A failure stays visible during that check. If recording or another operation defers it, the user can refresh on the same page. |
+| Failed | Offer diagnostics if available. Retry ends the task, rechecks the plan and requires fresh user confirmation before writing. It ends only a failure already on screen: one that the recheck itself discovers is shown first. |
+| Earlier record unreadable, or [left to the user](device-firmware-update.md#when-a-pending-record-is-checked) | The failure page, titled as an unconfirmed update. Retry ends the task, rechecks and writes nothing to the device. If the Screen the record names comes back, the record concludes by itself and the page reads the versions again. |
 | Successful batch | Record completed targets only. Recompute against the latest manifest and identify skipped targets. |
 
 ## Software updates and reminders
