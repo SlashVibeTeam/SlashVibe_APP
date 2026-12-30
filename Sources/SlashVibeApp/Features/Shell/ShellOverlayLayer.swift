@@ -1,5 +1,6 @@
 import SlashVibeApplication
 import SlashVibeDomain
+import SlashVibeInfrastructure
 import SwiftUI
 
 /// Top layer of the main window: avatar menu, status panel and dialogs. Popovers close on an outside click without
@@ -94,7 +95,9 @@ struct ShellOverlayLayer: View {
                     EmptyView()
                 } footer: {
                     SVOverlayButton(title: CreatorCopy.cancel, action: router.dismiss)
-                    SVOverlayButton(title: L10n.AppMain.hostFooterLogout, kind: .danger, isBusy: signingOut) { signOut() }
+                    SVOverlayButton(title: L10n.AppMain.hostFooterLogout, kind: .danger, isBusy: signingOut) {
+                        signOut(appServices.credentials.logout)
+                    }
                 }
                 .transition(dialogTransition)
             case .rerunGuide:
@@ -136,21 +139,25 @@ struct ShellOverlayLayer: View {
         }
     }
 
-    private func signOut() {
+    /// `step` is the whole sign-out, or only the revocation when a retry has nothing else left to do.
+    private func signOut(_ step: @escaping @MainActor () async throws -> Void) {
         guard !signingOut else { return }
         signingOut = true
+        let origin = router.overlay
         Task {
             await Task.yield()
             do {
-                try await appServices.credentials.logout()
+                try await step()
             } catch {
+                let retry = appServices.credentials.signOutRetry(after: error)
                 appServices.notices.postOperationFailure(
                     icon: .asset("V2Home"), source: L10n.AppMain.hostFooterLogout,
-                    title: CreatorCopy.signOutFailed, detail: String(describing: error),
-                    actions: [NoticeCenter.Action(title: L10n.Notices.Action.retry, isPrimary: true) { signOut() }])
+                    title: CreatorCopy.signOutFailed, detail: String(describing: (error as? SessionRevocationError)?.underlying ?? error),
+                    actions: [NoticeCenter.Action(title: L10n.Notices.Action.retry, isPrimary: true) { signOut(retry) }])
             }
             signingOut = false
-            router.dismiss()
+            // The user may have opened another overlay while a retry was out.
+            if router.overlay == origin { router.dismiss() }
         }
     }
 }

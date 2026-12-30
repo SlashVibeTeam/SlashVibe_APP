@@ -13,7 +13,7 @@ struct LocalCognitoTests {
     func browserLoginRotatesAndRevokesTheSession(_ provider: String) async throws {
         let ephemeral = makeEphemeralDefaults()
         defer { ephemeral.cleanup() }
-        let store = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil)
+        let store = LocalCredentialStore(defaults: ephemeral.defaults, origin: nil, keychainService: nil)
         let client = SlashVibeAuthClient(
             authBaseURL: BackendEndpointConfiguration.Auth.refreshURL(from: origin).deletingLastPathComponent(),
             userBaseURL: BackendEndpointConfiguration.User.meURL(from: origin).deletingLastPathComponent())
@@ -74,11 +74,16 @@ struct LocalCognitoTests {
         try #require(status == errSecSuccess)
         let keychain = try #require(created)
         defer { #expect(SecKeychainDelete(keychain) == errSecSuccess) }
-        let store = LocalCredentialStore(defaults: ephemeral.defaults, origin: origin, keychain: keychain)
+        let store = LocalCredentialStore(
+            defaults: ephemeral.defaults, origin: origin, keychainService: "installed", keychain: keychain)
         try store.save(AuthTokenPair(accessToken: "first", refreshToken: "previous"))
         let updated = AuthTokenPair(accessToken: "second", refreshToken: "current")
         try store.save(updated)
-        let reopened = LocalCredentialStore(defaults: ephemeral.defaults, origin: origin, keychain: keychain)
+        let otherCopy = LocalCredentialStore(
+            defaults: ephemeral.defaults, origin: origin, keychainService: "development", keychain: keychain)
+        #expect(try otherCopy.load() == nil)
+        let reopened = LocalCredentialStore(
+            defaults: ephemeral.defaults, origin: origin, keychainService: "installed", keychain: keychain)
         #expect(try reopened.load() == updated)
         try reopened.save(nil)
         #expect(try store.load() == nil)

@@ -14,7 +14,7 @@ Preference keys are declared in [AppPreferenceKeys.swift](../../../Sources/Slash
 
 Install the first `ai.slashvibe.desktop` build manually after quitting the old app. The updater rejects a change of bundle identifier. The new app leaves the `com.slashvibe.desktop` preferences and session items untouched. Sign in and grant permissions again as needed. Both builds share `~/Library/Application Support/SlashVibe`, including recordings and databases. Avoid running them together or resetting this directory during the switch.
 
-> The defaults domain is `ai.slashvibe.desktop`. A machine that ran an earlier self-signed build may still hold a `com.slashvibe.desktop.local` domain; it is only a leftover, and `reset_first_launch.sh` cleans it up.
+> The defaults domain is `ai.slashvibe.desktop`. A development copy keeps its profile cache in `ai.slashvibe.desktop.isolated-credentials` ([Separate copies of the app](../Auth/backend-auth.md#separate-copies-of-the-app)). A machine that ran an earlier self-signed build may still hold a `com.slashvibe.desktop.local` domain; it is only a leftover, and `reset_first_launch.sh` cleans it up.
 
 | Key | Purpose |
 |----|------|
@@ -32,10 +32,11 @@ Keychain (login keychain, generic password items):
 
 | service / account | Purpose |
 |----|------|
-| `ai.slashvibe.desktop.session` / auth origin | Access and refresh tokens together. Sign out to revoke the session. |
+| `ai.slashvibe.desktop.session` / auth origin | Access and refresh tokens together, for the installed copy. Sign out to revoke the session. |
+| `ai.slashvibe.desktop.session.development` / auth origin | The same pair for a development copy |
 | `com.slashvibe.desktop` / `speech.custom.<protocol>.apiKey` | API keys written by speech-recognition adapters and removed platform protocols (`local-command`, `openai-compatible`, `elevenlabs-scribe`, `deepgram`). The app does not read them and does not delete them proactively (the recognition plugin's key lives in the plugin-managed config); `reset_first_launch.sh` clears them |
 
-Deleting defaults leaves Keychain sessions in place. Isolated Debug suites keep tokens in memory. A Debug build opens another domain instead when `SLASHVIBE_DEBUG_PREFERENCES_DOMAIN` names one: the end-to-end run uses `ai.slashvibe.desktop.e2e` for that and deletes it when it is done.
+Deleting defaults leaves Keychain sessions in place. Deleting the standard domain also leaves a development copy's profile cache; `reset_first_launch.sh` deletes both domains and both session services. Isolated Debug suites keep tokens in memory. A Debug build opens another domain instead when `SLASHVIBE_DEBUG_PREFERENCES_DOMAIN` names one: the end-to-end run uses `ai.slashvibe.desktop.e2e` for that and deletes it when it is done.
 
 ### Known dead keys
 
@@ -95,7 +96,7 @@ The self-record is `hook-manifest.json`.
 ## Reset for a first-launch test
 
 - The only entry point is `Scripts/dev/reset_first_launch.sh` (usage in [Scripts/README](../../../Scripts/README.md)): it requires the app to quit first (a running app writes defaults back on exit and holds the Runtime lock), then clears defaults, on-disk state and session and legacy Keychain entries. `--snapshot` exports defaults first for upgrade-path replay, `--tcc` also resets the four TCC permissions scoped to the bundle id, and `--dry-run` prints the actions only.
-- Cleared: the defaults domain (including the legacy `.local`), `~/Library/Application Support/SlashVibe` and `StartUpSpeechBar`, `~/.slashvibe/plugin-configs` and `plugin-state.json`, WebKit / Caches / Saved Application State / HTTPStorages, the hook configs in the section above, session items and the old `speech.custom.*` Keychain entries.
+- Cleared: the defaults domains (including the development copy's credentials domain and the legacy `.local`), `~/Library/Application Support/SlashVibe` and `StartUpSpeechBar`, `~/.slashvibe/plugin-configs` and `plugin-state.json`, WebKit / Caches / Saved Application State / HTTPStorages, the hook configs in the section above, the session items of both copies and the old `speech.custom.*` Keychain entries.
 - Preserved: the user-dropped `~/.slashvibe/plugins/` directory and the plugin private data `~/.slashvibe/plugin-data/` (contents are managed by the plugin). `~/.slashvibe/.import-staging/` is not cleared; the next import clears it entirely.
 - Two invariants: delete defaults with `defaults delete` so it goes through cfprefsd — do not `rm` the plist (the cfprefsd cache may write the old values back); clean hook configs by marker namespace, leave only the inert `hooks = true` and trust entries in `~/.codex/config.toml`, and treat the in-app per-agent switch as the authoritative uninstall entry.
 - TCC resets are scoped to the bundle id: `tccutil reset <service>` without a bundle id revokes authorization for all apps. A bare-binary run leaves a TCC entry shown under the executable name (for example "SlashVibeApp"), which a bundle-id reset cannot match and which is harmless. A local ad-hoc build changes the CDHash and triggers re-authorization; a team-signed build's DR does not change across rebuilds (see [System permissions inventory](permissions.md)).

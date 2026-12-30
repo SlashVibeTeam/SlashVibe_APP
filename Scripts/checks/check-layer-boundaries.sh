@@ -156,8 +156,9 @@ PY
 # 1. `.standard` (including UserDefaults.standard) is allowed only where the app's preference store is chosen —
 #    `SlashVibeApp/Composition/AppPreferenceStore.swift` — and in the allowlist below; everything else is injected that store;
 # 2. `UserDefaults(suiteName:)` is a test-only technique (Tests/SlashVibeTests/Support/EphemeralDefaults.swift)
-#    and is forbidden in Sources/, except in `AppPreferenceStore`, inside `#if DEBUG`: the end-to-end run names a
-#    disposable preferences domain there, and a release build must never read that variable.
+#    and is forbidden in Sources/, except in `AppPreferenceStore`: inside `#if DEBUG`, where the end-to-end run names a
+#    disposable preferences domain that a release build must never read, and for the development copy's credentials
+#    domain (`CredentialStoreScope.developmentDomainName`).
 DEFAULTS_STANDARD_ALLOWLIST=(
   "SlashVibeApp/Composition/AppPreferenceStore.swift"
   "SlashVibeInfrastructure/HostEnvironment/AccessibilityPermissionManager.swift"
@@ -175,12 +176,12 @@ defaults_standard_is_allowed() {
 }
 
 defaults_suite_is_allowed() {
-  local rel="$1" file="$2" entry line_no open close
+  local rel="$1" file="$2" line_no="$3" entry open close
   for entry in "${DEFAULTS_SUITE_ALLOWLIST[@]}"; do
     [[ "$rel" == "$entry"* ]] || continue
-    # The suite creation must sit inside `#if DEBUG` … `#endif`: a release build never opens the debug domain.
-    line_no=$(grep -n 'UserDefaults\(\.init\)\?(suiteName:' "$file" | head -1 | cut -d: -f1)
-    [[ -n "$line_no" ]] || return 1
+    # A release build run from a build products directory opens the development credentials domain too.
+    sed -n "${line_no}p" "$file" | grep -qF 'suiteName: CredentialStoreScope.developmentDomainName)' && return 0
+    # Any other suite must sit inside `#if DEBUG` … `#endif`: a release build never opens the debug domain.
     open=$(head -n "$line_no" "$file" | grep -n '^ *#if DEBUG' | tail -1 | cut -d: -f1)
     [[ -n "$open" ]] || return 1
     close=$(tail -n +"$open" "$file" | grep -n '^ *#endif' | head -1 | cut -d: -f1)
@@ -191,7 +192,7 @@ defaults_suite_is_allowed() {
 }
 
 check_defaults_hygiene() {
-  local dir="$1" line file rel
+  local dir="$1" line file rel line_no
   local suite_re='UserDefaults(\.init)?\(suiteName:'
   if [[ ! -d "$dir" ]]; then
     echo "defaults hygiene violation: configured source directory does not exist: $dir" >&2
@@ -204,8 +205,10 @@ check_defaults_hygiene() {
     rel="${file#"$dir"/}"
 
     if [[ "$line" =~ $suite_re ]]; then
-      if ! defaults_suite_is_allowed "$rel" "$file"; then
-        echo "defaults hygiene violation: Sources/$rel creates a UserDefaults suite (test-only technique; the one exception is AppPreferenceStore inside #if DEBUG)" >&2
+      line_no="${line#*:}"
+      line_no="${line_no%%:*}"
+      if ! defaults_suite_is_allowed "$rel" "$file" "$line_no"; then
+        echo "defaults hygiene violation: Sources/$rel:$line_no creates a UserDefaults suite (test-only technique; the exceptions are AppPreferenceStore inside #if DEBUG and the development credentials domain)" >&2
         violations=$((violations + 1))
       fi
     elif [[ "$line" =~ \.standard ]]; then
