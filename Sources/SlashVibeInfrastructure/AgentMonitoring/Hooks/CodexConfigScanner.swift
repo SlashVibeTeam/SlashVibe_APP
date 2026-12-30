@@ -117,12 +117,12 @@ enum CodexConfigScanner {
         if bytes.first == UInt8(ascii: "[") {
             let isArray = bytes.starts(with: "[[".utf8)
             let brackets = isArray ? 2 : 1
-            guard let (path, rest) = keyPath(Substring(bytes.dropFirst(brackets))),
+            guard let (path, rest, _) = keyPath(Substring(bytes.dropFirst(brackets))),
                   rest.utf8.elementsEqual(repeatElement(UInt8(ascii: "]"), count: brackets))
             else { return .unreadable(startsWithBracket: true) }
             return .table(path, isArray: isArray)
         }
-        guard let (key, rest) = keyPath(code), rest.utf8.first == UInt8(ascii: "=") else {
+        guard let (key, rest, _) = keyPath(code), rest.utf8.first == UInt8(ascii: "=") else {
             return .unreadable(startsWithBracket: false)
         }
         let value = trimmed(Substring(rest.utf8.dropFirst()))
@@ -145,8 +145,13 @@ enum CodexConfigScanner {
         return Substring(bytes[..<end])
     }
 
+    /// The final name in a single table header, including quotes, excluding surrounding whitespace and comments.
+    static func lastTableKey(in header: Substring) -> Range<String.Index>? {
+        keyPath(Substring(trimmed(header).utf8.dropFirst()))?.lastKey
+    }
+
     /// The dotted key at the start of `text`, decoded, and what follows it.
-    private static func keyPath(_ text: Substring) -> (path: [String], rest: Substring)? {
+    private static func keyPath(_ text: Substring) -> (path: [String], rest: Substring, lastKey: Range<String.Index>)? {
         func isBare(_ byte: UInt8) -> Bool {
             switch byte {
             case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"),
@@ -156,9 +161,11 @@ enum CodexConfigScanner {
         }
         var path: [String] = []
         var rest = text.utf8[...]
+        var lastKey: Range<String.Index>
         repeat {
             if !path.isEmpty { rest = rest.dropFirst() }
             rest = rest.drop(while: isSpace)
+            let start = rest.startIndex
             let bare = rest.prefix(while: isBare)
             if !bare.isEmpty {
                 path.append(String(decoding: bare, as: UTF8.self))
@@ -168,9 +175,10 @@ enum CodexConfigScanner {
                 path.append(string.value)
                 rest = string.rest
             }
+            lastKey = start..<rest.startIndex
             rest = rest.drop(while: isSpace)
         } while rest.first == UInt8(ascii: ".")
-        return (path, Substring(rest))
+        return (path, Substring(rest), lastKey)
     }
 
     /// The single-line basic or literal string at the start of `bytes`, decoded, and what follows its closing quote.

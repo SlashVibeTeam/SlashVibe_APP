@@ -416,7 +416,8 @@ public actor HookInstaller {
         let prepared = spec.statusLineSocketPath == nil
             ? file.original : try ClaudeStatusLineConfig.uninstall(existingData: file.original)
         try validateHooks(prepared)
-        file.contents = HookConfigInstaller.uninstallConfig(existingData: prepared, format: spec.format).contents
+        let mutation = HookConfigInstaller.uninstallConfig(existingData: prepared, format: spec.format)
+        file.contents = mutation.contents
         var changes = [file]
         if spec.managesHookTrust, let path = spec.featureFlagPath, let original = file.original,
            file.contents != original {
@@ -424,13 +425,14 @@ public actor HookInstaller {
                 hooksJSONData: original, hooksJSONPath: spec.configPath, marker: "# slashvibe-\(spec.provider)-managed"
             ).map(\.key)
             var flags = try HookConfigFile(path)
-            if let data = flags.original, !keys.isEmpty {
+            if let data = flags.original, !keys.isEmpty || !mutation.movedHandlers.isEmpty {
                 let remaining = try CodexHookTrustWriter.removingTrustEntries(keys: Set(keys), fromConfigTomlData: data)
                 if keys.contains(where: { String(decoding: remaining, as: UTF8.self).contains($0) }) {
                     // Trust without a handler in hooks.json is inert, so it does not fail the switch.
                     SlashVibeLog.log("Codex config still names a removed hook", category: .agent, level: .warning)
                 }
-                flags.contents = remaining
+                flags.contents = try CodexHookConfiguration.movingHandlerState(
+                    mutation.movedHandlers, hooksPath: spec.configPath, in: remaining)
                 changes.append(flags)
             }
         }
@@ -575,14 +577,15 @@ public actor HookInstaller {
         var trustPendingReason: CodexTrustPendingReason?
         if let path = spec.featureFlagPath {
             var flags = try HookConfigFile(path)
-            // A handler is the user's to leave off where it stands now and where this write would put it: another tool's
-            // hook after ours makes the write move ours, which would turn it back on.
+            // Respect an opt-out at both the current and proposed positions of a managed handler.
             if let optOut = CodexHookConfiguration.userOptOut(
                 in: flags.original, managedKeys: codexHookKeys(spec, in: [file.original, json])
             ) {
                 throw optOut
             }
-            let config = try CodexHookConfiguration.prepare(flags.original ?? Data(), installing: true)
+            let prepared = try CodexHookConfiguration.prepare(flags.original ?? Data(), installing: true)
+            let config = try CodexHookConfiguration.movingHandlerState(
+                mutation.movedHandlers, hooksPath: spec.configPath, in: prepared)
             var updated = config
             if spec.managesHookTrust {
                 guard !spec.configPath.contains(where: { $0 == "\"" || $0 == "\\" || $0.isNewline }) else {

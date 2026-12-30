@@ -154,6 +154,58 @@ enum CodexHookConfiguration {
         return decoded.byteOrderMark + Data(output.utf8)
     }
 
+    /// A state belongs to a handler, even when removing a preceding hook changes both array indices.
+    /// Rename headers together, from the original positions. An occupied destination must itself be moving.
+    static func movingHandlerState(
+        _ moves: [HookConfigMutation.Move], hooksPath: String, in data: Data
+    ) throws -> Data {
+        guard !moves.isEmpty else { return data }
+        var destinations: [String: String] = [:]
+        for move in moves {
+            guard let label = CodexHookTrustWriter.eventKeyLabel(move.event) else { throw unsupported }
+            let prefix = "\(hooksPath):\(label):"
+            destinations[prefix + "\(move.oldGroup):\(move.oldHandler)"] = prefix + "\(move.newGroup):\(move.newHandler)"
+        }
+        let affected = Set(destinations.keys).union(destinations.values)
+        guard let decoded = CodexConfigScanner.decode(data) else { throw unsupported }
+        let text = decoded.text
+        let (statements, complete) = CodexConfigScanner.statements(text)
+        guard complete else { throw unsupported }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let state = ["hooks", "state"]
+        var table: [String] = []
+        var seen = Set<String>()
+        var output = ""
+        var start = text.startIndex
+        for statement in statements {
+            switch statement.content {
+            case let .table(path, isArray):
+                table = path
+                guard path.starts(with: state), path.count >= 3, affected.contains(path[2]) else { continue }
+                guard path.count == 3, !isArray, let destination = destinations[path[2]], seen.insert(path[2]).inserted,
+                      let key = CodexConfigScanner.lastTableKey(in: text[statement.range]) else { throw unsupported }
+                output.append(contentsOf: text[start..<key.lowerBound])
+                output += String(decoding: try encoder.encode(destination), as: UTF8.self)
+                start = key.upperBound
+            case let .setting(key, value, _):
+                // Inline or dotted state has no standalone header to move.
+                let path = table + key
+                if (path == ["hooks"] && text[value].hasPrefix("{")) || path == state ||
+                    (table.count < 3 && path.starts(with: state) && path.count > 2 && affected.contains(path[2])) {
+                    throw unsupported
+                }
+            case .unreadable(startsWithBracket: true):
+                throw unsupported
+            case .blank, .comment, .unreadable:
+                continue
+            }
+        }
+        output.append(contentsOf: text[start...])
+        return decoded.byteOrderMark + Data(output.utf8)
+    }
+
     /// A string, array or inline table by its two ends; otherwise a boolean, number, date or time.
     private static func isValue(_ value: String) -> Bool {
         let bytes = value.utf8

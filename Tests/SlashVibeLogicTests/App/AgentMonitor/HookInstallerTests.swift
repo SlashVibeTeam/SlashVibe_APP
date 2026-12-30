@@ -674,7 +674,107 @@ import SlashVibeDomain
         #expect(try Data(contentsOf: flag) == Data(turnedOn.utf8))
     }
 
-    /// Reapplying our entries appends them after other tools' hooks, under a key that holds no `enabled = false`.
+    @Test(.bug(id: "codex-third-party-setting-after-reorder",
+               "The disabled setting no longer follows a third-party handler added after our own"),
+          arguments: [false, true])
+    func anotherToolsDisabledHandlerStaysDisabledAcrossMaintenance(disconnect: Bool) async throws {
+        let (installer, hooks, flag) = try await connectCodex()
+        var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: hooks)) as? [String: Any])
+        var events = try #require(root["hooks"] as? [String: Any])
+        let ours = try #require(events["PermissionRequest"] as? [Any])
+        try #require(ours.count == 1)
+        let others = disconnect ? ["tool-a"] : ["tool-a", "tool-b"]
+        events["PermissionRequest"] = ours + others.map { ["hooks": [["type": "command", "command": $0]]] }
+        root["hooks"] = events
+        try JSONSerialization.data(withJSONObject: root).write(to: hooks)
+        func disabled(_ index: Int) -> String {
+            "[hooks.state.\"\(hooks.path):permission_request:\(index):0\"]\nenabled = false\n"
+        }
+        let initial = try String(contentsOf: flag, encoding: .utf8)
+        try Data((initial + "\n" + disabled(1)).utf8).write(to: flag)
+
+        if disconnect {
+            try await installer.uninstallProvider(named: "codex")
+        } else {
+            _ = await installer.maintainHooks(consentedProviders: ["codex"], startup: true, during: .init())
+        }
+
+        let result = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: hooks)) as? [String: Any])
+        let updatedEvents = try #require(result["hooks"] as? [String: Any])
+        let groups = try #require(updatedEvents["PermissionRequest"] as? [[String: Any]])
+        let commands = try groups.map { group in
+            try #require((group["hooks"] as? [[String: Any]])?.first?["command"] as? String)
+        }
+        let index = try #require(commands.firstIndex(of: "tool-a"))
+        let text = try String(contentsOf: flag, encoding: .utf8)
+        #expect(text.contains(disabled(index)))
+        #expect(text.ranges(of: "enabled = false").count == 1)
+        if disconnect {
+            #expect(commands == ["tool-a"])
+            try await installer.installProvider(named: "codex")
+            #expect(try String(contentsOf: flag, encoding: .utf8).contains(disabled(index)))
+        } else {
+            #expect(Array(commands.dropFirst()) == others)
+            try await installer.installProvider(named: "codex")
+        }
+    }
+
+    @Test(.bug(id: "codex-third-party-setting-after-reorder",
+               "Disconnecting left the next tools' trust at their old group and handler indices"))
+    func disconnectKeepsTheTrustOfEachSurvivingHandler() async throws {
+        let (installer, hooks, flag) = try await connectCodex()
+        var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: hooks)) as? [String: Any])
+        var events = try #require(root["hooks"] as? [String: Any])
+        var groups = try #require(events["Stop"] as? [[String: Any]])
+        let ours = try #require(groups[0]["hooks"] as? [[String: Any]])
+        let external: [String: Any] = ["type": "command", "command": "other-tool"]
+        groups[0]["hooks"] = ours + [external]
+        groups.append(["hooks": ours])
+        groups.append(["hooks": [external, external]])
+        groups.append(["hooks": [external]])
+        events["Stop"] = groups
+        root["hooks"] = events
+        try JSONSerialization.data(withJSONObject: root).write(to: hooks)
+        let prefix = "\(hooks.path):stop:"
+        func state(_ position: String, _ name: String) -> String {
+            "[hooks.state.\"\(prefix)\(position)\"] # \(name)\ntrusted_hash = \"sha256:\(name)\"\n"
+        }
+        let original = try String(contentsOf: flag, encoding: .utf8)
+        let states = state("0:1", "a") + state("2:0", "b") + state("2:1", "c") + state("3:0", "d")
+        try Data((original + "\n" + states).utf8).write(to: flag)
+
+        try await installer.uninstallProvider(named: "codex")
+
+        let expected = state("0:0", "a") + state("1:0", "b") + state("1:1", "c") + state("2:0", "d")
+        #expect(try String(contentsOf: flag, encoding: .utf8).hasSuffix(expected))
+        try await installer.installProvider(named: "codex")
+        #expect(try String(contentsOf: flag, encoding: .utf8).contains(expected))
+    }
+
+    @Test(.bug(id: "codex-third-party-setting-after-reorder",
+               "Moving state onto a retained user table would duplicate the destination key"))
+    func disconnectLeavesBothFilesAloneWhenAnotherToolsNewSlotHasUnrelatedSettings() async throws {
+        let (installer, hooks, flag) = try await connectCodex()
+        var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: hooks)) as? [String: Any])
+        var events = try #require(root["hooks"] as? [String: Any])
+        let ours = try #require(events["Stop"] as? [Any])
+        events["Stop"] = ours + [["hooks": [["type": "command", "command": "other-tool"]]]]
+        root["hooks"] = events
+        let originalHooks = try JSONSerialization.data(withJSONObject: root)
+        try originalHooks.write(to: hooks)
+        var text = try String(contentsOf: flag, encoding: .utf8)
+        let header = try #require(text.range(of: "[hooks.state.\"\(hooks.path):stop:0:0\"]\n"))
+        text.insert(contentsOf: "model = 'mine'\n", at: header.upperBound)
+        text += "\n[hooks.state.\"\(hooks.path):stop:1:0\"]\nenabled = false\n"
+        try Data(text.utf8).write(to: flag)
+
+        await #expect(throws: HookInstaller.InstallError.unsupportedConfiguration) {
+            try await installer.uninstallProvider(named: "codex")
+        }
+        #expect(try Data(contentsOf: hooks) == originalHooks)
+        #expect(try Data(contentsOf: flag) == Data(text.utf8))
+    }
+
     @Test(.bug(id: "codex-disabled-hook-reads-as-connected", "Reapplying the hooks must not turn one back on"))
     func theLaunchRepairKeepsAHandlerOffThatAnotherToolsHookWouldMove() async throws {
         let (installer, hooks, flag, _, turnedOff) = try await connectCodexAndTurnOneHandlerOff(.plain)
