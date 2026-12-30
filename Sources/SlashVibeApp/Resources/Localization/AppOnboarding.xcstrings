@@ -86,6 +86,23 @@
         }
       }
     },
+    "onboarding.agent.codex.hooksUnknown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SlashVibe can't tell whether Codex hooks are on. Check config.toml."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确认 Codex 是否启用了 hooks，请检查 config.toml。"
+          }
+        }
+      }
+    },
     "onboarding.agent.codex.hookTurnedOff" : {
       "extractionState" : "manual",
       "localizations" : {

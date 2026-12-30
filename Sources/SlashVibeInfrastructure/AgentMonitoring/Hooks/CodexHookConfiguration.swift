@@ -6,36 +6,65 @@ import Foundation
 enum CodexHookConfiguration {
     private static let unsupported = HookInstaller.InstallError.unsupportedConfiguration
 
-    /// How the user turned SlashVibe's hooks off in Codex: all hooks by the feature flag, or one of the handlers in
-    /// `managedKeys` from `/hooks`. Codex skips them, so connect, the startup check and the patrol all ask this and leave the
-    /// choice alone. It reads more than `prepare` edits, so a file that refuses an edit elsewhere still says so; a missing,
-    /// non-UTF-8 or cut-off file says nothing.
+    /// Why Codex may not run SlashVibe's hooks: the user turned all of them off by the feature flag, or one of the handlers in
+    /// `managedKeys` from `/hooks`, or the file leaves that in doubt. Connect, the startup check and the patrol all ask this and
+    /// leave the choice alone. It reads more than `prepare` edits, so a file that refuses an edit elsewhere still says so. What
+    /// is certain comes before a doubt. A missing or non-UTF-8 file says nothing.
     static func userOptOut(in data: Data?, managedKeys: Set<String>) -> HookInstaller.InstallError? {
         guard let data, let text = CodexConfigScanner.decode(data)?.text else { return nil }
         let (statements, isComplete) = CodexConfigScanner.statements(text)
-        guard isComplete else { return nil }
+        var found: [HookInstaller.InstallError] = isComplete ? [] : [.codexHooksUnknown]
         // nil inside an element of an array of tables, and after a header that cannot be read.
         var table: [String]? = []
-        var turnsManagedHookOff = false
         for statement in statements {
             switch statement.content {
-            case .blank, .comment, .unreadable(startsWithBracket: false):
+            case .blank, .comment:
                 continue
+            case .unreadable(startsWithBracket: false):
+                if let table, leadsToFlag(table, managedKeys) { found.append(.codexHooksUnknown) }
             case .unreadable:
                 table = nil
+                found.append(.codexHooksUnknown)
             case let .table(path, isArray):
                 table = isArray ? nil : path
-            case let .setting(key, valueRange, _):
-                guard let table, text[valueRange] == "false" else { continue }
-                let path = table + key
-                if path == ["hooks"] || path == ["features", "hooks"] { return .userDisabledCodexHooks }
-                if path.count == 4, path.starts(with: ["hooks", "state"]), managedKeys.contains(path[2]),
-                   path[3] == "enabled" {
-                    turnsManagedHookOff = true
+                if path.starts(with: featureFlag) || (isArray && leadsToFlag(path, managedKeys)) {
+                    found.append(.codexHooksUnknown)
                 }
+            case let .setting(key, value, _):
+                guard let table else { continue }
+                found += optOuts(at: table + key, value: value, in: text, managedKeys)
             }
         }
-        return turnsManagedHookOff ? .userDisabledManagedCodexHook : nil
+        return [.userDisabledCodexHooks, .userDisabledManagedCodexHook, .codexHooksUnknown].first(where: found.contains)
+    }
+
+    private static let featureFlag = ["features", "hooks"]
+
+    /// Whether `path` is a table that can hold a flag `userOptOut` asks for, at any depth.
+    private static func leadsToFlag(_ path: [String], _ managedKeys: Set<String>) -> Bool {
+        switch path.count {
+        case 0: true
+        case 1: path == ["features"] || path == ["hooks"]
+        case 2: path == ["hooks", "state"]
+        case 3: path.starts(with: ["hooks", "state"]) && managedKeys.contains(path[2])
+        default: false
+        }
+    }
+
+    /// What one setting says, looking into inline tables: they spell the same tables as headers and dotted keys do.
+    private static func optOuts(
+        at path: [String], value: Range<String.Index>, in text: String, _ managedKeys: Set<String>
+    ) -> [HookInstaller.InstallError] {
+        let isHandlerFlag = path.count == 4 && path[3] == "enabled" && leadsToFlag(Array(path.dropLast()), managedKeys)
+        if path == ["hooks"] || path == featureFlag || isHandlerFlag {
+            if text[value] == "true" { return [] }
+            if text[value] == "false" { return [isHandlerFlag ? .userDisabledManagedCodexHook : .userDisabledCodexHooks] }
+        }
+        if leadsToFlag(path, managedKeys) {
+            guard let entries = CodexConfigScanner.inlineTable(value, in: text) else { return [.codexHooksUnknown] }
+            return entries.flatMap { optOuts(at: path + $0.key, value: $0.value, in: text, managedKeys) }
+        }
+        return isHandlerFlag || path.starts(with: featureFlag) ? [.codexHooksUnknown] : []
     }
 
     static func prepare(_ data: Data, installing: Bool) throws -> Data {

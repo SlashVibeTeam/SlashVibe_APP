@@ -45,6 +45,42 @@ enum CodexConfigScanner {
     /// The statements of a TOML text, covering all of it, and whether it ends outside every multi-line string and
     /// bracket.
     static func statements(_ text: String) -> (statements: [Statement], isComplete: Bool) {
+        statements(text[...])
+    }
+
+    /// The entries of the inline table that is the whole of `value`, their keys decoded; nil when it is no inline table or
+    /// cannot be read.
+    static func inlineTable(
+        _ value: Range<String.Index>, in text: String
+    ) -> [(key: [String], value: Range<String.Index>)]? {
+        let bytes = text[value].utf8
+        guard bytes.count > 1, bytes.first == UInt8(ascii: "{"), bytes.last == UInt8(ascii: "}") else { return nil }
+        let inside = Substring(bytes.dropFirst().dropLast())
+        let scan = scan(inside)
+        guard scan.isComplete else { return nil }
+        var entries: [(key: [String], value: Range<String.Index>)] = []
+        var start = inside.startIndex
+        for end in scan.commas + [inside.endIndex] {
+            var settings = 0
+            for statement in statements(inside[start..<end]).statements {
+                switch statement.content {
+                case .blank, .comment:
+                    continue
+                case .table, .unreadable:
+                    return nil
+                case let .setting(key, value, _):
+                    entries.append((key, value))
+                    settings += 1
+                }
+            }
+            // Only the last piece may be empty: after a trailing comma, or in a table without entries.
+            guard settings == 1 || (settings == 0 && end == inside.endIndex) else { return nil }
+            if end < inside.endIndex { start = text.utf8.index(after: end) }
+        }
+        return entries
+    }
+
+    private static func statements(_ text: Substring) -> (statements: [Statement], isComplete: Bool) {
         let scan = scan(text)
         var groups: [(range: Range<String.Index>, codeEnd: String.Index, hasOpenString: Bool,
                       continuesInString: Bool)] = []
@@ -183,11 +219,12 @@ enum CodexConfigScanner {
         return Unicode.Scalar(code)
     }
 
-    /// The lines of a TOML text, and whether it ends outside every multi-line string and bracket. Reads UTF-8 bytes:
-    /// a combining mark after a quote merges with it into one Character.
-    private static func scan(_ text: String) -> (lines: [Line], isComplete: Bool) {
+    /// The lines of a TOML text, the commas outside every string, bracket and comment, and whether it ends outside every
+    /// multi-line string and bracket. Reads UTF-8 bytes: a combining mark after a quote merges with it into one Character.
+    private static func scan(_ text: Substring) -> (lines: [Line], commas: [String.Index], isComplete: Bool) {
         let bytes = text.utf8
         var lines: [Line] = []
+        var commas: [String.Index] = []
         var lineStart = bytes.startIndex
         var startsTopLevel = true
         var startsInString = false
@@ -249,6 +286,8 @@ enum CodexConfigScanner {
                     depth += 1
                 case UInt8(ascii: "]"), UInt8(ascii: "}"):
                     if depth == 0 { hasStrayCloser = true } else { depth -= 1 }
+                case UInt8(ascii: ","):
+                    if depth == 0 { commas.append(index) }
                 default:
                     break
                 }
@@ -256,6 +295,6 @@ enum CodexConfigScanner {
             index = bytes.index(index, offsetBy: width, limitedBy: bytes.endIndex) ?? bytes.endIndex
         }
         if lineStart < bytes.endIndex { endLine(at: bytes.endIndex, before: bytes.endIndex) }
-        return (lines, !isMultiline && depth == 0 && !hasStrayCloser)
+        return (lines, commas, !isMultiline && depth == 0 && !hasStrayCloser)
     }
 }

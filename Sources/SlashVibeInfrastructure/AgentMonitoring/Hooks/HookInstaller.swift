@@ -68,6 +68,8 @@ public actor HookInstaller {
         case userDisabledCodexHooks
         /// The user turned one of SlashVibe's handlers off from Codex's `/hooks`: only the user turns it back on.
         case userDisabledManagedCodexHook
+        /// config.toml leaves it in doubt whether Codex runs the hooks: it is left as it is, for the user to check.
+        case codexHooksUnknown
         /// A user file with the same name occupies the plugin directory: do not overwrite, do not write partially (inline red text tells the user to handle it).
         case pluginFileConflict([String])
         /// A configuration file exists but cannot be read (permissions, I/O). It is left as it is: replacing it would lose the
@@ -78,6 +80,15 @@ public actor HookInstaller {
         case backupFailed(path: String, reason: String)
         /// A configuration file could not be changed, for example a link into a read-only store.
         case configUnwritable(path: String, reason: String)
+
+        /// Whether Codex runs the hooks is settled in its config.toml, by the user alone: a repair refused for it has not failed.
+        var isForTheUserToSettleInCodex: Bool {
+            switch self {
+            case .userDisabledCodexHooks, .userDisabledManagedCodexHook, .codexHooksUnknown: true
+            case .providerNotFound, .unsupportedConfiguration, .concurrentEdit, .restoreFailed, .pluginFileConflict,
+                 .configUnreadable, .backupFailed, .configUnwritable: false
+            }
+        }
     }
 
     /// What a startup check or patrol found or did for one provider, for the caller to present.
@@ -178,14 +189,15 @@ public actor HookInstaller {
                 )
             }
             guard case .healthy = health.status else { return health }
-            // Hooks turned off in config.toml are drift too: Codex skips them however complete hooks.json is, and the reinstall
-            // refuses with the opt-out, which gives the user the reason. A pending trust does not exempt them.
-            if let flagPath = spec.featureFlagPath, CodexHookConfiguration.userOptOut(
+            // Hooks turned off in config.toml, or left in doubt there, are drift too: Codex may skip them however complete
+            // hooks.json is, and the reinstall refuses with the same reason, which the user sees. A pending trust does not
+            // exempt them.
+            if let flagPath = spec.featureFlagPath, let optOut = CodexHookConfiguration.userOptOut(
                 in: readConfig(at: flagPath), managedKeys: codexHookKeys(spec, in: [readConfig(at: spec.configPath)])
-            ) != nil {
+            ) {
                 return HookHealthInspector.Report.ProviderHealth(
                     provider: health.provider,
-                    status: .drift(.init(missingEvents: ["codexHooksOff"], staleCommand: false, relayBinaryMissing: false))
+                    status: .drift(.init(missingEvents: [optOut.description], staleCommand: false, relayBinaryMissing: false))
                 )
             }
             if let socketPath = spec.statusLineSocketPath,

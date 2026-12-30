@@ -28,6 +28,10 @@ extension L10n {
             String(localized: LocalizedStringResource("onboarding.agent.codex.hooksDisabled", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }
 
+        static var onboardingAgentCodexHooksUnknown: String {
+            String(localized: LocalizedStringResource("onboarding.agent.codex.hooksUnknown", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
+        }
+
         static var onboardingAgentCodexTrustHow: String {
             String(localized: LocalizedStringResource("onboarding.agent.codex.trustHow", table: "AppOnboarding", locale: AppLocale.resolutionLocale, bundle: .main))
         }

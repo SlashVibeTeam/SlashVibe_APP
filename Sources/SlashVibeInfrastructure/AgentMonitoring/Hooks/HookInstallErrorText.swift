@@ -11,6 +11,7 @@ extension HookInstaller.InstallError: CustomStringConvertible {
         case .restoreFailed: "restoreFailed"
         case .userDisabledCodexHooks: "userDisabledCodexHooks"
         case .userDisabledManagedCodexHook: "userDisabledManagedCodexHook"
+        case .codexHooksUnknown: "codexHooksUnknown"
         case .pluginFileConflict(let names): "pluginFileConflict files=\(names.joined(separator: ","))"
         case .configUnreadable(let path, let reason): "configUnreadable \(Self.detail(path, reason))"
         case .backupFailed(let path, let reason): "backupFailed \(Self.detail(path, reason))"

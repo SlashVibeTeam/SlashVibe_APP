@@ -224,6 +224,33 @@ import Testing
         #expect(notices.snapshot.entries.isEmpty)
     }
 
+    /// When config.toml does not say whether Codex runs the hooks, the row says that, not connected and not turned off.
+    @Test(.bug(id: "codex-hooks-in-doubt-read-as-connected", "A flag that could not be read left the switch reading connected"))
+    func hooksLeftInDoubtShowAsUnknownOnTheRowUntilTheFileCanBeRead() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let flagPath = try #require(spec.featureFlagPath)
+        try "[features]\nhooks = \"no\"\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        let installer = sandbox.installer([spec])
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([HookIntegrationStore.Provider.codex.rawValue], forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: installer)
+        let notices = NoticeCenter()
+        store.notices = notices
+        notices.setWindowVisible(true)
+
+        store.present(try await launchCheck(installer, store.enabledProviders))
+        let unknown = L10n.AppOnboarding.onboardingAgentCodexHooksUnknown
+        #expect(store.isEnabled(.codex))
+        #expect(store.lastFailureText(for: .codex) == unknown)
+        #expect(notices.snapshot.entries.flatMap(\.notices).map(\.content.body) == [unknown])
+
+        try "[features]\nhooks = true\n".write(toFile: flagPath, atomically: true, encoding: .utf8)
+        store.present(try await launchCheck(installer, store.enabledProviders))
+        #expect(store.lastFailureText(for: .codex) == nil)
+        #expect(notices.snapshot.entries.isEmpty)
+    }
+
     /// The turned-off hook's reason is what the user acts on: it stays through a retry until that has a result, gives way to
     /// what the retry failed on instead, and is gone once the switch is off or on again.
     @Test(.bug(id: "onboarding-agent-switch-flicker",

@@ -185,21 +185,24 @@ import SlashVibeDomain
         #expect(try String(contentsOf: flag, encoding: .utf8) == "[features]\nhooks = true\n")
     }
 
-    /// Lines standing where one of our hashes stood. The bracketed ones have taken in a table the user wrote.
-    private static let unrewritableTrustLines = [
-        "note = \"unfinished\n",
-        "not toml\n",
-        "\"a\\qb\" = 1\n",
-        "trusted_hash = [\n[projects.x]\ntrust_level = \"trusted\"\n]\n",
-        "trusted_hash = \"a\" [\n[projects.x]\ntrust_level = \"trusted\"\n] \"b\"\n",
-        "trusted_hash = \"\"\"a\"\"\" [\n[projects.x]\ntrust_level = \"trusted\"\n]\n",
-        "enabled = {\n[projects.x]\ntrust_level = \"trusted\"\n}\n",
-        "trusted_content_hash = [\"a\"]\n",
+    /// Lines standing where one of our hashes stood, and what a connect says of them: a line that cannot be read may be the
+    /// `enabled` of our handler. The bracketed ones have taken in a table the user wrote.
+    private static let unrewritableTrustLines: [(String, HookInstaller.InstallError)] = [
+        ("note = \"unfinished\n", .codexHooksUnknown),
+        ("not toml\n", .codexHooksUnknown),
+        ("\"a\\qb\" = 1\n", .codexHooksUnknown),
+        ("trusted_hash = [\n[projects.x]\ntrust_level = \"trusted\"\n]\n", .unsupportedConfiguration),
+        ("trusted_hash = \"a\" [\n[projects.x]\ntrust_level = \"trusted\"\n] \"b\"\n", .unsupportedConfiguration),
+        ("trusted_hash = \"\"\"a\"\"\" [\n[projects.x]\ntrust_level = \"trusted\"\n]\n", .unsupportedConfiguration),
+        ("enabled = {\n[projects.x]\ntrust_level = \"trusted\"\n}\n", .codexHooksUnknown),
+        ("trusted_content_hash = [\"a\"]\n", .unsupportedConfiguration),
     ]
 
     @Test(.bug(id: "codex-trust-key-spelling", "Rewriting an unreadable or unclosed trust table lost the user's lines"),
           arguments: HookInstallerTests.unrewritableTrustLines)
-    func connectAndDisconnectAreRefusedWhileOurTrustTableCannotBeRewritten(_ lines: String) async throws {
+    func connectAndDisconnectAreRefusedWhileOurTrustTableCannotBeRewritten(
+        _ lines: String, connectError: HookInstaller.InstallError
+    ) async throws {
         let (installer, hooks, flag) = try await connectCodex()
         var config = try String(contentsOf: flag, encoding: .utf8)
         let hash = try #require(config.range(of: "trusted_hash = \"sha256:[0-9a-f]+\"\n", options: .regularExpression))
@@ -208,7 +211,7 @@ import SlashVibeDomain
         let files = [hooks, flag, manifestURL]
         let previous = try files.map { try Data(contentsOf: $0) }
 
-        await #expect(throws: HookInstaller.InstallError.unsupportedConfiguration) {
+        await #expect(throws: connectError) {
             try await installer.installProvider(named: "codex")
         }
         await #expect(throws: HookInstaller.InstallError.unsupportedConfiguration) {
@@ -585,7 +588,10 @@ import SlashVibeDomain
 
     /// Ways `config.toml` turns one of our handlers off.
     enum HandlerOff: Sendable, CaseIterable {
-        case plain, respelled, dotted, besideTheUsersHookTable
+        case plain, respelled, dotted, inline, besideTheUsersHookTable
+
+        /// The trust entry is respelled with the handler, in a form the trust check does not read.
+        var respellsTrust: Bool { self == .dotted || self == .inline }
 
         /// `config`, as connecting left it, with the handler of `key` turned off.
         func apply(to config: String, key: String) throws -> String {
@@ -599,6 +605,10 @@ import SlashVibeDomain
             case .dotted:
                 // The trust line that follows the header becomes a dotted key of `[hooks.state]` too.
                 edited.replaceSubrange(header, with: "[hooks.state]\n\"\(key)\".enabled = false\n\"\(key)\".")
+            case .inline:
+                let hashEnd = try #require(edited.range(of: "\n", range: header.upperBound..<edited.endIndex))
+                edited.insert(contentsOf: " }", at: hashEnd.lowerBound)
+                edited.replaceSubrange(header, with: "[hooks.state]\n\"\(key)\" = { enabled = false, ")
             case .besideTheUsersHookTable:
                 edited.insert(contentsOf: "enabled = false\n", at: header.upperBound)
                 edited = "[[hooks.PreToolUse]]\nmatcher = \"Bash\"\n" + edited
@@ -618,9 +628,9 @@ import SlashVibeDomain
         return (installer, hooks, flag, connected, turnedOff)
     }
 
-    /// `.dotted` is left out: it respells the trust entry too, which the trust check reports on its own.
+    /// The spellings that respell the trust entry too are left out: the trust check reports those on its own.
     @Test(.bug(id: "codex-disabled-hook-reads-as-connected", "A hook turned off in Codex left the check healthy"),
-          arguments: [HandlerOff.plain, .respelled, .besideTheUsersHookTable])
+          arguments: HandlerOff.allCases.filter { !$0.respellsTrust })
     func aHandlerTurnedOffInCodexIsNotReportedHealthy(_ spelling: HandlerOff) async throws {
         let connection = try await connectCodexAndTurnOneHandlerOff(spelling)
 
@@ -649,9 +659,9 @@ import SlashVibeDomain
             #expect(try Data(contentsOf: flag) == Data(turnedOff.utf8))
         }
 
-        // Turned on again: Codex sets `enabled = true` or drops the line. The dotted spelling carries the trust entry, so it
-        // goes back as a whole.
-        let turnedOn = spelling == .dotted ? connected : turnedOff.replacingOccurrences(of: "= false", with: "= true")
+        // Turned on again: Codex sets `enabled = true` or drops the line. A spelling that carries the trust entry goes back
+        // as a whole.
+        let turnedOn = spelling.respellsTrust ? connected : turnedOff.replacingOccurrences(of: "= false", with: "= true")
         try Data(turnedOn.utf8).write(to: flag)
         let healthy = try await patrol()
 
@@ -803,6 +813,113 @@ import SlashVibeDomain
             return
         }
         #expect(try String(contentsOf: flagURL, encoding: .utf8).contains("hooks = true"))
+    }
+
+    /// Codex connected, then the flag that connecting wrote replaced by `lines`.
+    private func connectCodexAndReplaceTheFlag(
+        with lines: String
+    ) async throws -> (installer: HookInstaller, hooks: URL, config: URL, connected: String) {
+        let (installer, hooks, flag) = try await connectCodex()
+        let connected = try String(contentsOf: flag, encoding: .utf8)
+        try replacingTheFlag(in: connected, with: lines).write(to: flag, atomically: true, encoding: .utf8)
+        return (installer, hooks, flag, connected)
+    }
+
+    private func replacingTheFlag(in connected: String, with lines: String) throws -> String {
+        let written = try #require(connected.range(of: "[features]\nhooks = true\n"))
+        return connected.replacingCharacters(in: written, with: lines)
+    }
+
+    /// Connecting again, the launch check and three patrols each refuse with `reason`, count nothing towards switching Codex
+    /// off, and write neither file.
+    private func expectEveryCheckRefuses(
+        with reason: HookInstaller.InstallError, _ installer: HookInstaller, files: [URL],
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        let previous = try files.map { try Data(contentsOf: $0) }
+        await #expect(throws: reason, sourceLocation: sourceLocation) {
+            try await installer.installProvider(named: "codex")
+        }
+        for startup in [true, false, false, false] {
+            let round = try #require(await installer.maintainHooks(
+                consentedProviders: ["codex"], startup: startup, during: .init()))
+            guard case .failed(let error as HookInstaller.InstallError)? = round.providers["codex"] else {
+                Issue.record("expected \(reason), got \(String(describing: round.providers["codex"]))",
+                             sourceLocation: sourceLocation)
+                return
+            }
+            #expect(error == reason, sourceLocation: sourceLocation)
+            #expect(round.unhealthy.isEmpty, sourceLocation: sourceLocation)
+        }
+        #expect(try files.map { try Data(contentsOf: $0) } == previous, sourceLocation: sourceLocation)
+    }
+
+    /// A round, at launch or later, finds Codex in place and writes neither file.
+    private func expectCodexInPlace(
+        _ installer: HookInstaller, startup: Bool, files: [URL], sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        let previous = try files.map { try Data(contentsOf: $0) }
+        let round = try #require(await installer.maintainHooks(
+            consentedProviders: ["codex"], startup: startup, during: .init()))
+        guard case .unchanged? = round.providers["codex"] else {
+            Issue.record("expected Codex in place, got \(String(describing: round.providers["codex"]))",
+                         sourceLocation: sourceLocation)
+            return
+        }
+        #expect(round.unhealthy.isEmpty, sourceLocation: sourceLocation)
+        #expect(try files.map { try Data(contentsOf: $0) } == previous, sourceLocation: sourceLocation)
+    }
+
+    @Test(.bug(id: "codex-hooks-off-inline-reads-as-connected", "Hooks turned off in an inline table left the checks healthy"),
+          arguments: [
+              "features = { hooks = false }\n",
+              "\"features\" = { 'hooks' = false }\n",
+              "features = { web = true, limits = [1, 2], hooks = false }\n",
+              "features = {\n  web = true, # hooks = true, }\n  hooks = false, # off\n}\n",
+          ])
+    func hooksTurnedOffInAnInlineTableAreReportedUntilTheUserTurnsThemOn(_ lines: String) async throws {
+        let (installer, hooks, flag, connected) = try await connectCodexAndReplaceTheFlag(with: lines)
+
+        try await expectEveryCheckRefuses(with: .userDisabledCodexHooks, installer, files: [hooks, flag])
+
+        try replacingTheFlag(in: connected, with: "features = { hooks = true }\n")
+            .write(to: flag, atomically: true, encoding: .utf8)
+        try await expectCodexInPlace(installer, startup: false, files: [hooks, flag])
+    }
+
+    /// The launch check also reapplies our entries, which `prepare` refuses for each of these; Codex is in place all the same.
+    @Test(arguments: [
+        "features = { hooks = true }\n",
+        "features = { web = true, note = \"hooks = false, }\" }\n",
+        "features = {\n  web = true, # hooks = false\n}\n",
+        "features = { web = true }\n[tools]\nhooks = false\nnot toml\n",
+    ])
+    func whatOnlyLooksLikeHooksTurnedOffLeavesCodexConnected(_ lines: String) async throws {
+        let (installer, hooks, flag, _) = try await connectCodexAndReplaceTheFlag(with: lines)
+
+        for startup in [true, false] {
+            try await expectCodexInPlace(installer, startup: startup, files: [hooks, flag])
+        }
+    }
+
+    @Test(.bug(id: "codex-hooks-in-doubt-read-as-connected", "A flag that could not be read left the checks healthy"),
+          arguments: [
+              "[features]\nhooks = \"no\"\n",
+              "[features]\nhooks true\n",
+              "[features.hooks]\nenabled = false\n",
+              "features = { hooks = false web = true }\n",
+              "features = { web = true,, hooks = true }\n",
+              "[features]\nhooks = true\n[tools\n",
+              // Takes in the rest of the file.
+              "[features]\nhooks = true\n[tools]\nroots = [\n",
+          ])
+    func hooksLeftInDoubtAreReportedAsUnknownUntilTheFileCanBeRead(_ lines: String) async throws {
+        let (installer, hooks, flag, connected) = try await connectCodexAndReplaceTheFlag(with: lines)
+
+        try await expectEveryCheckRefuses(with: .codexHooksUnknown, installer, files: [hooks, flag])
+
+        try connected.write(to: flag, atomically: true, encoding: .utf8)
+        try await expectCodexInPlace(installer, startup: false, files: [hooks, flag])
     }
 
     @Test(.bug(id: "codex-hooks-preserve-crlf", "Uninstall could erase the configuration after a trust table"))

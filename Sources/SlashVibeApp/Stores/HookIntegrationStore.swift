@@ -320,6 +320,8 @@ final class HookIntegrationStore: ObservableObject {
                 return L10n.AppOnboarding.onboardingAgentCodexHooksDisabled
             case .userDisabledManagedCodexHook:
                 return L10n.AppOnboarding.onboardingAgentCodexHookTurnedOff
+            case .codexHooksUnknown:
+                return L10n.AppOnboarding.onboardingAgentCodexHooksUnknown
             case .pluginFileConflict:
                 return L10n.AppOnboarding.onboardingAgentOpenCodePluginConflict
             case .configUnreadable(let path, _):
