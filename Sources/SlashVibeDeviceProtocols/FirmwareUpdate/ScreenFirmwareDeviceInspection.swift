@@ -7,7 +7,9 @@ public protocol ScreenFirmwareDeviceInspector: Sendable {
 }
 
 public protocol ScreenFirmwareDeviceRestartPort: Sendable {
-    func restartCurrentDevice() async throws
+    /// Restarts the Screen only while it is on the binding `expectedGeneration`; otherwise throws `.notSent`, so that a Screen
+    /// that connected since the caller's read is not restarted in its place.
+    func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) async throws
 }
 
 public enum ScreenFirmwareDeviceRestartError: Error, Sendable, Equatable, LocalizedError {
@@ -15,7 +17,10 @@ public enum ScreenFirmwareDeviceRestartError: Error, Sendable, Equatable, Locali
     case maintenanceActive
     case operationAlreadyInProgress
     case responseTimeout
+    /// The binding changed before the acknowledgement: the request may have reached the device.
     case bindingChanged
+    /// Not one byte of the restart was written: the connection it was meant for is not current, or the write ended first.
+    case notSent
     case writeFailed(String)
 
     public var errorDescription: String? {
@@ -30,6 +35,8 @@ public enum ScreenFirmwareDeviceRestartError: Error, Sendable, Equatable, Locali
             "Screen did not acknowledge the restart request before the deadline."
         case .bindingChanged:
             "The Screen HostLink binding changed before restart was acknowledged."
+        case .notSent:
+            "Screen restart was not sent: not one byte of it was written to the Screen."
         case .writeFailed(let detail):
             "Screen restart request failed: \(detail)"
         }

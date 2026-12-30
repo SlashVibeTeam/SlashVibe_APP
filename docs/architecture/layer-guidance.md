@@ -62,6 +62,7 @@ Application emits logs through an injected closure or diagnostics sink, keeping 
 - `SlashVibeLog` lives in `SlashVibeInfrastructure`, so Application emits logs through an injected `logHandler` or diagnostics sink.
 - Touch `MainActor` state only on the main thread; calling `MainActor.assumeIsolated` off the main thread is forbidden. Hop back with `Task { @MainActor in ... }` or inject a thread-safe sink.
 - Infrastructure adapters write adapter-level logs internally and leave UI state publishing to Application and App.
+- Treat the system log as public: every `SlashVibeLog` message is `.public` and may leave the machine with a problem report. Log outcomes, counts and error codes; never user content, third-party text (script or plugin output, server messages) or names.
 
 ### 6. Concurrency and task lifecycle
 

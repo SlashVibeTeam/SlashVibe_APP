@@ -144,7 +144,7 @@ extension HookInstaller {
         do {
             results = try reconcileHealthReport(initial)
         } catch {
-            SlashVibeLog.log("hook repair failed: \(error)", category: .agent, level: startup ? .error : .warning)
+            SlashVibeLog.log("hook repair failed: \(Self.logLabel(for: error))", category: .agent, level: startup ? .error : .warning)
         }
         guard pass.isValid, !Task.isCancelled else { return nil }
         // A partial repair requires a fresh inspection.

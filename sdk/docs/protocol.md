@@ -161,7 +161,7 @@ processes you started are yours to clean up.
 | Exit after `shutdown` | 2 s, then `SIGTERM`; 5 s in total, then `SIGKILL` | Forced exit |
 | Frames without a valid display frame | 2 s | Device shows its waiting screen; the session stays |
 | Component trees | Host renders at most one per 100 ms | Later trees are dropped silently |
-| Late frames after the host ended your session | 500 ms grace | Dropped; after that, a frame without a session is a protocol violation |
+| Late frames after the host ended your session | No time limit | Dropped, connection kept; `displayView` and `displayStop` too. Lasts until your next session ends or you reconnect after a disconnect. Still stop drawing on `displayStopped` |
 | Badge text | First 8 characters kept | Rest is cut |
 | Component tree | 200 nodes; 50 list or hint items; 500 characters per string | Whole tree rejected with `invalidView` |
 | Pixel frame | `maxFrameBytes` from `displayStarted` | Frame rejected with `tooLarge` |
@@ -408,7 +408,7 @@ whose `y` points up, the same rule reads: logical `(x, y)` maps to frame
 | Direction | plugin → host |
 | Valid | Only while you hold a session |
 | Reply | `displayStopped` with reason `pluginRequested` |
-| If misused | Without a session: protocol violation |
+| If misused | Without a session: protocol violation. After the app ended your session: dropped, no reply ([limits](#3-timeouts-and-limits)) |
 
 No fields.
 
@@ -498,7 +498,7 @@ No fields.
 |---|---|
 | Direction | plugin → host |
 | Valid | After `ready`, when `capabilities` contains `view`, while you hold a session |
-| If misused | Without a session: protocol violation (same 500 ms grace as frames) |
+| If misused | Without a session: protocol violation. After the app ended your session: dropped ([limits](#3-timeouts-and-limits)) |
 
 Send a component tree and the app draws it for you in the device's native style.
 It is an alternative to sending your own JPEG frames; you can mix both in one
@@ -792,7 +792,7 @@ header, length prefix or checksum.
 
 | Op byte | Direction | Payload | Valid when | Otherwise |
 |---|---|---|---|---|
-| `0x01` | plugin → host | One complete baseline JPEG, SOI through EOI | You hold a display session | Protocol violation (with the 500 ms grace after the host ends a session) |
+| `0x01` | plugin → host | One complete baseline JPEG, SOI through EOI | You hold a display session | Protocol violation; dropped instead if the app ended your latest session |
 | `0x02` | host → plugin | linear16 PCM: 16 kHz, mono, 16-bit signed little-endian; 640 bytes per frame (20 ms) | Your microphone subscription is active | Never sent |
 | `0x03` | plugin → host | linear16 PCM: 32 kHz, mono, 16-bit signed little-endian; any number of bytes per frame | You hold a session on the device | Dropped silently; never a violation |
 

@@ -61,6 +61,27 @@ struct DeviceEndpointStoreTests {
     }
 
     @Test
+    func theScreensIdentityIsKnownForAsLongAsItsConnectionIs() {
+        let store = DeviceEndpointStore()
+        let screenID = DeviceEndpointStore.primaryScreenEndpointID
+        let identity = DeviceInstanceIdentity(rawValue: "A1B2C3D4E5F6")
+
+        store.ingestScreenConnectionState(ScreenConnectionState(
+            phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: .init(rawValue: 1),
+            deviceInstanceIdentity: identity))
+        #expect(store.snapshot[screenID]?.descriptor.deviceInstanceIdentity == identity)
+
+        // A maintenance session takes the connection under a new generation.
+        store.ingestScreenConnectionState(ScreenConnectionState(
+            phase: .degraded, bindingGeneration: .init(rawValue: 2), deviceInstanceIdentity: identity))
+        #expect(store.snapshot[screenID]?.descriptor.deviceInstanceIdentity == identity)
+
+        store.ingestScreenConnectionState(ScreenConnectionState(
+            phase: .disconnected, bindingGeneration: .init(rawValue: 2)))
+        #expect(store.snapshot[screenID]?.descriptor.deviceInstanceIdentity == nil)
+    }
+
+    @Test
     func independentReadersSeeCommittedBindingsWithoutWaitingForPresentation() async throws {
         let store = DeviceEndpointStore()
         var fast = store.makeEndpointStream().makeAsyncIterator()
@@ -883,6 +904,36 @@ struct DeviceEndpointStoreTests {
         #expect(displays.count == 2)
 
         await coordinator.stop()
+    }
+
+    /// The publisher may still hold the newer board and send it on its own, so the return has to reach it.
+    @Test
+    func aBoardThatReturnsToItsConfirmedContentIsPublishedAgainWhileTheNewerOneIsUnconfirmed() async throws {
+        let transport = EndpointTransportDouble()
+        let observation = AgentMonitorSnapshotObservationDouble()
+        let publisher = EndpointProjectionPublisherDouble()
+        let screen = makeScreenCoordinator(transport: transport, store: DeviceEndpointStore(), publisher: publisher,
+                                           taskObservation: observation)
+        let now = Date()
+        let done = endedPresence(sessionKey: "done", title: "Done",
+                                 state: .completed(TurnCompletion(endedAt: now.addingTimeInterval(-60))))
+        let failed = endedPresence(sessionKey: "failed", title: "Failed",
+                                   state: .failed(TurnCompletion(endedAt: now.addingTimeInterval(-30))))
+
+        await screen.start()
+        try await eventually { transport.startCallCount == 1 }
+        transport.emit(.init(phase: .ready, deviceInfo: deviceInfo(), bindingGeneration: .init(rawValue: 1)))
+        observation.emit(AgentMonitorSnapshot(presences: [done.id: done]))
+        try await eventually { publisher.lastSnapshot?.taskBoard?.cards.map(\.title) == ["Done"] }
+        publisher.commitLatest()
+        try await eventually { screen.snapshot.lastAppliedSequence == publisher.lastSnapshot?.sequence }
+
+        observation.emit(AgentMonitorSnapshot(presences: [done.id: done, failed.id: failed]))
+        try await eventually { publisher.lastSnapshot?.taskBoard?.cards.count == 2 }
+        observation.emit(AgentMonitorSnapshot(presences: [done.id: done]))
+
+        try await eventually { publisher.lastSnapshot?.taskBoard?.cards.map(\.title) == ["Done"] }
+        await screen.stop()
     }
 
     @Test

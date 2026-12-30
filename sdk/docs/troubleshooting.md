@@ -9,14 +9,14 @@ Two places hold the evidence. Read both before you change code.
 
    ```sh
    /usr/bin/log stream --level debug \
-     --predicate 'subsystem == "ai.slashvibe.desktop" AND category == "devicePlugin"'
+     --predicate 'subsystem BEGINSWITH "ai.slashvibe.desktop" AND category == "devicePlugin"'
    ```
 
    Add `AND eventMessage CONTAINS "<your plugin id>"` to see only your plugin.
    Use `log show --last 10m` with the same predicate for the past.
 
 The lines to look for are listed in [process.md](process.md#6-host-log). The
-most useful one is `pluginLink.session rejected code=… detail=…`: `detail`
+most useful one is `pluginLink.session rejected code=… plugin=… detail=…`: `detail`
 names the rule that was broken.
 
 ## 1. Status on Manage plugins
@@ -100,7 +100,7 @@ status. The app does not read it; it is there for you.
 
 ## 7. `invalidMessage`: the app closed the connection
 
-The host log shows `pluginLink.session rejected code=invalidMessage detail=…`,
+The host log shows `pluginLink.session rejected code=invalidMessage plugin=… detail=…`,
 then your process reconnects. If every connection breaks the same rule, the
 libraries exit after three times, and the app restarts the plugin with growing
 delays.
@@ -111,17 +111,21 @@ delays.
 | `expected a JSON text frame` | A binary frame arrived before the handshake |
 | `business message before ready` | A business message arrived before `ready` |
 | `unexpected message after hello` | `hello` was sent twice, or a message that only the app may send |
-| A decoding error that names a key or a type | An unknown `op`, or a missing or mistyped field. Validate against `sdk/schemas/protocol.schema.json`. |
+| `unknownOp`, `missingOp`, or `invalidPayload` with a kind of error and a field | An unknown or missing `op`, or a missing or mistyped field. The `message` of the `error` frame has the full decoding error; after the handshake the app also writes it to the **Output** tab. Validate against `sdk/schemas/protocol.schema.json`. |
 | `unknown binary op <n>` | The first byte of a binary frame was not `0x01` or `0x03` |
 | `empty binary frame` | An empty binary frame was sent |
 | `fps must be one of 15/30/45/60` | `displayStart` asked for another frame rate |
-| `display frame without an active display session` | A pixel frame was sent with no session |
-| `displayView without an active display session` | A component tree was sent with no session |
-| `displayStop without an active display session` | `displayStop` was sent with no session |
+| `display frame without an active display session` | A pixel frame was sent, but you never had a session on this connection or gave it up with `displayStop` |
+| `displayView without an active display session` | The same, for a component tree |
+| `displayStop without an active display session` | The same, for `displayStop` |
 
 The last four are judged by the part of the app that manages the screen, a
 moment after the message passed the connection. All of them end the same way:
 `error` with `invalidMessage`, then the connection closes.
+
+After the app ends your session, your late frames, component trees and
+`displayStop` are dropped and the connection stays, so they do not cause these
+errors.
 
 If you use a library, none of these should happen. If one does, it is a bug in
 the library: report it with the `detail` line and what your plugin did.

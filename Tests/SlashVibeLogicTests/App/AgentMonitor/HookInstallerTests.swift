@@ -298,6 +298,31 @@ import SlashVibeDomain
         }
     }
 
+    // MARK: - system log labels
+
+    @Test
+    func failedHookFileWriteIsLoggedWithoutTheUsersFilePath() {
+        let error = CocoaError(
+            .fileWriteNoPermission, userInfo: [NSFilePathErrorKey: "/Users/PRIVATE-MARKER/.codex/config.toml"])
+
+        #expect(HookInstaller.logLabel(for: error) == "NSCocoaErrorDomain 513")
+    }
+
+    @Test(arguments: [
+        (CodexHookTrustWriter.TrustError.hooksJSONUnreadable, "hooksJSONUnreadable"),
+        (CodexHookTrustWriter.TrustError.codexVersionUnparsable("PRIVATE-MARKER"), "codexVersionUnparsable"),
+    ])
+    func trustWriterFailureIsStillLoggedByName(error: CodexHookTrustWriter.TrustError, logged: String) {
+        #expect(HookInstaller.logLabel(for: error) == logged)
+    }
+
+    @Test
+    func installFailureWithAssociatedValuesIsLoggedByNameOnly() {
+        let error = HookInstaller.InstallError.pluginFileConflict(["PRIVATE-MARKER.js"])
+
+        #expect(HookInstaller.logLabel(for: error) == "pluginFileConflict")
+    }
+
     // MARK: - bootstrap (in spec but not in manifest)
 
     @Test

@@ -2075,6 +2075,23 @@
         }
       }
     },
+    "creator.firmwareFailureResultUnknown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retry to check your firmware version again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点“重试”重新检查固件版本。"
+          }
+        }
+      }
+    },
     "creator.firmwarePendingRestart" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2717,6 +2734,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请保持 USB 连接，设备将自动重启。"
+          }
+        }
+      }
+    },
+    "creator.firmwareResultUnknownTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t confirm the last update"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确认上次更新是否成功"
           }
         }
       }

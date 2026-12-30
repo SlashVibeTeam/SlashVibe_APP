@@ -70,7 +70,7 @@ struct ScreenFirmwareUpdateControlHandlerTests {
     }
 
     @Test
-    func installDelegatesToTheSingleCoordinator() async {
+    func installDelegatesToTheSingleCoordinator() async throws {
         let fixture = ControlHandlerFixture(deviceObservation: controlDeviceObservation(), beforeInstallObservation: controlDeviceObservation(version: "0.1.78"))
 
         let response = await fixture.handler.handle(.init(
@@ -82,6 +82,9 @@ struct ScreenFirmwareUpdateControlHandlerTests {
         #expect(response.ok)
         #expect(response.image == fixture.artifact.metadata)
         #expect(response.activation?.imageSHA256 == fixture.artifact.metadata.sha256)
+        // The CLI prints the response, and the identity is a USB serial.
+        let printed = try JSONEncoder().encode(response)
+        #expect(!String(decoding: printed, as: UTF8.self).contains(testScreenIdentity))
         #expect(response.confirmation?.observation == controlDeviceObservation())
         #expect(response.snapshot?.phase == .idle)
         #expect(fixture.imageInspector.inspectionCount == 1)
@@ -145,7 +148,8 @@ struct ControlHandlerFixture: Sendable {
             deviceInspector: deviceInspector,
             activationJournal: journal,
             currentScreenEndpoint: { controlReadyScreenEndpoint() },
-            restartDevice: { await deviceRestarter.restartCurrentDevice() },
+            physicalScreenState: { connectedScreen() },
+            restartDevice: { await deviceRestarter.restartCurrentDevice(expectedGeneration: $0) },
             activationReconciliationAttempts: 1,
             sleep: { _ in }
         )
@@ -284,7 +288,7 @@ actor ControlDeviceInspectorDouble: ScreenFirmwareDeviceInspector {
 actor ControlDeviceRestarterDouble: ScreenFirmwareDeviceRestartPort {
     private var count = 0
 
-    func restartCurrentDevice() {
+    func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) {
         count += 1
     }
 
@@ -316,7 +320,8 @@ private func controlActivationRecord() -> ScreenFirmwareActivationRecord {
         imageVersion: "0.1.79",
         imageByteCount: 32,
         targetPartition: "ota_1",
-        createdAt: Date(timeIntervalSince1970: 100)
+        createdAt: Date(timeIntervalSince1970: 100),
+        screenIdentity: .init(rawValue: testScreenIdentity)
     )
 }
 
@@ -335,6 +340,7 @@ private func controlReadyScreenEndpoint() -> DeviceEndpointSnapshot {
     DeviceEndpointSnapshot(
         descriptor: .init(
             logicalEndpointID: .init(rawValue: "primary-screen"),
+            deviceInstanceIdentity: .init(rawValue: testScreenIdentity),
             role: .screen
         ),
         bindingGeneration: .init(rawValue: 4),

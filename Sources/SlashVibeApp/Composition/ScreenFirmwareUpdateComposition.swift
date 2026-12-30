@@ -22,6 +22,8 @@ enum ScreenFirmwareUpdateComposition {
         deviceInspector: any ScreenFirmwareDeviceInspector,
         deviceRestarter: any ScreenFirmwareDeviceRestartPort,
         currentScreenEndpoint: @escaping @Sendable () async -> DeviceEndpointSnapshot?,
+        lightQueries: any DeviceLightMaintenanceSource,
+        physicalScreenState: @escaping @Sendable () async -> ScreenConnectionState?,
         isVoiceBusy: @escaping @Sendable () async -> Bool,
         journalURL: URL = activationJournalURL(),
 
@@ -36,14 +38,17 @@ enum ScreenFirmwareUpdateComposition {
             deviceInspector: deviceInspector,
             activationJournal: journal,
             currentScreenEndpoint: currentScreenEndpoint,
+            physicalScreenState: physicalScreenState,
             restartDevice: {
-                try await deviceRestarter.restartCurrentDevice()
+                try await deviceRestarter.restartCurrentDevice(expectedGeneration: $0)
             },
+            isVoiceBusy: isVoiceBusy,
             validatePeripheralActivation: {
                 guard try await micJournal.load() == nil else { throw DeviceFirmwareUpdateError.unresolvedActivation }
                 // The precondition for P4 application OTA / restart is only Mac↔P4 online; a pending TX/RX activation
                 // journal still blocks. The connection check for TX/RX's own upgrades is done in installMic.
-            }
+            },
+            log: { SlashVibeLog.log($0, category: .update, level: $1) }
         )
         let imageInspector = ESP32P4FirmwareImageInspector(policy: .init(
             maximumImageSize: ScreenFirmwareLayout.appMaximum,
@@ -69,7 +74,9 @@ enum ScreenFirmwareUpdateComposition {
         let deviceCoordinator = DeviceFirmwareUpdateCoordinator(screen: coordinator, controller: maintenance,
             screenInspector: imageInspector,
             micInspector: TXRXFirmwareImageInspector(), provider: MicFirmwareMaintenanceSessionStarter(provider: provider),
-            journal: micJournal)
+            journal: micJournal, lightQueries: lightQueries, physicalScreenState: physicalScreenState,
+            isVoiceBusy: isVoiceBusy,
+            log: { SlashVibeLog.log($0, category: .update, level: $1) })
         let workflowCoordinator = DeviceFirmwareWorkflowCoordinator(device: deviceCoordinator, screen: coordinator,
             controller: maintenance, display: maintenance,
             log: { SlashVibeLog.log($0, category: .update, level: $1) })

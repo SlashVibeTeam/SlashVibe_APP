@@ -144,7 +144,7 @@ import SlashVibeInfrastructure
 
         let firstPeer = try openConnection(to: path)
         defer { close(firstPeer) }
-        try sendEnvelope(on: firstPeer, promptID: "first")
+        try sendEnvelopes(on: firstPeer, "first")
         let first = try #require(await nextFrame(from: frames))
         #expect(first.1.context.cwd == "/tmp/first")
 
@@ -154,10 +154,117 @@ import SlashVibeInfrastructure
 
         let secondPeer = try openConnection(to: path)
         defer { close(secondPeer) }
-        try sendEnvelope(on: secondPeer, promptID: "second")
+        try sendEnvelopes(on: secondPeer, "second")
         let second = try #require(await nextFrame(from: frames))
         #expect(second.0 != first.0)
         #expect(second.1.context.cwd == "/tmp/second")
+    }
+
+    @Test
+    func aSplitEnvelopeAndItsNeighboursArriveInOrderOnOneConnection() async throws {
+        let path = dir.appendingPathComponent("burst.sock").path
+        let transport = HookTransport(sockets: [.codex: URL(fileURLWithPath: path)])
+        let frames = await transport.events
+        await transport.activate()
+        defer { Task { await transport.shutdown() } }
+
+        try await UnixSocketProbe.waitUntilTakingConnections(atPath: path, "the transport takes connections")
+        let fd = try openConnection(to: path)
+        defer { close(fd) }
+        let middle = String(repeating: "m", count: 2_500)
+        try sendEnvelopes(on: fd, "first", middle, "last")
+        let first = try #require(await nextFrame(from: frames))
+        let second = try #require(await nextFrame(from: frames))
+        let last = try #require(await nextFrame(from: frames))
+        #expect(first.1.context.cwd == "/tmp/first")
+        #expect(second.1.context.cwd == "/tmp/\(middle)")
+        #expect(last.1.context.cwd == "/tmp/last")
+    }
+
+    @Test
+    func aBlockingConnectionThatGoesQuietGetsItsReplyAndItsNextFrameIsRead() async throws {
+        let path = dir.appendingPathComponent("quiet.sock").path
+        let transport = HookTransport(sockets: [.codex: URL(fileURLWithPath: path)])
+        let frames = await transport.events
+        await transport.activate()
+        defer { Task { await transport.shutdown() } }
+
+        try await UnixSocketProbe.waitUntilTakingConnections(atPath: path, "the transport takes connections")
+        let fd = try openConnection(to: path)
+        defer { close(fd) }
+        try sendEnvelopes(on: fd, "ask", deliveryMode: .blocking)
+        let asked = try #require(await nextFrame(from: frames))
+        let reply = Data("{\"decision\":\"allow\"}".utf8)
+        try #require(await transport.sendResponse(reply, on: asked.0))
+        #expect(readExactly(reply.count + 1, from: fd) == reply + Data([0x0A]))
+
+        try sendEnvelopes(on: fd, "later")
+        let later = try #require(await nextFrame(from: frames))
+        #expect(later.0 == asked.0)
+        #expect(later.1.context.cwd == "/tmp/later")
+    }
+
+    @Test(.bug(id: "large-hook-frame-dropped", "A large hook can run out of send time while the app waits between reads"))
+    func aConnectionThatPausesBetweenMessagesHasEachOneReadWithoutDelay() async throws {
+        let path = dir.appendingPathComponent("paced.sock").path
+        let transport = HookTransport(sockets: [.codex: URL(fileURLWithPath: path)])
+        let frames = await transport.events
+        await transport.activate()
+        defer { Task { await transport.shutdown() } }
+
+        try await UnixSocketProbe.waitUntilTakingConnections(atPath: path, "the transport takes connections")
+        let fd = try openConnection(to: path)
+        defer { close(fd) }
+        // Each message waits for the previous frame, so the reader nearly always has to wake from an empty socket,
+        // however fast this build parses. A large message does not guarantee that: a slow reader never drains it.
+        // A reader that looks again only after 25 ms needs at least 10 s for 400 rounds; one woken by the socket needs
+        // well under 1 ms a round. The 8 s limit allows a loaded machine 20 ms a round. The exchange runs at the
+        // reader's priority so that parallel suites do not count against the reader.
+        let elapsed = try await Task(priority: .userInitiated) {
+            try await ContinuousClock().measure {
+                for round in 0..<400 {
+                    try sendEnvelopes(on: fd, "round-\(round)")
+                    let frame = try #require(await nextFrame(from: frames))
+                    try #require(frame.1.context.cwd == "/tmp/round-\(round)")
+                }
+            }
+        }.value
+        #expect(elapsed < .seconds(8))
+    }
+
+    @Test
+    func deactivatingMidFrameReportsTheDisconnectWithoutWaitingForPeer() async throws {
+        let path = dir.appendingPathComponent("partial.sock").path
+        let transport = HookTransport(sockets: [.codex: URL(fileURLWithPath: path)])
+        let events = await transport.events
+        await transport.activate()
+        defer { Task { await transport.shutdown() } }
+
+        try await UnixSocketProbe.waitUntilTakingConnections(atPath: path, "the transport takes connections")
+        let peerFD = try openConnection(to: path)
+        defer { close(peerFD) }
+        try sendEnvelopes(on: peerFD, "whole")
+        // No newline, and far more than the socket buffers: the send returns only once the reader is inside the frame.
+        try send(Data("{\"payload\":\"".utf8) + Data(repeating: 0x78, count: 64 * 1024), on: peerFD)
+
+        await transport.deactivate()
+        await transport.shutdown()
+
+        var peerID: HookTransportConnectionID?
+        var seen: [String] = []
+        for await event in events {
+            switch event {
+            case .frame(let id, let frame):
+                peerID = id
+                seen.append("frame \(frame.context.cwd ?? "")")
+            case .disconnected(let id) where id == peerID:
+                seen.append("disconnected")
+            case .disconnected:
+                // The readiness probe's own connection.
+                break
+            }
+        }
+        #expect(seen == ["frame /tmp/whole", "disconnected"])
     }
 
     @Test
@@ -171,7 +278,7 @@ import SlashVibeInfrastructure
         try await UnixSocketProbe.waitUntilTakingConnections(atPath: path, "the transport takes connections")
         let peerFD = try openConnection(to: path)
         defer { close(peerFD) }
-        try sendEnvelope(on: peerFD, promptID: "write")
+        try sendEnvelopes(on: peerFD, "write")
         let frame = try #require(await nextFrame(from: frames))
 
         let payload = Data(repeating: 0x41, count: 512 * 1024)
@@ -184,12 +291,17 @@ import SlashVibeInfrastructure
     private func sendEnvelope(to path: String, promptID: String) throws {
         let fd = try openConnection(to: path)
         defer { close(fd) }
-        try sendEnvelope(on: fd, promptID: promptID)
+        try sendEnvelopes(on: fd, promptID)
     }
 
-    private func sendEnvelope(on fd: Int32, promptID: String) throws {
-        let envelope = "{\"payload\":{\"prompt_id\":\"\(promptID)\"},\"context\":{\"captured_at\":\"2026-01-01T00:00:00Z\",\"cwd\":\"/tmp/\(promptID)\"},\"deliveryMode\":\"fireAndForget\"}\n"
-        let data = Data(envelope.utf8)
+    private func sendEnvelopes(on fd: Int32, _ promptIDs: String..., deliveryMode: DeliveryMode = .fireAndForget) throws {
+        let envelopes = promptIDs.map { promptID in
+            "{\"payload\":{\"prompt_id\":\"\(promptID)\"},\"context\":{\"captured_at\":\"2026-01-01T00:00:00Z\",\"cwd\":\"/tmp/\(promptID)\"},\"deliveryMode\":\"\(deliveryMode.rawValue)\"}\n"
+        }.joined()
+        try send(Data(envelopes.utf8), on: fd)
+    }
+
+    private func send(_ data: Data, on fd: Int32) throws {
         let sent = data.withUnsafeBytes { buffer in
             write(fd, buffer.baseAddress!, buffer.count)
         }

@@ -8,6 +8,13 @@ import Testing
 /// Contract tests for the device subprocess CDC transport over pw_hdlc: handshake, binding generation, discovery, dispatch and outbound.
 @Suite
 struct CDCTransportTests {
+    @Test
+    func loggedReconnectReasonLeavesOutTheSerialDevicePath() {
+        let logged = CDCLinkDiagnostics.logReason("Waiting for the reserved CDC endpoint at /dev/cu.usbmodemPRIVATE_01-2.")
+
+        #expect(logged == "Waiting for the reserved CDC endpoint at /dev/….")
+    }
+
     // MARK: - Handshake
 
     @Test
@@ -191,8 +198,9 @@ struct CDCTransportTests {
         await #expect(throws: ScreenFirmwareLayoutError.deviceRequiresROMMigration) {
             try await transport.acquireFirmwareUpdateSession()
         }
+        let recovery = try #require(degraded.bindingGeneration)
         await #expect(throws: ScreenFirmwareDeviceRestartError.deviceNotReady) {
-            try await transport.restartCurrentDevice()
+            try await transport.restartCurrentDevice(expectedGeneration: recovery)
         }
         #expect(connection.bodies(at: .maintenance).isEmpty)
         #expect(connection.bodies(at: .debug).isEmpty)
@@ -495,7 +503,7 @@ struct CDCTransportTests {
         try await screenLinkEventually { states.contains(phase: .ready) }
 
         let device = try await transport.inspectCurrentDevice()
-        try await transport.restartCurrentDevice()
+        try await transport.restartCurrentDevice(expectedGeneration: device.bindingGeneration)
 
         #expect(device.version == "0.3.186")
         #expect(device.applicationName == "slashvibe_dashboard")
@@ -512,6 +520,32 @@ struct CDCTransportTests {
         #expect(connection.controlRequests().map(\.method).dropFirst(2)
             == ["maint.ota.inspect", "diag.firmware.read"])
         #expect(debugCommands(on: connection).last == "SVDBG:RESTART")
+    }
+
+    @Test(.bug(id: "restart-hits-replacement-screen",
+               "a Screen that connected after the inspection was restarted in place of the one inspected"))
+    func aRestartForAReplacedConnectionRestartsNeitherScreen() async throws {
+        let first = CDCConnectionDouble()
+        let second = CDCConnectionDouble()
+        let transport = makeTransport([first, second])
+        let states = CDCStateRecorder(stream: transport.connectionStates)
+        await transport.start()
+        defer { Task { await transport.stop() } }
+        try await screenLinkEventually { states.contains(phase: .ready) }
+        let inspected = try await transport.inspectCurrentDevice().bindingGeneration
+
+        first.finish()
+        try await screenLinkEventually { states.contains(phase: .ready, generation: 2) }
+
+        await #expect(throws: ScreenFirmwareDeviceRestartError.notSent) {
+            try await transport.restartCurrentDevice(expectedGeneration: inspected)
+        }
+        #expect(!debugCommands(on: first).contains("SVDBG:RESTART"))
+        #expect(!debugCommands(on: second).contains("SVDBG:RESTART"))
+
+        let replacement = try await transport.inspectCurrentDevice().bindingGeneration
+        try await transport.restartCurrentDevice(expectedGeneration: replacement)
+        #expect(debugCommands(on: second).last == "SVDBG:RESTART")
     }
 
     @Test
@@ -635,8 +669,11 @@ struct CDCTransportTests {
 
         await #expect(throws: error, "\(label)") { try await transport.readTXBattery() }
         // Being unable to read the battery is the result of this one request: the connection stays as usual and other reads remain usable.
-        #expect(states.latest { $0.phase == .ready }?.bindingGeneration == EndpointBindingGeneration(rawValue: 1))
-        #expect(!states.values.contains { $0.phase == .disconnected })
+        // A new subscription starts with the current state; a link that had dropped would be disconnected or on a later generation.
+        var current = transport.connectionStates.makeAsyncIterator()
+        let state = try #require(await current.next())
+        #expect(state.phase == .ready)
+        #expect(state.bindingGeneration == EndpointBindingGeneration(rawValue: 1))
     }
 
     @Test

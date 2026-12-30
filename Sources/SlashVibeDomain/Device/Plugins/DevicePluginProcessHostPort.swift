@@ -42,6 +42,16 @@ public enum DevicePluginProcessError: Error, Sendable, Equatable {
     case launchFailed(String)
 }
 
+public extension DevicePluginProcessError {
+    /// The case name. The associated text quotes the entry path or the system's error and stays out of the system log.
+    var logLabel: String {
+        switch self {
+        case .entryNotFound: "entryNotFound"
+        case .launchFailed: "launchFailed"
+        }
+    }
+}
+
 /// Plugin process hosting port: launch spawns with the launch command (self-contained entry or engine-interpreted entry),
 /// injected environment variables are merged on top of the parent environment (dependencies such as the plugin's own PATH are inherited this way); a process
 /// stays in the table until its exit event arrives, so launching again while a process of the same plugin id has not exited

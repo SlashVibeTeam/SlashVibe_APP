@@ -13,6 +13,17 @@ public enum DevicePluginEngineIssue: Sendable, Equatable {
     case versionUnmet(requirement: DevicePluginEngineRequirement, foundVersion: String)
 }
 
+public extension DevicePluginEngineIssue {
+    /// The engine kind and the case. The minimum version is the manifest's own text and the found version the engine's output:
+    /// neither goes to the system log.
+    var logLabel: String {
+        switch self {
+        case .notFound(let requirement): "engine=\(requirement.kind.rawValue) notFound"
+        case .versionUnmet(let requirement, _): "engine=\(requirement.kind.rawValue) versionUnmet"
+        }
+    }
+}
+
 /// Launch command: in engine mode the executable is the engine and arguments carry the plugin entry; in self-contained mode
 /// the executable is the plugin entry itself, with no arguments.
 public struct DevicePluginLaunchCommand: Sendable, Equatable {

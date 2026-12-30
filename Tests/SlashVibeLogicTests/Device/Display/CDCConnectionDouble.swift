@@ -57,6 +57,7 @@ final class CDCConnectionDouble: CDCConnection, @unchecked Sendable {
     static let assetDigest = String(repeating: "ef", count: 32)
 
     let bytes: AsyncStream<Data>
+    let deviceInstanceIdentity: DeviceInstanceIdentity?
     private let continuation: AsyncStream<Data>.Continuation
     private let openError: (any Error)?
     private let beforeOpen: (@Sendable () async -> Void)?
@@ -90,7 +91,9 @@ final class CDCConnectionDouble: CDCConnection, @unchecked Sendable {
     /// A half-received snapshot: total length, chunk count and the chunks that have arrived.
     private var snapshotFragments: [UInt64: (total: Int, count: Int, chunks: [Int: Data])] = [:]
 
-    init(openError: (any Error)? = nil, beforeOpen: (@Sendable () async -> Void)? = nil) {
+    init(openError: (any Error)? = nil, beforeOpen: (@Sendable () async -> Void)? = nil,
+         deviceInstanceIdentity: DeviceInstanceIdentity? = nil) {
+        self.deviceInstanceIdentity = deviceInstanceIdentity
         self.openError = openError
         self.beforeOpen = beforeOpen
         (bytes, continuation) = AsyncStream.makeStream()

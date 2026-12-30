@@ -18,6 +18,7 @@ enum AgentComposition {
         let deviceFirmwareWorkflowCoordinator: DeviceFirmwareWorkflowCoordinator
         let deviceFirmwareUpdateCoordinator: DeviceFirmwareUpdateCoordinator
         let screenFirmwareUpdateCoordinator: ScreenFirmwareUpdateCoordinator
+        let screenFirmwareReconnectCoordinator: ScreenFirmwareReconnectCoordinator
         let screenFirmwareImageInspector: any ScreenFirmwareImageInspector
         let screenOTAControlHandler: ScreenFirmwareUpdateControlHandler
         let screenDebugControlHandler: ScreenDebugCoordinator
@@ -38,7 +39,8 @@ enum AgentComposition {
         settingsPort: any ScreenSettingsTransport,
         speakerRouteChanged: @escaping @Sendable (UInt64?, ScreenSettingsCoordinator.SpeakerGainOwner) -> Void,
         debugPort: any ScreenDebugTransport,
-        maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector & ScreenFirmwareDeviceRestartPort,
+        maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector
+            & ScreenFirmwareDeviceRestartPort & DeviceLightMaintenanceSource,
         providerTokenUsageReader: any ProviderTokenUsageSource,
         usageStatsStore: any UsageStatsStore
     ) -> Result {
@@ -55,8 +57,15 @@ enum AgentComposition {
             log: { SlashVibeLog.log($0, category: .voice, level: $1) }
         )
         weak var screenCoordinator: ScreenCoordinator?
+        let deviceEndpoint = ScreenComposition.makeDeviceEndpoint(
+            runtimePort: runtimePort,
+            inputDiagnostics: inputDiagnostics,
+            pluginInput: pluginInput,
+            projectionPort: projectionPort,
+            simulatedDevice: simulatedDevice
+        )
         let powerCoordinator = TXPowerCoordinator(
-            reader: DeviceRuntimeIPCDebugAdapter(transport: debugPort),
+            reader: deviceEndpoint.renumbering(DeviceRuntimeIPCDebugAdapter(transport: debugPort)),
             endpoints: deviceEndpointStore
         )
         let txPowerCoordinator = TXPowerModel(coordinator: powerCoordinator)
@@ -65,11 +74,7 @@ enum AgentComposition {
         let screen = ScreenComposition.make(
             monitor: monitor.coordinator,
             deviceEndpointStore: deviceEndpointStore,
-            runtimePort: runtimePort,
-            inputDiagnostics: inputDiagnostics,
-            pluginInput: pluginInput,
-            projectionPort: projectionPort,
-            simulatedDevice: simulatedDevice,
+            deviceEndpoint: deviceEndpoint,
             voiceCoordinator: deviceVoice,
             voiceInputHandler: { kind, target in
                 // Tutorial owns its capture target. The physical-control branch's contextual
@@ -127,16 +132,19 @@ enum AgentComposition {
             speakerRouteChanged: speakerRouteChanged,
             log: { SlashVibeLog.log($0, category: .display, level: $1) }
         )
+        let isVoiceBusy: @Sendable () async -> Bool = { voiceCoordinator.isBusyForDeviceMaintenance }
         let screenFirmwareUpdate = ScreenFirmwareUpdateComposition.make(
             provider: maintenancePort,
-            deviceInspector: maintenancePort,
-            deviceRestarter: maintenancePort,
+            deviceInspector: deviceEndpoint.renumbering(maintenancePort),
+            deviceRestarter: deviceEndpoint.renumbering(restarter: maintenancePort),
             currentScreenEndpoint: { [deviceEndpointStore] in
                 deviceEndpointStore.endpointRegistry[
                     DeviceEndpointStore.primaryScreenEndpointID
                 ]
             },
-            isVoiceBusy: { voiceCoordinator.isBusyForDeviceMaintenance }
+            lightQueries: maintenancePort,
+            physicalScreenState: { [endpoint = screen.deviceEndpoint] in await endpoint.physicalScreenState },
+            isVoiceBusy: isVoiceBusy
         )
         let screenDebugControlHandler = ScreenDebugComposition.make(
             transport: debugPort,
@@ -154,6 +162,9 @@ enum AgentComposition {
             deviceFirmwareWorkflowCoordinator: screenFirmwareUpdate.workflowCoordinator,
             deviceFirmwareUpdateCoordinator: screenFirmwareUpdate.deviceCoordinator,
             screenFirmwareUpdateCoordinator: screenFirmwareUpdate.coordinator,
+            screenFirmwareReconnectCoordinator: ScreenFirmwareReconnectCoordinator(
+                endpoints: deviceEndpointStore,
+                workflow: screenFirmwareUpdate.workflowCoordinator, isVoiceBusy: isVoiceBusy),
             screenFirmwareImageInspector: screenFirmwareUpdate.imageInspector,
             screenOTAControlHandler: screenFirmwareUpdate.controlHandler,
             screenDebugControlHandler: screenDebugControlHandler,

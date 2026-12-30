@@ -94,7 +94,7 @@ public struct AuthenticatedURLSession: Sendable {
 
         if httpResponse.statusCode == 401, !didRetryAfterUnauthorized {
             SlashVibeLog.log(
-                "authenticated request rejected 401 path=\(request.url?.path ?? "?"), refreshing token and retrying",
+                "authenticated request rejected 401 path=\(BackendEndpointConfiguration.Account.logPath(request.url?.path ?? "?")), refreshing token and retrying",
                 category: .auth,
                 level: .warning
             )
@@ -119,7 +119,7 @@ public struct AuthenticatedURLSession: Sendable {
 
         if httpResponse.statusCode == 401, !didRetryAfterUnauthorized {
             SlashVibeLog.log(
-                "authenticated bytes request rejected 401 path=\(request.url?.path ?? "?"), refreshing token and retrying",
+                "authenticated bytes request rejected 401 path=\(BackendEndpointConfiguration.Account.logPath(request.url?.path ?? "?")), refreshing token and retrying",
                 category: .auth,
                 level: .warning
             )

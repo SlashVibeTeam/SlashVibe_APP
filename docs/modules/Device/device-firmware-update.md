@@ -41,7 +41,7 @@ Preflight verifies `revision`, SHA-256, and declared size, and passes the verifi
 
 - **Negotiation and commands.** Query capabilities (`0x01` → `0x85`) and require bit 1 for TX or bit 2 for RX with `maximumBlockLength >= 192`; TX also waits up to 20 seconds for `SVDBG:TXUSB STATUS` to report `state=READY`. TX uses `0x20…0x24` and RX uses `0x50…0x54` for BEGIN, DATA, END, ABORT, and QUERY. DATA uses window 1 with chunks up to 192 bytes. BEGIN carries 6 bytes (`crc16` + `revision`) for `AW366TX`, and 14 bytes (appending NUL-terminated 8-byte `product_id`) for `AC710TX`/`AC710RX`.
 - **Replies and error mapping.** Each bridge request receives zero or more `0x84` status frames followed by `0x80` ACK or `0x81` error, all echoing operation and sequence. Validate the final `0x84` before ACK: `nextOffset <= 0xFB000`, `maximumChunkLength == 192`, ACK argument equals `nextOffset`, and accepted length equals payload length. Timeouts are 9 seconds for standard commands, 10 seconds for BEGIN, and 11 seconds for END. `ESP_ERR_TIMEOUT` or reasons containing `tx ota response timeout` / `RX response timeout` map to timeout; `tx usb not ready`, `RX UART send failed`, and `RX status queue or UART fault` map to unavailable; all other rejections report `deviceRejected` with bridge status and reason.
-- **Commit and confirmation.** Before sending END, atomically write and fsync `FirmwareUpdate/mic-activation.json`; if writing fails, skip END. After any failure, stop BEGIN/DATA/END: before END is attempted, send one ABORT only when a follow-up QUERY proves pre-commit state (`1`, `2`, or `3`), and append any recovery query/ABORT error to the failure description rather than overwriting it with the outer transport error. Once END is attempted, only QUERY is allowed (never auto-ABORT or restart): poll every 500 ms within a 90-second window for TX or 45-second window for RX (9-second limit per query). Temporary timeout, unavailable, or query rejection inside the confirmation window resets the stability timer and keeps polling, whereas transfer-phase rejections fail immediately. Installation succeeds and resolves the journal only after `state=0, detail=0, next=0` with the target `revision` holds continuously for at least 12 seconds.
+- **Commit and confirmation.** Before sending END, atomically write and fsync `FirmwareUpdate/mic-activation.json`; if writing fails, skip END. After any failure, stop BEGIN/DATA/END: before END is attempted, send one ABORT only when a follow-up QUERY proves pre-commit state (`1`, `2`, or `3`), and append any recovery query/ABORT error to the failure description rather than overwriting it with the outer transport error. Once END is attempted, only QUERY is allowed (never auto-ABORT or restart): poll every 500 ms within a 90-second window for TX or 45-second window for RX (9-second limit per query). Temporary timeout, unavailable, or query rejection inside the confirmation window resets the stability timer and keeps polling, whereas transfer-phase rejections fail immediately. Installation succeeds and resolves the journal only after `state=0, detail=0, next=0` with the target `revision` holds continuously for at least 12 seconds. A window that ends without this never records a failure: the journal stays until a [later check](#when-a-pending-record-is-checked) concludes it.
 
 ### P4 single-image installation
 
@@ -49,7 +49,7 @@ P4 uses one application image and two `0x7F0000` app slots. See the SDK's [parti
 
 1. **Clear stale session.** After both layout checks pass, send one idempotent ABORT before BEGIN.
 2. **Write image.** Send `screenBegin` with the 32-byte image digest and transfer chunks up to `min(deviceLimit, 512)`. An ACK timeout is reconciled with `screenStatus`. Advance if the chunk was written, resend if no bytes advanced, and fail on any other offset. Limit DATA recoveries to six. Before END, require an active, incomplete session with the complete expected byte count and target `ota_0` or `ota_1`.
-3. **Activate.** Persist the activation journal, send `screenEnd` once, and verify the ACK and `0x83` DONE. Restart and poll inspection until the new slot converges, retrying restart at most twice while the device remains committed without rebooting.
+3. **Activate.** Persist the activation journal, send `screenEnd` once, and verify the ACK and `0x83` DONE. Restart and poll inspection until the new slot converges; a device that stays committed without rebooting is restarted again within the [restart budget](#when-a-pending-record-is-checked).
 
 ### OTA page control
 
@@ -71,21 +71,61 @@ Minimum live facts used for verification (`ota_active` is not reported by either
 | `elf_sha256` | Address 2 `diag.firmware.read` | Exact running image identity |
 | `revision` | Address 5 TX/RX QUERY | Controller and receiver version verification |
 
-P4 conclusions come from the pure function `ScreenFirmwareActivationVerifier.verdict` ([implementation](../../../Sources/SlashVibeApplication/FirmwareUpdate/ScreenFirmwareActivationVerifier.swift)):
+Once the connected Screen is known to be [the one the record names](#when-a-pending-record-is-checked), P4 conclusions come from the pure function `ScreenFirmwareActivationVerifier.verdict` ([implementation](../../../Sources/SlashVibeApplication/FirmwareUpdate/ScreenFirmwareActivationVerifier.swift)):
 
 | Observed device facts | Verdict | Action and journal |
 | --- | --- | --- |
 | `running == configured == target`, matching app/version, `health=valid`, `pending_verify=0`, and matching ELF when required by the journal | `installed` | Resolve journal; done |
-| `configured == target`, `running != target` | `awaitingRestart` | Keep journal; restart and re-verify (up to 2 restarts) |
+| `configured == target`, `running != target` | `awaitingRestart` | Keep journal; restart and re-verify within the [restart budget](#when-a-pending-record-is-checked) |
 | `recovered=1` and `!pending_verify`, back on old slot with `last_invalid == target` | `rolledBack` | Resolve journal; allow reinstall |
 | Still on old slot uncommitted, or on target slot with mismatched version/evidence | `notApplied` | Resolve journal; allow reinstall |
-| `pending_verify=1`, device unreachable, legacy Recovery, or insufficient image evidence | `inconclusive` | Keep journal; re-read on reconnect or after self-verification |
+| `pending_verify=1`, device unreachable, legacy Recovery, or insufficient image evidence | `inconclusive` | Keep journal; re-read at the next [check](#when-a-pending-record-is-checked) |
 
-An unresolved journal from a legacy UI resource bundle must be reconciled with compatible software before ROM migration when the live device cannot confirm its outcome.
+A legacy bundle journal (`formatVersion` 2) comes from an app that installed an application image and a separate UI resource package. It names no Screen, so it is [left to the user](#when-a-pending-record-is-checked) unread.
+
+### When a pending record is checked
+
+A pending record, for the Screen (P4), the controller (TX) or the receiver (RX), is read against the device each time the physical Screen gets a new ready binding ([`ScreenFirmwareReconnectCoordinator`](../../../Sources/SlashVibeApplication/FirmwareUpdate/ScreenFirmwareReconnectCoordinator.swift)), when the firmware page opens or is refreshed, before a batch installs, and on an engineering status query. No pending record means no device read. A batch or another firmware operation that holds the Screen at that moment takes precedence.
+
+New firmware verifies itself for up to 20 s after its first boot before it confirms or rolls back. A check on a new binding that leaves the outcome unknown is therefore repeated every 3 s, up to 8 more times, while that binding lasts. A newer binding starts over without waiting for the older one's repeats. While voice is busy, this check neither reads nor restarts the Screen; it waits, without using up its repeats. It waits the same way while another firmware operation holds the Screen, and reads once that operation has ended. Voice that starts during a check holds [the restart](#when-a-pending-record-is-checked) that check would send; the repeats send it once voice is idle. A check that still cannot conclude waits for the next binding or for the page.
+
+A result may only be read from the device the image went into; read from another set, it would conclude and clear the first one's record, or restart a Screen nobody updated. The Screen is told apart by its USB serial string, when that is the twelve upper-case hex digits current firmware derives from the factory MAC; a fixed string that some firmware reports is shared by many units and counts as none. Every ready Screen's connection state carries it. A P4 record stores the one the update went through, read right before END while the update session still holds that connection; an RX record stores it too, and there it stands for the receiver inside. It is the physical Screen's own state, also while the simulated device holds the endpoint. The controller reports no identity of its own, so a swapped controller cannot be noticed. Nothing logs the identity, prints it from the command line or adds it to copied diagnostics; the serial port path can contain the same string, and debug builds log the path with connection states.
+
+| Pending record and connected Screen | What happens |
+| --- | --- |
+| P4 or RX record naming the ready Screen | Read and concluded: P4 by its [verdict](#observation-driven-convergence), RX as below |
+| P4 or RX record naming a Screen, none ready | Result unknown; read at a later check |
+| P4 or RX record naming another Screen than the ready one, or a ready Screen that reports no identifying serial | No conclusion and no restart. The record is left to the user |
+| Any TX record; a P4 or RX record naming no Screen (written by an earlier version, or none could be read at installation) | Nothing is read. The record is left to the user |
+
+A record left to the user is a failed task on the [failure page](#failure-diagnostics), titled as an unconfirmed update. It stays, and every install is refused, until the user ends the task with Retry or `reset-failed`; opening the page, a reconnect and automatic checks never archive it. Once it is archived, a check reads the versions and offers what they call for. So a controller update that ends unconfirmed, and a record written by an earlier version, take one Retry. Connecting the Screen the record names lets it conclude by itself. A Screen that reports no identifying serial can still be updated, but is not restarted after END: it takes a replug and one Retry.
+
+Every read of a P4 record goes through one check before its facts count, whether it would conclude the record or restart the Screen: the read is of the current connection, and that connection's Screen is the one the record names.
+
+[`MicFirmwareActivationCheck`](../../../Sources/SlashVibeApplication/FirmwareUpdate/MicFirmwareActivationCheck.swift) reads the receiver with light queries only: nothing is written to the device and the Screen keeps its display session. It does not depend on the controller. It waits for one revision to hold, idle and non-zero, for 12 s:
+
+| What holds | Result |
+| --- | --- |
+| The record's `revision` | Resolve journal; done |
+| Another `revision` | Resolve journal; report the update as failed; it can be retried |
+| Nothing: query error, `revision=0`, a non-idle state, voice busy, or the Screen not ready or on a new connection | Keep journal; the result stays unknown, with the reason in the diagnostic |
+
+A record that cannot be cleared, after either conclusion or at the end of an installation, leaves the result unknown, never failed or succeeded; an `update` error line carries the file-system error and the next check reads it again.
+
+The 12 s must start within 5 s of the check, so a check takes about 17 s at most, plus the time of a last query that is still waiting for its own timeout. Voice stops the reads whatever asked for the check. It is asked before every read and again before a result is accepted, and the result counts only if the named Screen is still on the connection it was on before the first read. While it runs, a status query made meanwhile waits for the same conclusion; other TX/RX operations, installs and `reset-failed` are refused as busy.
+
+Restart budget: besides the restart that follows END, one pending record gets at most two more, counted over every check until the app quits, so automatic checks cannot keep restarting a device that never boots the new image. An attempt counts even when it then fails, as a rebooting Screen often makes it, unless it is known that nothing was written: the Screen not ready, maintenance active, another restart in progress, or not one byte of the request written to the serial port. A partly written request, a request that gets no answer, a port that reports no byte count and a lost link to the device helper all count. Each counted attempt and the exhausted budget leave an `update` line in the log.
+
+None of these restarts is sent while voice is busy, whatever asked for the check: voice is asked again right before the restart. A held restart is not counted and leaves an `update` line. The record stays pending; the reconnect check's repeats, the next binding or the next opening or refresh of the page sends it.
+
+A restart that a read asks for goes only to the connection that was read. That is checked where the request is written: if the Screen reconnected meanwhile, not one byte is sent. A write that ends before its first byte for another reason (given up, timed out, failed or closed port) is treated the same: it is not counted, an `update` line records it, and the Screen is read again first. `ota restart`, typed by a person, goes to the connection the Screen is on at that moment.
+
+The restart that follows END reads the Screen first, on the new connection the released update session leaves, and is sent only while that read shows `awaitingRestart`. Any other verdict sends nothing and is left to the reads that follow. If the Screen read is not the one the image was written to, the install ends there and the record is left to the user. A Screen that cannot be read or is not ready, and busy voice, are tried again every 500 ms, 120 times at most; then the install reports an unknown outcome and the record waits for a later check.
 
 Boundaries:
-- **Corrupted journals.** On P4 refresh, an unreadable `screen-activation.json` is archived verbatim into `Archived/` so the user can retry. An unreadable `mic-activation.json` returns an error until archived via `reset-failed`.
-- **TX/RX proof ceiling.** TX and RX expose no running-image digest; confirmation proves only a stable `revision` match.
+- **Corrupted journals.** On P4 refresh, an unreadable `screen-activation.json` is archived verbatim into `Archived/` and shown as an unknown earlier result, so the user can retry. An unreadable `mic-activation.json` returns an error, shown the same way, until Retry or `reset-failed` archives it.
+- **Archive trace.** Every archived journal leaves an `update` warning in the log with the original and archived file names, the image version for a readable Screen record, and that archiving confirms no result.
+- **TX/RX proof ceiling.** TX and RX expose no running-image digest; confirmation proves only a stable `revision` match. The controller exposes no identity either.
 - **Mid-batch recovery.** Already completed targets are not reflashed on retry; incomplete targets retry according to live observation. Offline devices retain pending journals because local records cannot prove a slot switch.
 
 ## Failure diagnostics
@@ -106,6 +146,7 @@ Failure UI targets developers: one screenshot must identify the target, stage, e
 | `app` | App version, channel, macOS version (`FirmwareDiagnosticsHost`), and ISO-8601 timestamp | Always shown |
 
 - `ScreenFirmwareUpdateFailure` stores optional `diagnostic` (`String(reflecting: error)` as a stable grep key; `localizedDescription` serves user-facing messages). Screen, per-target, workflow snapshots, and `slashvibe-device-bridge` wire DTOs share this type, so CLI JSON exposes the same `failure.diagnostic` value.
+- An earlier record that cannot be read uses the failure page, but its title and conclusion say the previous update could not be confirmed. A [record left to the user](#when-a-pending-record-is-checked) uses it too: `error` is `activationUnattributable` with the reason.
 - Pending commits (`outcomeUnknown`) and confirmed failures (`failed`) are rendered separately; see [firmware page states and buttons](update-distribution.md#firmware-page-states-and-buttons).
 - User-facing copy states only verified conclusions without guessing causes; the technical block stays untranslated and untruncated.
 
@@ -131,7 +172,7 @@ HELPER=./dist/SlashVibe.app/Contents/Resources/Helpers/slashvibe-device-bridge
 
 - **Arguments.** For TX and RX, omitting `--manifest` looks up `<image>.manifest.json` and fails if absent. P4 also needs a sidecar containing `sha256` and `layout_sha256`. Start an install only after preflight succeeds.
 - **`ota txusb`.** Borrows the CDC maintenance reservation over `screen-ota.sock`, sends `SVDBG:TXUSB STATUS` to wake P4's lazy USB Host, waits 3 seconds, then sends `SVDBG:TXUSB STATUS` and `SVDBG:TXUSB TEST`, finishing on a `SVDBG:TXUSB TEST ` line or `start=0` (8-second overall timeout) without flashing or restarting P4. `ok: true` reports only that the diagnostic exchange completed; judge TX readiness from `state`, `usb_now`, `enum`, `protocol`, and `cdc` in `diagnostics`, and treat `ESP_ERR_NOT_SUPPORTED` as an unsupported probe rather than an unplugged controller.
-- **Reconciliation and reset.** Single-target `ota reconcile --target <p4|tx|rx>` reads live device state against the existing journal without retransmitting or replaying END. `reset-failed` moves pending journals verbatim into `Archived/` in the same directory without sending BEGIN, END, or restart and without recording success. The product assumes one device set per Mac; after an app restart, pending installs are verified directly through P4 without manual identity confirmation.
+- **Reconciliation and reset.** Single-target `ota reconcile --target <p4|tx|rx>` reads live device state against the existing journal without retransmitting or replaying END. `reconcile --target p4` is refused, and the record kept, unless the record names the connected Screen. `reconcile --target rx` is refused, and the record kept, when the record names another Screen than the connected one; for a TX record, or an RX record naming no Screen, the person asked and the version decides. `workflow-reconcile` applies only to a result shown as unknown, not to a [record left to the user](#when-a-pending-record-is-checked). `reset-failed` moves pending journals verbatim into `Archived/` in the same directory without sending BEGIN, END, or restart and without recording success. It is refused while maintenance is in progress or a TX/RX record is being read.
 - **Control socket and constraints.** Commands talk to the app's private `screen-ota.sock`, enforcing peer UID, request ID, response size, and timeout checks. Workflow commands reject target and path flags and return `workflowSnapshot`; explicit `--target` commands return `deviceSnapshot`. Errors return JSON and a non-zero exit code; exiting the CLI does not cancel an accepted request. Because a maintenance reservation degrades the regular HostLink binding, connection health during installation follows maintenance disconnect events and write ownership rather than regular HostLink readiness. If macOS blocks a dev build from reading Desktop paths, copy the image and matching manifest into `~/Library/Application Support/SlashVibe/FirmwareUpdate/` first.
 
 ## Shipping mode and device inspection

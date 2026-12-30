@@ -32,7 +32,7 @@ Tutorial practice intercepts its own input. A [plugin](../Plugins/overview.md) c
 
 One helper owns the serial port, writes fragments and handles transport retries. The host acts on confirmed results. The same runtime must verify readiness, ownership and binding before writing. External serial tools must wait for the app to quit and release the port.
 
-A helper crash counts as a disconnect. The Mac restarts it with backoff and repeats startup. Every new binding invalidates old acknowledgements, input, status and receipts. Send a fresh board even if the Screen immediately reports ready. Another ready report within the same binding preserves the original completion boundary. See [reset ordering](links/SV-cdc-display-downlink.md#cdc-runtime-state-ownership).
+A helper crash counts as a disconnect. The Mac restarts it with backoff and repeats startup. A new helper process numbers its bindings above those of earlier ones. The simulated device takes numbers from the same registry, so after it has held the endpoint the app shifts the helper's numbers up. [`ActiveDeviceEndpoint`](../../../Sources/SlashVibeApplication/DeviceEndpoint/ActiveDeviceEndpoint.swift) does that for the streams the helper sends and for the replies to device inspection, TX battery and Screen LED requests. Every new binding invalidates old acknowledgements, input, status and receipts. Send a fresh board even if the Screen immediately reports ready. Another ready report within the same binding preserves the original completion boundary. See [reset ordering](links/SV-cdc-display-downlink.md#cdc-runtime-state-ownership).
 
 ### Updating a device
 

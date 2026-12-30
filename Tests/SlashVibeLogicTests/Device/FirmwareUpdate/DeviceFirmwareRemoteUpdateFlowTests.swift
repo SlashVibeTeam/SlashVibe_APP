@@ -285,6 +285,21 @@ struct DeviceFirmwareRemoteUpdateFlowTests {
 
     // MARK: Page check (connection snapshot)
 
+    @Test(.bug(id: "deferred-check-after-confirmation",
+               "a deferred recheck retained a plan from before the confirmed install"))
+    func aConfirmedInstallCannotBeStagedFromAnOldPlanWhileTheNewCheckIsDeferred() async throws {
+        let made = make(manifestResult: .success(manifestWithP4("0.3.60")), isVoiceBusy: true)
+        await made.flow.refresh()
+        try #require(await made.flow.snapshot().plan != nil)
+
+        await made.flow.discardPlanAfterConfirmation()
+        #expect(await made.flow.refreshLive() == .voiceDeferred)
+        #expect(await made.flow.snapshot() == DeviceFirmwareRemotePlanSnapshot())
+        await #expect(throws: DeviceFirmwareRemoteUpdateFlowError.noApplicablePlan) {
+            try await made.flow.stageAndStart()
+        }
+    }
+
     @Test
     func refreshLiveProbesAndAdjudicatesWithReportedVersions() async throws {
         let made = make(manifestResult: .success(manifestWithP4("0.3.60")))

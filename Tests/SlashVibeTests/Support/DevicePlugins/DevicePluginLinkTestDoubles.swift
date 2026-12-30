@@ -283,7 +283,8 @@ actor StubDisplaySink: DevicePluginDisplaySinkPort {
 actor StubSpeakerSink: DevicePluginSpeakerSinkPort {
     private(set) var submitted: [Data] = []
     private(set) var stopCount = 0
-    /// Speaker stop gate: a case in the handover window holds stopSpeaker midway and releases it explicitly.
+    /// Speaker stop gate: a case in the handover window holds stopSpeaker midway and releases it explicitly. Only the
+    /// next call is held, so a session release driven inside the window runs to its end.
     private var holdsStop = false
     private var stopGate: CheckedContinuation<Void, Never>?
     private(set) var stopHeldCount = 0
@@ -305,6 +306,7 @@ actor StubSpeakerSink: DevicePluginSpeakerSinkPort {
     func stopSpeaker() async {
         stopCount += 1
         if holdsStop {
+            holdsStop = false
             stopHeldCount += 1
             await withCheckedContinuation { stopGate = $0 }
         }

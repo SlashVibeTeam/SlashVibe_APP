@@ -89,7 +89,7 @@ The self-record is `hook-manifest.json`.
 |----|------|
 | `com.apple.TCC` permission database | Managed by the system; the app cannot modify it directly. On the app side, only delete `permissions.accessibility.promptRequested` so the prompt is sent again. Reset the system permissions themselves with `tccutil reset` |
 | LaunchAgents / privileged helpers | Not used (Release builds register a standard Login Item via `SMAppService.mainApp` once on first launch; manage in Settings or System Settings › Login Items) |
-| Unified logging (subsystem `ai.slashvibe.desktop`) | No effect on first-launch behavior, can be ignored |
+| Unified logging (subsystem `ai.slashvibe.desktop.v2`) | No effect on first-launch behavior, can be ignored |
 | Read-only consumed directories such as `~/.claude/projects`, `~/.codex/sessions` | Read-only; must not be touched during a reset |
 
 ## Reset for a first-launch test

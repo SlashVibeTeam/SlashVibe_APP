@@ -1,26 +1,26 @@
-import CryptoKit
 import Darwin
 import Foundation
 import OSLog
 import SlashVibeDeviceProtocols
+import SlashVibeDomain
 
 public final class POSIXCDCConnection: CDCConnection, CDCWriteTelemetry, CDCCallbackWriter, @unchecked Sendable {
-    private static let logger = Logger(subsystem: "ai.slashvibe.desktop", category: "screenTransport")
+    private static let logger = Logger(subsystem: LogSubsystem.identifier, category: "screenTransport")
     public let bytes: AsyncStream<Data>
     public var ownershipPath: String? { path }
-    public var physicalUSBRegistryID: UInt64? {
-        lock.withLock { fileDescriptor >= 0 ? openedUSBRegistryID : nil }
-    }
+    public var physicalUSBRegistryID: UInt64? { openedDevice?.physicalUSBRegistryID }
+    public var deviceInstanceIdentity: DeviceInstanceIdentity? { openedDevice?.deviceInstanceIdentity }
+    private var openedDevice: CDCPortCandidate? { lock.withLock { fileDescriptor >= 0 ? openedUSBDevice : nil } }
 
     private let path: String
     private let systemCalls: POSIXCDCSystemCalls
-    private let resolveUSBRegistryID: @Sendable (String) -> UInt64?
+    private let resolveUSBDevice: @Sendable (String) -> CDCPortCandidate?
     private let startsReadLoop: Bool
     private let ownershipLeaseDirectory: URL
     private let byteContinuation: AsyncStream<Data>.Continuation
     private let lock = NSLock()
     private var fileDescriptor: Int32 = -1
-    private var openedUSBRegistryID: UInt64?
+    private var openedUSBDevice: CDCPortCandidate?
     private var ownershipLease: POSIXCDCPortOwnershipLease?
     private var releasesOwnershipLease = true
     private let writeTimeout: Duration
@@ -43,7 +43,7 @@ public final class POSIXCDCConnection: CDCConnection, CDCWriteTelemetry, CDCCall
             systemCalls: .live,
             startsReadLoop: true,
             ownershipLeaseDirectory: FileManager.default.temporaryDirectory,
-            resolveUSBRegistryID: IOKitSerialPortEnumerator.physicalUSBRegistryID(forPath:)
+            resolveUSBDevice: IOKitSerialPortEnumerator.candidate(forPath:)
         )
     }
 
@@ -54,11 +54,11 @@ public final class POSIXCDCConnection: CDCConnection, CDCWriteTelemetry, CDCCall
         ownershipLeaseDirectory: URL = FileManager.default.temporaryDirectory,
         writeTimeout: Duration = .seconds(5),
         byteBufferCapacity: Int = 256,
-        resolveUSBRegistryID: @escaping @Sendable (String) -> UInt64? = { _ in nil }
+        resolveUSBDevice: @escaping @Sendable (String) -> CDCPortCandidate? = { _ in nil }
     ) {
         self.path = path
         self.systemCalls = systemCalls
-        self.resolveUSBRegistryID = resolveUSBRegistryID
+        self.resolveUSBDevice = resolveUSBDevice
         self.startsReadLoop = startsReadLoop
         self.ownershipLeaseDirectory = ownershipLeaseDirectory
         precondition(byteBufferCapacity > 0)
@@ -77,7 +77,7 @@ public final class POSIXCDCConnection: CDCConnection, CDCWriteTelemetry, CDCCall
     public func open() async throws {
         let preparedLease = try prepareOwnershipLease()
         let ownershipLease = preparedLease.lease
-        let openingUSBRegistryID = resolveUSBRegistryID(path)
+        let openingUSBDevice = resolveUSBDevice(path)
         let opened = systemCalls.open(path)
         let descriptor = opened.descriptor
         guard descriptor >= 0 else {
@@ -103,13 +103,13 @@ public final class POSIXCDCConnection: CDCConnection, CDCWriteTelemetry, CDCCall
         }
         systemCalls.flushInput(descriptor)
         // If the serial port re-enumerates during open, the USB node cannot be matched to the file descriptor.
-        let confirmedUSBRegistryID = openingUSBRegistryID == resolveUSBRegistryID(path) ? openingUSBRegistryID : nil
+        let confirmedUSBDevice = openingUSBDevice == resolveUSBDevice(path) ? openingUSBDevice : nil
         let teardown = CDCDescriptorTeardown()
         let readLoop = startsReadLoop ? makeReadLoop(descriptor, teardown: teardown) : nil
         lock.withLock {
             connectionGeneration &+= 1
             fileDescriptor = descriptor
-            openedUSBRegistryID = confirmedUSBRegistryID
+            openedUSBDevice = confirmedUSBDevice
             descriptorTeardown = teardown
             readSource = readLoop?.source
             readPollTimer = readLoop?.pollTimer

@@ -215,7 +215,7 @@ final class HookIntegrationStore: ObservableObject {
                                 body: text, detail: nil)
             } catch {
                 SlashVibeLog.log(
-                    "hook health auto-disable uninstall failed: \(error)",
+                    "hook health auto-disable uninstall failed: \(HookInstaller.logLabel(for: error))",
                     category: .agent,
                     level: .warning
                 )
@@ -240,7 +240,7 @@ final class HookIntegrationStore: ObservableObject {
                 self.postNotice(provider, level: .error, title: L10n.Notices.Agent.connectFailed(provider.displayName),
                                 body: text, detail: String(describing: error))
                 SlashVibeLog.log(
-                    "codex trust retry install failed: \(error)",
+                    "codex trust retry install failed: \(HookInstaller.logLabel(for: error))",
                     category: .agent,
                     level: .warning
                 )
@@ -253,7 +253,7 @@ final class HookIntegrationStore: ObservableObject {
     private func logTrustPendingIfAny(_ reason: CodexTrustPendingReason?, trigger: String) {
         guard let reason else { return }
         SlashVibeLog.log(
-            "codex hook trust pending after \(trigger): \(reason)",
+            "codex hook trust pending after \(trigger): \(reason.logLabel)",
             category: .agent,
             level: .warning
         )

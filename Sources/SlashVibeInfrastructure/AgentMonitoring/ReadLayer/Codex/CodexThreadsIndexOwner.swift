@@ -309,7 +309,7 @@ public actor CodexThreadsIndexOwner: SessionManifestSourceOwner {
                 // Discovery diagnostics (aligned with Claude registry source registry.discover — the manifest path
                 // needs readable discovery log points, and the three-state smoke test cannot rely on screenshots alone).
                 SlashVibeLog.log(
-                    "threads.discover session=\(threadID) via=\(driver.rawValue)",
+                    "threads.discover session=\(threadID.prefix(12)) via=\(driver.rawValue)",
                     category: .agent,
                     level: .info
                 )

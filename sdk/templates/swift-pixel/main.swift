@@ -112,7 +112,8 @@ final class PixelsPlugin: SlashVibeExtension {
         scene.speed = Self.boundedSpeed(SlashVibe.Config.get("pixels.speed")?.doubleValue ?? 1)
 
         SlashVibe.Device.onKey { [weak self] key in self?.keyTapped(key) }
-        // Frames are sent only between onVisible and onHidden: outside a session the app closes the connection.
+        // Frames are sent only between onVisible and onHidden. Outside a session they are not shown: the app drops them if it
+        // ended the session, and closes the connection if there never was one or the plugin stopped it.
         SlashVibe.Device.onVisible { [weak self] in self?.startTicking() }
         SlashVibe.Device.onHidden { [weak self] in self?.stopTicking() }
         SlashVibe.Config.onChange { [weak self] change in self?.configChanged(change) }

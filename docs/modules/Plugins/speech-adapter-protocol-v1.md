@@ -82,7 +82,7 @@ App                          Adapter
 | `not-configured` | "Recognition service isn't set up yet / Check Settings" | `CUSTOM_ASR_NOT_CONFIGURED` |
 | `failed` or other values | "Recognition plugin failed" (+ "Recording saved" when saved) | `CUSTOM_ASR_COMMAND_FAILED` |
 
-- `message` is only written to the log and not shown to the user, and **do not put the Key in it**.
+- `message` is only written to the plugin's log panel, not to the system log, and not shown to the user; **do not put the Key in it**.
 - Before starting the process the App first checks the following situations, and when a problem is found pressing the dictation key reports the error directly:
   - The selected recognition plugin is disabled or uninstalled: `CUSTOM_ASR_PLUGIN_UNAVAILABLE` (it does not switch to the cloud).
   - The entry does not exist, is not executable, or the declared engine is not ready: `CUSTOM_ASR_COMMAND_UNAVAILABLE`.

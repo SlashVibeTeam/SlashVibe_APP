@@ -52,21 +52,24 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(await coordinator.resets == 0)
     }
 
-    @Test(arguments: [DeviceFirmwareWorkflowPhase.failed, .outcomeUnknown])
+    @Test(.bug(id: "explicit-reset-cleared-current-plan",
+               "ending an unconfirmed task cleared an available plan as if the device confirmed the install"),
+          arguments: [DeviceFirmwareWorkflowPhase.failed, .outcomeUnknown])
     func failedTaskHasAnExitThatRestoresTheInstallButton(phase: DeviceFirmwareWorkflowPhase) async {
         let coordinator = WorkflowModelDouble(phase: phase)
         let remote = RemoteFlowModelDouble(outcome: .adjudicated)
         let model = ScreenFirmwareUpdateModel(coordinator: coordinator,
             remoteFlow: remote, isServiceActive: { true })
-        let subscription = Task { await model.start() }
-        defer { subscription.cancel() }
-        await waitHydrated(model)
+        await model.start()
+        await waitUntil { model.uiState.snapshot.phase == phase }
         #expect(model.uiState.canResetFailure)
         // Ending a failed task falls back to the precondition segment: the install button recovers with the remote availability arbitration, and installation is not triggered automatically.
         await remote.settleUpdate()
+        await waitUntil { model.uiState.remote.status == .update(setID: "s1", targets: [.p4]) }
         await model.execute(.resetFailed)
         await waitUntil { [model] in model.uiState.snapshot.phase == .idle }
         #expect(await coordinator.resets == 1)
+        #expect(model.concludedInstallCheck == nil)
         #expect(model.uiState.canInstall)
         #expect(!model.uiState.canResetFailure)
         #expect(await remote.stageStarts == 0)
@@ -269,6 +272,30 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(await remote.stageStarts == 0)
     }
 
+    @Test(.bug(id: "check-again-silent-while-rereading",
+               "pressing Check again changed nothing on the page for several seconds"),
+          arguments: [DeviceFirmwareWorkflowPhase.idle, .failed, .outcomeUnknown])
+    func checkAgainShowsCheckingAtOnceAndASecondPressStartsNoOtherCheck(phase: DeviceFirmwareWorkflowPhase) async {
+        let workflow = WorkflowModelDouble(phase: phase, requiresReconciliation: phase == .outcomeUnknown)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { false })
+        await model.start()
+        await waitUntil { model.uiState.snapshot.phase == phase }
+        await workflow.holdNextRefresh()
+
+        let check = Task { await model.execute(.refresh) }
+        await waitUntil { await workflow.refreshes == 2 }
+
+        #expect(model.uiState.phase == .checking)
+        #expect(model.uiState.isBusy)
+        await model.execute(.refresh)
+        #expect(await workflow.refreshes == 2)
+        await workflow.finishRefresh()
+        await check.value
+        #expect(await remote.liveCalls == 1)
+    }
+
     @Test
     func refreshCannotDiscardUnknownInstallationOutcome() async {
         let workflow = WorkflowModelDouble(phase: .outcomeUnknown, requiresReconciliation: true)
@@ -285,6 +312,213 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(model.uiState.phase == .pendingRestart)
         #expect(!model.uiState.canInstall)
         #expect(await remote.stageStarts == 0)
+    }
+
+    /// A refresh that finds the failure shows it and archives nothing; only the next Retry ends the task.
+    @Test
+    func retryEndsAFailureOnlyAfterThePageHasShownIt() async {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown, requiresReconciliation: true)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { false })
+        await model.start()
+        await waitUntil { model.uiState.phase == .pendingRestart }
+        await workflow.findOnNextRefresh(.failed) { [model] in
+            await eventuallyHolds { await model.uiState.snapshot.phase == .failed }
+        }
+
+        await model.execute(.refresh)
+
+        #expect(await workflow.resets == 0)
+        #expect(model.uiState.phase == .failed)
+        await model.execute(.refresh)
+        #expect(await workflow.resets == 1)
+        #expect(await remote.stageStarts == 0)
+    }
+
+    /// The page still shows the old failure while the coordinator already knows the result is pending again.
+    @Test
+    func retryCannotArchiveAFailureThatNoLongerStands() async {
+        let workflow = WorkflowModelDouble(phase: .failed)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { false })
+        await model.start()
+        await waitUntil { model.uiState.snapshot.phase == .failed }
+        await workflow.findOnNextRefresh(.outcomeUnknown)
+
+        await model.execute(.refresh)
+
+        #expect(await workflow.resets == 0)
+        #expect(await remote.stageStarts == 0)
+    }
+
+    /// The re-read found another failure than the one on the page, so the press was not about it.
+    @Test
+    func retryCannotArchiveAFailureThatReplacedTheOneOnThePage() async {
+        let workflow = WorkflowModelDouble(phase: .failed)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { false })
+        await model.start()
+        await waitUntil { model.uiState.snapshot.phase == .failed }
+        await workflow.findOnNextRefresh(.failed)
+
+        await model.execute(.refresh)
+
+        #expect(await workflow.resets == 0)
+        #expect(await remote.stageStarts == 0)
+    }
+
+    /// Whatever the page holds when the record concludes predates the conclusion.
+    @Test(.bug(id: "stale-plan-after-background-confirmation",
+               "an update confirmed after reconnecting left the page offering it again with the old version"),
+          arguments: [DeviceFirmwareRemotePlanStatus.staged, .notChecked,
+                      .update(setID: "s1", targets: [.p4]), .upToDate])
+    func aPendingResultThatConcludesByItselfIsCheckedAgain(held: DeviceFirmwareRemotePlanStatus) async {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let service = ServiceSwitch()
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { service.isActive })
+        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote, service: service,
+            holding: held)
+
+        await workflow.setPhase(.idle)
+
+        await waitUntil { model.uiState.phase == .upToDate }
+        #expect(model.uiState.phase == .upToDate)
+        #expect(!model.uiState.canInstall)
+        #expect(await remote.liveCalls == 1)
+    }
+
+    @Test(.bug(id: "deferred-check-after-confirmation",
+               "a confirmed update left only a disabled install button when the next live check had to wait"),
+          arguments: [DeviceFirmwareLiveCheckOutcome.voiceDeferred, .busyDeferred],
+          [DeviceFirmwareRemotePlanStatus.staged, .update(setID: "s1", targets: [.p4]), .upToDate])
+    func aDeferredCheckAfterConfirmationLetsTheUserRefreshOnTheSamePage(
+        outcome: DeviceFirmwareLiveCheckOutcome, held: DeviceFirmwareRemotePlanStatus
+    ) async throws {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
+        let remote = RemoteFlowModelDouble(outcome: outcome, publishOnLive: .upToDate)
+        let service = ServiceSwitch()
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { service.isActive })
+        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote,
+            service: service, holding: held)
+
+        await workflow.setPhase(.idle)
+        await waitUntil { model.concludedInstallCheck != nil }
+        let check = try #require(model.concludedInstallCheck)
+        await check.value
+
+        #expect(model.uiState.phase == .notChecked)
+        #expect(!model.uiState.isBusy)
+        #expect(!model.uiState.canInstall)
+        #expect(model.uiState.voiceDeferred == (outcome == .voiceDeferred))
+        #expect(await remote.snapshot().status == .notChecked)
+
+        await remote.allowLiveCheck()
+        await model.execute(.refresh)
+        #expect(await eventuallyHolds { await model.uiState.phase == .upToDate })
+        #expect(!model.uiState.voiceDeferred)
+        #expect(await remote.liveCalls == 2)
+    }
+
+    /// Its Screen came back: the versions held predate the answer.
+    @Test
+    func aRecordLeftToTheUserThatConcludesByItselfIsCheckedAgain() async {
+        let workflow = WorkflowModelDouble()
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let service = ServiceSwitch()
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { service.isActive })
+        await model.start()
+        service.isActive = true
+        await workflow.leaveRecordToTheUser()
+        await waitUntil { model.uiState.snapshot.phase == .failed }
+
+        await workflow.concludeRecord()
+
+        await waitUntil { model.uiState.phase == .upToDate }
+        #expect(model.uiState.phase == .upToDate)
+        #expect(await remote.liveCalls == 1)
+    }
+
+    @Test
+    func openingThePageOnARecordThatItsOwnReadConcludesChecksOnce() async {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
+        await workflow.findOnNextRefresh(.idle)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { true })
+
+        await model.start()
+
+        await waitUntil { model.uiState.phase == .upToDate }
+        #expect(model.uiState.phase == .upToDate)
+        #expect(await remote.liveCalls == 1)
+    }
+
+    /// A rolled-back or unapplied install: the versions held predate it, and the failure is what the user has to read.
+    @Test
+    func aPendingResultThatConcludesAsFailedIsCheckedAgainWithTheFailureStillShown() async {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let service = ServiceSwitch()
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { service.isActive })
+        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote, service: service)
+        await workflow.holdNextRefresh()
+
+        await workflow.setPhase(.failed, failure: "Rolled back")
+
+        // Held at the check's re-read: opening the page was the first one.
+        #expect(await eventuallyHolds { await workflow.refreshes == 2 })
+        #expect(model.uiState.phase == .failed)
+        #expect(model.uiState.snapshot.failure?.description == "Rolled back")
+        #expect(model.uiState.isBusy)
+        await workflow.finishRefresh()
+        await model.concludedInstallCheck?.value
+        #expect(await remote.liveCalls == 1)
+        #expect(await workflow.resets == 0)
+        #expect(await eventuallyHolds { await model.uiState.remote.status == .upToDate })
+        #expect(model.uiState.phase == .failed)
+        #expect(!model.uiState.isBusy)
+    }
+
+    /// The user's own check re-reads the workflow first, and that re-read is what concludes the pending result here.
+    @Test(arguments: [DeviceFirmwareWorkflowPhase.idle, .failed])
+    func aCheckTheUserStartedIsNotRepeatedByWhatItConcludes(conclusion: DeviceFirmwareWorkflowPhase) async {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let service = ServiceSwitch()
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { service.isActive })
+        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote, service: service)
+        await workflow.findOnNextRefresh(conclusion) { [model] in
+            // Holds the user's check at its re-read until the page has reacted to the conclusion.
+            await eventuallyHolds { await model.concludedInstallCheck != nil }
+            await model.concludedInstallCheck?.value
+        }
+
+        await model.execute(.refresh)
+
+        #expect(await remote.liveCalls == 1)
+    }
+
+    /// A page showing an unconfirmed record and holding `held` as its verdict, with no live check made yet.
+    private func openBehindAnUnconfirmedInstall(
+        _ model: ScreenFirmwareUpdateModel, workflow: WorkflowModelDouble, remote: RemoteFlowModelDouble,
+        service: ServiceSwitch, holding held: DeviceFirmwareRemotePlanStatus = .staged
+    ) async {
+        await model.start()
+        await remote.settle(held)
+        let phase = await workflow.snapshot().phase
+        await waitUntil { model.uiState.remote.status == held && model.uiState.snapshot.phase == phase }
+        #expect(model.uiState.remote.status == held)
+        #expect(model.uiState.snapshot.phase == phase)
+        service.isActive = true
     }
 
     private func onlineProbes() -> DeviceFirmwareProbes {
@@ -306,6 +540,12 @@ struct ScreenFirmwareUpdateModelTests {
     }
 }
 
+/// Off while a test arranges the page, so opening it checks nothing yet.
+@MainActor
+private final class ServiceSwitch {
+    var isActive = false
+}
+
 /// The three ways a failed-task reset settles: success, thrown error, non-throwing reported failure.
 enum FailedResetOutcome: Sendable, Equatable {
     case succeeds
@@ -318,10 +558,14 @@ actor WorkflowModelDouble: DeviceFirmwareWorkflowCoordination {
     private var continuation: AsyncStream<DeviceFirmwareWorkflowSnapshot>.Continuation?
     var cancels = 0
     var resets = 0
+    private(set) var refreshes = 0
+    private var holdingRefresh = false
+    private var refreshGate: CheckedContinuation<Void, Never>?
     private let resetFails: Bool
     private let resetThrows: Bool
     private var holdingReset = false
     private var resetGate: CheckedContinuation<Void, Never>?
+    private var finding: (phase: DeviceFirmwareWorkflowPhase, delivered: (@Sendable () async -> Void)?)?
     init(targets: [DeviceFirmwareTarget] = [.rx], phase: DeviceFirmwareWorkflowPhase = .idle, resetFails: Bool = false, resetThrows: Bool = true, requiresReconciliation: Bool = false) {
         self.resetFails = resetFails
         self.resetThrows = resetThrows
@@ -331,7 +575,27 @@ actor WorkflowModelDouble: DeviceFirmwareWorkflowCoordination {
         }
     }
     func snapshot() -> DeviceFirmwareWorkflowSnapshot { value }
-    func refresh() {}
+    func refresh() async {
+        refreshes += 1
+        if holdingRefresh {
+            holdingRefresh = false
+            await withCheckedContinuation { refreshGate = $0 }
+        }
+        guard let finding else { return }
+        self.finding = nil
+        value.phase = finding.phase
+        value.failure = .init(description: "Found by refresh",
+            requiresReconciliation: finding.phase == .outcomeUnknown)
+        guard let delivered = finding.delivered else { return }
+        continuation?.yield(value)
+        await delivered()
+    }
+    /// What the next refresh finds. With `delivered` the page receives it before refresh returns; without it the page
+    /// is left behind the coordinator, as a lagging stream leaves it.
+    func findOnNextRefresh(_ phase: DeviceFirmwareWorkflowPhase,
+                           delivered: (@Sendable () async -> Void)? = nil) {
+        finding = (phase, delivered)
+    }
     func makeSnapshotStream() -> AsyncStream<DeviceFirmwareWorkflowSnapshot> {
         AsyncStream { continuation in self.continuation = continuation; continuation.yield(value) }
     }
@@ -349,17 +613,34 @@ actor WorkflowModelDouble: DeviceFirmwareWorkflowCoordination {
         value.phase = .idle
         continuation?.yield(value)
     }
+    func holdNextRefresh() { holdingRefresh = true }
+    func finishRefresh() { refreshGate?.resume(); refreshGate = nil }
     func holdNextReset() { holdingReset = true }
     func finishReset() { resetGate?.resume(); resetGate = nil; holdingReset = false }
-    func setPhase(_ phase: DeviceFirmwareWorkflowPhase) {
-        value.phase = phase; continuation?.yield(value)
+    func leaveRecordToTheUser() {
+        value.phase = .failed
+        value.failure = .init(description: "Left to the user", requiresReconciliation: false,
+            diagnostic: String(reflecting: DeviceFirmwareUpdateError.activationUnattributable("no identity")))
+        continuation?.yield(value)
+    }
+    func concludeRecord() {
+        value.phase = .idle
+        value.failure = nil
+        continuation?.yield(value)
+    }
+    func setPhase(_ phase: DeviceFirmwareWorkflowPhase, failure: String? = nil) {
+        value.phase = phase
+        if let failure {
+            value.failure = .init(description: failure, requiresReconciliation: false)
+        }
+        continuation?.yield(value)
     }
 }
 
 actor RemoteFlowModelDouble: DeviceFirmwareRemoteFlowCoordination {
     private var value = DeviceFirmwareRemotePlanSnapshot()
     private var continuation: AsyncStream<DeviceFirmwareRemotePlanSnapshot>.Continuation?
-    private let outcome: DeviceFirmwareLiveCheckOutcome
+    private var outcome: DeviceFirmwareLiveCheckOutcome
     /// The arbitration published along with refreshLive settling (simulating the snapshot event the real flow commits).
     private let publishOnLive: DeviceFirmwareRemotePlanStatus?
     private let publishProbesOnLive: DeviceFirmwareProbes?
@@ -377,8 +658,14 @@ actor RemoteFlowModelDouble: DeviceFirmwareRemoteFlowCoordination {
     }
 
     func refresh() {}
+    func discardPlanAfterConfirmation() {
+        value = DeviceFirmwareRemotePlanSnapshot()
+        continuation?.yield(value)
+    }
+    func allowLiveCheck() { outcome = .adjudicated }
     func refreshLive() -> DeviceFirmwareLiveCheckOutcome {
         liveCalls += 1
+        guard outcome == .adjudicated else { return outcome }
         // Consistent with the real flow: a live read always produces a connection snapshot (when not explicitly specified, all three ends are online).
         value.probes = publishProbesOnLive ?? DeviceFirmwareProbes(
             p4: .connected(P4FirmwareVersion(string: "1.2.0")),
@@ -417,6 +704,10 @@ actor RemoteFlowModelDouble: DeviceFirmwareRemoteFlowCoordination {
     }
     func settleUpdate() {
         value.status = .update(setID: "s1", targets: [.p4])
+        continuation?.yield(value)
+    }
+    func settle(_ status: DeviceFirmwareRemotePlanStatus) {
+        value.status = status
         continuation?.yield(value)
     }
     func setStageFailure(_ error: (any Error)?) {

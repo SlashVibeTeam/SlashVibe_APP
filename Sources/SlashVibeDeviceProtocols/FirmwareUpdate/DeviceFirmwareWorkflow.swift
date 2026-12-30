@@ -120,6 +120,8 @@ public enum DeviceFirmwareDisplayError: Error, Sendable, Equatable, LocalizedErr
 public protocol DeviceFirmwareWorkflowPort: Sendable {
     func snapshot() async -> DeviceFirmwareUpdateSnapshot
     func status(target: DeviceFirmwareTarget) async throws -> DeviceFirmwareUpdateSnapshot
+    /// `status(target:)`, or nil when another operation holds the device and nothing was read.
+    func statusUnlessHeld(target: DeviceFirmwareTarget) async throws -> DeviceFirmwareUpdateSnapshot?
     func makeSnapshotStream() async -> AsyncStream<DeviceFirmwareUpdateSnapshot>
     /// files: the target's staged package (image and companion files); the workflow passes the package of the batch it is running.
     func preflight(target: DeviceFirmwareTarget, files: StagedDeviceFirmwareFiles) async throws -> DeviceFirmwareImageMetadata
@@ -130,6 +132,11 @@ public protocol DeviceFirmwareWorkflowPort: Sendable {
 }
 
 public extension DeviceFirmwareWorkflowPort {
+    /// For a port that no other operation can hold.
+    func statusUnlessHeld(target: DeviceFirmwareTarget) async throws -> DeviceFirmwareUpdateSnapshot? {
+        try await status(target: target)
+    }
+
     func resetFailedUpdate() async throws {
         throw DeviceFirmwareUpdateError.invalidRequest("Failed update recovery is not supported.")
     }

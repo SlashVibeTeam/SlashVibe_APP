@@ -227,7 +227,7 @@ public actor DeviceRuntimeIPCServer {
         }
         guard let request = try? JSONDecoder().decode(DeviceRuntimeIPCRequest.self, from: frame.payload) else {
             configuration.log(
-                "ipc.session end side=helper cause=controlFrameUndecodable bytes=\(frame.payload.count) head=\(Self.hexPrefix(frame.payload))",
+                "ipc.session end side=helper cause=controlFrameUndecodable bytes=\(frame.payload.count)",
                 .error)
             await teardown(closeListen: false)
             return false
@@ -237,11 +237,6 @@ public actor DeviceRuntimeIPCServer {
         }
         await dispatch(request)
         return true
-    }
-
-    /// Hexadecimal of the first payload byte: in a misaligned frame the first byte is often the JPEG tail of the previous frame.
-    private static func hexPrefix(_ data: Data, limit: Int = 24) -> String {
-        data.prefix(limit).map { String(format: "%02x", $0) }.joined()
     }
 
     private func handleHandshake(_ request: DeviceRuntimeIPCRequest) async -> Bool {
@@ -450,7 +445,8 @@ public actor DeviceRuntimeIPCServer {
         case .maintenanceInspectCurrentDevice:
             return DeviceRuntimeIPCJSON.encode(try await ports.maintenance.inspectCurrentDevice())
         case .maintenanceRestartCurrentDevice:
-            try await ports.maintenance.restartCurrentDevice()
+            try await ports.maintenance.restartCurrentDevice(
+                expectedGeneration: DeviceRuntimeIPCJSON.decode(EndpointBindingGeneration.self, from: args))
             return nil
         case .maintenanceQueryRunningFirmwareVersion:
             return DeviceRuntimeIPCJSON.encode(try await ports.maintenance.queryRunningFirmwareVersion())

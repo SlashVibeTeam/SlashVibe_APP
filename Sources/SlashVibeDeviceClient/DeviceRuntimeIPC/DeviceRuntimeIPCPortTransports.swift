@@ -305,11 +305,11 @@ public struct DeviceRuntimeIPCFirmwareMaintenanceTransport:
         }
     }
 
-    public func restartCurrentDevice() async throws {
+    public func restartCurrentDevice(expectedGeneration: EndpointBindingGeneration) async throws {
         do {
             _ = try await connection.request(
                 DeviceRuntimeIPCOp.maintenanceRestartCurrentDevice.rawValue,
-                args: nil, timeout: budgets.general)
+                args: DeviceRuntimeIPCJSON.encode(expectedGeneration), timeout: budgets.general)
         } catch {
             throw DeviceRuntimeIPCClientMapping.map(error, to: ScreenFirmwareDeviceRestartError.self)
         }

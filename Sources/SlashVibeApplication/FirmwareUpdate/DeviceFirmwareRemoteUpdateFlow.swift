@@ -84,6 +84,12 @@ public actor DeviceFirmwareRemoteUpdateFlow {
         adjudicate(manifest: manifest, reported: .none, recorded: recorded)
     }
 
+    /// Once the device has answered a pending install, neither the plan nor its connection readings are current.
+    public func discardPlanAfterConfirmation() {
+        guard current.status != .staging else { return }
+        commit(DeviceFirmwareRemotePlanSnapshot())
+    }
+
     /// Page check entry: manifest first (offline does not disturb the device), then pass the voice exclusion to take the three-target connection snapshot.
     public func refreshLive() async -> DeviceFirmwareLiveCheckOutcome {
         guard !isInstalling else { return .busyDeferred }
