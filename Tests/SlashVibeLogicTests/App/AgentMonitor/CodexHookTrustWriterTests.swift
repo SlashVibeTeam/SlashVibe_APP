@@ -147,7 +147,7 @@ struct CodexHookTrustWriterTests {
 
     /// Removal deletes only the subtable of the exact key; third-party trust entries are unaffected.
     @Test
-    func removingTrustEntriesOnlyTouchesExactKeys() {
+    func removingTrustEntriesOnlyTouchesExactKeys() throws {
         let text = """
         [hooks.state."/Users/user/.codex/hooks.json:stop:0:0"]
         trusted_hash = "sha256:aa"
@@ -155,7 +155,7 @@ struct CodexHookTrustWriterTests {
         [hooks.state."/Users/user/.codex/hooks.json:stop:1:0"]
         trusted_hash = "sha256:cc"
         """
-        let updated = CodexHookTrustWriter.removingTrustEntries(
+        let updated = try CodexHookTrustWriter.removingTrustEntries(
             keys: ["/Users/user/.codex/hooks.json:stop:0:0"],
             fromConfigTomlData: text.data(using: .utf8)!
         )
@@ -163,6 +163,18 @@ struct CodexHookTrustWriterTests {
         #expect(!result.contains("sha256:aa"))
         #expect(result.contains("stop:1:0"))
         #expect(result.contains("sha256:cc"))
+    }
+
+    @Test(.bug(id: "codex-disconnect-multiline-config", "Text inside a user's string was removed as a trust table"))
+    func removingTrustEntriesKeepsLookalikeTableInsideUserString() throws {
+        let key = "/Users/user/.codex/hooks.json:stop:0:0"
+        let header = "[hooks.state.\"\(key)\"]\n"
+        let user = "instructions = \"\"\"\n" + header + "trusted_hash = \"sha256:mine\"\n\"\"\"\n"
+        let real = header + "trusted_hash = \"sha256:aa\"\n"
+        let updated = try CodexHookTrustWriter.removingTrustEntries(
+            keys: [key], fromConfigTomlData: Data((user + real).utf8)
+        )
+        #expect(String(decoding: updated, as: UTF8.self) == user)
     }
 
     /// Read-only trust check: all present → empty; a missing key or hash mismatch → reports the corresponding expected entry.
@@ -214,6 +226,24 @@ struct CodexHookTrustWriterTests {
             configTomlData: Data()
         )
         #expect(fromEmpty.count == expected.count)
+    }
+
+    @Test(.bug(id: "codex-trust-key-spelling", "A trusted hook read as untrusted under a respelled key or value"),
+          arguments: [("\"trusted_hash\"", "\""), ("'trusted_hash'", "'"), ("\"trusted\\u005Fhash\"", "\"")])
+    func matchingHashIsTrustedInAnySpelling(key: String, quote: String) throws {
+        let ours = ["type": "command", "command": "relay \(marker)", "timeout": 45] as [String: Any]
+        let hooksData = try JSONSerialization.data(withJSONObject: [
+            "hooks": ["Stop": [["hooks": [ours]]] as [Any]],
+        ] as [String: Any])
+        let entry = try #require(CodexHookTrustWriter.trustEntries(
+            hooksJSONData: hooksData, hooksJSONPath: hooksJSONPath, marker: marker
+        ).first)
+        let config = "[hooks.state.'\(entry.key)']\n\(key) = \(quote)\(entry.trustedHash)\(quote) # mine\n"
+
+        #expect(try CodexHookTrustWriter.missingTrustEntries(
+            hooksJSONData: hooksData, hooksJSONPath: hooksJSONPath, marker: marker,
+            configTomlData: Data(config.utf8)
+        ).isEmpty)
     }
 
     /// Version gate: blocks only versions below 0.129.0 (no upper bound — a routine Codex update must not interrupt trust);
