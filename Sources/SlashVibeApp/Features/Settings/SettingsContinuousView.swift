@@ -14,6 +14,8 @@ struct SettingsContinuousView: View {
     @AppStorage(AppPreferenceKeys.Developer.mode, store: AppPreferenceStore.current) private var developerMode = false
     @ObservedObject private var deviceWindow = DeviceWindowPresence.shared
     let initialChapter: SettingsChapter
+    /// Standalone Settings during onboarding has no report dialog host.
+    var onReportBug: (() -> Void)? = nil
     let onBack: () -> Void
     @State private var selected = SettingsChapter.landing
     @State private var navigating = false
@@ -30,7 +32,6 @@ struct SettingsContinuousView: View {
     @AppStorage(AppPreferenceKeys.AgentSessions.ordering, store: AppPreferenceStore.current) private var sessionOrdering = AgentSessionOrdering.default.rawValue
     @AppStorage(AppLocale.preferenceKey, store: AppPreferenceStore.current) private var language = ""
     @EnvironmentObject private var permissions: OnboardingPermissionMonitor
-    @State private var pollingID = UUID()
 
     /// When a full-page overlay is open, freeze the scroll linkage and hit testing underneath.
     private var isShowingPageOverlay: Bool {
@@ -115,7 +116,7 @@ struct SettingsContinuousView: View {
                             case .buttons:
                                 SettingsButtonsChapter(keymap: appServices.keymap,
                                     accessibilityGranted: permissions.accessibilityGranted,
-                                    openAccessibilitySettings: permissions.openAccessibilitySettings,
+                                    openAccessibilitySettings: { permissions.openSystemSettings(for: .accessibility) },
                                     reviewImport: { pendingKeymapImport = $0 },
                                     editScript: { keymapScriptEdit = $0 },
                                     recordingShield: appServices.keymapRecordingShield)
@@ -134,15 +135,16 @@ struct SettingsContinuousView: View {
                     .background(Theme.Colors.mainBackground)
                 }
                 .foregroundStyle(Theme.Colors.textPrimary)
+                .modifier(PagePermissionPolling(permissions: permissions))
                 .task {
-                    permissions.startPolling(owner: pollingID)
                     selected = initialChapter
                     navigating = true
                     if initialChapter != .account { proxy.scrollTo(initialChapter.id, anchor: .top) }
                     await Task.yield()
                     navigating = false
                 }
-                .onDisappear { permissions.stopPolling(owner: pollingID) }
+                // The page keeps polling across chapters, and another chapter can open an unrelated System Settings pane.
+                .onChange(of: selected) { _ in permissions.dismissSettingsGuide() }
                 .allowsHitTesting(!isShowingPageOverlay)
                 .overlay {
                 if showFirmware {
@@ -213,6 +215,8 @@ struct SettingsContinuousView: View {
                 usageStatsStore: appServices.usageStatsStore,
                 capabilitiesProvider: appServices.capabilitiesProvider,
                 speechSettings: appServices.speechSettings,
+                permissions: permissions,
+                onboarding: appServices.onboarding,
                 devicePlugins: appServices.devicePlugins,
                 pluginStore: appServices.devicePluginStore
             )
@@ -398,6 +402,11 @@ struct SettingsContinuousView: View {
                             SVSmallButton(title: AppCopy.aboutEmailSupport) { NSWorkspace.shared.open(SupportLinks.gmailCompose) }
                                 .help(SupportLinks.email)
                         }
+                        if let onReportBug {
+                            SVSettingsRow(title: AppCopy.problemReportTitle) {
+                                SVSmallButton(title: AppCopy.problemReportAction, action: onReportBug)
+                            }
+                        }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -446,11 +455,11 @@ struct SettingsContinuousView: View {
                 action: permissions.requestMicrophone),
             PermissionItem(title: OnboardingCopy.accessibility, need: AppCopy.permissionNeedAccessibility,
                 granted: permissions.accessibilityGranted, actionTitle: CreatorCopy.openSystemSettings,
-                action: permissions.openAccessibilitySettings),
+                action: { permissions.openSystemSettings(for: .accessibility) }),
             PermissionItem(title: OnboardingCopy.screen, need: AppCopy.permissionNeedScreen, granted: screen == .granted,
                 actionTitle: restart ? L10n.AppOnboarding.onboardingPermissionsScreenRecordingRestart : CreatorCopy.openSystemSettings,
                 extraHint: CreatorCopy.restartHint, recoveryHint: screen.recoveryHint ?? (restart ? CreatorCopy.restartHint : nil)) {
-                    if restart { appServices.requestRelaunch?() } else { permissions.openScreenRecordingSettings() }
+                    if restart { appServices.requestRelaunch?() } else { permissions.openSystemSettings(for: .screen) }
                 }
         ]
     }

@@ -1,4 +1,5 @@
 import Foundation
+import SlashVibeDomain
 import SlashVibeDeviceProtocols
 
 /// Hook install orchestration: chains `RelayBinaryDeployer` (deploy) → `HookConfigInstaller` (install) → backup → `HookManifestJournal`; supports per-provider
@@ -68,6 +69,20 @@ public actor HookInstaller {
         case userDisabledCodexHooks
         /// A user file with the same name occupies the plugin directory: do not overwrite, do not write partially (inline red text tells the user to handle it).
         case pluginFileConflict([String])
+    }
+
+    /// What the system log says about a hook failure: this app's own error names, and only domain and number for any
+    /// other error, whose text quotes the user's path. Of an install error only the case name is logged, never its
+    /// associated values, which can hold the user's paths. Unparsed `--version` output is third-party text and stays out.
+    public static func logLabel(for error: any Error) -> String {
+        switch error {
+        case let installError as InstallError:
+            // Mirror labels a case with associated values by its name; a case without them has no child.
+            Mirror(reflecting: installError).children.first?.label ?? "\(installError)"
+        case CodexHookTrustWriter.TrustError.codexVersionUnparsable: "codexVersionUnparsable"
+        case is RelayBinaryDeployer.DeployError, is CodexHookTrustWriter.TrustError: "\(error)"
+        default: LogErrorLabel.describe(error)
+        }
     }
 
     /// Install result. A trust-step failure after hooks are installed is not treated as an install failure: config is in place, trust is pending
@@ -232,7 +247,7 @@ public actor HookInstaller {
                     written += try HookConfigFile.apply(install.files, using: fileManager)
                     entries.append(install.entry)
                     if let reason = install.trustPendingReason {
-                        outcomes.append("\(health.provider)=installed(trustPending:\(reason.diagnosticText))")
+                        outcomes.append("\(health.provider)=installed(trustPending:\(reason.logLabel))")
                     } else {
                         outcomes.append("\(health.provider)=installed")
                     }
@@ -241,7 +256,7 @@ public actor HookInstaller {
                         entries.append(prior)
                     }
                     SlashVibeLog.log(
-                        "hook install failed provider=\(health.provider): \(error)",
+                        "hook install failed provider=\(health.provider): \(Self.logLabel(for: error))",
                         category: .agent,
                         level: .error
                     )
@@ -317,7 +332,7 @@ public actor HookInstaller {
         guard let install else { return .trusted }
         if let reason = install.trustPendingReason {
             SlashVibeLog.log(
-                "hook install ok provider=\(name) trustPending=\(reason.diagnosticText)",
+                "hook install ok provider=\(name) trustPending=\(reason.logLabel)",
                 category: .agent,
                 level: .info
             )
@@ -333,6 +348,9 @@ public actor HookInstaller {
 
     /// Uninstall a single provider: remove managed hooks + Codex trust entries + manifest entry.
     /// The relay binary is kept (it may be shared by other providers; startup reconcile refreshes it as needed).
+    /// A hooks file that is not valid hook config is left alone when it names no managed entry, and fails the uninstall
+    /// when it does. Codex `config.toml` may use any TOML, but one that ends inside a multi-line value, or whose trust
+    /// tables of ours cannot be rewritten (`CodexHookTrustWriter.removingTrustEntries`), fails it too.
     public func uninstallProvider(named name: String) async throws {
         guard let spec = providers.first(where: { $0.provider == name }) else {
             throw InstallError.providerNotFound
@@ -353,10 +371,16 @@ public actor HookInstaller {
         }
 
         var file = try HookConfigFile(spec.configPath)
+        if let original = file.original, !HookConfigInstaller.holdsManagedEntry(original),
+           (try? validateHooks(original)) == nil {
+            try HookConfigFile.apply([file], using: fileManager) { try dropManifestEntry(named: name) }
+            return
+        }
         let prepared = spec.statusLineSocketPath == nil
             ? file.original : try ClaudeStatusLineConfig.uninstall(existingData: file.original)
         try validateHooks(prepared)
-        file.contents = HookConfigInstaller.uninstallConfig(existingData: prepared, format: spec.format).contents
+        let mutation = HookConfigInstaller.uninstallConfig(existingData: prepared, format: spec.format)
+        file.contents = mutation.contents
         var changes = [file]
         if spec.managesHookTrust, let path = spec.featureFlagPath, let original = file.original,
            file.contents != original {
@@ -364,9 +388,14 @@ public actor HookInstaller {
                 hooksJSONData: original, hooksJSONPath: spec.configPath, marker: "# slashvibe-\(spec.provider)-managed"
             ).map(\.key)
             var flags = try HookConfigFile(path)
-            if let data = flags.original, !keys.isEmpty {
-                let checked = try CodexHookConfiguration.prepare(data, installing: false)
-                flags.contents = CodexHookTrustWriter.removingTrustEntries(keys: Set(keys), fromConfigTomlData: checked)
+            if let data = flags.original, !keys.isEmpty || !mutation.movedHandlers.isEmpty {
+                let remaining = try CodexHookTrustWriter.removingTrustEntries(keys: Set(keys), fromConfigTomlData: data)
+                if keys.contains(where: { String(decoding: remaining, as: UTF8.self).contains($0) }) {
+                    // Trust without a handler in hooks.json is inert, so it does not fail the switch.
+                    SlashVibeLog.log("Codex config still names a removed hook", category: .agent, level: .warning)
+                }
+                flags.contents = try CodexHookConfiguration.movingHandlerState(
+                    mutation.movedHandlers, hooksPath: spec.configPath, in: remaining)
                 changes.append(flags)
             }
         }
@@ -497,25 +526,38 @@ public actor HookInstaller {
         var trustPendingReason: CodexTrustPendingReason?
         if let path = spec.featureFlagPath {
             var flags = try HookConfigFile(path)
-            let config = try CodexHookConfiguration.prepare(flags.original ?? Data(), installing: true)
-            flags.contents = config
+            let prepared = try CodexHookConfiguration.prepare(flags.original ?? Data(), installing: true)
+            let config = try CodexHookConfiguration.movingHandlerState(
+                mutation.movedHandlers, hooksPath: spec.configPath, in: prepared)
+            var updated = config
+            var trustKeys = Set<String>()
             if spec.managesHookTrust {
                 guard !spec.configPath.contains(where: { $0 == "\"" || $0 == "\\" || $0.isNewline }) else {
                     throw InstallError.unsupportedConfiguration
                 }
                 do {
-                    try CodexHookTrustWriter.assertVersionSupported(
-                        process: codexVersionProbe ?? CodexHookTrustWriter.runCodexVersionCommand)
                     let entries = try CodexHookTrustWriter.trustEntries(
                         hooksJSONData: json, hooksJSONPath: spec.configPath, marker: marker)
-                    flags.contents = CodexHookTrustWriter.mergingTrustEntries(entries, intoConfigTomlData: config)
+                    trustKeys = Set(entries.map(\.key))
+                    // Group cleanup can move a disabled handler to a new key.
+                    // The original was validated above and may have no hooks table.
+                    if let original = file.original, original != json,
+                       let previous = try? CodexHookTrustWriter.trustEntries(
+                           hooksJSONData: original, hooksJSONPath: spec.configPath, marker: marker) {
+                        trustKeys.formUnion(previous.map(\.key))
+                    }
+                    try CodexHookTrustWriter.assertVersionSupported(
+                        process: codexVersionProbe ?? CodexHookTrustWriter.runCodexVersionCommand)
+                    updated = CodexHookTrustWriter.mergingTrustEntries(entries, intoConfigTomlData: config)
                 } catch {
                     trustPendingReason = codexTrustPendingReason(from: error)
+                    // The pending reason merges several writer errors, so the cause is recorded here.
+                    SlashVibeLog.log("codex hook trust step failed: \(Self.logLabel(for: error))",
+                                     category: .agent, level: .warning)
                 }
             }
-            if let updated = flags.contents, updated != config {
-                _ = try CodexHookConfiguration.prepare(updated, installing: false)
-            }
+            _ = try CodexHookConfiguration.prepare(updated, installing: false, managedKeys: trustKeys)
+            flags.contents = updated
             changes.append(flags)
         }
 

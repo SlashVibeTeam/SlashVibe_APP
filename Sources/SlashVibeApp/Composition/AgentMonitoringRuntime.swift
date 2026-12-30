@@ -427,7 +427,7 @@ final class AgentMonitoringRuntime {
         // Only the frame identity and reason may reach the log.
         let rejection = consume(await ingress.rejections) { rejection in
             SlashVibeLog.log(
-                "ingress.rejected frame=\(String(rejection.frameID.prefix(8))) reason=\(rejection.reason)",
+                "ingress.rejected frame=\(String(rejection.frameID.prefix(8))) reason=\(rejection.logReason)",
                 category: .agent,
                 level: .warning
             )

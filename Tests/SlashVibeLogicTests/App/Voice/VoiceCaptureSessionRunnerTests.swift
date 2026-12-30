@@ -417,18 +417,18 @@ struct VoiceCaptureSessionRunnerTests {
             capabilities: TestFixtures.speechCapabilities(polishScenes: [Scene.ai.rawValue]),
             settings: settings,
             sceneClassifier: FixedAISceneClassifier(),
-            sceneCapturer: ImmediateAISceneCapturer(axLines: ["AX line"]),
+            sceneCapturer: ImmediateAISceneCapturer(axLines: ["AX line"], identityFollowsScreenContext: true),
             minimumRecordingDuration: .zero,
             delegate: delegate
         )
 
         await runner.handleKeyDown(source: .onScreenButton)
         try await eventually { delegate.lastSnapshot?.state == .recording }
-        // AX parses instantly + OCR off (final state synthesized) → both sources are complete before the start frame is built,
-        // and the AX-only lines are merged into the start frame's sceneContext (first-priority channel, no context.polish)
-        #expect(starter.startRequests.first?.sceneContext?.screenLines == ["AX line"])
         try await eventually { starter.client.asrContexts.count == 1 }
         #expect(starter.client.asrContexts.first == ["AX line"])
+        // AX resolved + OCR off (final state synthesized) → both sources are complete before the start frame is built,
+        // and the AX-only lines are merged into the start frame's sceneContext (first-priority channel, no context.polish)
+        #expect(starter.startRequests.first?.sceneContext?.screenLines == ["AX line"])
         #expect(starter.client.contextUpdates.isEmpty)
         await runner.cancel()
     }
@@ -514,6 +514,42 @@ struct VoiceCaptureSessionRunnerTests {
 
         try await eventually { delegate.lastSnapshot?.state == .recording }
         try await eventually { delegate.lastSnapshot?.userMessage?.key == "voice.hint.audioIdle" }
+    }
+
+    @Test(arguments: [true, false])
+    func serverErrorDuringRecordingLogsItsCodeWithoutItsMessage(fatal: Bool) async throws {
+        let starter = MockSpeechSessionStarter()
+        let delegate = MockVoiceSessionRunnerDelegate()
+        let logs = LogCapture()
+        let runner = makeTestVoiceRunner(starter: starter, delegate: delegate, logHandler: logs.handler)
+
+        await runner.handleKeyDown(source: .onScreenButton)
+        try await eventually { delegate.lastSnapshot?.state == .recording }
+        starter.client.emit(.error(code: "WS_PROBE", message: "PRIVATE-MARKER", fatal: fatal))
+        try await eventually { logs.messages().contains { $0.contains("WS_PROBE") } }
+        await runner.handleKeyUp()
+        if fatal {
+            try await eventually { logs.messages().contains { $0.hasPrefix("voice session failed") } }
+        }
+        await runner.cancel()
+
+        #expect(!logs.messages().contains { $0.contains("PRIVATE-MARKER") })
+    }
+
+    @Test(arguments: [true, false])
+    func refusedStartLogsItsCodeWithoutTheServerMessage(atCapabilities: Bool) async throws {
+        let capabilitiesError: Error? = atCapabilities
+            ? SpeechCapabilitiesError.server(code: "PROBE_CODE", message: "PRIVATE-MARKER") : nil
+        let starter = MockSpeechSessionStarter(startError: atCapabilities
+            ? nil : SpeechSessionStartError.server(code: "PROBE_CODE", message: "PRIVATE-MARKER"))
+        let logs = LogCapture()
+        let runner = makeTestVoiceRunner(starter: starter, capabilitiesError: capabilitiesError, logHandler: logs.handler)
+
+        await runner.handleKeyDown(source: .onScreenButton)
+        try await eventually { logs.messages().contains { $0.contains("PROBE_CODE") } }
+        await runner.cancel()
+
+        #expect(!logs.messages().contains { $0.contains("PRIVATE-MARKER") })
     }
 
     @Test
@@ -1040,16 +1076,28 @@ private struct FixedSceneClassifier: SceneClassifier {
 private struct ImmediateAISceneCapturer: SceneEnvironmentSource {
     /// The AX lines produced by captureScreenContext; empty = capture-failure semantics (returns nil, consistent with the original stand-in).
     let axLines: [String]
+    /// true = the app identity is returned only after the runner has taken in the screen context.
+    let identityFollowsScreenContext: Bool
+    private let screenContextReturning = AsyncStream<Void>.makeStream()
 
-    init(axLines: [String] = []) {
+    init(axLines: [String] = [], identityFollowsScreenContext: Bool = false) {
         self.axLines = axLines
+        self.identityFollowsScreenContext = identityFollowsScreenContext
     }
 
+    @VoiceCaptureActor
     func captureAppIdentity(includeBrowserURL: Bool) async -> AppIdentity {
-        AppIdentity(bundleId: "com.example.ai")
+        if identityFollowsScreenContext {
+            for await _ in screenContextReturning.stream {}
+        }
+        return AppIdentity(bundleId: "com.example.ai")
     }
 
+    @VoiceCaptureActor
     func captureScreenContext() async -> HostScreenTextContext? {
+        // Both methods and the runner share VoiceCaptureActor: the runner records this result before the released
+        // identity capture can resume, as long as nothing suspends between here and that record.
+        defer { screenContextReturning.continuation.finish() }
         guard !axLines.isEmpty else { return nil }
         return HostScreenTextContext(lines: axLines)
     }

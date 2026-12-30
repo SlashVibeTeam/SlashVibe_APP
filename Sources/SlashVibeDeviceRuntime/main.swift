@@ -97,8 +97,7 @@ let server = DeviceRuntimeIPCServer(ports: ports, configuration: configuration)
 do {
     try await server.start()
 } catch {
-    FileHandle.standardError.write(
-        "slashvibe-device-runtime: cannot serve \(socketPath): \(error)\n".data(using: .utf8)!)
+    CDCTransport.runtimeLog("deviceRuntime.helper cannot serve error=\(LogErrorLabel.describe(error))", level: .error)
     exit(EXIT_FAILURE)
 }
 
@@ -145,8 +144,8 @@ let cliDebug = ScreenDebugControlServer(
     requestProcessor: cliForwarder(op: .cliScreenDebug, failure: debugFailure))
 
 func reportCLIStartFailure(_ label: String, _ error: any Error) {
-    FileHandle.standardError.write(
-        "slashvibe-device-runtime: \(label) socket unavailable: \(error)\n".data(using: .utf8)!)
+    CDCTransport.runtimeLog(
+        "deviceRuntime.helper \(label) socket unavailable error=\(LogErrorLabel.describe(error))", level: .notice)
 }
 
 let cliTasks: [Task<Void, Never>] = [

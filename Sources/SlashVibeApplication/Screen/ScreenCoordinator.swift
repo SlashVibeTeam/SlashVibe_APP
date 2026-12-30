@@ -485,8 +485,9 @@ public actor ScreenCoordinator {
             scheduleSnapshotRebuild(reason: "connection-changed", forceSend: endpointPolicy.isReady)
         }
         let level: LogLevel = state.phase == .failed ? .error : .debug
+        // The reason can quote the serial device path, which can hold the serial number. The transport logs it masked.
         logHandler(
-            "transport connection state changed phase=\(state.phase.rawValue) reason=\(state.reason ?? "") transport=\(state.deviceInfo?.transportKind.rawValue ?? "unknown")",
+            "transport connection state changed phase=\(state.phase.rawValue) transport=\(state.deviceInfo?.transportKind.rawValue ?? "unknown")",
             level
         )
     }

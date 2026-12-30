@@ -118,7 +118,7 @@ public actor DictationHistoryCoordinator {
     public nonisolated func exportAudio(id: UUID, to destination: URL) async throws {
         do { try await store.exportAudio(id: id, to: destination) }
         catch {
-            logHandler("Recording export failed: \(error)")
+            logHandler("Recording export failed: \(LogErrorLabel.describe(error))")
             throw error
         }
     }
@@ -345,7 +345,7 @@ public actor DictationHistoryCoordinator {
             ) {
                 replaceSnapshotRecord(updated)
             } else {
-                logHandler("dictation record retry-attempt accounting failed: \(error)")
+                logHandler("dictation record retry-attempt accounting failed: \(LogErrorLabel.describe(error))")
             }
             throw error
         }

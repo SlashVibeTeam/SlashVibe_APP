@@ -14,7 +14,7 @@ The helper created an unstructured `Task` for the event and had a child of the t
 
 - A `group.addTask { await someTask.value }` next to a `group.addTask { try await Task.sleep(for: timeout); throw … }`.
 - The caller that hangs is the first one that expects no event. Every earlier caller received one, so the timeout branch had never run to the end.
-- `nextHookFrame` in `Tests/SlashVibeTests/AppShell/AgentHookBridgeRelayTests.swift` was the reference failure. It now reads the stream inside the group child.
+- `nextHookFrame` in `Tests/SlashVibeTests/AppShell/Integration/AgentHookBridgeRelayTests.swift` was the reference failure. It now reads the stream inside the group child.
 
 ## Rules
 
@@ -26,4 +26,4 @@ The helper created an unstructured `Task` for the event and had a child of the t
 
 - Related: [Layered testing](../architecture/testing.md)
 - Related: [[pitfalls/swift-concurrency-wait-until-exit-hang]]
-- Tests: `Tests/SlashVibeTests/AppShell/AgentHookBridgeRelayTests.swift`
+- Tests: `Tests/SlashVibeTests/AppShell/Integration/AgentHookBridgeRelayTests.swift`

@@ -179,6 +179,9 @@ typeset -a SINGLE_TEST_ARGS
 if [[ "$ACTION" != "build-for-testing" ]]; then
     SINGLE_TEST_ARGS=("-only-testing:$TEST_ID")
 fi
+if [[ "$SCHEME_NAME" == "$HOSTED_SCHEME" ]]; then
+    require_test_host_products
+fi
 run_phase "single" "$SCHEME_NAME" "${SINGLE_TEST_ARGS[@]}"
 record_metric "$ACTION" "finished" "$(date +%s)"
 

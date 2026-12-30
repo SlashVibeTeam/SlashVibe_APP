@@ -130,7 +130,8 @@ struct SoftwareUpdateCoordinatorTests {
         storedState: SoftwareUpdatePersistedState? = nil,
         voice: VoiceBusyFlag = VoiceBusyFlag(),
         appVersion: String = "0.3.6",
-        macOS: AppVersion? = AppVersion("14.0")
+        macOS: AppVersion? = AppVersion("14.0"),
+        log: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
     ) async -> (coordinator: SoftwareUpdateCoordinator, source: StubManifestSource,
           downloader: StubDownloader, installer: StubInstaller, store: StubStateStore,
           registry: UpdateActivityRegistry, voice: VoiceBusyFlag) {
@@ -147,7 +148,8 @@ struct SoftwareUpdateCoordinatorTests {
             appVersion: { appVersion },
             macOSVersion: { macOS },
             currentAppURL: { URL(fileURLWithPath: "/Applications/SlashVibe.app") },
-            channel: .prod)
+            channel: .prod,
+            log: log)
         return (coordinator, source, downloader, installer, store, registry, voice)
     }
 
@@ -206,6 +208,20 @@ struct SoftwareUpdateCoordinatorTests {
         let made = await make(manifestResult: .success(manifest(app: appEntry(version: "0.4.0", minMacOS: "99.0.0"))))
         await made.coordinator.check(manual: true)
         #expect(await made.coordinator.snapshot().phase == .upToDate)
+    }
+
+    @Test
+    func unparseableManifestValuesAreReportedWithoutTheirText() async {
+        let cases = [(appEntry(version: "Private-Marker"), "no update: entry version unparseable"),
+                     (appEntry(version: "0.4.0", minMacOS: "Private-Marker"), "no update: minMacOS unparseable")]
+        for (entry, line) in cases {
+            let lines = LogCapture()
+            let made = await make(manifestResult: .success(manifest(app: entry)), log: lines.handler)
+            await made.coordinator.check(manual: true)
+            let logged = lines.all().map(\.message)
+            #expect(logged.contains(line))
+            #expect(!logged.contains { $0.contains("Private-Marker") })
+        }
     }
 
     @Test
@@ -376,6 +392,28 @@ struct SoftwareUpdateCoordinatorTests {
         #expect(snapshot.stagedPackageURL == Self.stagedURL)
         #expect(await made.downloader.removedSHA256.isEmpty)
         #expect(await made.registry.activeKinds().isEmpty)
+    }
+
+    @Test
+    func installationFailureIsLoggedByKindWithoutItsText() async {
+        let folder = "/Users/someone/Private-Folder"
+        let cases: [(any Error, String)] = [
+            (AppPackageInstallError.installFailed("swap failed: \(folder)"), "installFailed"),
+            (AppPackageInstallError.appNotFound(mountPoint: URL(fileURLWithPath: folder)), "appNotFound"),
+            (CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: folder]), "NSCocoaErrorDomain 513"),
+        ]
+        for (error, label) in cases {
+            let logs = LogCapture()
+            let made = await make(manifestResult: .success(manifest(app: appEntry(version: "0.4.0"))),
+                                  installerFailure: error, log: logs.handler)
+            await made.coordinator.check(manual: true)
+            await made.coordinator.startDownload()
+
+            #expect(await made.coordinator.installNow() == nil)
+
+            #expect(logs.messages().contains("install failed: \(label)"))
+            #expect(!logs.messages().contains { $0.contains("Private-Folder") })
+        }
     }
 
     @Test

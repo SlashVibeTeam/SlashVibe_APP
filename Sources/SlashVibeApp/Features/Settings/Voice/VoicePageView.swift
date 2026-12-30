@@ -5,12 +5,13 @@ import SlashVibeInfrastructure
 import SwiftUI
 
 /// Night presentation of the existing speech settings and capability-backed options.
-/// Persistence, permission checks and model reconciliation remain in the original stores.
+/// Persistence and model reconciliation stay in the model and the settings store; permission state comes from the permission monitor.
 struct VoicePageView: View {
     @Environment(\.locale) private var interfaceLocale
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var appServices: AppServices
     @ObservedObject private var speechSettings: SpeechSettingsStore
+    @ObservedObject private var permissions: OnboardingPermissionMonitor
     @ObservedObject private var pluginStore: DevicePluginStore
     @StateObject private var model: VoicePageModel
     @StateObject private var pluginConfig: SpeechPluginConfigModel
@@ -20,15 +21,20 @@ struct VoicePageView: View {
         usageStatsStore: any UsageStatsStore,
         capabilitiesProvider: any SpeechCapabilitiesSource,
         speechSettings: SpeechSettingsStore,
+        permissions: OnboardingPermissionMonitor,
+        onboarding: OnboardingStateStore,
         devicePlugins: DevicePluginCoordinator,
         pluginStore: DevicePluginStore
     ) {
         self.speechSettings = speechSettings
+        self.permissions = permissions
         self.pluginStore = pluginStore
         _model = StateObject(wrappedValue: VoicePageModel(
             usageStatsStore: usageStatsStore,
             capabilitiesProvider: capabilitiesProvider,
-            speechSettings: speechSettings
+            speechSettings: speechSettings,
+            permissions: permissions,
+            onboarding: onboarding
         ))
         _pluginConfig = StateObject(wrappedValue: SpeechPluginConfigModel(coordinator: devicePlugins))
     }
@@ -80,13 +86,13 @@ struct VoicePageView: View {
                                 if speechSettings.usesSpeechPluginEngine {
                                     toggleRow(L10n.AppVoice.voiceAppContextAXTitle, hint: L10n.AppVoice.voiceAppContextAXHint,
                                         selection: setting(\.useAXApplicationContext, update: model.setUseAXContext))
-                                    toggleRow(L10n.AppVoice.voiceAppContextOCRTitle, hint: L10n.AppVoice.voiceAppContextOCRHint,
+                                    screenTextRow(L10n.AppVoice.voiceAppContextOCRHint,
                                         selection: setting(\.useScreenOCRContext, update: model.setUseOCRContext))
                                 } else {
                                     toggleRow(L10n.AppVoice.voiceAppContextAXTitle, hint: L10n.AppVoice.voiceCloudAXHint,
                                         selection: setting(\.snapshot.cloudAXEnabled, update: model.setCloudAX),
                                         disabled: !cloudContextAvailable && !speechSettings.snapshot.cloudAXEnabled)
-                                    toggleRow(L10n.AppVoice.voiceAppContextOCRTitle, hint: L10n.AppVoice.voiceCloudOCRHint,
+                                    screenTextRow(L10n.AppVoice.voiceCloudOCRHint,
                                         selection: setting(\.snapshot.cloudOCREnabled, update: model.setCloudOCR),
                                         disabled: !cloudContextAvailable && !speechSettings.snapshot.cloudOCREnabled)
                                 }
@@ -152,6 +158,15 @@ struct VoicePageView: View {
         }
     }
 
+    /// While Screen Recording waits for a restart the switch shows off and says so, whatever is saved.
+    private func screenTextRow(_ hint: String, selection: Binding<Bool>, disabled: Bool = false) -> some View {
+        let waiting = model.screenRecordingNeedsRestart
+        let shown = Binding(get: { model.showsScreenTextOn(saved: selection.wrappedValue) },
+                            set: { selection.wrappedValue = $0 })
+        return toggleRow(L10n.AppVoice.voiceAppContextOCRTitle, hint: waiting ? CreatorCopy.restartHint : hint,
+            selection: shown, disabled: waiting || disabled)
+    }
+
     // MARK: - Recognition service (cloud / speech recognition plugin)
 
     /// Dropdown = SlashVibe Cloud (marked "Sign-in required" when not signed in) + enabled speech recognition plugins; when the selected plugin is disabled or uninstalled
@@ -177,7 +192,8 @@ struct VoicePageView: View {
                 }
                 .padding(.vertical, Theme.Spacing.sm)
                 .svSettingsStackRow()
-                SpeechPluginContextSwitchRows(pluginID: id, speechSettings: speechSettings)
+                SpeechPluginContextSwitchRows(pluginID: id, speechSettings: speechSettings,
+                                              permissions: permissions, onboarding: appServices.onboarding)
                 PluginConfigForm(plugin: input) { key, value in
                     await pluginConfig.setConfigValue(pluginID: id, key: key, value: value)
                 }

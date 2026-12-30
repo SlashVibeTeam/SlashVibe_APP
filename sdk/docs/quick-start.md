@@ -8,7 +8,7 @@ From an empty directory to a plugin that runs in the app, in ten minutes.
 |---|---|---|
 | Show text, lists, numbers on the device, and a page in the app | the `node-widget` template (JavaScript) | Node.js 22.4 or later |
 | Draw every pixel yourself | the `swift-pixel` template (Swift) | Xcode, or `xcode-select --install` |
-| Another language, or full control of the protocol | [implementing.md](implementing.md) | Nothing |
+| Another language, or full control of the protocol | [implementing.md](implementing.md); in Python, also the [python-counter](../../Examples/device-plugins/python-counter/README.md) example | Nothing (the example: Python 3.9 or later) |
 
 The templates are complete plugins: copy one, rename it, and delete what you
 do not need.
@@ -77,7 +77,7 @@ Two places tell you what happened:
 
   ```sh
   /usr/bin/log stream --level debug \
-    --predicate 'subsystem == "ai.slashvibe.desktop" AND category == "devicePlugin"'
+    --predicate 'subsystem BEGINSWITH "ai.slashvibe.desktop" AND category == "devicePlugin"'
   ```
 
 A changed `manifest.json` is read only when the app starts.

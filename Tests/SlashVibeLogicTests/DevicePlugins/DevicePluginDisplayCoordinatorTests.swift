@@ -92,6 +92,21 @@ enum ProtocolViolation: String, CaseIterable, Sendable {
     case fpsOutsideClosedSet
 }
 
+/// The plugin messages that presuppose a display session (plugin-link-v1 "Activation and lifecycle").
+enum SessionMessage: String, CaseIterable, Sendable {
+    case frame
+    case componentTree
+    case displayStop
+}
+
+/// True once the coordinator has judged the plugin's late message, as dropped or as a violation. The frame and view
+/// streams keep only the newest element, so the next message on them may be sent only after this.
+private func hasJudgedLateMessage(of pluginID: String, in logs: LogCapture) -> Bool {
+    logs.messages().contains {
+        $0.contains("dropped id=\(pluginID) ") || $0.contains("violation id=\(pluginID) ")
+    }
+}
+
 @Suite
 struct DevicePluginDisplayCoordinatorTests {
     private func makeEnvironment(
@@ -101,7 +116,8 @@ struct DevicePluginDisplayCoordinatorTests {
         packageRoot: @escaping @Sendable (String) async -> URL? = { _ in nil },
         nap: @escaping @Sendable (TimeInterval) async throws -> Void = {
             try await Task.sleep(for: .seconds($0))
-        }
+        },
+        logHandler: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
     ) -> (
         display: DevicePluginDisplayCoordinator,
         linkServer: StubLinkServer,
@@ -117,8 +133,37 @@ struct DevicePluginDisplayCoordinatorTests {
             viewRenderer: viewRenderer,
             packageRoot: packageRoot,
             configuration: configuration,
+            logHandler: logHandler,
             nap: nap)
         return (display, linkServer, displaySink)
+    }
+
+    private func emit(
+        _ message: SessionMessage, from pluginID: String, on linkServer: StubLinkServer
+    ) async {
+        switch message {
+        case .frame:
+            await linkServer.emitFrame(DevicePluginFrameEvent(
+                pluginID: pluginID, jpeg: DevicePluginDisplayFrameFixture.baselineJPEG()))
+        case .componentTree:
+            await linkServer.emitView(DevicePluginViewEvent(
+                pluginID: pluginID, view: .text("hello", style: .body, tone: .normal)))
+        case .displayStop:
+            await linkServer.emitControl(.displayStopRequested(pluginID: pluginID))
+        }
+    }
+
+    /// Moves the preview to the plugin and waits for its session to start.
+    private func startPreviewSession(
+        _ pluginID: String,
+        on display: DevicePluginDisplayCoordinator,
+        linkServer: StubLinkServer
+    ) async throws {
+        await display.setPreviewedPlugin(pluginID)
+        await linkServer.emitControl(.displayStartRequested(pluginID: pluginID, fps: nil))
+        try await waitUntil {
+            await linkServer.notices(to: pluginID).contains(.started(parameters: .current, fps: 30))
+        }
     }
 
     /// Environment with a speaker stand-in: speaker-channel cases take the speaker output from here.
@@ -522,53 +567,183 @@ struct DevicePluginDisplayCoordinatorTests {
 
     @Test
     func lateFrameAfterHostEndedSessionIsDroppedWithoutDisconnect() async throws {
-        // Within the grace window: after the host ends the session (device offline), the former holder's in-flight frames are dropped as stale --
-        // no disconnect, no forwarding. The window opens to 5 s, so the frame necessarily falls inside the window.
-        do {
-            let (display, linkServer, displaySink) = makeEnvironment(
-                configuration: .init(lateFrameGrace: 5))
-            await display.start()
-            await displaySink.setActivation(.active(fps: 30, parameters: .current))
-            await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: nil))
-            try await waitUntil {
-                await linkServer.notices(to: "a.alpha").contains(.started(parameters: .current, fps: 30))
-            }
-            await display.handleDeviceUnavailable()
-            try await waitUntil {
-                await linkServer.notices(to: "a.alpha").contains(.stopped(.deviceUnavailable))
-            }
-            await linkServer.emitFrame(
-                DevicePluginFrameEvent(pluginID: "a.alpha", jpeg: DevicePluginDisplayFrameFixture.baselineJPEG()))
-            // wait-exempt: a quiet period: late frame within grace triggers no violation or submission for 150 ms.
-            for _ in 0..<150 {
-                let violations = await linkServer.violations
-                let submitted = await displaySink.submitted
-                if !violations.isEmpty || !submitted.isEmpty { break }
-                try await Task.sleep(for: .milliseconds(1))
-            }
-            #expect(await linkServer.violations.isEmpty)
-            #expect(await displaySink.submitted.isEmpty)
+        // The device is lost and another plugin takes the screen before the former holder's frame arrives.
+        let logs = LogCapture()
+        let (display, linkServer, displaySink) = makeEnvironment(logHandler: logs.handler)
+        await display.start()
+        await displaySink.setActivation(.active(fps: 30, parameters: .current))
+        await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: nil))
+        try await waitUntil {
+            await linkServer.notices(to: "a.alpha").contains(.started(parameters: .current, fps: 30))
+        }
+        await display.handleDeviceUnavailable()
+        await linkServer.emitControl(.displayStartRequested(pluginID: "b.beta", fps: nil))
+        try await waitUntil {
+            await linkServer.notices(to: "b.beta").contains(.started(parameters: .current, fps: 30))
         }
 
-        // Outside the grace window (window is 0): the same late frame goes back to a sequencing violation.
-        do {
-            let (display, linkServer, displaySink) = makeEnvironment(
-                configuration: .init(lateFrameGrace: 0))
-            await display.start()
-            await displaySink.setActivation(.active(fps: 30, parameters: .current))
-            await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: nil))
+        await emit(.frame, from: "a.alpha", on: linkServer)
+        try await waitUntil { hasJudgedLateMessage(of: "a.alpha", in: logs) }
+        await emit(.frame, from: "b.beta", on: linkServer)
+        try await waitUntil { await displaySink.submitted.count == 1 }
+
+        #expect(await displaySink.submitted.map(\.pluginID) == ["b.beta"])
+        #expect(await linkServer.violations.isEmpty)
+    }
+
+    @Test(arguments: SessionMessage.allCases)
+    func lateMessageFromTheReplacedPreviewPluginLeavesItConnected(message: SessionMessage) async throws {
+        let logicalSink = StubDisplaySink()
+        let logs = LogCapture()
+        let (display, linkServer, _) = makeEnvironment(
+            logicalDisplaySink: logicalSink,
+            viewRenderer: StubViewRenderer(jpeg: DevicePluginDisplayFrameFixture.baselineJPEG()),
+            packageRoot: { _ in URL(fileURLWithPath: "/tmp") },
+            nap: { _ in },
+            logHandler: logs.handler)
+        await logicalSink.setActivation(.active(fps: 30, parameters: .current))
+        await display.start()
+        try await startPreviewSession("a.alpha", on: display, linkServer: linkServer)
+        try await startPreviewSession("b.beta", on: display, linkServer: linkServer)
+
+        await emit(message, from: "a.alpha", on: linkServer)
+        try await waitUntil { hasJudgedLateMessage(of: "a.alpha", in: logs) }
+
+        // b.beta's next message goes on the same stream: once it takes effect, a.alpha's has been handled to the end.
+        switch message {
+        case .frame, .componentTree:
+            await emit(message, from: "b.beta", on: linkServer)
+        case .displayStop:
+            await linkServer.emitControl(.displayStartRequested(pluginID: "b.beta", fps: nil))
             try await waitUntil {
-                await linkServer.notices(to: "a.alpha").contains(.started(parameters: .current, fps: 30))
+                await linkServer.notices(to: "b.beta")
+                    .filter { $0 == .started(parameters: .current, fps: 30) }.count == 2
             }
-            await display.handleDeviceUnavailable()
-            try await waitUntil {
-                await linkServer.notices(to: "a.alpha").contains(.stopped(.deviceUnavailable))
-            }
-            await linkServer.emitFrame(
-                DevicePluginFrameEvent(pluginID: "a.alpha", jpeg: DevicePluginDisplayFrameFixture.baselineJPEG()))
-            try await waitUntil { await !linkServer.violations.isEmpty }
-            #expect(await displaySink.submitted.isEmpty)
+            await emit(.frame, from: "b.beta", on: linkServer)
         }
+        try await waitUntil { await logicalSink.submitted.count == 1 }
+
+        #expect(await logicalSink.submitted.map(\.pluginID) == ["b.beta"])
+        #expect(await linkServer.violations.isEmpty)
+    }
+
+    @Test
+    func previewSwitchedTwiceKeepsBothFormerPluginsConnected() async throws {
+        let logicalSink = StubDisplaySink()
+        let logs = LogCapture()
+        let (display, linkServer, _) = makeEnvironment(
+            logicalDisplaySink: logicalSink, logHandler: logs.handler)
+        await logicalSink.setActivation(.active(fps: 30, parameters: .current))
+        await display.start()
+        try await startPreviewSession("a.alpha", on: display, linkServer: linkServer)
+        try await startPreviewSession("b.beta", on: display, linkServer: linkServer)
+        try await startPreviewSession("c.gamma", on: display, linkServer: linkServer)
+
+        await emit(.frame, from: "a.alpha", on: linkServer)
+        try await waitUntil { hasJudgedLateMessage(of: "a.alpha", in: logs) }
+        await emit(.frame, from: "b.beta", on: linkServer)
+        try await waitUntil { hasJudgedLateMessage(of: "b.beta", in: logs) }
+        await emit(.frame, from: "c.gamma", on: linkServer)
+        try await waitUntil { await logicalSink.submitted.count == 1 }
+
+        #expect(await logicalSink.submitted.map(\.pluginID) == ["c.gamma"])
+        #expect(await linkServer.violations.isEmpty)
+    }
+
+    @Test
+    func pluginThatStoppedItselfAfterMovingToTheDeviceIsDisconnectedWhenItDrawsAgain() async throws {
+        let logicalSink = StubDisplaySink()
+        let (display, linkServer, displaySink) = makeEnvironment(logicalDisplaySink: logicalSink)
+        await logicalSink.setActivation(.active(fps: 30, parameters: .current))
+        await display.start()
+        try await startPreviewSession("a.alpha", on: display, linkServer: linkServer)
+
+        // The device becomes ready: the host ends the preview session to move the plugin to the device slot.
+        await displaySink.setActivation(.active(fps: 30, parameters: .current))
+        await display.handleDeviceAvailable()
+        #expect(await linkServer.notices(to: "a.alpha").contains(.stopped(.deviceUnavailable)))
+        await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: nil))
+        try await waitUntil {
+            await linkServer.notices(to: "a.alpha")
+                .filter { $0 == .started(parameters: .current, fps: 30) }.count == 2
+        }
+        await linkServer.emitControl(.displayStopRequested(pluginID: "a.alpha"))
+        try await waitUntil {
+            await linkServer.notices(to: "a.alpha").contains(.stopped(.pluginRequested))
+        }
+
+        await emit(.frame, from: "a.alpha", on: linkServer)
+        try await waitUntil { await !linkServer.violations.isEmpty }
+    }
+
+    @Test
+    func reconnectedPluginDrawingBeforeAskingForTheScreenIsDisconnected() async throws {
+        let (display, linkServer, displaySink) = makeEnvironment()
+        await display.start()
+        await displaySink.setActivation(.active(fps: 30, parameters: .current))
+        await linkServer.emit(.connected(pluginID: "a.alpha"))
+        await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: nil))
+        try await waitUntil {
+            await linkServer.notices(to: "a.alpha").contains(.started(parameters: .current, fps: 30))
+        }
+        await display.handleDeviceUnavailable()
+
+        await linkServer.emit(.closed(pluginID: "a.alpha"))
+        await linkServer.emit(.connected(pluginID: "a.alpha"))
+
+        // The frame carries the new connection's link, whether or not the connection events have been consumed.
+        await emit(.frame, from: "a.alpha", on: linkServer)
+        try await waitUntil { await !linkServer.violations.isEmpty }
+        #expect(await displaySink.submitted.isEmpty)
+    }
+
+    @Test
+    func pluginThatKeepsDrawingAfterItsSessionEndedIsNotLoggedForEveryFrame() async throws {
+        let logs = LogCapture()
+        let (display, linkServer, displaySink) = makeEnvironment(logHandler: logs.handler)
+        await display.start()
+        await displaySink.setActivation(.active(fps: 30, parameters: .current))
+        await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: nil))
+        try await waitUntil {
+            await linkServer.notices(to: "a.alpha").contains(.started(parameters: .current, fps: 30))
+        }
+        await display.handleDeviceUnavailable()
+
+        // The frame stream keeps only the newest element, so each pass delivers at most one frame.
+        await eventuallyHolds("a second line about the dropped frames", timeout: .seconds(30)) {
+            await emit(.frame, from: "a.alpha", on: linkServer)
+            return logs.messages().filter { $0.contains("dropped id=a.alpha ") }.count >= 2
+        }
+
+        let lines = logs.messages().filter { $0.contains("dropped id=a.alpha ") }
+        #expect(lines.count == 2)
+        #expect(lines.last?.hasSuffix("total=100") == true)
+        #expect(await linkServer.violations.isEmpty)
+    }
+
+    @Test
+    func pluginWhoseSessionEndsWhileItMovesToTheDeviceIsNotToldItStarted() async throws {
+        let logicalSink = StubDisplaySink()
+        let (display, linkServer, displaySink) = makeEnvironment(logicalDisplaySink: logicalSink)
+        await logicalSink.setActivation(.active(fps: 30, parameters: .current))
+        await display.start()
+        try await startPreviewSession("a.alpha", on: display, linkServer: linkServer)
+
+        // The device is lost while the preview surface the plugin is leaving is still being released.
+        await displaySink.setActivation(.active(fps: 30, parameters: .current))
+        await logicalSink.holdDeactivation()
+        await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: nil))
+        try await waitUntil { await logicalSink.deactivationHeldCount == 1 }
+        await display.handleDeviceUnavailable()
+        await logicalSink.releaseDeactivation()
+
+        // Control messages are served in order: this answer comes after the move has returned.
+        await displaySink.setActivation(.deviceUnavailable)
+        await linkServer.emitControl(.displayStartRequested(pluginID: "b.beta", fps: nil))
+        try await waitUntil {
+            await linkServer.notices(to: "b.beta").contains(.startDenied(.deviceUnavailable))
+        }
+        #expect(await linkServer.notices(to: "a.alpha").last == .stopped(.deviceUnavailable))
     }
 
     @Test(arguments: LogicalAdmissionRow.allCases)
@@ -1031,7 +1206,7 @@ struct DevicePluginDisplayCoordinatorTests {
             await linkServer.notices(to: "a.alpha").contains(.stopped(.pluginRequested))
         }
 
-        // After the terminal state, frames go back to the violation path.
+        // After stopping on its own, the plugin's frames are violations again.
         await linkServer.emitFrame(
             DevicePluginFrameEvent(pluginID: "a.alpha", jpeg: DevicePluginDisplayFrameFixture.baselineJPEG()))
         try await waitUntil { await linkServer.violations.count == 2 }
@@ -1097,13 +1272,14 @@ struct DevicePluginDisplayCoordinatorTests {
 
     @Test
     func holderReDisplayStartDeniedWhenDeviceUnavailableEndsSession() async throws {
-        // Grace window is 0: late frames after a denied-terminated session are pinned on the violation path, unaffected by the window.
-        let (display, linkServer, displaySink) = makeEnvironment(
-            configuration: .init(lateFrameGrace: 0))
+        let logs = LogCapture()
+        let (display, linkServer, displaySink) = makeEnvironment(logHandler: logs.handler)
+        let states = DisplayStateCollector()
+        await states.collect(await display.makeStateStream())
         await display.start()
         await displaySink.setActivation(.active(fps: 45, parameters: .current))
         await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: nil))
-        try await waitUntil { await !linkServer.sentNotices.isEmpty }
+        try await waitUntil { await states.latest()?.holder == "a.alpha" }
 
         await displaySink.setActivation(.deviceUnavailable)
         await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: nil))
@@ -1111,10 +1287,13 @@ struct DevicePluginDisplayCoordinatorTests {
             await linkServer.notices(to: "a.alpha").contains(.startDenied(.deviceUnavailable))
         }
 
-        // On denied the original session terminates with it: the holder's next frame goes back to the no-session violation path.
-        await linkServer.emitFrame(
-            DevicePluginFrameEvent(pluginID: "a.alpha", jpeg: DevicePluginDisplayFrameFixture.baselineJPEG()))
-        try await waitUntil { await !linkServer.violations.isEmpty }
+        // On denied the original session terminates with it.
+        try await waitUntil { await states.latest()?.holder == nil }
+        // The host ended it, so a frame already on its way is late rather than a violation.
+        await emit(.frame, from: "a.alpha", on: linkServer)
+        try await waitUntil { logs.messages().contains { $0.contains("frame dropped id=a.alpha ") } }
+        #expect(await displaySink.submitted.isEmpty)
+        #expect(await linkServer.violations.isEmpty)
     }
 
     // MARK: - Display source switching (plugin-link-v1"Display source switching")
@@ -1137,7 +1316,8 @@ struct DevicePluginDisplayCoordinatorTests {
         nap: @escaping @Sendable (TimeInterval) async throws -> Void = immediateNap,
         logicalDisplaySink: StubDisplaySink? = nil,
         renderer: any DevicePluginViewRenderer = StubViewRenderer(jpeg: Self.nameCardJPEG),
-        speaker: StubSpeakerSink = StubSpeakerSink()
+        speaker: StubSpeakerSink = StubSpeakerSink(),
+        logHandler: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
     ) async -> (
         display: DevicePluginDisplayCoordinator,
         linkServer: StubLinkServer,
@@ -1155,6 +1335,7 @@ struct DevicePluginDisplayCoordinatorTests {
             packageRoot: { _ in URL(fileURLWithPath: "/tmp", isDirectory: true) },
             nameCardCaption: { "no screen" },
             configuration: configuration,
+            logHandler: logHandler,
             nap: nap)
         let states = DisplayStateCollector()
         await states.collect(await display.makeStateStream())
@@ -1532,6 +1713,88 @@ struct DevicePluginDisplayCoordinatorTests {
     }
 
     // MARK: - Display source enter/leave window
+
+    /// a.alpha is live on the device, KEY4 selects b.beta, and b.beta asks for the screen. Pair with a name screen
+    /// delay long enough that the screen changes hands directly.
+    private func requestHandoverToBeta(
+        on display: DevicePluginDisplayCoordinator, linkServer: StubLinkServer
+    ) async throws {
+        await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: 30))
+        try await waitUntil {
+            await linkServer.notices(to: "a.alpha").contains(.started(parameters: .current, fps: 30))
+        }
+        await display.selectNextSource()
+        await linkServer.emitControl(.displayStartRequested(pluginID: "b.beta", fps: 30))
+    }
+
+    @Test
+    func lateFrameFromThePluginSwitchedAwayByKey4LeavesItConnected() async throws {
+        let logs = LogCapture()
+        let (display, linkServer, displaySink, _) = await makeSelectedEnvironment(
+            configuration: .init(nameCardDelay: 60, nameCardMinimumDuration: 0),
+            nap: Self.sleepingNap,
+            logHandler: logs.handler)
+        try await requestHandoverToBeta(on: display, linkServer: linkServer)
+        try await waitUntil {
+            await linkServer.notices(to: "b.beta").contains(.started(parameters: .current, fps: 30))
+        }
+        #expect(await linkServer.notices(to: "a.alpha").contains(.stopped(.switched)))
+
+        await emit(.frame, from: "a.alpha", on: linkServer)
+        try await waitUntil { hasJudgedLateMessage(of: "a.alpha", in: logs) }
+        await emit(.frame, from: "b.beta", on: linkServer)
+        try await waitUntil { await displaySink.submitted.count == 1 }
+
+        #expect(await displaySink.submitted.map(\.pluginID) == ["b.beta"])
+        #expect(await linkServer.violations.isEmpty)
+        await display.stop()
+    }
+
+    @Test
+    func pluginWhoseSessionEndsWhileTheScreenIsHandedOverIsNotToldItStarted() async throws {
+        let speakerSink = StubSpeakerSink()
+        let (display, linkServer, _, _) = await makeSelectedEnvironment(
+            configuration: .init(nameCardDelay: 60, nameCardMinimumDuration: 0),
+            nap: Self.sleepingNap,
+            speaker: speakerSink)
+
+        // The device is lost while the former holder's sound is still being stopped.
+        await speakerSink.holdStop()
+        try await requestHandoverToBeta(on: display, linkServer: linkServer)
+        try await waitUntil { await speakerSink.stopHeldCount == 1 }
+        await display.handleDeviceUnavailable()
+        await speakerSink.releaseStop()
+
+        // Control messages are served in order: this answer comes after the handover has returned.
+        await linkServer.emitControl(.displayStartRequested(pluginID: "a.alpha", fps: 30))
+        try await waitUntil {
+            await linkServer.notices(to: "a.alpha").contains(.startDenied(.busy))
+        }
+        #expect(await linkServer.notices(to: "b.beta") == [.stopped(.deviceUnavailable)])
+        await display.stop()
+    }
+
+    @Test
+    func pluginThatDisconnectsWhileTakingOverTheScreenCanTakeItAfterReconnecting() async throws {
+        let speakerSink = StubSpeakerSink()
+        let (display, linkServer, _, states) = await makeSelectedEnvironment(
+            configuration: .init(nameCardDelay: 60, nameCardMinimumDuration: 0),
+            nap: Self.sleepingNap,
+            speaker: speakerSink)
+
+        // The name screen replaces the new holder inside the same device session, before started is sent.
+        await speakerSink.holdStop()
+        try await requestHandoverToBeta(on: display, linkServer: linkServer)
+        try await waitUntil { await speakerSink.stopHeldCount == 1 }
+        await linkServer.emit(.closed(pluginID: "b.beta"))
+        try await waitUntil { await states.latest()?.nameCard == "b.beta" }
+        await speakerSink.releaseStop()
+
+        await linkServer.emit(.connected(pluginID: "b.beta"))
+        await linkServer.emitControl(.displayStartRequested(pluginID: "b.beta", fps: 30))
+        try await waitUntil { await states.latest()?.holder == "b.beta" }
+        await display.stop()
+    }
 
     @Test
     func enteringReplaysTheInputQueuedBeforeTheSessionStarts() async throws {
