@@ -387,6 +387,20 @@ public actor AgentMonitorCoordinator {
         publishSnapshot()
     }
 
+    // MARK: - Seen reply wait
+
+    /// The user has seen this reply wait. Anything but a pending reply wait on a completed turn is left alone, so
+    /// repeating it changes and publishes nothing.
+    public func resolveSeenReplyWait(_ requestID: UserInputID) async {
+        guard let turn = registry.shownPresences[requestID.sessionID]?.turns[requestID.turnID],
+              AgentObservationReducer.isReplyWait(requestID, on: turn),
+              turn.inputInbox.pendingUserActions.contains(where: { $0.id == requestID }) else { return }
+        await ingest([AgentObservation(
+            sessionID: requestID.sessionID, occurredAt: now(), observedAt: now(), evidence: .persistedRecord,
+            payload: .activity(turnKey: requestID.turnID.turnKey, observation: .userInput(UserInputActivityObservation(
+                requestKey: requestID.requestKey, kind: requestID.kind, update: .resolved(.seen)))))])
+    }
+
     // MARK: - Jump anchor
 
     public func openJumpAnchor(_ anchor: JumpAnchor) async throws {
@@ -418,7 +432,7 @@ public actor AgentMonitorCoordinator {
             if registry.isShown(id) {
                 endings.append(AgentObservation(
                     sessionID: id, occurredAt: timestamp, observedAt: timestamp,
-                    evidence: .directEvent, payload: .session(.ended)))
+                    evidence: .directEvent, payload: .session(.monitoringRevoked)))
             }
         }
         guard !endings.isEmpty || !routes.isEmpty else { return }

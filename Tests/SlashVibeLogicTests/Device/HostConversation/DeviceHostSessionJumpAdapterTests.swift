@@ -93,6 +93,44 @@ struct DeviceHostSessionJumpAdapterTests {
         #expect(ClaudeDesktopSessionFocus.matchesSession(contextURL: url, guiSessionID: "local_GUI") == value.1)
     }
 
+    enum Looking: CaseIterable, Sendable {
+        case atTheConversation
+        case atALockedScreen
+        case atDisplaysThatSleep
+        case atAnotherApp
+        case atAnotherConversation
+        case withAnUnreadableLockState
+        case withUnreadableDisplays
+        case withoutAccessibilityPermission
+        case atAnUnreadablePage
+    }
+
+    @Test(arguments: Looking.allCases)
+    func conversationIsInFrontOnlyWhenEveryReadingSaysTheUserSeesIt(_ looking: Looking) {
+        let login: [String: Any]? = switch looking {
+        case .atALockedScreen: ["CGSSessionScreenIsLocked": true]
+        case .withAnUnreadableLockState: nil
+        default: [:]
+        }
+        let displays: HostDisplayPowerState? = switch looking {
+        case .atDisplaysThatSleep: .asleep
+        case .withUnreadableDisplays: nil
+        default: .awake
+        }
+        let page: String? = switch looking {
+        case .atAnUnreadablePage: nil
+        case .atAnotherConversation: "app://localhost/epitaxy/local_other"
+        default: "app://localhost/epitaxy/local_GUI"
+        }
+
+        let sight = ClaudeDesktopSessionFocus.sight(
+            guiSessionID: "local_GUI", login: login, displays: displays,
+            frontmostBundleID: looking == .atAnotherApp ? "com.apple.finder" : "com.anthropic.claudefordesktop",
+            trusted: looking != .withoutAccessibilityPermission, pageURL: { page.flatMap(URL.init(string:)) })
+
+        #expect((sight == .inFront) == (looking == .atTheConversation))
+    }
+
     @Test(arguments: [
         ("AXTextArea", true, true, true),
         ("AXTextArea", false, true, false),

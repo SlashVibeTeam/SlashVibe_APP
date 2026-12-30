@@ -125,17 +125,20 @@ struct AppDependencies {
                 physicalControls.pluginSystemMicAudioInputSource.currentRecordPermissionStatus() == .granted
             },
             language: AppLocale.resolvedIdentifier)
-        // Host display state has two consumers: the device link's `0x33` report, and the screen display service's screen-off policy
-        // (when the Mac screen turns off the plugin picture goes off together with the built-in source). Host state before session establishment is unknown.
+        // Host display state has three consumers: the device link's `0x33` report, the screen display service's screen-off policy
+        // (when the Mac screen turns off the plugin picture goes off together with the built-in source), and the Screen coordinator,
+        // which counts nothing as seen on a blanked device. Host state before session establishment is unknown.
         let hostDisplayStateRelay = DeviceRuntimeIPCHostStateRelay(
             connectionStates: runtimePort.connectionStates,
             send: { state, generation in
                 try await deviceRuntime.sendHostDisplayState(state, expectedGeneration: generation)
             }
         )
+        let screenPower = AsyncStream.makeStream(of: HostDisplayPowerState.self)
         let hostDisplayPowerMonitor = HostDisplayPowerMonitor { state in
             hostDisplayStateRelay.update(state)
             devicePlugins.updateHostPower(state)
+            screenPower.continuation.yield(state)
         }
         self.hostDisplayStateRelay = hostDisplayStateRelay
         self.hostDisplayPowerMonitor = hostDisplayPowerMonitor
@@ -212,6 +215,10 @@ struct AppDependencies {
             providerTokenUsageReader: usageStats.providerTokenUsageReader,
             usageStatsStore: usageStatsStore
         )
+        // One reader, so sleep and wake arrive in the order the monitor reported them, without waiting for the main actor.
+        Task.detached { [screen = agent.screenCoordinator] in
+            for await state in screenPower.stream { await screen.setHostDisplayPower(state) }
+        }
         // Which endpoint it is is decided by the device-availability observer: its endpoint stream connects to the device endpoint the coordinator faces.
         Task {
             await agent.deviceEndpoint.follow(devicePlugins.availability.makeEndpointStream())

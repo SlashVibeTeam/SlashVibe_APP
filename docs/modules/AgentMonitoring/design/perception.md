@@ -50,7 +50,7 @@ Use evidence for this session alone. A process launch cannot revive all its sess
 | After an end | Outcome |
 |---|---|
 | Holder seen again | Keep content and recheck the executor. Ignore probes begun before the latest accepted check, explicit end or direct reopen. They cannot revive the session or bind it to an old terminal. Freshness still applies. |
-| Direct start or work at or after expiry | Rebuild from that input, discarding stale content but keeping the session's title and directory when the input carries none. A start alone returns to candidate. Live work restores presence immediately. |
+| Direct start or work at or after expiry | Rebuild from that input, discarding stale content but keeping the session's title and directory when the input carries none. A start alone returns to candidate. Live work restores presence immediately. A start of a session with a pending or seen [reply wait](reduction.md#how-a-turn-ends) rebuilds nothing. |
 | Disk replay, absent probe or older direct event | Keep the session closed. |
 
 For direct reopening, use the explicit end when present, otherwise the later of the two contact expiries.

@@ -50,7 +50,7 @@ Jump to the TUI displaying the session or the most recently switched TUI. Re-eva
 
 ### Write-back
 
-Both OpenCode and Screen can answer an approval. First answer wins. `permission.replied` closes the card and pending connection. Reply through `ctx.permission.reply` inside the service. **Deny rejects every pending approval in the session and interrupts its turn.** Never offer `always`. Questions and forms have no reply channel. Ignore global forms.
+Both OpenCode and Screen can answer an approval. First answer wins. `permission.replied` closes the card and pending connection. So does the end of the gated tool call: an interrupted session fails its unfinished tools without replying to their requests. Reply through `ctx.permission.reply` inside the service. **Deny rejects every pending approval in the session and interrupts its turn.** Never offer `always`. Questions and forms have no reply channel. Ignore global forms.
 
 ## What runs while enabled
 

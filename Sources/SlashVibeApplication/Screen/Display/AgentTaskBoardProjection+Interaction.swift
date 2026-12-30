@@ -36,7 +36,7 @@ extension AgentTaskBoardProjection {
         if let action = presence.inputInbox.pendingUserActions.first {
             return hostInteraction(
                 cardID: cardID,
-                requestID: action.id.requestKey,
+                requestID: interactionKey(action.id),
                 question: action.prompt.message
             )
         }
@@ -188,12 +188,27 @@ extension AgentTaskBoardProjection {
         return waitingID(for: question.id.requestID, cardID: cardID, questionKey: key)
     }
 
+    private static func interactionKey(_ id: UserInputID) -> String {
+        "\(id.turnID.turnKey)\u{0}\(id.requestKey)"
+    }
+
     private static func waitingID(for requestID: UserInputID, cardID: String, questionKey: String) -> UInt64 {
         TaskCardInteractionIdentifiers.waitingID(
             taskID: cardID,
-            requestID: "\(requestID.turnID.turnKey)\u{0}\(requestID.requestKey)",
+            requestID: interactionKey(requestID),
             question: questionKey
         )
+    }
+
+    /// A card spans turns. Only the particular handoff on the applied board can acknowledge a reply.
+    static func replyWait(in presence: AgentPresence, shownBy interaction: TaskCardInteractionSnapshot?) -> UserInputID? {
+        guard let interaction, interaction.kind == .hostHandoff,
+              let turn = presence.currentMainTurn,
+              let action = turn.inputInbox.pendingUserActions.first,
+              AgentObservationReducer.isReplyWait(action.id, on: turn),
+              interaction.waitingID == waitingID(for: action.id, cardID: cardID(for: presence.id),
+                                                 questionKey: action.prompt.message) else { return nil }
+        return action.id
     }
 
     static func approvalInteraction(

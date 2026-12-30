@@ -359,5 +359,33 @@ import SlashVibeDomain
         #expect(!afterEvict.contains { $0.payload == .session(.ended) })
         #expect(probes.value == probesBeforeDeactivate)
     }
+
+    @Test
+    func aDesktopSessionWithoutATranscriptHearsOnceThatItsDialogsClosed() async throws {
+        let closedAt = Self.now.addingTimeInterval(-60)
+        let world = try await ClaudeReadLayerWorld.make(
+            appRunning: MutableAppRunning(true),
+            registryLivePIDs: { [6001] },
+            clock: { Self.now }
+        ) { dirs in
+            try ClaudeReadLayerWorld.writeGuiEntry(
+                dirs: dirs, cliSessionID: Self.defaultSessionName, lastActivityAt: closedAt)
+            try ClaudeReadLayerWorld.writeRegistryEntry(
+                dirs: dirs, pid: 6001, sessionID: Self.defaultSessionName, entrypoint: "claude-desktop",
+                startedAt: Self.now.addingTimeInterval(-3_600), status: "busy", statusUpdatedAt: closedAt)
+        }
+        defer { Task { await world.teardown() } }
+
+        // The registry can deliver before the desktop list has built the session; a later delivery carries the report.
+        try #require(await eventuallyHolds("the closed dialogs are reported") {
+            await world.registrySource.reconcile()
+            return await world.recorder.all().joined().contains { $0.payload == .session(.approvalDialogsClosed) }
+        })
+        await world.reconcileSources()
+        let observations = await world.flatBatches()
+
+        #expect(await world.ingress.isTrackingGuiOnly(sessionKey: Self.defaultSessionName))
+        #expect(observations.filter { $0.payload == .session(.approvalDialogsClosed) }.map(\.occurredAt) == [closedAt])
+    }
 }
 

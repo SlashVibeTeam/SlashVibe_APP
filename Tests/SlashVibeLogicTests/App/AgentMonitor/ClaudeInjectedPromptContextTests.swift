@@ -83,6 +83,7 @@ import SlashVibeApplication
         ("Put it between <system-reminder> and </system-reminder>", "Put it between <system-reminder> and </system-reminder>"),
         ("<bash-input>ls</bash-input><bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>", "ls"),
         ("<agent-message from=\"general-purpose\">\nThe build is green.\n</agent-message>", "The build is green."),
+        ("Another Claude session sent a message:\n<cross-session-message>\nDone.\n</cross-session-message>\n\nA note.", "Done."),
         ("a\n\n\n\nb\n\n    code()", "a\n\n\n\nb\n\n    code()"),
     ])
     func userTypedTextSurvivesAndInjectedTagsDoNot(raw: String, expected: String) {

@@ -21,8 +21,15 @@ public struct SessionListOrderingMemory: Sendable {
     private var activity: [String: Date] = [:]
     private var seenTurns: [String: TurnID] = [:]
     private var freshTriggers: [String: Date] = [:]
-    private var viewedAt: [String: Date] = [:]
+    private var views: [String: DetailView] = [:]
     private var recentKeys: [String: RecentKey] = [:]
+
+    private struct DetailView: Sendable {
+        let date: Date
+        let replyWait: UserInputID?
+        /// The reply reached a detail already open: its hold counts only while that detail stays open.
+        let requiresOpenDetail: Bool
+    }
 
     private struct RecentKey: Sendable {
         var key: Date
@@ -80,14 +87,27 @@ public struct SessionListOrderingMemory: Sendable {
         // Sessions no longer being monitored are no longer recorded.
         for card in Set(activity.keys).subtracting(present) {
             activity[card] = nil; seenTurns[card] = nil; freshTriggers[card] = nil
-            viewedAt[card] = nil; recentKeys[card] = nil
+            views[card] = nil; recentKeys[card] = nil
         }
     }
 
-    /// The detail of this session was opened on the device (the device is authoritative; having seen it on the computer is not synced to the device).
-    public mutating func markViewedOnDevice(cardID: String, at date: Date) {
-        viewedAt[cardID] = date
+    /// The detail of this session was opened on the device (the device is authoritative for ERROR and READY; having seen those on
+    /// the computer is not synced to the device), or a reply wait reached it there; either starts the hold at `date`.
+    public mutating func markViewedOnDevice(cardID: String, at date: Date, replyWait: UserInputID? = nil,
+                                            requiresOpenDetail: Bool = false) {
+        views[cardID] = DetailView(date: date, replyWait: replyWait, requiresOpenDetail: requiresOpenDetail)
     }
+
+    /// A reply that needs its detail open has to be shown there again, for a new hold. The visit's date stays for
+    /// ERROR and READY.
+    mutating func forgetOpenDetailReplies() {
+        for (card, view) in views where view.requiresOpenDetail {
+            views[card] = DetailView(date: view.date, replyWait: nil, requiresOpenDetail: false)
+        }
+    }
+
+    /// The reply wait this session's hold already runs for.
+    func heldReplyWait(cardID: String) -> UserInputID? { views[cardID]?.replyWait }
 
     /// The most recent effective activity: the user submits a new round, the Agent completes or errors, or raises a request needing your attention; take the latest.
     /// Streaming output, tool steps, and continuing execution after approval do not change it.
@@ -105,18 +125,34 @@ public struct SessionListOrderingMemory: Sendable {
 
     /// Whether this ended (completed or failed) round was seen on the device and the retention time has passed.
     public func isViewedOnDevice(_ presence: AgentPresence, completedAt: Date, now: Date) -> Bool {
-        guard let viewed = viewedAt[AgentTaskBoardProjection.cardID(for: presence.id)], viewed >= completedAt else {
+        guard let viewed = views[AgentTaskBoardProjection.cardID(for: presence.id)]?.date, viewed >= completedAt else {
             return false
         }
         return now.timeIntervalSince(viewed) >= Self.readHold
+    }
+
+    /// A delayed summary can postdate the visit. Only a request the device has shown can inherit a hold.
+    /// `openCardID` is the session whose detail the device has open now.
+    public func replyWaitsViewedOnDevice(_ presences: some Collection<AgentPresence>, openCardID: String?,
+                                         now: Date) -> [UserInputID] {
+        presences.compactMap { presence in
+            let card = AgentTaskBoardProjection.cardID(for: presence.id)
+            guard let view = views[card], !view.requiresOpenDetail || card == openCardID,
+                  let seen = view.replyWait,
+                  let turn = presence.currentMainTurn, turn.id == seen.turnID,
+                  AgentObservationReducer.isReplyWait(seen, on: turn),
+                  let request = turn.inputInbox.pendingUserActions.first(where: { $0.id == seen }),
+                  isViewedOnDevice(presence, completedAt: request.requestedAt, now: now) else { return nil }
+            return seen
+        }
     }
 
     /// Wake on the earliest expiry of browsing, read retention, debounce or freshness.
     public func nextChange(after now: Date) -> Date? {
         var candidates: [Date] = []
         if let quietUntil { candidates.append(quietUntil) }
-        for date in viewedAt.values where date.addingTimeInterval(Self.readHold) > now {
-            candidates.append(date.addingTimeInterval(Self.readHold))
+        for view in views.values where view.date.addingTimeInterval(Self.readHold) > now {
+            candidates.append(view.date.addingTimeInterval(Self.readHold))
         }
         for (card, recent) in recentKeys where (activity[card] ?? .distantPast) > recent.key {
             candidates.append(recent.changedAt.addingTimeInterval(Self.moveDebounce))

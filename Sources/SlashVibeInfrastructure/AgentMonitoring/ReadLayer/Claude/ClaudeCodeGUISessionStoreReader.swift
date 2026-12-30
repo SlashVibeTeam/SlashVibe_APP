@@ -26,6 +26,10 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
     /// new CLI session from the fork point and moves the old `cliSessionId` here; its transcript stays on disk at the round
     /// the conversation left it.
     public let priorCliSessionIDs: [String]
+    /// What the entry says about the conversation waiting for the user's reply, from Desktop's `postTurnSummary` and turn state.
+    public let replyWait: ClaudeGUIReplyWait
+    /// Whether the user has opened the conversation on the Mac since its latest turn ended.
+    public let opened: ClaudeGUIOpened
 
     public init(
         sessionID: String,
@@ -36,7 +40,9 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
         createdAt: Date? = nil,
         isArchived: Bool,
         fileURL: URL,
-        priorCliSessionIDs: [String] = []
+        priorCliSessionIDs: [String] = [],
+        replyWait: ClaudeGUIReplyWait = .none,
+        opened: ClaudeGUIOpened = .notSinceTurnEnd
     ) {
         self.sessionID = sessionID
         self.cliSessionID = cliSessionID
@@ -47,6 +53,8 @@ public struct ClaudeCodeGUISessionEntry: Sendable, Equatable {
         self.isArchived = isArchived
         self.fileURL = fileURL
         self.priorCliSessionIDs = priorCliSessionIDs
+        self.replyWait = replyWait
+        self.opened = opened
     }
 }
 
@@ -160,7 +168,9 @@ public struct ClaudeCodeGUISessionStoreReader: @unchecked Sendable {
             isArchived: object["isArchived"] as? Bool ?? false,
             fileURL: url,
             priorCliSessionIDs: (object["priorCliSessionIds"] as? [Any] ?? [])
-                .compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
+                .compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } },
+            replyWait: ClaudeGUIReplyWait.decide(from: object, cliSessionID: cliSessionID),
+            opened: ClaudeGUIOpened.decide(from: object)
         )
     }
 

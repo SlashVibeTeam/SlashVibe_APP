@@ -14,4 +14,7 @@ public enum UserInputResolutionObservation: Sendable, Equatable, Codable {
 
     /// The source only confirms the request is no longer waiting; the specific decision or answer is unknown.
     case resolvedAtSource
+
+    /// The user has seen a reply wait. Only a user action takes it, and the reduction only on a completed turn.
+    case seen
 }

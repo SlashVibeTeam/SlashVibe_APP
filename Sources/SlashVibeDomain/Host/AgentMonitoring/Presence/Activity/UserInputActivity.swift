@@ -296,6 +296,7 @@ public struct UserInputActivity: Sendable, Equatable, Identifiable {
         switch (kind, resolution) {
         case (.approval, .approval), (.question, .questionAnswered),
              (.userAction, .userActionDismissed),
+             (.userAction, .seen),
              (_, .resolvedAtSource):
             return
         default:

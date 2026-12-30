@@ -35,6 +35,12 @@ extension AgentObservationReducer {
                     stashedKey: userInputID, drain: [], in: registry
                 )
             }
+            // A reply wait the user has seen does not come back. A source that places the same reply again, under another
+            // key, dates it no later than that; only a reply that came out afterwards waits again.
+            if Self.isReplyWait(userInputID, on: turn),
+               let seenAt = turn.activityLog.replyWaitSeenAt, observation.occurredAt <= seenAt {
+                return ignore(observation, reason: .duplicate, in: registry)
+            }
             var resolution: UserInputResolution?
             if let stashed = observationState.turnStates[turnID]?.resolutionsWaitingForRequest[userInputID] {
                 resolution = stashed
@@ -88,6 +94,9 @@ extension AgentObservationReducer {
             )
 
         case .resolved(let resolutionObs):
+            if resolutionObs == .seen, !Self.isReplyWait(userInputID, on: turn) {
+                return ignore(observation, reason: .notAReplyWait, in: registry)
+            }
             let resolution = buildResolution(
                 from: resolutionObs, kind: uiObs.kind, occurredAt: observation.occurredAt
             )
@@ -301,6 +310,8 @@ extension AgentObservationReducer {
             return .userActionDismissed(action: action, at: occurredAt)
         case .resolvedAtSource:
             return .resolvedAtSource(at: occurredAt)
+        case .seen:
+            return .seen(at: occurredAt)
         }
     }
 }

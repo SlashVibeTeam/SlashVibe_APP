@@ -48,7 +48,7 @@ EXEMPT_DIRS = [
 # Effective-line ceilings for files above the trigger. A ceiling is a reviewed number: raise or lower it in the change
 # that needs it, and explain the change in the review. Entries for files that no longer exist must be removed.
 FILE_BUDGETS: dict[str, int] = {
-    "Sources/SlashVibeApp/Composition/AppDependencies.swift": 446,
+    "Sources/SlashVibeApp/Composition/AppDependencies.swift": 447,
     "Sources/SlashVibeApp/Features/Dictionary/DictionaryImportOverlayView.swift": 526,
     "Sources/SlashVibeApp/Features/Dictionary/DictionaryPageView.swift": 642,
     "Sources/SlashVibeApp/Features/Onboarding/OnboardingFlowView.swift": 773,
@@ -71,6 +71,7 @@ FILE_BUDGETS: dict[str, int] = {
     "Sources/SlashVibeDeviceRuntimeCore/Transport/POSIXCDCConnection.swift": 473,
     "Sources/SlashVibeInfrastructure/AgentMonitoring/Hooks/HookInstaller.swift": 600,
     "Sources/SlashVibeInfrastructure/AgentMonitoring/Providers/Claude/ClaudeObservationAdapter.swift": 415,
+    "Sources/SlashVibeInfrastructure/AgentMonitoring/ReadLayer/Claude/ClaudeTranscriptIngress.swift": 434,
     "Sources/SlashVibeInfrastructure/AgentMonitoring/ReadLayer/Codex/CodexRolloutParser.swift": 612,
     "Sources/SlashVibeInfrastructure/DevicePlugins/DevicePluginLinkServer.swift": 696,
     "Sources/SlashVibeInfrastructure/Voice/FocusedTextTranscriptPublisher.swift": 657,

@@ -116,6 +116,9 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
         "interactive", "bg", "daemon", "daemon-worker",
     ]
 
+    /// Known values of status (measured on claude 2.1.346 and 2.1.355, design/agents/claude.md "Permission dialogs").
+    private static let calibratedStatuses: Set<String> = ["idle", "busy", "waiting"]
+
     public init(
         directoryURL: URL = AgentMonitorPaths.claudeSessionsRegistryDirectoryURL(),
         projectsRootURL: URL = AgentMonitorPaths.claudeProjectsDirectoryURL(),
@@ -150,9 +153,11 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
         }
         if let rawEntries = lastRead.value {
             let livePIDSet = Set(livePIDs())
-            for entry in rawEntries
-            where Self.isHeld(entry, livePIDSet: livePIDSet, processStartTime: processStartTime) {
-                continuation.yield(manifestEntry(for: entry))
+            let held = rawEntries.filter {
+                Self.isHeld($0, livePIDSet: livePIDSet, processStartTime: processStartTime)
+            }
+            for entry in manifestEntries(for: held) {
+                continuation.yield(entry)
             }
         }
         entrySubscribers[id] = continuation
@@ -304,11 +309,11 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
         logDriftIfNeeded(in: entries)
 
         let livePIDSet = Set(livePIDs())
+        let held = entries.filter {
+            Self.isHeld($0, livePIDSet: livePIDSet, processStartTime: processStartTime)
+        }
         var deliveredSessions = Set<String>()
-        for entry in entries {
-            guard Self.isHeld(
-                entry, livePIDSet: livePIDSet, processStartTime: processStartTime
-            ) else { continue }
+        for (entry, delivery) in zip(held, manifestEntries(for: held)) {
             deliveredSessions.insert(entry.productSessionID)
             if firstAttributionBySession[entry.productSessionID] == nil {
                 firstAttributionBySession[entry.productSessionID] = driver
@@ -319,13 +324,23 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
                     level: .info
                 )
             }
-            deliver(manifestEntry(for: entry))
+            deliver(delivery)
         }
         // The attribution map keeps only currently registered sessions (bounded); the counts keep cumulative values. A rebuilt session entry
         // (reappearing after vanishing) is counted as first discovery again, which is acceptable in diagnostic semantics.
         firstAttributionBySession = firstAttributionBySession.filter {
             deliveredSessions.contains($0.key)
         }
+    }
+
+    /// The manifest form of held entries, in their order. The dialogs of a session count as closed only when every process
+    /// holding it says so: with two, one may be waiting while the other is idle.
+    private func manifestEntries(for held: [ClaudeSessionRegistryEntry]) -> [SessionManifestEntry] {
+        let closedAt = Dictionary(grouping: held, by: \.productSessionID).compactMapValues { processes -> Date? in
+            let times = processes.compactMap(\.approvalDialogsClosedAt)
+            return times.count == processes.count ? times.max() : nil
+        }
+        return held.map { manifestEntry(for: $0, approvalDialogsClosedAt: closedAt[$0.productSessionID]) }
     }
 
     /// Holding judgment (the sole criterion of the delivery surface: shared by reconcile and subscription replay).
@@ -339,7 +354,7 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
             && ClaudeSessionHolding.isSameProcessGeneration(entry, processStartTime: processStartTime)
     }
 
-    /// Drift observation (isolated section, no IO): entrypoint / kind outside the calibrated value domain → warning
+    /// Drift observation (isolated section, no IO): entrypoint / kind / status outside the calibrated value domain → warning
     /// (the entry is still let through under the blacklist policy, and the warning prompts recalibration); each new version value → info
     /// (a new CLI version is on the scene and the judgment-logic calibration needs re-checking). Each value reported once.
     private func logDriftIfNeeded(in entries: [ClaudeSessionRegistryEntry]) {
@@ -358,6 +373,15 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
                reportedDrift.insert("kind:\(kind)").inserted {
                 SlashVibeLog.log(
                     "registry.drift unknown kind=\(kind) (admitted; recalibrate filter domains)",
+                    category: .agent,
+                    level: .warning
+                )
+            }
+            if let status = entry.status,
+               !Self.calibratedStatuses.contains(status),
+               reportedDrift.insert("status:\(status)").inserted {
+                SlashVibeLog.log(
+                    "registry.drift unknown status=\(status) (dialog state left unknown; recalibrate)",
                     category: .agent,
                     level: .warning
                 )
@@ -417,7 +441,9 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
         )
     }
 
-    private func manifestEntry(for entry: ClaudeSessionRegistryEntry) -> SessionManifestEntry {
+    private func manifestEntry(
+        for entry: ClaudeSessionRegistryEntry, approvalDialogsClosedAt: Date?
+    ) -> SessionManifestEntry {
         SessionManifestEntry(
             sessionID: SessionID(product: .claudeCode, productSessionID: entry.productSessionID),
             title: entry.name,
@@ -428,7 +454,8 @@ public actor ClaudeSessionRegistryOwner: SessionManifestSourceOwner {
                 projectsRoot: projectsRootURL,
                 fileManager: fileManager
             ),
-            isArchived: false
+            isArchived: false,
+            approvalDialogsClosedAt: approvalDialogsClosedAt
         )
     }
 

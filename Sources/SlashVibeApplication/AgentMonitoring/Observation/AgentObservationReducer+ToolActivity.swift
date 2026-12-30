@@ -30,11 +30,14 @@ extension AgentObservationReducer {
             }
             // Late terminal activity fills in history (design/reduction.md "Activity"): when the turn is terminal,
             // a late .ended / .failed of an existing tool is let through, for the merge rules to handle (for example,
-            // the .aborted placeholder produced by force-close is refined by the real terminal state). A new activity
-            // start and late updates of userInput are still rejected — UserInput has already been terminated by the terminalizer
-            // as resolvedAtSource.
+            // the .aborted placeholder produced by force-close is refined by the real terminal state), and it closes a
+            // plan approval the completed turn kept. A new activity start is still rejected, and so is every user-input
+            // update but those of a reply wait (`acceptsAfterTurnEnd`).
             if case .tool = activityObs, isTerminalUpdate, existsInLog {
                 // fall through to reduceTool
+            } else if case .userInput(let uiObs) = activityObs,
+                      Self.acceptsAfterTurnEnd(uiObs, turn: turn) {
+                // fall through to reduceUserInput
             } else {
                 return ignore(observation, reason: .turnAlreadyTerminal, in: registry)
             }
@@ -56,6 +59,29 @@ extension AgentObservationReducer {
         }
     }
 
+    /// A reply wait: the agent ended its turn waiting for the user's reply, asked as a user action on the completed turn
+    /// under a reply-wait key (design/reduction.md "How a turn ends"). The turn's end and the session's end do not answer
+    /// it; the user seeing it does (`UserInputResolution.seen`). Any other user action there, such as an MCP request that
+    /// arrives late, is none.
+    static func isReplyWait(_ id: UserInputID, on turn: Turn) -> Bool {
+        guard case .completed = turn.state else { return false }
+        return id.kind == .userAction && id.requestKey.hasPrefix(UserActionRequest.replyWaitKeyPrefix)
+    }
+
+    /// The user-input updates a terminal turn still takes: a reply wait, and its resolution while it is pending.
+    static func acceptsAfterTurnEnd(_ uiObs: UserInputActivityObservation, turn: Turn) -> Bool {
+        let id = UserInputID(turnID: turn.id, kind: uiObs.kind, requestKey: uiObs.requestKey)
+        guard isReplyWait(id, on: turn) else { return false }
+        switch uiObs.update {
+        case .requested:
+            return true
+        case .resolved:
+            return turn.activityLog.findUserInput(activityID: id.activityID)?.isPending == true
+        case .questionAnswers:
+            return false
+        }
+    }
+
     static func reduceTool(
         _ observation: AgentObservation,
         turnID: TurnID,
@@ -66,11 +92,6 @@ extension AgentObservationReducer {
         in registry: AgentPresenceIndex
     ) -> AgentObservationReduction {
         let activityID = TurnActivityID(turnID: turnID, kind: .tool, activityKey: toolObs.activityKey)
-        // Permission→Tool: requestKey == tool activityKey. Source-resolve only when the Tool is *terminal* and a
-        // pending Approval already exists; Pre/started never declares approved and writes no tombstone.
-        let linkedApprovalID = UserInputID(
-            turnID: turnID, kind: .approval, requestKey: toolObs.activityKey
-        )
 
         switch toolObs.update {
         case .started(let operation):
@@ -81,39 +102,29 @@ extension AgentObservationReducer {
                 return commitTool(
                     observation, tool: existing, turn: turn, observationState: observationState,
                     presence: presence, changed: false, clearStashedTerminal: false,
-                    stashedKey: activityID, resolveLinkedApprovalIfTerminal: false,
-                    linkedApprovalID: linkedApprovalID, in: registry
+                    stashedKey: activityID, in: registry
                 )
             }
             let stashed = observationState.turnStates[turnID]?.terminalsWaitingForStart[activityID]
             let state: ExecutionActivityState = stashed ?? .running
-            let existingApproval = turn.activityLog.findUserInput(
-                activityID: linkedApprovalID.activityID
-            )
-            let approvalRequestID: UserInputID? = (existingApproval?.request.kind == .approval)
-                ? linkedApprovalID : nil
+            // Permission→Tool back-pointer: a hook approval bound to this tool has requestKey == activityKey.
+            let boundApprovalID = UserInputID(turnID: turnID, kind: .approval, requestKey: toolObs.activityKey)
+            let approvalRequestID: UserInputID? =
+                turn.activityLog.findUserInput(activityID: boundApprovalID.activityID) != nil ? boundApprovalID : nil
             let tool = ToolActivity(
                 id: activityID, startedAt: observation.occurredAt,
                 operation: operation, approvalRequestID: approvalRequestID, state: state
             )
-            // Only when started carries an already stashed terminal does the commit resolve the approval.
-            let shouldResolve: Bool = {
-                guard let stashed else { return false }
-                if case .running = stashed { return false }
-                return true
-            }()
             return commitTool(
                 observation, tool: tool, turn: turn, observationState: observationState,
                 presence: presence, changed: true, clearStashedTerminal: true,
-                stashedKey: activityID, resolveLinkedApprovalIfTerminal: shouldResolve,
-                linkedApprovalID: linkedApprovalID, in: registry
+                stashedKey: activityID, in: registry
             )
 
         case .ended:
             return applyToolTerminal(
                 observation, activityID: activityID, turn: turn,
                 terminal: .ended(at: observation.occurredAt),
-                linkedApprovalID: linkedApprovalID,
                 observationState: observationState, presence: presence,
                 in: registry
             )
@@ -122,7 +133,6 @@ extension AgentObservationReducer {
             return applyToolTerminal(
                 observation, activityID: activityID, turn: turn,
                 terminal: .failed(at: observation.occurredAt, summary: text),
-                linkedApprovalID: linkedApprovalID,
                 observationState: observationState, presence: presence,
                 in: registry
             )
@@ -134,7 +144,6 @@ extension AgentObservationReducer {
         activityID: TurnActivityID,
         turn: Turn,
         terminal: ExecutionActivityState,
-        linkedApprovalID: UserInputID,
         observationState: SessionObservationState,
         presence: AgentPresence,
         in registry: AgentPresenceIndex
@@ -148,8 +157,7 @@ extension AgentObservationReducer {
             return commitTool(
                 observation, tool: tool, turn: turn, observationState: observationState,
                 presence: presence, changed: true, clearStashedTerminal: false,
-                stashedKey: activityID, resolveLinkedApprovalIfTerminal: true,
-                linkedApprovalID: linkedApprovalID, in: registry
+                stashedKey: activityID, in: registry
             )
         }
         return stashTerminal(
@@ -168,26 +176,18 @@ extension AgentObservationReducer {
         changed: Bool,
         clearStashedTerminal: Bool,
         stashedKey: TurnActivityID,
-        resolveLinkedApprovalIfTerminal: Bool,
-        linkedApprovalID: UserInputID,
         in registry: AgentPresenceIndex
     ) -> AgentObservationReduction {
         var log = turn.activityLog
         log.upsert(.tool(tool))
 
-        // Mark resolvedAtSource only when this commit corresponds to a Tool terminal (or started merged a terminal that arrived first) and
-        // the Approval already exists and is still pending.
-        // Writing a resolution tombstone is forbidden when the Approval has not yet appeared (Codex: Pre earlier than a still-blocking Perm).
+        // A finished tool closes every pending request it gates (design/reduction.md "Requests"); a running one closes
+        // nothing. A request that has not appeared yet gets no tombstone: a tool start can precede a still-blocking
+        // permission request.
         var drainIDs: Set<UserInputID> = []
-        if resolveLinkedApprovalIfTerminal,
-           let input = log.findUserInput(activityID: linkedApprovalID.activityID),
-           case .approval(let approval) = input.request,
-           approval.resolutionAuthority == .toolOrSource {
-            if log.resolveUserInput(
-                id: linkedApprovalID,
-                resolution: .resolvedAtSource(at: observation.occurredAt)
-            ) {
-                drainIDs.insert(linkedApprovalID)
+        if tool.state.isTerminal {
+            drainIDs = log.resolvePendingUserInputs(at: observation.occurredAt) {
+                $0.gatingToolActivityKey == tool.id.activityKey
             }
         }
 

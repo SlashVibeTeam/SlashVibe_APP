@@ -392,15 +392,7 @@ extension AgentObservationReducer {
             rejudgeLog.forceCloseRunningTools(at: observation.occurredAt)
             // `.completed` deliberately keeps plan approvals pending (the user may not have handled them);
             // once the turn is re-judged to aborted, they can no longer be handled and must be resolved here.
-            var drained: Set<UserInputID> = []
-            for request in rejudgeLog.inputInbox.requests {
-                if rejudgeLog.resolveUserInput(
-                    id: request.id,
-                    resolution: .resolvedAtSource(at: observation.occurredAt)
-                ) {
-                    drained.insert(request.id)
-                }
-            }
+            let drained = rejudgeLog.resolvePendingUserInputs(at: observation.occurredAt)
             nextTurn.activityLog = rejudgeLog
 
             var state = observationState

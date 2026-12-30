@@ -64,10 +64,10 @@ struct ClaudeComposerSearch {
         return !Task.isCancelled
     }
 
-    private func containingWebAreaURL(_ element: AXUIElement) -> URL? {
+    func containingWebAreaURL(_ element: AXUIElement, deadline: ContinuousClock.Instant? = nil) -> URL? {
         var node = element
         for _ in 0..<32 {
-            guard !Task.isCancelled else { return nil }
+            guard !Task.isCancelled, deadline.map({ ContinuousClock.now < $0 }) != false else { return nil }
             if attribute(node, kAXRoleAttribute) as? String == "AXWebArea" {
                 let rawURL = attribute(node, kAXURLAttribute)
                 return (rawURL as? URL) ?? (rawURL as? String).flatMap(URL.init(string:))
@@ -84,12 +84,77 @@ struct ClaudeComposerSearch {
     }
 }
 
+extension ClaudeConversationSight {
+    /// What the Mac shows now of the conversation the desktop app lists as `guiSessionID`.
+    public static func read(guiSessionID: String) async -> ClaudeConversationSight {
+        await ClaudeDesktopSessionFocus.sight(guiSessionID: guiSessionID)
+    }
+
+    /// One element each time the desktop app becomes the frontmost app, for as long as the stream is consumed. Activations
+    /// that arrive while the consumer is busy count once.
+    public static func claudeActivations() -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let center = NSWorkspace.shared.notificationCenter
+            nonisolated(unsafe) let observer = center.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil
+            ) { notification in
+                let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                if app?.bundleIdentifier == AgentAppRunningDetector.claudeDesktopBundleIdentifier { continuation.yield() }
+            }
+            continuation.onTermination = { _ in NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        }
+    }
+}
+
 enum ClaudeDesktopSessionFocus {
     static func matchesSession(contextURL: URL, guiSessionID: String) -> Bool {
         let sessionID = guiSessionID.hasPrefix("local_") ? guiSessionID : "local_\(guiSessionID)"
         let isClaudeContext = contextURL.scheme == "https" && contextURL.host == "claude.ai"
             || contextURL.scheme == "app" && contextURL.host == "localhost"
         return isClaudeContext && contextURL.path == "/epitaxy/\(sessionID)"
+    }
+
+    /// Whether the conversation is what the user is looking at. It only reads and never prompts for a permission; the
+    /// walk to the focused page gives up after half a second.
+    @concurrent
+    fileprivate static func sight(guiSessionID: String) async -> ClaudeConversationSight {
+        let app = NSWorkspace.shared.frontmostApplication
+        return sight(
+            guiSessionID: guiSessionID, login: CGSessionCopyCurrentDictionary() as? [String: Any],
+            displays: try? HostDisplayPowerMonitor.readSystemState(),
+            frontmostBundleID: app?.bundleIdentifier, trusted: AXIsProcessTrusted(),
+            pageURL: { app.flatMap { focusedPageURL(pid: $0.processIdentifier) } })
+    }
+
+    /// In front means Claude is frontmost with its focus inside this conversation's page, on a screen that is neither
+    /// locked nor asleep; a nil reading is unreadable. `pageURL` is asked only when everything else allows it.
+    static func sight(
+        guiSessionID: String, login: [String: Any]?, displays: HostDisplayPowerState?,
+        frontmostBundleID: String?, trusted: Bool, pageURL: () -> URL?
+    ) -> ClaudeConversationSight {
+        guard let login else { return .notSeen(reason: "the screen lock state is unreadable") }
+        // The key is there only while the screen is locked.
+        if let locked = login["CGSSessionScreenIsLocked"], (locked as? Bool) != false {
+            return .notSeen(reason: "the screen is locked")
+        }
+        guard let displays else { return .notSeen(reason: "the display power state is unreadable") }
+        guard displays == .awake else { return .notSeen(reason: "the displays are asleep") }
+        guard frontmostBundleID == AgentAppRunningDetector.claudeDesktopBundleIdentifier else {
+            return .notSeen(reason: "Claude is not frontmost")
+        }
+        guard trusted else { return .notSeen(reason: "Accessibility permission is missing") }
+        guard let url = pageURL() else { return .notSeen(reason: "the focused page could not be read") }
+        return matchesSession(contextURL: url, guiSessionID: guiSessionID)
+            ? .inFront : .notSeen(reason: "Claude shows another page")
+    }
+
+    private static func focusedPageURL(pid: pid_t) -> URL? {
+        let search = composerSearch
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+        guard let focused = search.element(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute) else {
+            return nil
+        }
+        return search.containingWebAreaURL(focused, deadline: deadline)
     }
 
     static func acceptsComposer(role: String?, enabled: Bool?, valueSettable: Bool,
@@ -131,15 +196,19 @@ enum ClaudeDesktopSessionFocus {
         }
     }
 
-    private static func focusComposer(pid: pid_t, guiSessionID: String) -> Bool {
-        let app = AXUIElementCreateApplication(pid)
-        let search = ClaudeComposerSearch(
+    private static var composerSearch: ClaudeComposerSearch {
+        ClaudeComposerSearch(
             attribute: { attribute($0, $1) },
             frame: { node in
                 AXUIElementSetMessagingTimeout(node, 0.1)
                 return ConversationScrollTargetResolver.frame(node)
             },
             valueIsSettable: { valueIsSettable($0) })
+    }
+
+    private static func focusComposer(pid: pid_t, guiSessionID: String) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        let search = composerSearch
         guard let window = search.element(app, kAXFocusedWindowAttribute) else { return false }
         if let focused = search.element(app, kAXFocusedUIElementAttribute),
            search.canFocus(focused, in: window, app: app, guiSessionID: guiSessionID) {

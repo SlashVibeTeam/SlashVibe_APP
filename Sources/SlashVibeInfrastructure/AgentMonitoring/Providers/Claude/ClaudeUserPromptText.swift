@@ -45,9 +45,13 @@ enum ClaudeUserPromptText {
     /// HTML comments the desktop app puts before a reply to a quoted message, removed with their content.
     static let commentPrefixes = ["<!-- reply"]
 
+    /// The sentence a transcript puts before a message from another Claude session; instructions to the model follow the
+    /// message. The hook carries the message element alone.
+    static let peerMessageLead = "Another Claude session sent a message:"
+
     /// Nil when nothing the user typed is left.
     static func userText(from raw: String?) -> String? {
-        guard let raw else { return nil }
+        guard let raw = raw.map(withoutPeerFraming) else { return nil }
         var text = removingInjectedContext(from: raw)
         if text != raw {
             // Removed elements leave runs of blank lines behind.
@@ -56,6 +60,16 @@ enum ClaudeUserPromptText {
         }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
+    }
+
+    /// Only the message element of a framed peer prompt; any other text unchanged.
+    private static func withoutPeerFraming(_ raw: String) -> String {
+        guard raw.hasPrefix(peerMessageLead) else { return raw }
+        let start = raw.index(raw.startIndex, offsetBy: peerMessageLead.count)
+        guard let open = raw[start...].firstIndex(where: { !$0.isWhitespace }), raw[open] == "<",
+              let tag = tag(in: raw, at: open), ["agent-message", "cross-session-message"].contains(tag.name),
+              let end = closingTagEnd(of: tag.name, in: raw, from: tag.end) else { return raw }
+        return String(raw[open..<end])
     }
 
     private static func removingInjectedContext(from raw: String) -> String {

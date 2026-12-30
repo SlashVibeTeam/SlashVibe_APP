@@ -60,13 +60,19 @@ struct AgentTaskBoardProjectionTests {
             sessionKey: "fresh", title: "Fresh", lastActivityAt: now,
             state: .completed(TurnCompletion(endedAt: now.addingTimeInterval(1)))
         )
+        // Completed after the connection like Fresh, but the user has seen the reply it waited with.
+        let seen = presence(
+            sessionKey: "seen", title: "Seen", lastActivityAt: now,
+            state: .completed(TurnCompletion(endedAt: now.addingTimeInterval(1))),
+            replyWaitSeenAt: now.addingTimeInterval(2)
+        )
         let board = AgentTaskBoardProjection(readyCompletionAfter: now, ordering: .needsYouFirst).makeTaskBoard(
-            from: snapshot([history, working, fresh]),
-            previousOrder: ["codex:history", "codex:working", "codex:fresh"],
+            from: snapshot([history, working, fresh, seen]),
+            previousOrder: ["codex:history", "codex:working", "codex:fresh", "codex:seen"],
             generatedAt: now.addingTimeInterval(100)
         )
-        #expect(board.cards.map(\.title) == ["Fresh", "Working", "History"])
-        #expect(board.cards.map(\.boardState) == [.check, .run, .idle])
+        #expect(board.cards.map(\.title) == ["Fresh", "Working", "Seen", "History"])
+        #expect(board.cards.map(\.boardState) == [.check, .run, .idle, .idle])
         #expect(board.cards.last?.progressText == "Idle")
         #expect(history.status == .completed)
     }
@@ -908,7 +914,8 @@ struct AgentTaskBoardProjectionTests {
         lastActivityAt: Date,
         state: TurnState? = nil,
         requiresApproval: Bool = false,
-        requiresPlanApproval: Bool = false
+        requiresPlanApproval: Bool = false,
+        replyWaitSeenAt: Date? = nil
     ) -> AgentPresence {
         let sessionID = SessionID(product: .codex, productSessionID: sessionKey)
         let turnID = TurnID(sessionID: sessionID, turnKey: "turn-\(sessionKey)")
@@ -940,6 +947,13 @@ struct AgentTaskBoardProjectionTests {
                 turnID: turnID,
                 activities: [.userInput(UserInputActivity(request: .approval(request)))]
             )
+        } else if let replyWaitSeenAt {
+            let request = UserActionRequest(
+                id: UserInputID(turnID: turnID, kind: .userAction, requestKey: "claude-reply-wait:\(sessionKey)#1"),
+                requestedAt: lastActivityAt, server: "Claude", responseCapability: .sourceOnly,
+                prompt: UserActionPrompt(message: "Which database?", destination: .mainWindow))
+            activityLog = TurnActivityLog(turnID: turnID, activities: [.userInput(UserInputActivity(
+                request: .userAction(request), resolution: .seen(at: replyWaitSeenAt)))])
         } else {
             activityLog = TurnActivityLog(turnID: turnID)
         }
