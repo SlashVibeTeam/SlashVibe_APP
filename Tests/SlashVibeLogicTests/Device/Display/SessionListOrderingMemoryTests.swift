@@ -139,7 +139,43 @@ struct SessionListOrderingMemoryTests {
         #expect(titles(ordering, memory, [working, error], now: launch.addingTimeInterval(35)) == settled)
     }
 
-    /// A WAITING session seen on the device keeps its tier; it counts as handled only once answered.
+    /// A reply wait counts as seen once its detail has been on the device for the READY hold; a form asked while a turn
+    /// runs, and a reply wait whose detail was not opened, stay waiting.
+    @Test
+    func onlyTheReplyWaitViewedOnTheDeviceIsSeenAndOnlyAfterFiveSeconds() {
+        let replied = TurnState.completed(TurnCompletion(endedAt: launch.addingTimeInterval(10)))
+        let viewed = presence("viewed", startedAt: launch, state: replied, askingAt: launch.addingTimeInterval(10))
+        let unopened = presence("unopened", startedAt: launch, state: replied, askingAt: launch.addingTimeInterval(10))
+        let form = presence("form", startedAt: launch, askingAt: launch.addingTimeInterval(10))
+        let sessions = [viewed, unopened, form]
+        var memory = SessionListOrderingMemory(startedAt: launch)
+        memory.observe(sessions, now: launch.addingTimeInterval(30))
+        for session in [viewed, form] {
+            memory.markViewedOnDevice(cardID: card(session), at: launch.addingTimeInterval(30),
+                                      replyWait: session.inputInbox.pendingUserActions.first?.id)
+        }
+
+        #expect(memory.replyWaitsViewedOnDevice(sessions, openCardID: nil, now: launch.addingTimeInterval(34)).isEmpty)
+        #expect(memory.replyWaitsViewedOnDevice(sessions, openCardID: nil, now: launch.addingTimeInterval(35))
+            == viewed.inputInbox.pendingUserActions.map(\.id))
+    }
+
+    @Test(.bug(id: "reply-wait-stale-detail", "A late summary inherited the previous detail's read time"))
+    func aSummaryAddedAfterViewingACompletedCardNeedsItsOwnVisit() {
+        let reply = launch.addingTimeInterval(10)
+        let completed = TurnState.completed(TurnCompletion(endedAt: reply))
+        let before = presence("session", startedAt: launch, state: completed)
+        let after = presence("session", startedAt: launch, state: completed, askingAt: reply)
+        var memory = SessionListOrderingMemory(startedAt: launch)
+        memory.observe([before], now: reply)
+        memory.markViewedOnDevice(cardID: card(before), at: reply.addingTimeInterval(1))
+        memory.observe([after], now: reply.addingTimeInterval(2))
+
+        #expect(memory.replyWaitsViewedOnDevice([after], openCardID: nil, now: reply.addingTimeInterval(8)).isEmpty)
+    }
+
+    /// A WAITING session that is not a reply wait keeps its tier when seen on the device; it counts as handled only once
+    /// answered.
     @Test
     func aWaitingSessionViewedOnTheDeviceKeepsItsTier() {
         let waiting = presence("waiting", startedAt: launch, waitingAt: launch.addingTimeInterval(10))
@@ -252,7 +288,7 @@ struct SessionListOrderingMemoryTests {
     private func card(_ presence: AgentPresence) -> String { AgentTaskBoardProjection.cardID(for: presence.id) }
 
     private func presence(_ key: String, startedAt: Date, turnKey: String = "t1", state: TurnState? = nil,
-                          waitingAt: Date? = nil, lastWorkingAt: Date? = nil) -> AgentPresence {
+                          waitingAt: Date? = nil, askingAt: Date? = nil, lastWorkingAt: Date? = nil) -> AgentPresence {
         let sessionID = SessionID(product: .codex, productSessionID: key)
         let turnID = TurnID(sessionID: sessionID, turnKey: turnKey)
         var activities: [TurnActivity] = []
@@ -262,6 +298,15 @@ struct SessionListOrderingMemoryTests {
                 requestedAt: waitingAt, toolActivityKey: "approval-\(key)", responseCapability: .sourceOnly,
                 prompt: ApprovalPrompt(operation: .shell(command: "true")))
             activities = [.userInput(UserInputActivity(request: .approval(request)))]
+        }
+        if let askingAt {
+            // An ended turn asks with its reply; a running one asks through an MCP form.
+            let requestKey = state == nil ? "claude-elicitation-batch:\(key)" : "claude-reply-wait:\(key)#1"
+            let request = UserActionRequest(
+                id: UserInputID(turnID: turnID, kind: .userAction, requestKey: requestKey),
+                requestedAt: askingAt, server: "Claude", responseCapability: .sourceOnly,
+                prompt: UserActionPrompt(message: "Which database?", destination: .mainWindow))
+            activities.append(.userInput(UserInputActivity(request: .userAction(request))))
         }
         return AgentPresence(
             session: SessionDescriptor(id: sessionID, title: key),

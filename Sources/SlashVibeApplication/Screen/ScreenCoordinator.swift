@@ -75,6 +75,8 @@ public actor ScreenCoordinator {
     /// Session list ordering memory (freshness, effective activity, device-read, debounce); in memory only.
     private var orderingMemory = SessionListOrderingMemory()
     private var orderingWakeTask: Task<Void, Never>?
+    /// The Mac's displays, which the device's backlight follows. It outlives `stop()`: the monitor reports only changes.
+    private var hostDisplayPower: HostDisplayPowerState?
     private let logHandler: @Sendable (String, LogLevel) -> Void
     private var screenEndpointPolicy: DeviceEndpointPolicy
 
@@ -350,21 +352,74 @@ public actor ScreenCoordinator {
         scheduleSnapshotRebuild(reason: "session-ordering", forceSend: false)
     }
 
+    /// The device blanks with the Mac's displays and stays on its page without reporting navigation; only a known
+    /// `.asleep` does that. Waking shows the open detail again, so a hold that needs it open starts over.
+    public func setHostDisplayPower(_ state: HostDisplayPowerState) {
+        let woke = hostDisplayPower == .asleep && state == .awake
+        hostDisplayPower = state
+        guard woke else { return }
+        orderingMemory.forgetOpenDetailReplies()
+        holdReplyWaitAppliedToOpenDetail()
+    }
+
     private func noteDeviceInput(now: Date = Date()) {
         orderingMemory.noteDeviceInput(at: now)
         scheduleOrderingWake(now: now)
     }
 
-    /// Opening a session's detail on the device counts as having seen it on the device (read state on the computer is not synced to the device).
+    /// A reply wait is seen after READY's hold. One on the snapshot its detail was opened on needs no more, also once the
+    /// user has left; one applied to a detail already open counts only while that detail stays open and lit. The ordering
+    /// wake brings the rebuild that finds it. The monitor owns that record, and reporting a wait again before its next
+    /// snapshot changes nothing.
+    private func reportReplyWaitsSeenOnDevice(now: Date) {
+        guard let responsePort else { return }
+        for requestID in orderingMemory.replyWaitsViewedOnDevice(
+            agentMonitorSnapshot.presences.values, openCardID: sessionOnOpenDetail?.card, now: now) {
+            Task { await responsePort.resolveSeenReplyWait(requestID) }
+        }
+    }
+
+    /// Opening a session's detail on the device counts as having seen it on the device. Read state on the computer does not
+    /// move ERROR or READY; only a reply wait is ended by it, at its source.
     private func markDetailViewedOnDevice(_ state: DisplayNavigationState) {
-        guard state.page == .detail else { return }
+        guard state.page == .detail, let session = monitoredSession(taskID: state.detailTaskID) else { return }
+        let bindings = questionWorkflow.bindings
+        let opened = AgentTaskBoardProjection.replyWait(in: session.presence, shownBy: bindings.binding(for: state))
+        let added = opened == nil
+            ? AgentTaskBoardProjection.replyWait(in: session.presence, shownBy: bindings.latestBinding(for: state)) : nil
+        orderingMemory.markViewedOnDevice(cardID: session.card, at: Date(), replyWait: opened ?? added,
+                                          requiresOpenDetail: added != nil)
+    }
+
+    /// The device applied a snapshot under its open detail. A reply wait first shown there starts its hold now; no
+    /// navigation report follows to start it. A detail that no longer shows the reply, another request covering it, drops
+    /// that hold, so the reply shown again starts a new one.
+    private func holdReplyWaitAppliedToOpenDetail() {
+        guard let session = sessionOnOpenDetail else { return }
+        let shown = questionWorkflow.bindings.binding(forTaskID: TaskCardInteractionIdentifiers.taskID(for: session.card))
+        guard let reply = AgentTaskBoardProjection.replyWait(in: session.presence, shownBy: shown) else {
+            orderingMemory.forgetOpenDetailReplies()
+            return
+        }
+        guard orderingMemory.heldReplyWait(cardID: session.card) != reply else { return }
+        let now = Date()
+        orderingMemory.markViewedOnDevice(cardID: session.card, at: now, replyWait: reply, requiresOpenDetail: true)
+        scheduleOrderingWake(now: now)
+    }
+
+    /// The session whose detail the device is showing now: none on the tutorial's board or a blanked device.
+    private var sessionOnOpenDetail: (presence: AgentPresence, card: String)? {
+        guard hostDisplayPower != .asleep, inputs.binding.grant?.tutorial == false,
+              let state = snapshot.navigationState, state.page == .detail else { return nil }
+        return monitoredSession(taskID: state.detailTaskID)
+    }
+
+    private func monitoredSession(taskID: UInt64) -> (presence: AgentPresence, card: String)? {
         for presence in agentMonitorSnapshot.presences.values {
             let card = AgentTaskBoardProjection.cardID(for: presence.id)
-            if TaskCardInteractionIdentifiers.taskID(for: card) == state.detailTaskID {
-                orderingMemory.markViewedOnDevice(cardID: card, at: Date())
-                return
-            }
+            if TaskCardInteractionIdentifiers.taskID(for: card) == taskID { return (presence, card) }
         }
+        return nil
     }
 
     private func scheduleOrderingWake(now: Date) {
@@ -413,6 +468,7 @@ public actor ScreenCoordinator {
         if let input = inputs.binding.takeLastDeviceInput() { orderingMemory.noteDeviceInput(at: input) }
         let now = Date()
         orderingMemory.observe(agentMonitorSnapshot.presences.values, now: now)
+        reportReplyWaitsSeenOnDevice(now: now)
         let browsing = orderingMemory.isBrowsing(detailVisible: snapshot.navigationState?.page == .detail, now: now)
         scheduleOrderingWake(now: now)
         displayRequests.submit(reason: reason, force: forceSend, content: .init(
@@ -445,6 +501,7 @@ public actor ScreenCoordinator {
         }
         inputs.binding.recordVoiceTargets(voiceTargets, for: grant)
         questionWorkflow.bindings = bindings
+        holdReplyWaitAppliedToOpenDetail()
         if grant.tutorial {
             inputs.enqueue(on: self) { screen in
                 guard let active = screen.inputs.binding.grant, active.tutorial,
@@ -531,7 +588,7 @@ public actor ScreenCoordinator {
                         + "snapshot=\(state.viewedSnapshotNumber)",
                     .info
                 )
-                markDetailViewedOnDevice(state)
+                if !grant.tutorial { markDetailViewedOnDevice(state) }
                 noteDeviceInput()
             }
             publish { $0.navigationState = state }

@@ -176,7 +176,8 @@ public struct AgentTaskBoardProjection: Sendable {
 
     /// Tier: 0 ERROR, 1 WAITING, 2 READY, 3 WORKING, 4 IDLE, 5 UNKNOWN (stopped, result unknown).
     /// Seen on the device counts as handled: ERROR and READY stay in place for `SessionListOrderingMemory.readHold`
-    /// after this round's result was seen, then drop to IDLE; WAITING does not drop when seen, only once answered.
+    /// after this round's result was seen, then drop to IDLE. A reply wait drops the same way: the Screen reports it seen,
+    /// and its turn then reads as IDLE. Every other WAITING stays until answered.
     private func attentionTier(of presence: AgentPresence, now: Date) -> Int {
         switch screenStatus(for: presence) {
         case .failed: return isViewedOnDevice(presence, now: now) ? 4 : 0

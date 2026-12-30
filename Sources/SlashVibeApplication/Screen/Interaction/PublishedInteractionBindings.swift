@@ -34,6 +34,20 @@ struct PublishedInteractionBindings: Equatable {
         interactionsByTaskID[taskID]
     }
 
+    func binding(for detail: DisplayNavigationState) -> TaskCardInteractionSnapshot? {
+        guard detail.page == .detail, detail.viewedSnapshotNumber != 0,
+              shows(taskID: detail.detailTaskID, snapshotNumber: detail.viewedSnapshotNumber) else { return nil }
+        return binding(forTaskID: detail.detailTaskID)
+    }
+
+    /// The interaction applied now, for a detail report that names this or an earlier applied snapshot. A commit can be
+    /// handled before the report of a detail opened just ahead of it, so this is wider than `binding(for:)`.
+    func latestBinding(for detail: DisplayNavigationState) -> TaskCardInteractionSnapshot? {
+        guard detail.page == .detail, detail.viewedSnapshotNumber != 0,
+              let latestSequence, detail.viewedSnapshotNumber <= latestSequence else { return nil }
+        return binding(forTaskID: detail.detailTaskID)
+    }
+
     func binding(for action: ScreenSemanticInteractionAction) -> TaskCardInteractionSnapshot? {
         guard let interaction = binding(forTaskID: action.taskID) else { return nil }
         // A legacy mirror sends a stable option ID. A bitmap always needs its applied order.

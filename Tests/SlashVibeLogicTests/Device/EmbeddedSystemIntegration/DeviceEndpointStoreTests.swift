@@ -1696,6 +1696,272 @@ struct DeviceEndpointStoreTests {
         await coordinator.stop()
     }
 
+    /// Only the reply wait whose own detail was opened on the device is cleared, and only once the read hold has passed,
+    /// also when the user has gone back to the list by then.
+    @Test(.bug(id: "reply-wait-stale-detail", "An old detail cleared an unseen reply in the same session"))
+    func replyWaitOpenedOnTheDeviceIsClearedAfterTheHoldAndNoOtherIs() async throws {
+        let screen = try await startReplyWaitScreen()
+        let opened = replyWaitPresence(sessionKey: "opened")
+        let unopened = replyWaitPresence(sessionKey: "unopened")
+        let oldTurn = replyWaitPresence(sessionKey: "same-card")
+        let nextTurn = replyWaitPresence(sessionKey: "same-card", turnKey: "next")
+        let prior = replyWaitPresence(sessionKey: "replaced")
+        let later = replyWaitPresence(sessionKey: "replaced", requestKey: "claude-reply-wait:line-a2#1")
+        let noNumber = replyWaitPresence(sessionKey: "missing-number")
+        let stale = replyWaitPresence(sessionKey: "stale-number")
+
+        func visit(_ presence: AgentPresence, on number: UInt64) async {
+            await screen.open(presence, on: number)
+            await screen.leave()
+        }
+
+        await screen.show(oldTurn, prior)
+        try await screen.apply(71)
+        await visit(prior, on: 71)
+
+        // An older detail can arrive after the Mac observes another turn with the same question and request key.
+        // A delayed request on the first turn can also arrive during the hold.
+        await screen.show(opened, unopened, nextTurn, later, noNumber, stale)
+        await visit(oldTurn, on: 71)
+        try await screen.apply(72)
+        await visit(noNumber, on: 0)
+        await visit(stale, on: 71)
+
+        let openedAt = Date()
+        await visit(opened, on: 72)
+        await screen.waitForReport(of: opened)
+        await screen.coordinator.stop()
+
+        let reported = screen.port.seenReplyWaits
+        #expect(Set(reported.map { $0.id }) == Set(opened.inputInbox.pendingUserActions.map(\.id)))
+        #expect(reported.allSatisfy { $0.at.timeIntervalSince(openedAt) >= SessionListOrderingMemory.readHold })
+    }
+
+    /// A reply often reaches its card a few seconds after the user has opened the detail, and the device reports no new
+    /// navigation for it.
+    @Test(.bug(id: "reply-wait-open-detail", "A reply wait added to the open detail never cleared"))
+    func aReplyWaitAppliedToTheOpenDetailIsSeenOneHoldAfterItFirstAppeared() async throws {
+        let screen = try await startReplyWaitScreen()
+        let repliedAt = Date().addingTimeInterval(-1)
+        let quiet = replyWaitPresence(sessionKey: "open", requestKey: nil, repliedAt: repliedAt)
+        let asking = replyWaitPresence(sessionKey: "open", repliedAt: repliedAt)
+        await screen.show(quiet)
+        try await screen.apply(71)
+        await screen.open(quiet, on: 71)
+        // The visit's own wakes are spent by now, so only the applied wait can schedule the one that reports it.
+        try await Task.sleep(for: .seconds(SessionListOrderingMemory.readHold + 0.5))
+
+        await screen.show(asking)
+        let appliedAt = Date()
+        try await screen.apply(72)
+        // The same wait applied again keeps its hold. This sleep is also how late a slow machine may report it.
+        try await Task.sleep(for: .seconds(3))
+        let appliedAgainAt = Date()
+        try await screen.apply(73)
+        await screen.waitForReport(of: asking)
+        await screen.coordinator.stop()
+
+        let report = try #require(screen.port.seenReplyWaits.first)
+        #expect(report.id == asking.inputInbox.pendingUserActions.first?.id)
+        #expect(report.at.timeIntervalSince(appliedAt) >= SessionListOrderingMemory.readHold)
+        #expect(report.at.timeIntervalSince(appliedAgainAt) < SessionListOrderingMemory.readHold)
+    }
+
+    @Test(.bug(id: "reply-wait-open-detail", "A covered reply was seen on the time it had before it was covered"))
+    func aReplyWaitCoveredOnTheOpenDetailIsSeenOnlyAHoldAfterItIsShownAgain() async throws {
+        let screen = try await startReplyWaitScreen()
+        let repliedAt = Date().addingTimeInterval(-1)
+        let quiet = replyWaitPresence(sessionKey: "covered", requestKey: nil, repliedAt: repliedAt)
+        let asking = replyWaitPresence(sessionKey: "covered", repliedAt: repliedAt)
+        let covered = replyWaitPresence(sessionKey: "covered", repliedAt: repliedAt, awaitsPlanApproval: true)
+        await screen.show(quiet)
+        try await screen.apply(71)
+        await screen.open(quiet, on: 71)
+        await screen.show(asking)
+        try await screen.apply(72)
+        try await Task.sleep(for: .seconds(1))
+        await screen.show(covered)
+        try await screen.apply(73)
+        // Past the deadline of the hold the reply had started before it was covered.
+        try await Task.sleep(for: .seconds(SessionListOrderingMemory.readHold))
+
+        let shownAgainAt = Date()
+        await screen.show(asking)
+        try await screen.apply(74)
+        await screen.waitForReport(of: asking)
+        await screen.coordinator.stop()
+
+        // The first report: one made while the reply was covered would be before it was shown again.
+        let report = try #require(screen.port.seenReplyWaits.first)
+        #expect(report.id == asking.inputInbox.pendingUserActions.first?.id)
+        #expect(report.at.timeIntervalSince(shownAgainAt) >= SessionListOrderingMemory.readHold)
+    }
+
+    enum HoldInterruption: CaseIterable { case backToTheList, anotherDetail, reconnected }
+
+    @Test(.bug(id: "reply-wait-open-detail", "A hold started on an open detail needs that detail to stay open"),
+          arguments: HoldInterruption.allCases)
+    func aReplyWaitAppliedToAnOpenDetailIsNotSeenOnceTheHoldIsCutShort(_ interruption: HoldInterruption) async throws {
+        var screen = try await startReplyWaitScreen()
+        let quiet = replyWaitPresence(sessionKey: "cut", requestKey: nil)
+        let asking = replyWaitPresence(sessionKey: "cut")
+        let witness = replyWaitPresence(sessionKey: "witness")
+        await screen.show(quiet, witness)
+        try await screen.apply(71)
+        await screen.open(quiet, on: 71)
+        await screen.show(asking, witness)
+        try await screen.apply(72)
+
+        var number: UInt64 = 72
+        switch interruption {
+        case .backToTheList: await screen.leave()
+        case .anotherDetail: break
+        case .reconnected:
+            try await screen.reconnect()
+            number = 73
+            try await screen.apply(number)
+        }
+        // This hold starts after the cut one, so its report shows that the cut one's time has passed.
+        await screen.open(witness, on: number)
+        await screen.waitForReport(of: witness)
+        await screen.coordinator.stop()
+
+        #expect(Set(screen.port.seenReplyWaits.map { $0.id }) == Set(witness.inputInbox.pendingUserActions.map(\.id)))
+    }
+
+    @Test(.bug(id: "reply-wait-open-detail", "A newer reply must not inherit the older one's hold"),
+          arguments: [true, false])
+    func aNewerReplyAppliedDuringAHoldIsSeenOnlyAfterItsOwnHold(olderWasThereWhenOpened: Bool) async throws {
+        let screen = try await startReplyWaitScreen()
+        let quiet = replyWaitPresence(sessionKey: "newer", requestKey: nil)
+        let older = replyWaitPresence(sessionKey: "newer")
+        let newer = replyWaitPresence(sessionKey: "newer", turnKey: "next")
+        let atOpen = olderWasThereWhenOpened ? older : quiet
+        await screen.show(atOpen)
+        try await screen.apply(71)
+        await screen.open(atOpen, on: 71)
+        if !olderWasThereWhenOpened {
+            await screen.show(older)
+            try await screen.apply(72)
+        }
+        // Far enough into the older hold to tell the two apart.
+        try await Task.sleep(for: .seconds(2))
+
+        await screen.show(newer)
+        let appliedAt = Date()
+        try await screen.apply(73)
+        await screen.waitForReport(of: newer)
+        await screen.coordinator.stop()
+
+        let reported = screen.port.seenReplyWaits
+        #expect(Set(reported.map { $0.id }) == Set(newer.inputInbox.pendingUserActions.map(\.id)))
+        #expect(reported.allSatisfy { $0.at.timeIntervalSince(appliedAt) >= SessionListOrderingMemory.readHold })
+    }
+
+    /// Only a reply is ended by being seen; a question waits for its answer.
+    @Test
+    func aQuestionAppliedToTheOpenDetailIsNeverReportedSeen() async throws {
+        let screen = try await startReplyWaitScreen()
+        let working = taskPresence(sessionKey: "ask", title: "Ask", lastActivityAt: Date())
+        let asking = writableQuestionPresence(sessionKey: "ask")
+        await screen.show(working)
+        try await screen.apply(71)
+        await screen.open(working, on: 71)
+        await screen.show(asking)
+        try await screen.apply(72)
+        // A quiet period: past the hold nothing has been reported.
+        try await Task.sleep(for: .seconds(SessionListOrderingMemory.readHold + 1))
+        await screen.coordinator.stop()
+
+        #expect(screen.port.seenReplyWaits.isEmpty)
+    }
+
+    @Test(.bug(id: "reply-wait-open-detail", "The wait was applied before the report of its detail arrived"))
+    func aReplyWaitAppliedJustAheadOfItsDetailReportIsSeenAfterTheHold() async throws {
+        let screen = try await startReplyWaitScreen()
+        let quiet = replyWaitPresence(sessionKey: "ahead", requestKey: nil)
+        let asking = replyWaitPresence(sessionKey: "ahead")
+        await screen.show(quiet)
+        try await screen.apply(71)
+        await screen.show(asking)
+        try await screen.apply(72)
+
+        let openedAt = Date()
+        await screen.open(quiet, on: 71)
+        await screen.waitForReport(of: asking)
+        await screen.coordinator.stop()
+
+        let report = try #require(screen.port.seenReplyWaits.first)
+        #expect(report.id == asking.inputInbox.pendingUserActions.first?.id)
+        #expect(report.at.timeIntervalSince(openedAt) >= SessionListOrderingMemory.readHold)
+    }
+
+    enum DisplaySleep: CaseIterable { case beforeTheReplyWasApplied, duringTheHold, beforeALateDetailReport }
+
+    /// The device blanks with the Mac's displays and stays on its page, so nothing on it is seen until they wake.
+    @Test(.bug(id: "reply-wait-open-detail", "A reply was cleared on a blanked device"),
+          arguments: DisplaySleep.allCases)
+    func aReplyWaitOnAnOpenDetailIsSeenOnlyAHoldAfterTheDisplaysWake(_ sleep: DisplaySleep) async throws {
+        let screen = try await startReplyWaitScreen()
+        let quiet = replyWaitPresence(sessionKey: "sleep", requestKey: nil)
+        let asking = replyWaitPresence(sessionKey: "sleep")
+        await screen.show(quiet)
+        try await screen.apply(71)
+        if sleep != .beforeALateDetailReport { await screen.open(quiet, on: 71) }
+        if sleep == .beforeTheReplyWasApplied { await screen.coordinator.setHostDisplayPower(.asleep) }
+        await screen.show(asking)
+        try await screen.apply(72)
+        if sleep == .duringTheHold { await screen.coordinator.setHostDisplayPower(.asleep) }
+        if sleep == .beforeALateDetailReport {
+            await screen.coordinator.setHostDisplayPower(.asleep)
+            await screen.open(quiet, on: 71)
+        }
+        // Past the deadline of any hold started before the wake.
+        try await Task.sleep(for: .seconds(SessionListOrderingMemory.readHold + 1))
+
+        let wokeAt = Date()
+        await screen.coordinator.setHostDisplayPower(.awake)
+        await screen.waitForReport(of: asking)
+        await screen.coordinator.stop()
+
+        #expect(screen.port.seenReplyWaits.allSatisfy {
+            $0.at.timeIntervalSince(wokeAt) >= SessionListOrderingMemory.readHold
+        })
+    }
+
+    @Test
+    func aReplyWaitThereWhenOpenedIsStillSeenAfterLeavingThroughALaterApplyAndADisplaySleep() async throws {
+        let screen = try await startReplyWaitScreen()
+        let asking = replyWaitPresence(sessionKey: "there")
+        let arrival = replyWaitPresence(sessionKey: "arrival")
+        await screen.show(asking)
+        try await screen.apply(71)
+        await screen.open(asking, on: 71)
+        await screen.show(asking, arrival)
+        try await screen.apply(72)
+        await screen.coordinator.setHostDisplayPower(.asleep)
+        await screen.coordinator.setHostDisplayPower(.awake)
+        await screen.leave()
+        await screen.waitForReport(of: asking)
+        await screen.coordinator.stop()
+    }
+
+    private func startReplyWaitScreen() async throws -> ReplyWaitScreen {
+        let transport = EndpointTransportDouble()
+        let observation = AgentMonitorSnapshotObservationDouble()
+        let publisher = EndpointProjectionPublisherDouble()
+        let port = QuestionResponsePortDouble()
+        let coordinator = makeScreenCoordinator(
+            transport: transport, store: DeviceEndpointStore(), publisher: publisher,
+            taskObservation: observation, responsePort: port)
+        let screen = ReplyWaitScreen(transport: transport, observation: observation, publisher: publisher,
+                                     port: port, coordinator: coordinator, deviceInfo: deviceInfo())
+        await coordinator.start()
+        try await eventually { transport.startCallCount == 1 }
+        await screen.becomeReady()
+        return screen
+    }
+
     @Test(.bug(id: "tutorial-input-dropped-when-snapshot-number-lags-sequence"))
     func practiceBoardInputIsAnsweredOnADeviceSnapshotNumberBehindTheSequence() async throws {
         let transport = EndpointTransportDouble()
@@ -1972,6 +2238,34 @@ struct DeviceEndpointStoreTests {
         return AgentPresence(session: SessionDescriptor(id: sessionID, title: title), turns: [turnID: turn])
     }
 
+    /// A completed turn that waits for the user's reply; with no `requestKey`, one that has not asked (yet).
+    /// `awaitsPlanApproval` adds the plan approval a completed turn keeps, which the card shows instead of the reply.
+    private func replyWaitPresence(sessionKey: String, turnKey: String = "turn", requestKey: String? = "claude-reply-wait:line-a1#1",
+                                   repliedAt: Date = Date().addingTimeInterval(-1),
+                                   awaitsPlanApproval: Bool = false) -> AgentPresence {
+        let sessionID = SessionID(product: .claudeCode, productSessionID: sessionKey)
+        let turnID = TurnID(sessionID: sessionID, turnKey: turnKey)
+        let requests = requestKey.map { key in
+            UserActionRequest(
+                id: UserInputID(turnID: turnID, kind: .userAction, requestKey: key),
+                requestedAt: repliedAt, server: "Claude", responseCapability: .sourceOnly,
+                prompt: UserActionPrompt(message: "Which database?", destination: .mainWindow))
+        }
+        var activities = requests.map { [TurnActivity.userInput(UserInputActivity(request: .userAction($0)))] } ?? []
+        if awaitsPlanApproval {
+            let plan = PlanApprovalRequest(
+                id: UserInputID(turnID: turnID, kind: .planApproval, requestKey: "plan"),
+                requestedAt: repliedAt, anchor: .assistantMessage(key: "plan"), responseCapability: .sourceOnly,
+                prompt: PlanApprovalPrompt(plan: "Set up storage."), responseOptions: [])
+            activities.append(.userInput(UserInputActivity(request: .planApproval(plan))))
+        }
+        let turn = Turn(
+            id: turnID, startedAt: repliedAt.addingTimeInterval(-30), taskPrompt: sessionKey,
+            activityLog: TurnActivityLog(turnID: turnID, activities: activities),
+            state: .completed(TurnCompletion(endedAt: repliedAt)))
+        return AgentPresence(session: SessionDescriptor(id: sessionID, title: sessionKey), turns: [turnID: turn])
+    }
+
     func writableQuestionPresence(
         sessionKey: String,
         title: String = "Question",
@@ -2057,6 +2351,8 @@ private final class QuestionResponsePortDouble: AgentMonitorResponsePort, @unche
     private var storedApprovals: [ApprovalSubmission] = []
 
     var submissions: [QuestionSubmission] { lock.withLock { storedSubmissions } }
+    private var storedSeenReplyWaits: [(id: UserInputID, at: Date)] = []
+    var seenReplyWaits: [(id: UserInputID, at: Date)] { lock.withLock { storedSeenReplyWaits } }
     /// The next commit throws after being recorded, simulating an upstream writeback failure.
     var failNext = false
 
@@ -2073,10 +2369,98 @@ private final class QuestionResponsePortDouble: AgentMonitorResponsePort, @unche
     func submit(_ submission: ApprovalSubmission) async throws {
         lock.withLock { storedApprovals.append(submission) }
     }
+
+    func resolveSeenReplyWait(_ requestID: UserInputID) async {
+        lock.withLock { storedSeenReplyWaits.append((requestID, Date())) }
+    }
 }
 
 private enum QuestionResponseFailure: Error {
     case unavailable
+}
+
+/// A ready Screen whose device applies a board and opens or leaves a detail only when told to.
+@MainActor
+private struct ReplyWaitScreen {
+    let transport: EndpointTransportDouble
+    let observation: AgentMonitorSnapshotObservationDouble
+    let publisher: EndpointProjectionPublisherDouble
+    let port: QuestionResponsePortDouble
+    let coordinator: ScreenCoordinator
+    let deviceInfo: ScreenDeviceInfo
+    private var generation = EndpointBindingGeneration(rawValue: 1)
+
+    init(transport: EndpointTransportDouble, observation: AgentMonitorSnapshotObservationDouble,
+         publisher: EndpointProjectionPublisherDouble, port: QuestionResponsePortDouble,
+         coordinator: ScreenCoordinator, deviceInfo: ScreenDeviceInfo) {
+        self.transport = transport
+        self.observation = observation
+        self.publisher = publisher
+        self.port = port
+        self.coordinator = coordinator
+        self.deviceInfo = deviceInfo
+    }
+
+    func becomeReady() async {
+        transport.emit(ScreenConnectionState(phase: .ready, deviceInfo: deviceInfo, bindingGeneration: generation))
+        await eventuallyHolds("the Screen is connected") { [coordinator, generation] in
+            coordinator.snapshot.connectionState.phase == .ready
+                && coordinator.snapshot.connectionState.bindingGeneration == generation
+        }
+    }
+
+    /// Returns once a board for the new connection is published; the device has not applied it yet.
+    mutating func reconnect() async throws {
+        transport.emit(ScreenConnectionState(phase: .disconnected, bindingGeneration: generation))
+        await eventuallyHolds("the Screen is disconnected") { [coordinator] in
+            coordinator.snapshot.connectionState.phase == .disconnected
+        }
+        generation = generation.advanced()
+        await becomeReady()
+        await eventuallyHolds("a board is published on the new connection") { [publisher, generation] in
+            publisher.lastEnvelope?.bindingGeneration == generation
+        }
+    }
+
+    /// The monitor reports these sessions, and the Screen publishes a board that differs for it.
+    func show(_ presences: AgentPresence...) async {
+        let before = publisher.interactionsByCardID
+        observation.emit(AgentMonitorSnapshot(presences: Dictionary(uniqueKeysWithValues: presences.map { ($0.id, $0) })))
+        await eventuallyHolds("the board shows the sessions") { [publisher] in
+            publisher.interactionsByCardID != before
+        }
+    }
+
+    func apply(_ number: UInt64) async throws {
+        let envelope = try #require(publisher.lastEnvelope)
+        publisher.commit(envelope, snapshotNumber: number)
+        await eventuallyHolds("the Screen has the applied board") { [coordinator] in
+            coordinator.snapshot.lastAppliedSequence == envelope.snapshot.sequence
+        }
+    }
+
+    func open(_ presence: AgentPresence, on number: UInt64) async {
+        let taskID = TaskCardInteractionIdentifiers.taskID(for: AgentTaskBoardProjection.cardID(for: presence.id))
+        transport.emit(.navigationState(.init(page: .detail, detailTaskID: taskID, viewedSnapshotNumber: number)),
+                       generation: generation)
+        await eventuallyHolds("the detail is open") { [coordinator] in
+            coordinator.snapshot.navigationState?.detailTaskID == taskID
+        }
+    }
+
+    func leave() async {
+        transport.emit(.navigationState(.init(page: .list)), generation: generation)
+        await eventuallyHolds("the list is open") { [coordinator] in
+            coordinator.snapshot.navigationState?.page == .list
+        }
+    }
+
+    func waitForReport(of presence: AgentPresence) async {
+        let sessionID = presence.id
+        await eventuallyHolds("the reply wait is reported as seen", timeout: .seconds(15)) { [port] in
+            port.seenReplyWaits.contains { $0.id.sessionID == sessionID }
+        }
+    }
 }
 
 private final class ScreenOtherDictationDouble: ScreenOtherDictationPort {
@@ -2331,6 +2715,9 @@ final class EndpointProjectionPublisherDouble: DisplayProjectionPort, @unchecked
     var publishCallCount: Int { envelopes.count }
     var lastEnvelope: DisplayProjectionEnvelope? { envelopes.last }
     var lastSnapshot: DisplaySnapshot? { lastEnvelope?.snapshot }
+    var interactionsByCardID: [String: TaskCardInteractionSnapshot?] {
+        Dictionary(uniqueKeysWithValues: (lastSnapshot?.taskBoard?.cards ?? []).map { ($0.id, $0.interaction) })
+    }
 
     func publish(_ envelope: DisplayProjectionEnvelope) async -> DisplayProjectionReceipt {
         lock.withLock {
