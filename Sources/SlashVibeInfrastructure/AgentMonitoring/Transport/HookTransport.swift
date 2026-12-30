@@ -68,7 +68,9 @@ public actor HookTransport: HookFrameSource {
         guard acceptTasks.isEmpty else { return }
         isSuspended = false
         for (product, url) in sockets {
-            let task = Task.detached(priority: .background) { [weak self] in
+            // The relay's send budget runs from its connect, so this listener and the connection's reader must both
+            // keep up on a busy machine; a message larger than the socket buffer is otherwise lost.
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
                 guard let self else { return }
                 await self.runListener(product: product, url: url)
             }
@@ -135,14 +137,18 @@ public actor HookTransport: HookFrameSource {
 
     /// Close and release that connection (drain is idempotent: nonexistent = no-op).
     ///
-    /// The read task owns its fd: this shuts the connection down and cancels the reader, and the reader closes the fd
+    /// The read task owns its fd: this cancels the reader and shuts the connection down, and the reader closes the fd
     /// when it stops. Closing the fd here instead would let `accept` hand the same number to the next connection while
-    /// the old reader still polls it; that reader would then take the new connection's frames and close its fd under it,
+    /// the old reader still uses it; that reader would then take the new connection's frames and close its fd under it,
     /// leaving the new relay waiting forever.
+    ///
+    /// Cancel before shutdown: the shutdown wakes the reader at once, and it must already see the cancellation, or it
+    /// logs a truncated frame for a connection closed from this side. The reader cannot close the fd between the two
+    /// calls, because it enters this actor before it returns.
     public func closeConnection(_ connectionID: HookTransportConnectionID) {
         guard let connection = connections.removeValue(forKey: connectionID) else { return }
-        _ = Darwin.shutdown(connection.fd, SHUT_RDWR)
         readTasks.removeValue(forKey: connectionID)?.cancel()
+        _ = Darwin.shutdown(connection.fd, SHUT_RDWR)
     }
 
     /// Write-back uses a non-blocking accepted fd, so a single `write` may consume only part of the buffer,
@@ -297,8 +303,8 @@ public actor HookTransport: HookFrameSource {
             Self.interruptAndClose(fd)
             return
         }
-        // `runConnection` uses polling-style read; the accepted fd must also be non-blocking,
-        // otherwise an idle relay would make suspend() hang forever waiting for the reader to exit.
+        // `runConnection` reads until EAGAIN and then waits without holding a thread; the accepted fd must be
+        // non-blocking, or an idle relay would hold a thread of the cooperative pool inside `read`.
         let flags = fcntl(fd, F_GETFL, 0)
         if flags >= 0 {
             _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
@@ -312,7 +318,7 @@ public actor HookTransport: HookFrameSource {
             emitterAncestry = nil
         }
         connections[connectionID] = Connection(product: product, fd: fd)
-        let task = Task.detached(priority: .background) { [weak self] in
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             await self.runConnection(
                 product: product, fd: fd, connectionID: connectionID,
@@ -322,6 +328,22 @@ public actor HookTransport: HookFrameSource {
     }
 
     // MARK: - Connection read loop (off-actor)
+
+    /// Suspends until `fd` is readable (data, end of file or an error) or the task is cancelled, holding no thread
+    /// meanwhile. Only the source's cancel handler resumes: that happens exactly once, and after the source is
+    /// unregistered from `fd`, so the caller may close `fd` once this returns.
+    private static func waitUntilReadable(_ fd: Int32) async {
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .userInitiated))
+        source.setEventHandler { source.cancel() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                source.setCancelHandler { continuation.resume() }
+                source.activate()
+            }
+        } onCancel: {
+            source.cancel()
+        }
+    }
 
     private nonisolated func runConnection(
         product: AgentProduct,
@@ -366,7 +388,7 @@ public actor HookTransport: HookFrameSource {
             let error = errno
             if error == EINTR { continue }
             if error == EAGAIN || error == EWOULDBLOCK {
-                try? await Task.sleep(for: .milliseconds(25))
+                await Self.waitUntilReadable(fd)
                 continue
             }
             SlashVibeLog.log(
