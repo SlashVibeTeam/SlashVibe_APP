@@ -15,12 +15,6 @@ import Testing
             == [.hooks(.claudeCode), .hooks(.codex), .hooks(.openCode), .readOnly])
     }
 
-    @Test
-    func homePromptConnectsTheAgentsItsCopyNames() {
-        // The prompt's copy names Claude Code and Codex (`AgentConsentBanner`); OpenCode is turned on only from settings.
-        #expect(HookIntegrationStore.Provider.allCases.filter(\.connectedByPrompt) == [.claudeCode, .codex])
-    }
-
     @Test @MainActor
     func agentRowShowsTheIconTheDeviceDrawsForThatAgentsCards() throws {
         // The firmware's provider code -> icon table, as the export read it from the pinned SlashVibe_Screen revision.
@@ -46,6 +40,18 @@ import Testing
                 let deviceCode = AgentTaskBoardProjection.providerCode(for: product, surface: surface)
                 #expect(AgentIcon.assetName(for: product) == firmwareAsset[deviceCode], "\(product) \(surface)")
             }
+        }
+    }
+
+    @Test @MainActor
+    func onboardingAgentPageShowsSharpIconsRatherThanEnlargedDevicePixels() throws {
+        // The page's largest icon is 114 pt, which a 2x display draws with 228 px.
+        for product in AgentProduct.allCases {
+            let asset = try #require(AgentIcon.assetName(for: product, size: 114), "\(product)")
+            let image = try #require(NSImage(named: NSImage.Name(asset)), "\(asset) is not in the App bundle")
+            // A vector representation has no pixel size of its own.
+            #expect(image.representations.contains { $0.pixelsWide == NSImageRepMatchesDevice || $0.pixelsWide >= 228 },
+                    "\(asset)")
         }
     }
 }

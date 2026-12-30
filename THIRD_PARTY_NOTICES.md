@@ -46,6 +46,19 @@ Settings › Agent connections shows each agent with the icon the device screen 
 | Claude Code, Gemini CLI, Grok Bot, OpenCode | [LobeHub lobe-icons](https://github.com/lobehub/lobe-icons), commit 5034719 | MIT | `Sources/SlashVibeApp/Resources/ThirdPartyNotices/lobe-icons-LICENSE.txt` |
 | Codex | The Codex logo, the same mark as lobe-icons `codex-color`; SlashVibe_Screen lists it among its LobeHub agent logos. | MIT, as SlashVibe_Screen lists it | `Sources/SlashVibeApp/Resources/ThirdPartyNotices/lobe-icons-LICENSE.txt` |
 
+The onboarding agents page shows the same agents' marks enlarged, from vector files in `Sources/SlashVibeApp/Resources/Assets.xcassets/AgentIconsLarge`. They are taken from `packages/static-svg/icons/` of [LobeHub lobe-icons](https://github.com/lobehub/lobe-icons) at commit c71762f85b4eb965f369de91a1063cd5cebbd623, under the MIT license (`Sources/SlashVibeApp/Resources/ThirdPartyNotices/lobe-icons-LICENSE.txt`).
+
+| Icon | Source file |
+|---|---|
+| Claude Code | `claudecode-color.svg` |
+| Codex | `codex-color.svg` |
+| OpenCode | `opencode.svg` |
+| Grok Bot | `grokbot.svg` |
+
+In every file the `title` element and the `style` attribute are removed, the width and height are 24 instead of `1em`, a `fill` or `fill-rule` set on the root element is moved onto each path, and `currentColor` is written as black (the App tints these images). Further changes:
+
+- `codex-color.svg`: the white rounded tile is removed, the viewBox is cropped from `0 0 24 24` to `3 3 18 18` so the mark fills the image as it does on the device, the gradient is renamed, and the path data is rewritten with every argument, the arc flags included, separated by a space, because macOS drops part of the mark when they are run together.
+
 The agent names and logos are trademarks of their respective owners and are shown only to identify the agents.
 
 ## Scripts loaded at runtime

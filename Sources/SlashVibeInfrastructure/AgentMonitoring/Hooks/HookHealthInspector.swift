@@ -117,24 +117,50 @@ public enum HookHealthInspector {
     }
 }
 
+/// What one maintenance round leaves to present and to count.
+public struct HookMaintenance: Sendable {
+    public let providers: [String: HookInstaller.ProviderResult]
+    /// Providers a patrol could not bring back; two such rounds in a row switch an agent off.
+    public let unhealthy: [String]
+}
+
 extension HookInstaller {
     /// Inspection and the whole-manifest write share one installer turn with no suspension.
     /// An uninstall queued after the write wins. A revoked pass that arrives later writes nothing.
     public func maintainHooks(
         consentedProviders: Set<String>, startup: Bool, during pass: AgentMonitoringActivation
-    ) -> [String]? {
+    ) -> HookMaintenance? {
         guard pass.isValid, !Task.isCancelled else { return nil }
         let initial = startupHealthCheck(consentedProviders: consentedProviders)
-        guard startup || !initial.unhealthyProviders.isEmpty else { return [] }
+        guard startup || !initial.unhealthyProviders.isEmpty else {
+            let steady = initial.entries.map { entry in
+                let result: ProviderResult = entry.status == .providerNotPresent ? .notPresent : .unchanged
+                return (entry.provider, result)
+            }
+            return HookMaintenance(providers: Dictionary(uniqueKeysWithValues: steady), unhealthy: [])
+        }
         guard pass.isValid, !Task.isCancelled else { return nil }
+        var results: [String: ProviderResult] = [:]
         do {
-            try reconcileHealthReport(initial)
+            results = try reconcileHealthReport(initial)
         } catch {
             SlashVibeLog.log("hook repair failed: \(Self.logLabel(for: error))", category: .agent, level: startup ? .error : .warning)
         }
         guard pass.isValid, !Task.isCancelled else { return nil }
-        // Only patrols count failures. A partial repair requires a fresh inspection.
-        return startup ? [] : startupHealthCheck(consentedProviders: consentedProviders).unhealthyProviders
+        // A partial repair requires a fresh inspection.
+        let remaining = startupHealthCheck(consentedProviders: consentedProviders).unhealthyProviders
+        // The repair also reapplies entries to agents found in place, and a refusal there leaves their hooks working: it is
+        // logged, and the agent is not reported as failed.
+        for (provider, result) in results {
+            if case .failed = result, !remaining.contains(provider) { results[provider] = .unchanged }
+        }
+        // Only patrols count failures. What the user has to settle in Codex's config is no failed repair: the switch stays on,
+        // and the round after they do reads as healthy again.
+        let unhealthy = startup ? [] : remaining.filter { provider in
+            guard case .failed(let error as InstallError)? = results[provider] else { return true }
+            return !error.isForTheUserToSettleInCodex
+        }
+        return HookMaintenance(providers: results, unhealthy: unhealthy)
     }
 }
 

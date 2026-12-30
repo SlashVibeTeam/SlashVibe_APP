@@ -30,6 +30,7 @@ Each kind of control has exactly one implementation under `DesignSystem/Componen
 | Icon-only button (close, paging, delete, play) | `SVIconButton`; close is `SVIconButton.close`, with a 40pt hit area |
 | Dialog and confirmation | `SVDialog`, `SVConfirmDialog`. With a fixed height the title and footer stay put and only the middle scrolls, in `SVScrollView(corner: .dialog)` |
 | Toggle | `SVSwitch` |
+| Busy mark for work that may end at once | `SVDelayedBusy`: it tells its content to show busy only after 400 ms of continuous work, so quick work never flashes a spinner |
 | Dropdown | `SVSelect`; past ten rows, or the room the window leaves, its menu scrolls and opens on the selected item. An option's `gloss` names it again in the interface language. The one exception is the keymap page's `KeymapMenuPanel`, which carries position notes and keyboard navigation; past the room the window leaves it scrolls and opens on the current choice too, and the arrow keys keep the highlighted row in view. Both it and the shortcut recorder use the window menu layer (`SVMenuHost`) so an outside click or Escape closes them |
 | Text input | `FormField`, in place of `.textFieldStyle(.roundedBorder)` outside the design system |
 | Scroll area | `SVScrollView(corner:)`, vertical only; see [Scrolling](#scrolling) |
