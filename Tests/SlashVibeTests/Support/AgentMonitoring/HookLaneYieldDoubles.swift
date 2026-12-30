@@ -56,8 +56,25 @@ actor HookTransportProbe: HookFrameSource {
         responseContinuation = nil
     }
 
+    private var shouldHoldNextClose = false
+    private(set) var heldClose: HookTransportConnectionID?
+    private var closeContinuation: CheckedContinuation<Void, Never>?
+
+    func holdNextClose() { shouldHoldNextClose = true }
+
+    func resumeHeldClose() {
+        shouldHoldNextClose = false
+        heldClose = nil
+        closeContinuation?.resume()
+        closeContinuation = nil
+    }
+
     func closeConnection(_ connectionID: HookTransportConnectionID) async {
         closedConnections.append(connectionID)
+        guard shouldHoldNextClose else { return }
+        shouldHoldNextClose = false
+        heldClose = connectionID
+        await withCheckedContinuation { closeContinuation = $0 }
     }
 }
 

@@ -105,14 +105,14 @@ public actor AgentWritebackCoordinator: UserInputWritebackPort, UserInputRouteDr
         return ids
     }
 
-    /// Submission wins once started; yielding only releases unsubmitted hook connections.
+    /// A connection is indivisible. Keep it if another request joined it or a submission has started.
     public func yieldHookApprovals(
-        sessionID: SessionID, on target: HookTransportConnectionID? = nil
+        _ requestIDs: Set<UserInputID>, on target: HookTransportConnectionID? = nil
     ) async -> [UserInputID] {
         let connections = inputsByConnection.compactMap { connection, ids -> HookTransportConnectionID? in
             guard target == nil || target == connection else { return nil }
             guard !ids.isEmpty, ids.allSatisfy({
-                $0.sessionID == sessionID && $0.kind == .approval && !submitting.contains($0)
+                requestIDs.contains($0) && $0.kind == .approval && !submitting.contains($0)
                     && !submittedApprovals.contains($0)
             }) else { return nil }
             return connection

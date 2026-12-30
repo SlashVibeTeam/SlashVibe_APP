@@ -238,7 +238,7 @@ public actor AgentMonitorBridgeIngress {
                 // Each relay has its own connection. An old timer cannot release a later request in the same turn.
                 Task { [weak self] in
                     try await Task.sleep(until: received.advanced(by: duration), clock: .continuous)
-                    await self?.expireApproval(id.sessionID, on: connectionID, surface: surface, generation: generation)
+                    await self?.expireApproval(Set(writeBackIDs), on: connectionID, surface: surface, generation: generation)
                 }
             }
             // Yielded approvals register no route; the blocking frame is released with
@@ -257,13 +257,13 @@ public actor AgentMonitorBridgeIngress {
     }
 
     private func expireApproval(
-        _ session: SessionID, on connection: HookTransportConnectionID, surface: SessionSurface, generation: UInt64
+        _ requests: Set<UserInputID>, on connection: HookTransportConnectionID, surface: SessionSurface, generation: UInt64
     ) async {
         guard isCurrent(generation) else { return }
         inFlightHandlers += 1
         defer { inFlightHandlers -= 1 }
-        let removed = await routeRuntime.yieldHookApprovals(sessionID: session, on: connection)
-        guard !removed.isEmpty else { return }
+        let removed = await routeRuntime.yieldHookApprovals(requests, on: connection)
+        guard let session = removed.first?.sessionID else { return }
         yieldContinuation.yield(HookLaneYieldEvent(
             sessionID: session, requestKeys: removed.map(\.requestKey), surface: surface
         ))
@@ -373,13 +373,21 @@ public actor AgentMonitorBridgeIngress {
     }
 
     private func releaseIneligibleHooks() async {
-        guard isActive, !isStopped, let snapshot = await coordinator?.latestSnapshot() else { return }
-        for presence in snapshot.presences.values {
-            guard presence.id != publishingSession,
-                  let lane = lanes[presence.id.product],
+        guard let generation = currentGeneration(), let snapshot = await coordinator?.latestSnapshot() else { return }
+        for candidate in snapshot.presences.values {
+            guard let lane = lanes[candidate.id.product],
+                  lane.policy.yieldsApproval(for: candidate, screenInputAvailable: screenInputAvailable)
+            else { continue }
+            // Closing another session's hook can suspend across a policy change or an entire new request.
+            let requests = Set<UserInputID>(candidate.inputInbox.pendingApprovals.compactMap {
+                $0.responseCapability == .writeBack ? $0.id : nil
+            })
+            guard !requests.isEmpty,
+                  let presence = await coordinator?.latestSnapshot()?.presences[candidate.id],
+                  isCurrent(generation), presence.id != publishingSession,
                   lane.policy.yieldsApproval(for: presence, screenInputAvailable: screenInputAvailable)
             else { continue }
-            let removed = await routeRuntime.yieldHookApprovals(sessionID: presence.id)
+            let removed = await routeRuntime.yieldHookApprovals(requests)
             guard !removed.isEmpty else { continue }
             yieldContinuation.yield(HookLaneYieldEvent(
                 sessionID: presence.id, requestKeys: removed.map(\.requestKey), surface: presence.surface

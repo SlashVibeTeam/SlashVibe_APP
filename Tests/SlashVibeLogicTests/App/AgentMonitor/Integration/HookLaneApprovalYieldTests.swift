@@ -232,6 +232,77 @@ import Testing
         }
     }
 
+    /// The next request can be published before a sweep for an older snapshot finishes closing another connection.
+    @Test(.bug(id: "claude-manual-approval-lost-to-older-bypass-sweep"))
+    func anOldSweepCannotGiveBackANewerManualApprovalInAnotherSession() async throws {
+        let harness = await makeHarness()
+        defer {
+            Task {
+                await harness.probe.resumeHeldClose()
+                await harness.ingress.shutdown()
+                await harness.coordinator.shutdown()
+            }
+        }
+        let ids = (1...3).map { SessionID(product: .claudeCode, productSessionID: "sweep-\($0)") }
+        let connections = ids.map { _ in HookTransportConnectionID() }
+        for (index, id) in ids.enumerated() {
+            await seedClaudeSession(in: harness.coordinator, mode: "default", target: id)
+            harness.probe.emit(
+                claudePermissionFrame(mode: "default", session: id.productSessionID, key: "old-\(index)"),
+                on: connections[index])
+        }
+        _ = try await pollSnapshot(of: harness.coordinator) { snapshot in
+            ids.allSatisfy { id in
+                snapshot.presences[id]?.inputInbox.pendingApprovals.first?.responseCapability == .writeBack
+            }
+        }
+        // The serial transport consumer rejects a duplicate route only after all earlier frames are fully processed.
+        func flushTransport() async throws {
+            let barrier = HookTransportConnectionID()
+            harness.probe.emit(
+                claudePermissionFrame(mode: "default", session: ids[2].productSessionID, key: "old-2"),
+                on: barrier)
+            try #require(await eventuallyHolds { await harness.probe.closed.contains(barrier) })
+        }
+        func bypass(_ id: SessionID) -> AgentObservation {
+            AgentObservation(
+                sessionID: id, occurredAt: baseTime.addingTimeInterval(20), observedAt: baseTime.addingTimeInterval(20),
+                evidence: .directEvent, payload: .session(.approvalPolicy(
+                    .autoAll, raw: RawApprovalPolicy(approvalPolicy: "bypassPermissions"), reviewer: .unknown)))
+        }
+        try await flushTransport()
+        await harness.probe.holdNextClose()
+        await harness.coordinator.ingest([bypass(ids[0]), bypass(ids[1])])
+        try #require(await eventuallyHolds { await harness.probe.heldClose != nil })
+        let first = await harness.probe.heldClose
+        try #require(first == connections[0] || first == connections[1])
+        let otherIndex = first == connections[0] ? 1 : 0
+        let other = ids[otherIndex]
+        let manual = HookTransportConnectionID()
+        let freshKey = HookToolPermissionBinder.unboundRequestKey(frameID: "fresh")
+        harness.probe.emit(claudePermissionFrame(
+            mode: "default", session: other.productSessionID, key: "fresh", seconds: 30), on: manual)
+        try await flushTransport()
+        let before = await harness.coordinator.latestSnapshot()?.presences[other]
+        try #require(before?.approvalMode == .askAlways)
+        let fresh = before?.inputInbox.pendingApprovals.first { $0.id.requestKey == freshKey }
+        try #require(fresh?.responseCapability == .writeBack)
+        let previouslyClosed = await harness.probe.closed
+        try #require(!previouslyClosed.contains(manual))
+
+        await harness.probe.resumeHeldClose()
+        // Only the next snapshot sweep can see the third session change. It must follow the paused one.
+        await harness.coordinator.ingest([bypass(ids[2])])
+        try #require(await eventuallyHolds { await harness.probe.closed.contains(connections[2]) })
+        let after = await harness.coordinator.latestSnapshot()?.presences[other]
+        let latest = after?.inputInbox.pendingApprovals.first { $0.id.requestKey == freshKey }
+        let closed = await harness.probe.closed
+        #expect(after?.approvalMode == .askAlways)
+        #expect(!closed.contains(connections[otherIndex]), "the older approval is manual again too")
+        #expect(!closed.contains(manual))
+        #expect(latest?.responseCapability == .writeBack)
+    }
+
     @Test func switchingAClaudeSessionIntoBypassLeavesItsPendingApprovalOnTheCardReadOnly() async throws {
         let harness = await makeHarness()
         await seedClaudeSession(in: harness.coordinator, mode: "default")
@@ -456,7 +527,8 @@ import Testing
         #expect(await harness.probe.responses.isEmpty)
     }
 
-    @Test func expiringOneRelayKeepsTheOtherApprovalInTheSameTurnAnswerable() async throws {
+    @Test(.bug(id: "claude-manual-approval-lost-to-older-bypass-sweep"), arguments: [true, false])
+    func releasingOneRelayKeepsTheOtherApprovalInTheSameTurnAnswerable(byTimeout: Bool) async throws {
         let probe = HookTransportProbe()
         let runtime = AgentWritebackCoordinator(transport: probe)
         let turn = TurnID(sessionID: sessionID, turnKey: "turn")
@@ -465,7 +537,8 @@ import Testing
         let expiring = HookTransportConnectionID()
         #expect(await runtime.registerBatch([first], on: expiring))
         #expect(await runtime.registerBatch([second], on: HookTransportConnectionID()))
-        #expect(await runtime.yieldHookApprovals(sessionID: sessionID, on: expiring) == [first])
+        let released = await runtime.yieldHookApprovals(byTimeout ? [first, second] : [first], on: byTimeout ? expiring : nil)
+        #expect(released == [first])
         let request = ApprovalRequest(id: second, requestedAt: baseTime, toolActivityKey: "second",
             responseCapability: .writeBack, prompt: ApprovalPrompt(operation: .shell(command: "echo hi")))
         try await runtime.submit(ApprovalSubmission(request: request, decision: .approve))
@@ -634,12 +707,12 @@ import Testing
         #expect(await runtime.registerBatch([id], on: connection))
         let send = Task { try await runtime.submit(submission) }
         try #require(await eventuallyHolds { await probe.responses.count == 1 })
-        #expect(await runtime.yieldHookApprovals(sessionID: sessionID).isEmpty)
+        #expect(await runtime.yieldHookApprovals([id]).isEmpty)
         await #expect(throws: UserInputWritebackError.routeUnavailable) { try await runtime.submit(submission) }
         #expect(await probe.closed.isEmpty)
         await probe.releaseResponse()
         try await send.value
-        #expect(await runtime.yieldHookApprovals(sessionID: sessionID).isEmpty)
+        #expect(await runtime.yieldHookApprovals([id]).isEmpty)
         await runtime.drain(requestIDs: [id])
         #expect(await probe.closed == [connection])
         #expect(await probe.responses.count == 1)
@@ -756,8 +829,10 @@ import Testing
     private func seedClaudeSession(
         in coordinator: AgentMonitorCoordinator,
         mode: String,
-        surface: SessionSurface = .unknown
+        surface: SessionSurface = .unknown,
+        target: SessionID? = nil
     ) async {
+        let claudeSessionID = target ?? self.claudeSessionID
         var observations = [
             AgentObservation(
                 sessionID: claudeSessionID, occurredAt: baseTime, observedAt: baseTime,
@@ -838,6 +913,9 @@ import Testing
 
     private func claudePermissionFrame(
         mode: String,
+        session: String = "claude-1",
+        key: String = "claude-perm-1",
+        seconds: TimeInterval = 10,
         agentID: String? = nil,
         tool: String = "Bash",
         input: String = #"{"command": "echo claude", "description": "run echo"}"#
@@ -847,7 +925,7 @@ import Testing
         {
           "hook_event_name": "PermissionRequest",
           \(subagent)
-          "session_id": "claude-1",
+          "session_id": "\(session)",
           "transcript_path": "/tmp/claude-1.jsonl",
           "prompt_id": "turn-1",
           "permission_mode": "\(mode)",
@@ -857,11 +935,11 @@ import Testing
         """
         return HookIngestFrame(
             provider: .claudeCode,
-            frameID: "claude-perm-1",
+            frameID: key,
             payload: Data(payload.utf8),
-            context: context(at: baseTime.addingTimeInterval(10)),
+            context: context(at: baseTime.addingTimeInterval(seconds)),
             deliveryMode: .blocking,
-            observedAt: baseTime.addingTimeInterval(10)
+            observedAt: baseTime.addingTimeInterval(seconds)
         )
     }
 
