@@ -520,6 +520,13 @@ public actor HookInstaller {
                     let entries = try CodexHookTrustWriter.trustEntries(
                         hooksJSONData: json, hooksJSONPath: spec.configPath, marker: marker)
                     trustKeys = Set(entries.map(\.key))
+                    // Reapplying our handlers after another tool's hook can move a disabled handler to a new key.
+                    // The original was validated above and may have no hooks table.
+                    if let original = file.original, original != json,
+                       let previous = try? CodexHookTrustWriter.trustEntries(
+                           hooksJSONData: original, hooksJSONPath: spec.configPath, marker: marker) {
+                        trustKeys.formUnion(previous.map(\.key))
+                    }
                     try CodexHookTrustWriter.assertVersionSupported(
                         process: codexVersionProbe ?? CodexHookTrustWriter.runCodexVersionCommand)
                     updated = CodexHookTrustWriter.mergingTrustEntries(entries, intoConfigTomlData: config)

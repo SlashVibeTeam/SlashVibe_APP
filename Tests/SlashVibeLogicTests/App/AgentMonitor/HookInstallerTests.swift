@@ -582,6 +582,31 @@ import SlashVibeDomain
         #expect(try #require(HookManifestJournal.load(url: manifestURL)).entries.map(\.provider) == ["codex"])
     }
 
+    /// Reapplying our entries appends them after other tools' hooks, under a key that holds no `enabled = false`.
+    @Test(.bug(id: "codex-disabled-hook-reads-as-connected", "Reapplying the hooks must not turn one back on"))
+    func theLaunchRepairKeepsAHandlerOffThatAnotherToolsHookWouldMove() async throws {
+        let (installer, hooks, flag) = try await connectCodex()
+        var turnedOff = try String(contentsOf: flag, encoding: .utf8)
+        let header = try #require(turnedOff.range(of: "[hooks.state.\"\(hooks.path):permission_request:0:0\"]\n"))
+        turnedOff.insert(contentsOf: "enabled = false\n", at: header.upperBound)
+        try Data(turnedOff.utf8).write(to: flag)
+        var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: hooks)) as? [String: Any])
+        var events = try #require(root["hooks"] as? [String: Any])
+        let ours = try #require(events["PermissionRequest"] as? [Any])
+        events["PermissionRequest"] = ours + [["hooks": [["type": "command", "command": "other-tool"]]]]
+        root["hooks"] = events
+        try JSONSerialization.data(withJSONObject: root).write(to: hooks)
+        let originalHooks = try Data(contentsOf: hooks)
+
+        await #expect(throws: HookInstaller.InstallError.unsupportedConfiguration) {
+            try await installer.installProvider(named: "codex")
+        }
+        _ = await installer.maintainHooks(consentedProviders: ["codex"], startup: true, during: .init())
+
+        #expect(try Data(contentsOf: hooks) == originalHooks)
+        #expect(try Data(contentsOf: flag) == Data(turnedOff.utf8))
+    }
+
     @Test(.bug(id: "codex-disabled-preflight", "Disabled hooks must leave both provider files untouched"),
           arguments: HookInstallerTests.unrelatedTOML)
     func connectRespectsDisabledHooksAmongUnrelatedTOML(_ toml: String) async throws {
