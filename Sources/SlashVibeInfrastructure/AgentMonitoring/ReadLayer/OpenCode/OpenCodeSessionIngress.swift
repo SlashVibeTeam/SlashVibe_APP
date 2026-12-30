@@ -31,14 +31,20 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
     private var tracked: Set<String> = []
     /// When this activation started monitoring.
     private var monitoringStartedAt = Date.distantPast
-    private var hasReportedUnknownTurnEnd = false
+    private let logOutcome: @Sendable (String, LogLevel) -> Void
+    private var reportedOutcomeIssues: Set<String> = []
     private var consumer: Task<Void, Never>?
     private var isStarted = false
     private var isStopped = false
 
-    public init(index: OpenCodeSessionIndexOwner, reachability: OpenCodeReachabilityDetector) {
+    public init(
+        index: OpenCodeSessionIndexOwner,
+        reachability: OpenCodeReachabilityDetector,
+        logOutcome: @escaping @Sendable (String, LogLevel) -> Void = { SlashVibeLog.log($0, category: .agent, level: $1) }
+    ) {
         self.index = index
         self.reachability = reachability
+        self.logOutcome = logOutcome
         let (stream, continuation) = AsyncStream.makeStream(of: [AgentObservation].self)
         self.batches = stream
         self.continuation = continuation
@@ -188,14 +194,9 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
             case "failed": steps.append((endedMS, .failed(TurnCompletionObservation())))
             case "interrupted": steps.append((endedMS, .aborted(TurnCompletionObservation())))
             default:
-                if !hasReportedUnknownTurnEnd {
-                    hasReportedUnknownTurnEnd = true
-                    SlashVibeLog.log(
-                        "openCodeSessionIngress finished turn not replayed, outcome \(turn.outcome ?? "missing") "
-                            + "session=\(row.entry.sessionID.productSessionID)",
-                        category: .agent,
-                        level: .warning
-                    )
+                let issue = turn.outcome == nil ? "missing" : "unrecognized"
+                if reportedOutcomeIssues.insert(issue).inserted {
+                    logOutcome("openCodeSessionIngress finished turn not replayed, outcome \(issue)", .warning)
                 }
                 return []
             }

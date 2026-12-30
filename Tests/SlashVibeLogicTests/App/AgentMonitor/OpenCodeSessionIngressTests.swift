@@ -164,6 +164,30 @@ import Testing
         #expect(!noticed, "restored history is not news")
     }
 
+    @Test(.bug(id: "opencode-unknown-outcome-in-public-log"))
+    func skippedTurnsReportMissingAndUnrecognizedOutcomesWithoutDatabaseText() async throws {
+        let logs = LogCapture()
+        let ids = ["private-one", "private-two", "private-three"]
+        let world = try await OpenCodeReadLayerWorld.make(
+            now: Self.now,
+            sessions: ids.map { (id: $0, idleMSAgo: 60_000, archived: false) },
+            desktopAppRunning: true,
+            logOutcome: logs.handler
+        )
+        defer { Task { await world.teardown() } }
+        for (i, id) in ids.enumerated() {
+            try world.setTurn(id, startedMSAgo: 180_000, endedMSAgo: 60_000, outcome: i == 0 ? nil : "private-outcome-\(i)")
+        }
+
+        await world.reconcile()
+
+        let warnings = logs.all().filter { $0.level == .warning }.map(\.message)
+        #expect(warnings.count == 2)
+        #expect(warnings.contains { $0.contains("missing") })
+        #expect(warnings.contains { $0.contains("unrecognized") })
+        #expect(!warnings.contains { $0.contains("private-") })
+    }
+
     /// Where the turn SlashVibe hears live stands when its session is discovered.
     enum DiscoveredTurn: Sendable, CaseIterable {
         case running, finished, endedInTheRowBeforeItsFrame, runningSinceBeforeMonitoring
