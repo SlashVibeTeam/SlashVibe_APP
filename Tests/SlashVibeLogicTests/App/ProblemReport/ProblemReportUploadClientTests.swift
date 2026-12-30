@@ -66,7 +66,7 @@ private actor ReportTokenSource: AuthTokenSource {
 }
 
 /// The parts of a multipart body by field name, split the way the backend splits it: by the boundary in the header.
-private func parts(of request: URLRequest, body: Data) throws -> [String: (head: String, content: Data)] {
+func problemReportParts(of request: URLRequest, body: Data) throws -> [String: (head: String, content: Data)] {
     let type = try #require(request.value(forHTTPHeaderField: "Content-Type"))
     let boundary = try #require(type.components(separatedBy: "boundary=").last)
     let delimiter = Data("--\(boundary)".utf8)
@@ -142,7 +142,7 @@ struct ProblemReportUploadClientTests {
         #expect(sent.request.httpMethod == "POST")
         #expect(sent.request.url == Self.endpoint)
         #expect(sent.request.value(forHTTPHeaderField: "Content-Encoding") == nil)
-        let fields = try parts(of: sent.request, body: sent.body)
+        let fields = try problemReportParts(of: sent.request, body: sent.body)
         let texts = fields.filter { $0.key != "log" }.mapValues { String(decoding: $0.content, as: UTF8.self) }
         #expect(texts == [
             "client_report_id": report.id.uuidString,
@@ -162,7 +162,7 @@ struct ProblemReportUploadClientTests {
         _ = try await client { _ in (201, [:], Self.accepted) }.upload(report(description: " \n", firmware: nil))
 
         let sent = try #require(ReportMockURLProtocol.requests.first)
-        let fields = try parts(of: sent.request, body: sent.body)
+        let fields = try problemReportParts(of: sent.request, body: sent.body)
         #expect(fields["description"] == nil)
         #expect(fields["firmware_version"] == nil)
     }
@@ -177,7 +177,7 @@ struct ProblemReportUploadClientTests {
         _ = try await client { _ in (201, [:], Self.accepted) }.upload(report(scope: scope))
 
         let sent = try #require(ReportMockURLProtocol.requests.first)
-        let field = try #require(try parts(of: sent.request, body: sent.body)["log_scope"])
+        let field = try #require(try problemReportParts(of: sent.request, body: sent.body)["log_scope"])
         #expect(String(decoding: field.content, as: UTF8.self) == sentAs)
     }
 

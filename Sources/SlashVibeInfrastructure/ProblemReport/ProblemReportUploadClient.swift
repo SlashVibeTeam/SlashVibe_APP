@@ -19,7 +19,7 @@ public struct ProblemReportUploadClient: ProblemReportUploadPort {
         let data: Data
         let response: HTTPURLResponse
         do {
-            (data, response) = try await send(request(for: report))
+            (data, response) = try await send(Self.request(for: report, endpoint: endpoint))
         } catch {
             // The model leaves a cancelled send alone, so only this task's own cancellation may be reported as one:
             // work cancelled elsewhere, such as a shared token refresh, is a failure the user can retry.
@@ -31,7 +31,7 @@ public struct ProblemReportUploadClient: ProblemReportUploadPort {
         let status = response.statusCode
         if (200..<300).contains(status) {
             if let reportID = (try? JSONDecoder().decode(Receipt.self, from: data))?.reportID, !reportID.isEmpty {
-                log("problem report uploaded status=\(status) \(size) reportID=\(reportID)", level: .notice)
+                log("problem report uploaded status=\(status) \(size)", level: .notice)
                 return reportID
             }
         }
@@ -61,7 +61,7 @@ public struct ProblemReportUploadClient: ProblemReportUploadPort {
         return (data, response)
     }
 
-    private func request(for report: ProblemReport) -> URLRequest {
+    static func request(for report: ProblemReport, endpoint: URL) -> URLRequest {
         // Random per request, so neither the description nor the compressed log can be written to contain it.
         let boundary = "slashvibe-\(UUID().uuidString)"
         var body = Data()

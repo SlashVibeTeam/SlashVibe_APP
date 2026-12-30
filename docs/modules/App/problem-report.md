@@ -43,7 +43,7 @@ Reading the saved log needs an administrator account. What the report covers dep
 
 A fallback states its reason in the header: the error's domain and code, or that the saved log was empty. When neither has a line, the report says `last_24h` with no entries. `info` lines live in memory only and are gone after a few minutes, so anything needed to reconstruct a session is logged at `notice` or above.
 
-The header also gives the app version and build, the macOS version, the screen firmware version (`unknown` with no real device connected), the first and last entry times and how many of the oldest entries were dropped to fit the size limits.
+The header also gives the app version and build, the macOS version, the screen firmware version, the first and last entry times and how many of the oldest entries were dropped to fit the size limits. Only a connected physical Screen's three-part numeric firmware version goes into the header and upload field. If it is missing or unrecognized, the header says `unknown` and the field is omitted.
 
 ## Masking
 
@@ -76,4 +76,4 @@ Success is any 2xx answer with a non-empty `report_id`. What the user is told ot
 | 429, with `Retry-After` in seconds when present | Too many; wait ([The dialog](#the-dialog)) |
 | 503, 400, 413 or any other refusal | Not accepted |
 
-A network failure is not resent without a token: the first request may have arrived. The system log records the status, size, scope and report number, never the description, the log or the backend's message.
+A network failure is not resent without a token because the first request may have arrived. The system log records status or error code, size and scope. The report number goes only to the dialog.

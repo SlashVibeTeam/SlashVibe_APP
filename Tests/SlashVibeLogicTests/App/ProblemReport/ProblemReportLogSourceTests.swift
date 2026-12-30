@@ -42,6 +42,23 @@ private func gunzip(_ gzip: Data) throws -> Data {
 
 @Suite("Problem report log")
 struct ProblemReportLogSourceTests {
+    @Test(.bug(id: "problem-report-firmware-privacy", "The upload could carry device text masked in the preview"),
+          arguments: [("0.3.202", "0.3.202" as String?), ("0.3.202+build@example.com", nil),
+                      ("0.3.202\n/Users/example", nil), ("0.3.202%40example.com", nil)])
+    func previewAndUploadShareOnlyARecognizedScreenVersion(_ version: String, _ expected: String?) async throws {
+        let versions = ProblemReportEnvironment(
+            appVersion: "1.2.3", appBuild: "45", osVersion: "14.5.0", firmwareVersion: version)
+        let log = try await source(saved: { _ in [] }).snapshot(versions)
+        let report = ProblemReport(id: UUID(), userDescription: "", log: log, environment: versions)
+        let endpoint = try #require(URL(string: BackendEndpointConfiguration.User.problemReportsPath))
+        let request = ProblemReportUploadClient.request(for: report, endpoint: endpoint)
+        let fields = try problemReportParts(of: request, body: #require(request.httpBody))
+
+        #expect(fields["firmware_version"]?.content == expected.map { Data($0.utf8) })
+        #expect(log.text.contains("\nfirmware: \(expected ?? "unknown")\n"))
+        #expect(try gunzip(#require(fields["log"]?.content)) == Data(log.text.utf8))
+    }
+
     @Test
     func previewTextIsByteForByteWhatTheGzipHolds() async throws {
         let log = try await source(saved: { _ in
