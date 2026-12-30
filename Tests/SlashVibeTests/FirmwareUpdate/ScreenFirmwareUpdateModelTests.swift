@@ -389,6 +389,39 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(await remote.liveCalls == 1)
     }
 
+    @Test(.bug(id: "deferred-check-after-confirmation",
+               "a confirmed update left only a disabled install button when the next live check had to wait"),
+          arguments: [DeviceFirmwareLiveCheckOutcome.voiceDeferred, .busyDeferred],
+          [DeviceFirmwareRemotePlanStatus.staged, .update(setID: "s1", targets: [.p4]), .upToDate])
+    func aDeferredCheckAfterConfirmationLetsTheUserRefreshOnTheSamePage(
+        outcome: DeviceFirmwareLiveCheckOutcome, held: DeviceFirmwareRemotePlanStatus
+    ) async throws {
+        let workflow = WorkflowModelDouble(phase: .outcomeUnknown)
+        let remote = RemoteFlowModelDouble(outcome: outcome, publishOnLive: .upToDate)
+        let service = ServiceSwitch()
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { service.isActive })
+        await openBehindAnUnconfirmedInstall(model, workflow: workflow, remote: remote,
+            service: service, holding: held)
+
+        await workflow.setPhase(.idle)
+        await waitUntil { model.concludedInstallCheck != nil }
+        let check = try #require(model.concludedInstallCheck)
+        await check.value
+
+        #expect(model.uiState.phase == .notChecked)
+        #expect(!model.uiState.isBusy)
+        #expect(!model.uiState.canInstall)
+        #expect(model.uiState.voiceDeferred == (outcome == .voiceDeferred))
+        #expect(await remote.snapshot().status == .notChecked)
+
+        await remote.allowLiveCheck()
+        await model.execute(.refresh)
+        #expect(await eventuallyHolds { await model.uiState.phase == .upToDate })
+        #expect(!model.uiState.voiceDeferred)
+        #expect(await remote.liveCalls == 2)
+    }
+
     /// Its Screen came back: the versions held predate the answer.
     @Test
     func aRecordLeftToTheUserThatConcludesByItselfIsCheckedAgain() async {
@@ -604,7 +637,7 @@ actor WorkflowModelDouble: DeviceFirmwareWorkflowCoordination {
 actor RemoteFlowModelDouble: DeviceFirmwareRemoteFlowCoordination {
     private var value = DeviceFirmwareRemotePlanSnapshot()
     private var continuation: AsyncStream<DeviceFirmwareRemotePlanSnapshot>.Continuation?
-    private let outcome: DeviceFirmwareLiveCheckOutcome
+    private var outcome: DeviceFirmwareLiveCheckOutcome
     /// The arbitration published along with refreshLive settling (simulating the snapshot event the real flow commits).
     private let publishOnLive: DeviceFirmwareRemotePlanStatus?
     private let publishProbesOnLive: DeviceFirmwareProbes?
@@ -622,8 +655,14 @@ actor RemoteFlowModelDouble: DeviceFirmwareRemoteFlowCoordination {
     }
 
     func refresh() {}
+    func discardPlanAfterConfirmation() {
+        value = DeviceFirmwareRemotePlanSnapshot()
+        continuation?.yield(value)
+    }
+    func allowLiveCheck() { outcome = .adjudicated }
     func refreshLive() -> DeviceFirmwareLiveCheckOutcome {
         liveCalls += 1
+        guard outcome == .adjudicated else { return outcome }
         // Consistent with the real flow: a live read always produces a connection snapshot (when not explicitly specified, all three ends are online).
         value.probes = publishProbesOnLive ?? DeviceFirmwareProbes(
             p4: .connected(P4FirmwareVersion(string: "1.2.0")),
