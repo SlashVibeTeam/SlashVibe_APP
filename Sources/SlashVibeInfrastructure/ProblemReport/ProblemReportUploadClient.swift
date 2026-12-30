@@ -15,7 +15,6 @@ public struct ProblemReportUploadClient: ProblemReportUploadPort {
     }
 
     public func upload(_ report: ProblemReport) async throws -> String {
-        let size = "bytes=\(report.log.gzip.count) scope=\(report.log.scope.rawValue)"
         let data: Data
         let response: HTTPURLResponse
         do {
@@ -24,19 +23,25 @@ public struct ProblemReportUploadClient: ProblemReportUploadPort {
             // The model leaves a cancelled send alone, so only this task's own cancellation may be reported as one:
             // work cancelled elsewhere, such as a shared token refresh, is a failure the user can retry.
             if Task.isCancelled { throw CancellationError() }
-            log("problem report upload failed error=\(LogErrorLabel.describe(error)) \(size)", level: .warning)
+            log("problem report upload failed error=\(LogErrorLabel.describe(error)) \(report.log.uploadMetrics)", level: .warning)
             throw ProblemReportUploadError.retryable
         }
 
         let status = response.statusCode
-        if (200..<300).contains(status) {
-            if let reportID = (try? JSONDecoder().decode(Receipt.self, from: data))?.reportID, !reportID.isEmpty {
-                log("problem report uploaded status=\(status) \(size)", level: .notice)
-                return reportID
-            }
+        if let receipt = Self.acceptedReceipt(in: data, status: status, for: report.log) {
+            log(receipt.notice, level: .notice)
+            return receipt.id
         }
-        log("problem report upload failed status=\(status) \(size)", level: .warning)
+        log("problem report upload failed status=\(status) \(report.log.uploadMetrics)", level: .warning)
         throw Self.failure(status: status, response: response)
+    }
+
+    /// The dialog needs the receipt verbatim. The notice can become part of a later problem report.
+    static func acceptedReceipt(in data: Data, status: Int, for log: ProblemReportLog) -> (id: String, notice: String)? {
+        guard (200..<300).contains(status),
+              let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
+              !receipt.reportID.isEmpty else { return nil }
+        return (receipt.reportID, "problem report uploaded status=\(status) \(log.uploadMetrics)")
     }
 
     /// The signed-in request first. When no token can be had, or the backend still refuses it after a refresh, the
@@ -128,4 +133,8 @@ public struct ProblemReportUploadClient: ProblemReportUploadPort {
             case reportID = "report_id"
         }
     }
+}
+
+private extension ProblemReportLog {
+    var uploadMetrics: String { "bytes=\(gzip.count) scope=\(scope.rawValue)" }
 }
