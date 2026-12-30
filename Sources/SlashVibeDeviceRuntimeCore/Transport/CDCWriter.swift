@@ -42,9 +42,13 @@ final class CDCWriter: @unchecked Sendable {
         permitLock.withLock { permit == activePermit && activePermit.owner != .disconnected }
     }
 
+    /// `onBytesPossiblyWritten` is called, before this returns or throws, when a byte may have reached the port. A call that
+    /// ends without it wrote nothing: the frame never got its turn, or the port counted zero bytes for it.
     func write(_ data: Data, to connection: any CDCConnection,
-               permit: CDCWritePermit, priority: CDCWritePriority) async throws {
-        try await writeBatch([data], to: connection, permit: permit, priority: priority)
+               permit: CDCWritePermit, priority: CDCWritePriority,
+               onBytesPossiblyWritten: @escaping @Sendable () -> Void = {}) async throws {
+        try await writeBatch([data], to: connection, permit: permit, priority: priority,
+                             onBytesPossiblyWritten: onBytesPossiblyWritten)
     }
 
     func writeBatch(
@@ -53,7 +57,8 @@ final class CDCWriter: @unchecked Sendable {
         cancellation: CDCWriteCancellation? = nil,
         interFrameDelay: @escaping @Sendable () -> Duration = { .zero },
         beforeFrame: @escaping @Sendable (Int) throws -> Void = { _ in },
-        onFrameWritten: @escaping @Sendable (Int, UInt64) -> Void = { _, _ in }
+        onFrameWritten: @escaping @Sendable (Int, UInt64) -> Void = { _, _ in },
+        onBytesPossiblyWritten: @escaping @Sendable () -> Void = {}
     ) async throws {
         let writeCancellation = cancellation ?? CDCWriteCancellation()
         try await withTaskCancellationHandler {
@@ -61,7 +66,8 @@ final class CDCWriter: @unchecked Sendable {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 enqueue(frames, to: connection, permit: permit, priority: priority,
                         cancellation: writeCancellation, interFrameDelay: interFrameDelay,
-                        beforeFrame: beforeFrame, onFrameWritten: onFrameWritten) {
+                        beforeFrame: beforeFrame, onFrameWritten: onFrameWritten,
+                        onBytesPossiblyWritten: onBytesPossiblyWritten) {
                     continuation.resume(with: $0)
                 }
             }
@@ -85,11 +91,13 @@ final class CDCWriter: @unchecked Sendable {
         interFrameDelay: @escaping @Sendable () -> Duration,
         beforeFrame: @escaping @Sendable (Int) throws -> Void,
         onFrameWritten: @escaping @Sendable (Int, UInt64) -> Void,
+        onBytesPossiblyWritten: @escaping @Sendable () -> Void = {},
         completion: @escaping @Sendable (Result<Void, Error>) -> Void
     ) {
         let write = Write(frames: frames, connection: connection, permit: permit, priority: priority,
                           cancellation: cancellation, delay: interFrameDelay, beforeFrame: beforeFrame,
-                          onFrameWritten: onFrameWritten, completion: completion)
+                          onFrameWritten: onFrameWritten, onBytesPossiblyWritten: onBytesPossiblyWritten,
+                          completion: completion)
         let id = write.id
         cancellation.install { [weak self] in
             self?.queue.async { [weak self] in self?.cancel(id) }
@@ -175,6 +183,8 @@ final class CDCWriter: @unchecked Sendable {
         guard active === write else { return }
         active = nil
         let metrics = (write.connection as? any CDCWriteTelemetry)?.takeLastWriteMetrics()
+        // The metrics are this frame's: one frame is in flight at a time. A port that reports none proves nothing.
+        if metrics?.byteCount != 0 { write.onBytesPossiblyWritten() }
         let failed: Bool
         if case .failure = result { failed = true } else { failed = false }
         let sample = CDCWriteSample(
@@ -264,6 +274,7 @@ final class CDCWriter: @unchecked Sendable {
         let delay: @Sendable () -> Duration
         let beforeFrame: @Sendable (Int) throws -> Void
         let onFrameWritten: @Sendable (Int, UInt64) -> Void
+        let onBytesPossiblyWritten: @Sendable () -> Void
         let completion: @Sendable (Result<Void, Error>) -> Void
         var index = 0
         var queuedAt = DispatchTime.now().uptimeNanoseconds
@@ -276,10 +287,12 @@ final class CDCWriter: @unchecked Sendable {
              priority: CDCWritePriority, cancellation: CDCWriteCancellation,
              delay: @escaping @Sendable () -> Duration, beforeFrame: @escaping @Sendable (Int) throws -> Void,
              onFrameWritten: @escaping @Sendable (Int, UInt64) -> Void,
+             onBytesPossiblyWritten: @escaping @Sendable () -> Void,
              completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
             self.frames = frames; self.connection = connection; self.permit = permit; self.priority = priority
             self.cancellation = cancellation; self.delay = delay; self.beforeFrame = beforeFrame
             self.onFrameWritten = onFrameWritten; self.completion = completion
+            self.onBytesPossiblyWritten = onBytesPossiblyWritten
         }
     }
 }

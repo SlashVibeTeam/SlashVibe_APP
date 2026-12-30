@@ -83,7 +83,7 @@ enum FirmwareFailureDiagnosticsBuilder {
         // The unreadable Screen record is matched from the start of the diagnostic: the same error reflected with its
         // type name means this attempt could not write its own record.
         if diagnostics.contains(where: {
-            $0.contains("activationUnverifiable") || $0.hasPrefix("activationJournalUnreadable(")
+            $0.contains("activationUnattributable") || $0.hasPrefix("activationJournalUnreadable(")
                 || $0.contains("MicFirmwareJournalError.unreadable")
         }) {
             return .resultUnknown

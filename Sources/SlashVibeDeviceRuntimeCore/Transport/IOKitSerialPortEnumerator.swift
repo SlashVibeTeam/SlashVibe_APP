@@ -28,16 +28,16 @@ enum IOKitSerialPortEnumerator {
                 vendorID: registryNumber(usbDevice, key: "idVendor")?.uint16Value,
                 productID: registryNumber(usbDevice, key: "idProduct")?.uint16Value,
                 productName: registryString(usbDevice, key: "USB Product Name"),
-                physicalUSBRegistryID: registryEntryID(usbDevice)
+                physicalUSBRegistryID: registryEntryID(usbDevice),
+                serialNumber: registryString(usbDevice, key: "USB Serial Number")
             ))
         }
         return result
     }
 
-    static func physicalUSBRegistryID(forPath path: String) -> UInt64? {
+    static func candidate(forPath path: String) -> CDCPortCandidate? {
         let matching = candidates().filter { $0.path == path }
-        guard matching.count == 1 else { return nil }
-        return matching[0].physicalUSBRegistryID
+        return matching.count == 1 ? matching[0] : nil
     }
 
     private static func registryEntryID(_ entry: io_registry_entry_t) -> UInt64? {

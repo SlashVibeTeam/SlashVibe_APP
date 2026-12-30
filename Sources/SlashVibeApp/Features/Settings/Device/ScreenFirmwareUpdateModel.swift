@@ -131,7 +131,11 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
         streamTasks.append(Task { [weak self, coordinator] in
             for await snapshot in await coordinator.makeSnapshotStream() {
                 guard let self else { return }
-                let concluded = self.uiState.snapshot.phase == .outcomeUnknown
+                let previous = self.uiState.snapshot
+                // A record left to the user also concludes by itself once its Screen is back.
+                let recordAnswered = previous.phase == .failed && previous.failure?.keepsUnattributedRecord == true
+                    && snapshot.failure != previous.failure
+                let concluded = (previous.phase == .outcomeUnknown || recordAnswered)
                     && (snapshot.phase == .idle || snapshot.phase == .failed)
                 var value = self.uiState
                 value.snapshot = snapshot
@@ -153,6 +157,7 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
         // Tested and set with no suspension between: a second click, or what the re-read concludes, finds the page busy.
         guard !uiState.isBusy else { return }
         let wasShowingFailure = uiState.snapshot.phase == .failed
+        let shownFailure = uiState.snapshot.failure
         var value = uiState
         value.isChecking = true
         value.keepsFailureShown = keepsFailureShown
@@ -165,12 +170,13 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
         // Same source as page open: first re-read the workflow source of truth, so pending intents (waiting for device restart) converge at this step,
         // otherwise "Re-check" can never break through the pending presentation left by the previous round.
         await coordinator.refresh()
-        // Reset only a failure the page was already showing and that still stands: pending intents wait for a device
-        // observation to conclude, and a failure this re-read has just found is shown before anything is archived.
+        // Reset only the failure the page was already showing, and only if it still stands: pending intents wait for a
+        // device observation to conclude, and a failure this re-read has just found is shown before anything is archived.
         // The coordinator is asked directly because uiState follows a stream and may lag.
         var shouldResetFailure = false
         if resetFailure, wasShowingFailure {
-            shouldResetFailure = await coordinator.snapshot().phase == .failed
+            let standing = await coordinator.snapshot()
+            shouldResetFailure = standing.phase == .failed && standing.failure == shownFailure
         }
         if shouldResetFailure {
             do {

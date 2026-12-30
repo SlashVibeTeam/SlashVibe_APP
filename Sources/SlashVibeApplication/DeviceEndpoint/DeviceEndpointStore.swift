@@ -75,7 +75,8 @@ public final class DeviceEndpointStore: DeviceEndpointSource {
         if let generation = state.bindingGeneration,
            current == nil || generation > (current?.bindingGeneration ?? .initial) {
             events.append(.bindingStarted(
-                descriptor: EndpointDescriptor(logicalEndpointID: endpointID, role: .screen),
+                descriptor: EndpointDescriptor(logicalEndpointID: endpointID,
+                    deviceInstanceIdentity: state.deviceInstanceIdentity, role: .screen),
                 trust: nil,
                 generation: generation
             ))
@@ -98,6 +99,7 @@ public final class DeviceEndpointStore: DeviceEndpointSource {
             events.append(.ready(
                 descriptor: EndpointDescriptor(
                     logicalEndpointID: endpointID,
+                    deviceInstanceIdentity: state.deviceInstanceIdentity,
                     role: .screen
                 ),
                 trust: nil,

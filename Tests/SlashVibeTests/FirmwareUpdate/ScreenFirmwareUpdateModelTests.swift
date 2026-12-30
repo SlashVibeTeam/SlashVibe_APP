@@ -350,6 +350,23 @@ struct ScreenFirmwareUpdateModelTests {
         #expect(await remote.stageStarts == 0)
     }
 
+    /// The re-read found another failure than the one on the page, so the press was not about it.
+    @Test
+    func retryCannotArchiveAFailureThatReplacedTheOneOnThePage() async {
+        let workflow = WorkflowModelDouble(phase: .failed)
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { false })
+        await model.start()
+        await waitUntil { model.uiState.snapshot.phase == .failed }
+        await workflow.findOnNextRefresh(.failed)
+
+        await model.execute(.refresh)
+
+        #expect(await workflow.resets == 0)
+        #expect(await remote.stageStarts == 0)
+    }
+
     /// Whatever the page holds when the record concludes predates the conclusion.
     @Test(.bug(id: "stale-plan-after-background-confirmation",
                "an update confirmed after reconnecting left the page offering it again with the old version"),
@@ -369,6 +386,26 @@ struct ScreenFirmwareUpdateModelTests {
         await waitUntil { model.uiState.phase == .upToDate }
         #expect(model.uiState.phase == .upToDate)
         #expect(!model.uiState.canInstall)
+        #expect(await remote.liveCalls == 1)
+    }
+
+    /// Its Screen came back: the versions held predate the answer.
+    @Test
+    func aRecordLeftToTheUserThatConcludesByItselfIsCheckedAgain() async {
+        let workflow = WorkflowModelDouble()
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let service = ServiceSwitch()
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote,
+            isServiceActive: { service.isActive })
+        await model.start()
+        service.isActive = true
+        await workflow.leaveRecordToTheUser()
+        await waitUntil { model.uiState.snapshot.phase == .failed }
+
+        await workflow.concludeRecord()
+
+        await waitUntil { model.uiState.phase == .upToDate }
+        #expect(model.uiState.phase == .upToDate)
         #expect(await remote.liveCalls == 1)
     }
 
@@ -544,6 +581,17 @@ actor WorkflowModelDouble: DeviceFirmwareWorkflowCoordination {
     func finishRefresh() { refreshGate?.resume(); refreshGate = nil }
     func holdNextReset() { holdingReset = true }
     func finishReset() { resetGate?.resume(); resetGate = nil; holdingReset = false }
+    func leaveRecordToTheUser() {
+        value.phase = .failed
+        value.failure = .init(description: "Left to the user", requiresReconciliation: false,
+            diagnostic: String(reflecting: DeviceFirmwareUpdateError.activationUnattributable("no identity")))
+        continuation?.yield(value)
+    }
+    func concludeRecord() {
+        value.phase = .idle
+        value.failure = nil
+        continuation?.yield(value)
+    }
     func setPhase(_ phase: DeviceFirmwareWorkflowPhase, failure: String? = nil) {
         value.phase = phase
         if let failure {

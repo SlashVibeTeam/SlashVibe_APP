@@ -141,6 +141,7 @@ enum AgentComposition {
                     DeviceEndpointStore.primaryScreenEndpointID
                 ]
             },
+            physicalScreenState: { [endpoint = screen.deviceEndpoint] in await endpoint.physicalScreenState },
             isVoiceBusy: isVoiceBusy
         )
         let screenDebugControlHandler = ScreenDebugComposition.make(
