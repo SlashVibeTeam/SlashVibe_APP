@@ -192,7 +192,8 @@ struct VoicePageView: View {
                 }
                 .padding(.vertical, Theme.Spacing.sm)
                 .svSettingsStackRow()
-                SpeechPluginContextSwitchRows(pluginID: id, speechSettings: speechSettings)
+                SpeechPluginContextSwitchRows(pluginID: id, speechSettings: speechSettings,
+                                              permissions: permissions, onboarding: appServices.onboarding)
                 PluginConfigForm(plugin: input) { key, value in
                     await pluginConfig.setConfigValue(pluginID: id, key: key, value: value)
                 }

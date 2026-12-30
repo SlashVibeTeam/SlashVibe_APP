@@ -23,7 +23,9 @@ The single-window image stays in memory. Only extracted text can go to the autho
 
 ## Context switches
 
-Turning on a global plugin switch or a cloud switch for focused input or OCR in Voice settings while a permission it needs is missing saves nothing and opens System Settings for the first missing one, Accessibility before Screen Recording. A later grant does not turn the switch on; the user turns it on again. Turning a switch off needs no permission. While a Screen Recording grant still waits for a restart, the screen text switches in Voice settings show off, cannot be changed and say a restart is needed; turning one on saves nothing, and the saved preference is left as it is. The per-plugin switches of the same names, in Voice settings and on the Plugins page, check no permission and follow the global switch; the screen text one also shows off, cannot be changed and says a restart is needed while the grant waits for one.
+Turning on a global plugin switch or a cloud switch for focused input or OCR in Voice settings while a permission it needs is missing saves nothing and opens System Settings for the first missing one, Accessibility before Screen Recording. A later grant does not turn the switch on. The user turns it on again. Turning a switch off needs no permission. While a Screen Recording grant still waits for a restart, the screen text switches in Voice settings show off, cannot be changed and say a restart is needed. The saved preference stays as it was.
+
+Per-plugin switches in Voice settings and on the Plugins page follow their global switch and never request permission. Both pages recheck Screen Recording on return from System Settings. The screen text switch preserves its saved value while the check is pending. If a restart is needed, it shows off, stays disabled and explains why.
 
 ## Shortcut recorder
 

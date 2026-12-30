@@ -30,7 +30,6 @@ struct SettingsContinuousView: View {
     @AppStorage(AppPreferenceKeys.AgentSessions.ordering, store: AppPreferenceStore.current) private var sessionOrdering = AgentSessionOrdering.default.rawValue
     @AppStorage(AppLocale.preferenceKey, store: AppPreferenceStore.current) private var language = ""
     @EnvironmentObject private var permissions: OnboardingPermissionMonitor
-    @State private var pollingID = UUID()
 
     /// When a full-page overlay is open, freeze the scroll linkage and hit testing underneath.
     private var isShowingPageOverlay: Bool {
@@ -134,8 +133,8 @@ struct SettingsContinuousView: View {
                     .background(Theme.Colors.mainBackground)
                 }
                 .foregroundStyle(Theme.Colors.textPrimary)
+                .modifier(PagePermissionPolling(permissions: permissions))
                 .task {
-                    permissions.startPolling(owner: pollingID)
                     selected = initialChapter
                     navigating = true
                     if initialChapter != .account { proxy.scrollTo(initialChapter.id, anchor: .top) }
@@ -144,7 +143,6 @@ struct SettingsContinuousView: View {
                 }
                 // The page keeps polling across chapters, and another chapter can open an unrelated System Settings pane.
                 .onChange(of: selected) { _ in permissions.dismissSettingsGuide() }
-                .onDisappear { permissions.stopPolling(owner: pollingID) }
                 .allowsHitTesting(!isShowingPageOverlay)
                 .overlay {
                 if showFirmware {

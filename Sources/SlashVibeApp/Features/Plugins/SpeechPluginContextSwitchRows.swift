@@ -4,38 +4,58 @@ import SwiftUI
 /// Context switches of a speech recognition plugin (Screen context, OCR, hot words): managed by the host per plugin id, and every speech recognition plugin has them,
 /// shown as the same copy in the plugin management "Settings" tab and in Settings › Voice. Screen context and OCR take effect only when the global switch is on:
 /// when the global switch is off they are grayed out and shown as "Off", with the reason written below the row. OCR is shown the same way
-/// while a Screen Recording grant waits for a restart. Needs the app services and the permission monitor in the environment.
+/// while a Screen Recording grant waits for a restart.
 struct SpeechPluginContextSwitchRows: View {
     let pluginID: String
     @ObservedObject var speechSettings: SpeechSettingsStore
-    @EnvironmentObject var appServices: AppServices
-    @EnvironmentObject var permissions: OnboardingPermissionMonitor
+    @ObservedObject var permissions: OnboardingPermissionMonitor
+    let onboarding: OnboardingStateStore
 
-    var body: some View {
-        let switches = speechSettings.contextSwitches(pluginID: pluginID)
-        let waiting = appServices.onboarding.offersScreenRecordingRestart(for: permissions.screenRecording)
-        VStack(spacing: 0) {
-            row(L10n.AppVoice.voiceAppContextAXTitle, isOn: switches.screenContext,
-                globalOn: speechSettings.useAXApplicationContext) { $0.screenContext = $1 }
-            row(L10n.AppVoice.voiceAppContextOCRTitle, isOn: switches.screenOCR,
-                globalOn: speechSettings.useScreenOCRContext, waitingForRestart: waiting) { $0.screenOCR = $1 }
-            row(AppCopy.pluginsSpeechHotwords, isOn: switches.hotwords, globalOn: true) { $0.hotwords = $1 }
+    private var waitingForRestart: Bool {
+        onboarding.offersScreenRecordingRestart(for: permissions.screenRecording)
+    }
+
+    var screenText: Binding<Bool> {
+        binding(\.screenOCR, checking: { permissions.isCheckingScreenRecording }) {
+            speechSettings.useScreenOCRContext && !waitingForRestart
         }
     }
 
+    var body: some View {
+        VStack(spacing: 0) {
+            row(L10n.AppVoice.voiceAppContextAXTitle,
+                isOn: binding(\.screenContext, enabled: { speechSettings.useAXApplicationContext }),
+                globalOn: speechSettings.useAXApplicationContext)
+            row(L10n.AppVoice.voiceAppContextOCRTitle, isOn: screenText,
+                globalOn: speechSettings.useScreenOCRContext, waitingForRestart: waitingForRestart)
+                .disabled(permissions.isCheckingScreenRecording)
+            row(AppCopy.pluginsSpeechHotwords, isOn: binding(\.hotwords), globalOn: true)
+        }
+    }
+
+    /// A control from before the return from System Settings can still deliver its action after the grant.
+    private func binding(
+        _ key: WritableKeyPath<SpeechPluginContextSwitches, Bool>,
+        checking: @escaping () -> Bool = { false }, enabled: @escaping () -> Bool = { true }
+    ) -> Binding<Bool> {
+        Binding(get: {
+            enabled() && speechSettings.contextSwitches(pluginID: pluginID)[keyPath: key]
+        }, set: { on in
+            guard enabled(), !checking() else { return }
+            var next = speechSettings.contextSwitches(pluginID: pluginID)
+            next[keyPath: key] = on
+            speechSettings.setContextSwitches(next, pluginID: pluginID)
+        })
+    }
+
     private func row(
-        _ title: String, isOn: Bool, globalOn: Bool, waitingForRestart: Bool = false,
-        update: @escaping (inout SpeechPluginContextSwitches, Bool) -> Void
+        _ title: String, isOn: Binding<Bool>, globalOn: Bool, waitingForRestart: Bool = false
     ) -> some View {
         let available = globalOn && !waitingForRestart
         let hint: String? = waitingForRestart ? CreatorCopy.restartHint
             : globalOn ? nil : AppCopy.pluginsSwitchOffInVoiceSettings(title)
         return SVSettingsRow(title: title, hint: hint, hintBelow: true) {
-            SVSwitch(isOn: Binding(get: { available && isOn }, set: { on in
-                var next = speechSettings.contextSwitches(pluginID: pluginID)
-                update(&next, on)
-                speechSettings.setContextSwitches(next, pluginID: pluginID)
-            }), label: title, disabled: !available)
+            SVSwitch(isOn: isOn, label: title, disabled: !available)
         }
     }
 }
