@@ -114,7 +114,11 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
         guard let sessionID = frame.dataString("sessionID") else {
             return .failure(frame.reject("\(frame.payload.type) missing sessionID"))
         }
-        guard frame.supplement?.parentSessionID == nil else { return .success([]) }
+        // A child owns a turn on the parent's card, not the session. It can disappear without an execution end.
+        if frame.supplement?.parentSessionID != nil {
+            guard frame.supplement?.turnKey != nil else { return .success([]) }
+            return turnEnded(frame)
+        }
         let id = SessionID(product: .openCode, productSessionID: sessionID)
         return .success([frame.observation(id, .session(.ended))])
     }

@@ -307,6 +307,51 @@ import Testing
         #expect(session.status == settled)
     }
 
+    /// The child's tool or execution end may be absent when the last frame is the child's session end.
+    @Test(.bug(id: "opencode-subagent-session-end-leaves-approval"),
+          arguments: ["session.deleted", "session.archived", "session.execution.interrupted"])
+    func aClosedChildSessionLeavesItsParentWithNothingToApprove(_ end: String) throws {
+        var service = FramedOpenCodeService()
+        let waiting = service.frames(Self.subagentSpawned + Self.subagentAsks + Self.parentCompletes)
+        let ended = service.frames([(end, ["sessionID": "ses_child"])])
+        let next = service.frames(Self.parentStarts)
+        var session = try Session(openCode: waiting)
+        try session.receive(openCode: waiting[...], from: 6101)
+        try #require(session.status == .needsApproval)
+        try #require(session.pendingRequestKeys == ["per_1"])
+
+        try session.receive(openCode: ended[...], from: 6101)
+
+        #expect(session.status == .completed)
+        #expect(session.pendingRequestKeys.isEmpty)
+        #expect(session.drainedRequestKeys == ["per_1"])
+        try session.receive(openCode: next[...], from: 6101)
+        #expect(session.status == .working)
+    }
+
+    @Test(.bug(id: "opencode-subagent-session-end-leaves-approval"))
+    func deletingOneChildLeavesItsSiblingWaitingAndItsParentWorking() throws {
+        var service = FramedOpenCodeService()
+        let waiting = service.frames(Self.subagentSpawned + Self.subagentAsks + [
+            ("session.created", ["sessionID": "ses_sibling", "parentID": "ses_parent"]),
+            ("session.execution.started", ["sessionID": "ses_sibling"]),
+            ("permission.asked", ["sessionID": "ses_sibling", "id": "per_2", "action": "read"]),
+        ])
+        let ended = service.frames([("session.deleted", ["sessionID": "ses_child"])])
+        let answered = service.frames([
+            ("permission.replied", ["sessionID": "ses_sibling", "requestID": "per_2", "reply": "once"]),
+        ])
+        var session = try Session(openCode: waiting)
+        try session.receive(openCode: waiting[...], from: 6101)
+        try #require(Set(session.pendingRequestKeys) == ["per_1", "per_2"])
+
+        try session.receive(openCode: ended[...], from: 6101)
+        #expect(session.pendingRequestKeys == ["per_2"])
+        #expect(session.drainedRequestKeys == ["per_1"])
+        try session.receive(openCode: answered[...], from: 6101)
+        #expect(session.status == .working)
+    }
+
     @Test(.bug(id: "dead-opencode-service-subagent-stays-waiting", "A restarted service left the card asking for a lost approval"),
           arguments: [1, AgentMonitorConstants.recentSessionWindow + 3_600] as [TimeInterval])
     func aDeadOpenCodeServiceLeavesNoSubagentApprovalWaiting(foundAfter: TimeInterval) throws {
