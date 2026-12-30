@@ -133,7 +133,10 @@ extension HookInstaller {
         guard pass.isValid, !Task.isCancelled else { return nil }
         let initial = startupHealthCheck(consentedProviders: consentedProviders)
         guard startup || !initial.unhealthyProviders.isEmpty else {
-            let steady = initial.entries.map { ($0.provider, ProviderResult.unchanged) }
+            let steady = initial.entries.map { entry in
+                let result: ProviderResult = entry.status == .providerNotPresent ? .notPresent : .unchanged
+                return (entry.provider, result)
+            }
             return HookMaintenance(providers: Dictionary(uniqueKeysWithValues: steady), unhealthy: [])
         }
         guard pass.isValid, !Task.isCancelled else { return nil }

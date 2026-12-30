@@ -95,7 +95,7 @@ public actor HookInstaller {
     public enum ProviderResult: Sendable {
         /// Installed this round. `trustPending` is set when the Codex trust entries could not be written.
         case connected(trustPending: CodexTrustPendingReason?)
-        /// Found in place or not present: nothing was tried, or reapplying was refused and the installed hooks stand.
+        /// Found in place. Nothing was tried, or the installed hooks stand after a refused repair.
         case unchanged
         /// The CLI is not installed: nothing was written.
         case notPresent

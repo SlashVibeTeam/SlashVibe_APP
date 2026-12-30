@@ -32,7 +32,7 @@ final class HookIntegrationStore: ObservableObject {
     /// While the settings page is showing, the inline text carries it and the floating window does not pop up again. Wired up by AppServices.
     weak var notices: NoticeCenter?
     /// Providers whose CLI is not installed on this machine: consent remains (the switch stays on), and installation is deferred until the CLI is ready.
-    /// Changes only with the config directory on disk and is refreshed when the list appears; shown as inline gray text, distinct from the failure red text.
+    /// Refreshed when the list appears and after each health check of a consented provider.
     @Published private(set) var cliAbsentProviders: Set<String> = []
     /// Grok Bot is a read-only source: it only reads its local conversation cache and writes no third-party config, so it does not enter the consent set.
     /// Off on a new install; on for an older one that never stored the switch.
@@ -162,6 +162,11 @@ final class HookIntegrationStore: ObservableObject {
                 continue
             }
             if lastFailureTexts[name] != nil { clearFailure(provider) }
+            if case .notPresent = result {
+                if !isCLIAbsent(provider) { cliAbsentProviders.insert(name) }
+            } else if isCLIAbsent(provider) {
+                cliAbsentProviders.remove(name)
+            }
             guard provider == .codex else { continue }
             switch result {
             case .connected(let trustPending):
@@ -170,7 +175,7 @@ final class HookIntegrationStore: ObservableObject {
                 }
                 codexTrustPendingReason = trustPending
             case .notPresent:
-                codexTrustPendingReason = nil
+                if codexTrustPendingReason != nil { codexTrustPendingReason = nil }
             // A round that tried nothing did not try the trust write either.
             case .unchanged, .failed:
                 break

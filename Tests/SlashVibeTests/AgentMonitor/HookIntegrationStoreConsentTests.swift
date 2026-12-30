@@ -358,6 +358,43 @@ import Testing
         #expect(notices.snapshot.entries.isEmpty)
     }
 
+    @Test(.bug(id: "pending-trust-after-removal",
+               "Settings keeps asking for a trust retry after the provider disappears"))
+    func removingCodexDuringAPendingTrustClearsTheRetryAfterPatrol() async throws {
+        let sandbox = try Sandbox()
+        let spec = sandbox.mirroring(try #require(AgentProduct.codex.hookSpec))
+        let installer = sandbox.installer([spec], codexVersion: "codex-cli 0.128.0")
+        let ephemeral = makeEphemeralDefaults()
+        ephemeral.defaults.set([HookIntegrationStore.Provider.codex.rawValue], forKey: consentKey)
+        let store = HookIntegrationStore(defaults: ephemeral.defaults, installer: installer)
+        store.present(try await launchCheck(installer, store.enabledProviders))
+        try #require(store.codexTrustPendingReason != nil)
+        let steady = try #require(await installer.maintainHooks(
+            consentedProviders: store.enabledProviders, startup: false, during: .init()))
+        store.present(steady.providers)
+        #expect(store.codexTrustPendingReason != nil)
+
+        let directory = URL(fileURLWithPath: spec.configPath).deletingLastPathComponent()
+        try #require(directory.path == sandbox.root.appendingPathComponent("codex").path)
+        try FileManager.default.moveItem(at: directory, to: sandbox.root.appendingPathComponent("removed"))
+        let round = try #require(await installer.maintainHooks(
+            consentedProviders: store.enabledProviders, startup: false, during: .init()))
+        store.present(round.providers)
+
+        #expect(round.unhealthy.isEmpty)
+        #expect(store.isCLIAbsent(.codex))
+        #expect(store.isEnabled(.codex))
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+        #expect(store.codexTrustPendingReason == nil)
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let reinstalled = try #require(await installer.maintainHooks(
+            consentedProviders: store.enabledProviders, startup: false, during: .init()))
+        store.present(reinstalled.providers)
+        #expect(!store.isCLIAbsent(.codex))
+        #expect(store.codexTrustPendingReason != nil)
+    }
+
     /// A connection that could not write Codex's trust entries (here, a Codex version outside the known range) shows the amber
     /// trust row in Settings, as a switch install does; otherwise Codex would skip the hooks unseen.
     @Test
