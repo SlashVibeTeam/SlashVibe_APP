@@ -4,9 +4,13 @@ import Foundation
 /// `<user>` and an email address becomes `<email>`. No pattern matches across lines.
 struct ProblemReportRedaction {
     /// A path separator as it appears plain, inside JSON, or percent-encoded in a URL.
-    private static let separator = #"(?:/|\\/|%2[Ff])"#
-    /// One character of a folder name, which JSON and `NSDictionary` descriptions may write as a `\uxxxx` escape.
-    private static let nameUnit = #"(?:\\[Uu][0-9A-Fa-f]{4}|(?!%2[Ff])[^/\\\s"'<>:,;()\{\}\[\]=\&?#|])"#
+    private static let separator = #"(?:/|\\/|\\[Uu]002[Ff]|%2[Ff])"#
+    private static let escapedCharacter = #"\\[Uu](?!002[Ff])[0-9A-Fa-f]{4}"#
+    /// A closing separator or quote distinguishes a name with spaces or punctuation from words after a path.
+    /// Never cross a quoted field or a line break, including a newline already escaped in the log.
+    private static let component = #"(?:\#(escapedCharacter)|(?!%2[Ff])[^/\\"\v])++(?=\#(separator)|")"#
+    /// In unquoted prose without a closing separator, leave the words after the path alone.
+    private static let nameUnit = #"(?:\#(escapedCharacter)|(?!%2[Ff])[^/\\\s"'<>:,;()\{\}\[\]=\&?#|]|'(?=\p{L}))"#
 
     private let rules: [(pattern: NSRegularExpression, template: String)]
 
@@ -17,10 +21,10 @@ struct ProblemReportRedaction {
         if !home.isEmpty {
             rules.append((Self.expression(Self.homePattern(home), options: .caseInsensitive), "~"))
         }
-        let unit = Self.nameUnit
-        // A name with spaces is taken only when a separator closes it; otherwise the words after the path would go too.
-        let name = "(?:\(unit)+(?: \(unit)+){1,3}(?=\(Self.separator))|\(unit)+)"
-        rules.append((Self.expression("(\(Self.separator)Users\(Self.separator))(?!Shared(?!\(unit)))\(name)"), "$1<user>"))
+        let users = "(\(Self.separator)(?i:Users)\(Self.separator))"
+        let name = "(?:\(Self.component)|\(Self.nameUnit)+)"
+        let shared = "Shared(?!\(name))"
+        rules.append((Self.expression("\(users)(?!\(shared))\(name)"), "$1<user>"))
         let part = #"[\p{L}\p{M}\p{N}._%+\-]"#
         let label = #"[\p{L}\p{M}\p{N}\-]+"#
         rules.append((Self.expression("(?<!\(part))\(part)+(?:@|%40)\(label)(?:\\.\(label))*\\.\\p{L}{2,}"), "<email>"))
@@ -48,7 +52,8 @@ struct ProblemReportRedaction {
             // two apart: it treats composed and decomposed text as equal.
             return composed.utf8.elementsEqual(decomposed.utf8) ? composed : "(?:\(composed)|\(decomposed))"
         }
-        return characters.joined() + #"(?![\p{L}\p{M}\p{N}_\-]|\.[\p{L}\p{N}_]|%[C-F][0-9A-F]|\\U[0-9A-F]{4})"#
+        let continuation = #"\#(component)|[\p{L}\p{M}\p{N}_\-]|\.[\p{L}\p{N}_]|'(?=\p{L})|%(?!2F)[0-9A-F]{2}|\#(escapedCharacter)"#
+        return characters.joined() + "(?!\(continuation))"
     }
 
     private static func scalarsPattern(_ text: String) -> String {

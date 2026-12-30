@@ -59,6 +59,38 @@ struct ProblemReportLogSourceTests {
         #expect(try gunzip(#require(fields["log"]?.content)) == Data(log.text.utf8))
     }
 
+    @Test(.bug(id: "problem-report-user-folder-boundaries",
+               "Part of another account's folder name survived in the preview and the attached log"),
+          arguments: [
+              ("shell=/Users/example smith/bin/zsh", "shell=/Users/<user>/bin/zsh"),
+              ("/Users/Shared Family/Documents", "/Users/<user>/Documents"),
+              ("/Users/Shared/Documents", "/Users/Shared/Documents"),
+              ("/Users/O'Connor/bin", "/Users/<user>/bin"),
+              ("/users/example (Guest)/file", "/users/<user>/file"),
+              ("/Users/One Two Three Four Five, Jr./a", "/Users/<user>/a"),
+              (#"{"p":"\/Users\/Shared (Guest)\/file","q":"/Users/example/a"}"#,
+               #"{"p":"\/Users\/<user>\/file","q":"~/a"}"#),
+              ("path=%2FUsers%2fexample%20smith%2Fbin", "path=%2FUsers%2f<user>%2Fbin"),
+              ("path=%2FUsers%2FShared%2fbin", "path=%2FUsers%2FShared%2fbin"),
+              (#"{"p":"\u002fUsers\u002Fexample smith\u002Ffile"}"#, #"{"p":"\u002fUsers\u002F<user>\u002Ffile"}"#),
+              (#"{"p":"/Users/Shared Family","q":"/Users/example smith"}"#,
+               #"{"p":"/Users/<user>","q":"/Users/<user>"}"#),
+              ("file:///Users/example%20smith", "file:///Users/<user>"),
+              ("path=/Users/O'Connor", "path=/Users/<user>"),
+              ("no home for /Users/guest here\n/Users/example/a", #"no home for /Users/<user> here\n~/a"#),
+          ])
+    func thePreviewAndAttachmentMaskTheEntireAccountFolder(input: String, expected: String) async throws {
+        let log = try await source(saved: { _ in [entry(input)] }).snapshot(environment)
+        let report = ProblemReport(id: UUID(), userDescription: "", log: log, environment: environment)
+        let endpoint = try #require(URL(string: BackendEndpointConfiguration.User.problemReportsPath))
+        let request = ProblemReportUploadClient.request(for: report, endpoint: endpoint)
+        let fields = try problemReportParts(of: request, body: #require(request.httpBody))
+        let attachment = try gunzip(#require(fields["log"]?.content))
+
+        #expect(log.text.hasSuffix("] \(expected)\n"))
+        #expect(String(decoding: attachment, as: UTF8.self).hasSuffix("] \(expected)\n"))
+    }
+
     @Test
     func previewTextIsByteForByteWhatTheGzipHolds() async throws {
         let log = try await source(saved: { _ in
