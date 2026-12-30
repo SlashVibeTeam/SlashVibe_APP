@@ -133,8 +133,9 @@ public enum AgentObservationReducer {
                     reduction: createRecord(observation, in: registry),
                     sourceEndAt: nil)
             }
-            if case .session(.ended) = observation.payload {
-                return endSession(observation, observationState: existing.state, in: registry)
+            if [.session(.ended), .session(.monitoringRevoked)].contains(observation.payload) {
+                return endSession(
+                    observation, presence: existing.presence, observationState: existing.state, in: registry)
             }
             return ContentFold(
                 reduction: reduceForKnownSession(

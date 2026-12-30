@@ -59,16 +59,10 @@ internal enum TurnTerminationReducer {
         // When the Turn is terminal, remaining pending requests are terminated by resolvedAtSource
         // (design/reduction.md "Turn"), and their response routes are drained.
         var log = turn.activityLog
-        var drained: Set<UserInputID> = []
-        for request in log.inputInbox.requests {
-            // A plan approval stays pending when the turn completes: the user may not have handled it yet
-            // (design/reduction.md "Plan approval"). The rule is keyed on the request kind, not on the agent;
-            // a failed or aborted turn still resolves it, and so does the end of the session.
-            if outcome == .completed, request.kind == .planApproval { continue }
-            if log.resolveUserInput(id: request.id, resolution: .resolvedAtSource(at: endedAt)) {
-                drained.insert(request.id)
-            }
-        }
+        // A plan approval stays pending when the turn completes: the user may not have handled it yet
+        // (design/reduction.md "Plan approval"). The rule is keyed on the request kind, not on the agent;
+        // a failed or aborted turn still resolves it, and so does the end of the session.
+        let drained = log.resolvePendingUserInputs(at: endedAt) { outcome != .completed || $0.kind != .planApproval }
 
         // When the turn is `.aborted`, force-close running tools to `.aborted` (a soft terminal
         // placeholder). Only `.aborted` triggers it — with `.completed` / `.failed` the process is still alive, and a late

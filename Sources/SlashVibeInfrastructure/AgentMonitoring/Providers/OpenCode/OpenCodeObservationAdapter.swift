@@ -9,8 +9,8 @@ import SlashVibeDeviceProtocols
 /// an unknown event name rejects the whole frame, recording only the frameID and not the raw data.
 ///
 /// A subagent is a child session with `parentID` (same file, "7. Subagents"): frames of a child session attach to the parent session —
-/// a child-session turn is a sub-turn of the parent session's current turn, tools and approvals inside a child session belong to the parent session's current turn,
-/// and the child session itself creates no card.
+/// a child-session turn is a sub-turn of the parent session's turn that is current when it starts, tools, approvals and questions
+/// inside a child session belong to that sub-turn, and the child session itself creates no card. A sub-turn can outlive its parent turn.
 ///
 /// source policy: `permission.asked` is delivered by the plugin as blocking → `.writeBack`, the rest are fire-and-forget.
 public enum OpenCodeObservationAdapter: HookObservationAdapter {
@@ -61,6 +61,10 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
             return formCreated(frame)
         case "form.replied", "form.cancelled":
             return formEnded(frame)
+        case "slashvibe.request.settled":
+            return requestSettled(frame)
+        case "slashvibe.reply.failed":
+            return .failure(replyFailed(frame))
         default:
             return .failure(frame.reject("unknown event type: \(decoded.type)", logReason: "unknown event type"))
         }
@@ -110,7 +114,11 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
         guard let sessionID = frame.dataString("sessionID") else {
             return .failure(frame.reject("\(frame.payload.type) missing sessionID"))
         }
-        guard frame.supplement?.parentSessionID == nil else { return .success([]) }
+        // A child owns a turn on the parent's card, not the session. It can disappear without an execution end.
+        if frame.supplement?.parentSessionID != nil {
+            guard frame.supplement?.turnKey != nil else { return .success([]) }
+            return turnEnded(frame)
+        }
         let id = SessionID(product: .openCode, productSessionID: sessionID)
         return .success([frame.observation(id, .session(.ended))])
     }
@@ -301,8 +309,11 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
         guard let prompt = OpenCodeQuestionPrompt.prompt(fields: form.value(forKey: "fields")) else {
             return .failure(frame.reject("form.created without usable fields"))
         }
+        // The tool that raised the form waits for the answer, so its end closes the question. A form no tool raised
+        // closes only on its own events.
+        let toolID = sanitized(form.value(forKey: "metadata")?.value(forKey: "tool")?.value(forKey: "id")?.string)
         let request = QuestionRequestObservation(
-            anchor: .toolActivity(key: formID),
+            anchor: .toolActivity(key: toolID ?? formID),
             responseCapability: .sourceOnly,
             prompt: prompt
         )
@@ -330,6 +341,36 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
                 requestKey: formID, kind: .question, update: .resolved(resolution)
             ))
         ))])
+    }
+
+    // MARK: - Plugin reports
+
+    /// A decision made on the Screen found its request no longer pending in OpenCode, the event that closed it missed
+    /// (design/agents/opencode.md "Write-back"). What closed it is unknown.
+    private static func requestSettled(_ frame: Frame) -> Result<[AgentObservation], HookAdapterRejection> {
+        guard let (id, turnKey) = frame.activityOwner() else {
+            return .failure(frame.reject("\(frame.payload.type) unattributed: missing sessionID or slashvibe turn keys"))
+        }
+        guard let requestID = frame.dataString("requestID") else {
+            return .failure(frame.reject("\(frame.payload.type) missing requestID"))
+        }
+        return .success([frame.observation(id, .activity(
+            turnKey: turnKey,
+            observation: .userInput(UserInputActivityObservation(
+                requestKey: requestID, kind: .approval, update: .resolved(.resolvedAtSource)
+            ))
+        ))])
+    }
+
+    /// No plugin instance accepted a decision made on the Screen, and the plugin could not tell that the request is over
+    /// (design/agents/opencode.md "Write-back"). There is nothing to reduce: the request stays pending, handed off to the
+    /// Mac, and rejecting the report is how it reaches the log. The error kind is outside text, so only an identifier
+    /// passes.
+    private static func replyFailed(_ frame: Frame) -> HookAdapterRejection {
+        let cause = frame.dataString("cause").flatMap { name in
+            name.count <= 64 && name.allSatisfy { $0.isASCII && $0.isLetter } ? name : nil
+        }
+        return frame.reject("permission reply accepted by no plugin instance cause=\(cause ?? "other")")
     }
 
     // MARK: - Helpers
@@ -387,15 +428,17 @@ public enum OpenCodeObservationAdapter: HookObservationAdapter {
             )
         }
 
-        /// Ownership of activities (tools, approvals, questions): main session → this session's current turn; child session → parent session's current turn.
+        /// Ownership of activities (tools, approvals, questions): main session → this session's current turn; child session → the
+        /// child's own sub-turn under the parent session, under the key its turn frames use. The parent turn can end or be
+        /// replaced while the child still asks.
         func activityOwner(sessionID explicit: String? = nil) -> (SessionID, String)? {
-            guard let sessionID = explicit ?? dataString("sessionID") else { return nil }
+            guard let sessionID = explicit ?? dataString("sessionID"),
+                  let turnKey = OpenCodeObservationAdapter.sanitized(supplement?.turnKey) else { return nil }
             switch ownership(sessionID: sessionID) {
             case .main(let id):
-                guard let turnKey = OpenCodeObservationAdapter.sanitized(supplement?.turnKey) else { return nil }
                 return (id, turnKey)
-            case .subagent(let parent, let parentTurnKey):
-                return (parent, parentTurnKey)
+            case .subagent(let parent, _):
+                return (parent, OpenCodeObservationAdapter.subagentTurnKey(sessionID: sessionID, turnKey: turnKey))
             case .unattributed:
                 return nil
             }

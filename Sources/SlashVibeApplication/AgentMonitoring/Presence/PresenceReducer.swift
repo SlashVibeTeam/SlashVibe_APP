@@ -92,18 +92,23 @@ public enum PresenceReducer {
         }
     }
 
-    /// A late holder must not bind a sealed or rebuilt session to an old CLI window. That binding would
-    /// reject the next valid holder, and could also trigger a zombie-turn check against the wrong executor.
+    /// Probe binding guard: another CLI window cannot take the binding while the hold of the bound one covers the probe
+    /// (`PresenceFacts.holdCovers`); after that nobody holds the session, and the window now holding it binds. A freeze does not
+    /// extend this, because a rejected probe never lifts one.
+    ///
+    /// A late holder must not bind a sealed or rebuilt session to an old CLI window: a probe checked before the end or the
+    /// reopen, or earlier than the latest binding tick, is ignored entirely. A first binding with no record / no binding is
+    /// otherwise accepted.
     private static func accepts(
         _ event: SessionLivenessEvent,
         row: SessionPresenceRecord?
     ) -> Bool {
         if let end = row?.facts.endedAt, event.checkedAt < end { return false }
         if let reopened = row?.reopenedAt, event.checkedAt < reopened { return false }
-        guard let bound = row?.liveness else { return true }
+        guard let row, let bound = row.liveness else { return true }
         if case let .alive(incoming, _) = event.liveness, incoming.kind == .cliWindow,
            let boundIdentity = bound.processIdentity, boundIdentity.kind == .cliWindow,
-           incoming != boundIdentity {
+           incoming != boundIdentity, row.facts.holdCovers(event.checkedAt) {
             return false
         }
         return event.checkedAt >= bound.lastCheckedAt

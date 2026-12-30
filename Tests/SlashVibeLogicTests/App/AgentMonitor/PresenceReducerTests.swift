@@ -61,11 +61,33 @@ import SlashVibeApplication
         PresenceReducer.ingest(
             .probe(aliveEvent(at: 13, pid: 2, launchOffset: 13)), into: &next)
 
-        // A CLI window with a changed pid does not overwrite the binding: contact and binding stay as they were.
+        // While the bound window's hold stands, a changed pid does not overwrite the binding: contact and binding stay as they were.
         #expect(next[sessionID]?.presenceRow?.facts.holdContact?.contactAt == before?.facts.holdContact?.contactAt)
         #expect(next[sessionID]?.presenceRow?.liveness?.processIdentity?.pid == 1)
         // The clock still advances: a rejected probe does not freeze the global decision clock.
         #expect(next.latestInputAt == base.addingTimeInterval(13))
+    }
+
+    @Test(arguments: [false, true])
+    func sessionReopenedInAnotherTerminalIsShownAgainAfterItsFirstTerminalClosed(_ unreadableMeanwhile: Bool) {
+        // No live work, so only a terminal's hold keeps this session on screen.
+        var index = AgentObservationReducer.reduce(
+            obs(.session(.started), at: 1, evidence: .persistedRecord), in: AgentPresenceIndex()).registry
+        index = LivenessReducer.reduce(aliveEvent(at: 10), in: index).registry
+        let lapse = 10 + windowPolicy.holdWindow(for: .bestEffort)
+        if unreadableMeanwhile {
+            let frozen = SessionLivenessEvent(
+                sessionID: sessionID, liveness: .frozen,
+                checkedAt: base.addingTimeInterval(lapse - 2 * windowPolicy.probeInterval))
+            index = LivenessReducer.reduce(frozen, in: index).registry
+        }
+
+        index = LivenessReducer.reduce(aliveEvent(at: lapse - windowPolicy.probeInterval, pid: 2), in: index).registry
+        #expect(index[sessionID]?.presenceRow?.liveness?.processIdentity?.pid == 1, "the first window's hold still stands")
+
+        index = LivenessReducer.reduce(aliveEvent(at: lapse, pid: 2), in: index).registry
+        #expect(index[sessionID]?.presenceRow?.liveness?.processIdentity?.pid == 2)
+        #expect(index.isShown(sessionID))
     }
 
     @Test

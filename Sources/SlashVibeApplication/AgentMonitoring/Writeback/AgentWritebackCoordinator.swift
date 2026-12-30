@@ -105,14 +105,14 @@ public actor AgentWritebackCoordinator: UserInputWritebackPort, UserInputRouteDr
         return ids
     }
 
-    /// Submission wins once started; yielding only releases unsubmitted hook connections.
+    /// A connection is indivisible. Keep it if another request joined it or a submission has started.
     public func yieldHookApprovals(
-        sessionID: SessionID, on target: HookTransportConnectionID? = nil
+        _ requestIDs: Set<UserInputID>, on target: HookTransportConnectionID? = nil
     ) async -> [UserInputID] {
         let connections = inputsByConnection.compactMap { connection, ids -> HookTransportConnectionID? in
             guard target == nil || target == connection else { return nil }
             guard !ids.isEmpty, ids.allSatisfy({
-                $0.sessionID == sessionID && $0.kind == .approval && !submitting.contains($0)
+                requestIDs.contains($0) && $0.kind == .approval && !submitting.contains($0)
                     && !submittedApprovals.contains($0)
             }) else { return nil }
             return connection
@@ -155,13 +155,7 @@ public actor AgentWritebackCoordinator: UserInputWritebackPort, UserInputRouteDr
     ) async throws(UserInputWritebackError) {
         guard activation?.isValid != false else { throw .routeUnavailable }
         let id = submission.requestID
-        if id.sessionID.product != .codex {
-            let connectionID = try resolveHookConnection(for: id)
-            guard await transport.sendResponse(WritebackSerializer.serialize(submission), on: connectionID) else {
-                throw .transportFailed
-            }
-            return
-        }
+        // Every agent's hook approval takes the guarded path: a submit that has begun wins over a yield release.
         guard !submitting.contains(id), !submittedApprovals.contains(id) else { throw .routeUnavailable }
         guard let route = routeByInput[id] else { throw .routeUnavailable }
         submitting.insert(id)

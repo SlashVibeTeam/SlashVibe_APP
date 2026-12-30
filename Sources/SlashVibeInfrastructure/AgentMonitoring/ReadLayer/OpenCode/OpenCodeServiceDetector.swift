@@ -1,7 +1,8 @@
 import Foundation
 
-/// Background service process probe: `pgrep -f "opencode serve"` (the TUI and `opencode run` are the same binary,
-/// distinguishable only by arguments). pgrep exit code 1 = no match.
+/// Background service process probe: `pgrep -f "opencode(-cli)? serve"`. The service runs from the terminal's `opencode`
+/// or from the desktop app's bundled `opencode-cli`, and a TUI attaches to whichever already serves. The TUI and
+/// `opencode run` are the same binaries, distinguishable only by arguments. pgrep exit code 1 = no match.
 public struct OpenCodeServiceDetector: Sendable {
     private let pgrepExecutable: URL
     private let runExecutable: ProcessToolRunner.Executor
@@ -16,7 +17,7 @@ public struct OpenCodeServiceDetector: Sendable {
 
     /// Whether the service process exists. A `pgrep` that gives no answer reads as not running.
     public func isRunning() -> Bool {
-        guard let output = runExecutable(pgrepExecutable, ["-f", "opencode serve"]) else { return false }
+        guard let output = runExecutable(pgrepExecutable, ["-f", "opencode(-cli)? serve"]) else { return false }
         return !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

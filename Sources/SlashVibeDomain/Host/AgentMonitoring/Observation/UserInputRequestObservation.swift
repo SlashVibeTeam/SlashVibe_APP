@@ -21,10 +21,11 @@ public enum UserInputRequestObservation: Sendable, Equatable, Codable {
         }
     }
 
-    /// An identity key with the same value as `UserInputID.requestKey`.
+    /// The key the source anchors the request to.
     /// approval = requestKey; question = anchor.key (sync question tool activityKey /
     /// async question message entry id); planApproval = anchor.key; userAction =
-    /// elicitationKey (elicitation requestId stringified).
+    /// elicitationKey (elicitation requestId stringified). It equals `UserInputID.requestKey`, except for a sync
+    /// question whose source names the request separately from its tool.
     public var anchorKey: String {
         switch self {
         case .approval(let approval):

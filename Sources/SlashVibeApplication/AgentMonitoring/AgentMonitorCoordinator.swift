@@ -219,7 +219,13 @@ public actor AgentMonitorCoordinator {
     // MARK: - Writeback (Application → AgentWritebackCoordinator)
 
     public func submit(_ submission: ApprovalSubmission) async throws {
-        let sourceManaged: Bool = {
+        // A source that confirms decisions itself keeps the request open until it does: a shared Codex terminal through its
+        // pending list, OpenCode through its events, since its plugin can still fail to pass the answer on.
+        let deliveryIsNotADecision: Bool = {
+            switch submission.requestID.sessionID.product {
+            case .openCode: return true
+            case .claudeCode, .codex, .grokBot: break
+            }
             guard case .present(let presence, _) = registry.sessions[submission.requestID.sessionID],
                   case .userInput(let input)? = presence.turns[submission.requestID.turnID]?.activityLog.activities.first(where: { $0.id == submission.requestID.activityID }),
                   case .approval(let request) = input.request else { return false }
@@ -228,8 +234,8 @@ public actor AgentMonitorCoordinator {
         try await writeBack(.approval, request: submission.requestID) { [writebackPort] activation in
             try await writebackPort.submit(submission, activation: activation)
         }
-        // The desktop acknowledges delivery, not a decision. Its request stream closes the card.
-        if sourceManaged {
+        // Only the writable route is spent: the request stays pending, handed off to the Mac.
+        if deliveryIsNotADecision {
             await invalidateRoutes([submission.requestID])
             return
         }
@@ -418,7 +424,7 @@ public actor AgentMonitorCoordinator {
             if registry.isShown(id) {
                 endings.append(AgentObservation(
                     sessionID: id, occurredAt: timestamp, observedAt: timestamp,
-                    evidence: .directEvent, payload: .session(.ended)))
+                    evidence: .directEvent, payload: .session(.monitoringRevoked)))
             }
         }
         guard !endings.isEmpty || !routes.isEmpty else { return }

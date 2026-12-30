@@ -27,7 +27,7 @@ extension AgentObservationReducer {
                 var next = registry
                 next.upsert(presence: created.presence, state: created.observationState)
                 return applied(observation, registry: next, effects: [])
-            case .approvalPolicy, .surface, .ended:
+            case .approvalPolicy, .surface, .approvalDialogsClosed, .ended, .monitoringRevoked:
                 return ignore(observation, reason: .stale, in: registry)
             }
 
@@ -160,7 +160,15 @@ extension AgentObservationReducer {
                 in: registry
             )
 
-        case .ended:
+        case .approvalDialogsClosed:
+            return closeAnsweredApprovals(
+                observation,
+                presence: presence,
+                observationState: observationState,
+                in: registry
+            )
+
+        case .ended, .monitoringRevoked:
             // End bookkeeping is intercepted before record(_:verdict:in:) dispatches the payload (the presence fold needs to pick the
             // sourceEnd input), so the payload dispatch cannot reach here.
             preconditionFailure("session.ended must be dispatched by record(_:verdict:in:)")
@@ -334,13 +342,61 @@ extension AgentObservationReducer {
         )
     }
 
+    /// An approval asked before the source last showed no dialog open was answered there (design/reduction.md "Requests").
+    /// Only approvals: a question or plan can be reported before its own dialog opens. The session clock stays where it is,
+    /// so this never makes a later event stale.
+    static func closeAnsweredApprovals(
+        _ observation: AgentObservation,
+        presence: AgentPresence,
+        observationState: SessionObservationState,
+        in registry: AgentPresenceIndex
+    ) -> AgentObservationReduction {
+        let (closed, drainIDs) = resolvingPendingInputs(of: presence, reportedBy: observation, where: {
+            guard case .approval(let approval) = $0 else { return false }
+            return approval.resolutionAuthority == .toolOrSource && approval.requestedAt < observation.occurredAt
+        })
+        return commit(
+            observation,
+            presence: closed,
+            observationState: observationState,
+            changed: !drainIDs.isEmpty,
+            in: registry,
+            extraEffects: [.drainResponseRoutes(requestIDs: drainIDs)]
+        )
+    }
+
+    /// Resolve the selected pending requests of a session's selected turns, and report the IDs closed for their reply routes.
+    static func resolvingPendingInputs(
+        of presence: AgentPresence,
+        reportedBy report: AgentObservation,
+        inTurns isSelected: (Turn) -> Bool = { _ in true },
+        where isOver: (UserInputRequest) -> Bool = { _ in true }
+    ) -> (presence: AgentPresence, closed: Set<UserInputID>) {
+        var next = presence
+        var closed: Set<UserInputID> = []
+        for var turn in presence.turns.values where isSelected(turn) {
+            // Two processes can hold one session: what one reports does not answer what another still asks.
+            if let asker = turn.executor, let reporter = report.executor,
+               (asker.pid, asker.launchTime) != (reporter.pid, reporter.launchTime) { continue }
+            closed.formUnion(turn.activityLog.resolvePendingUserInputs(at: report.occurredAt, where: isOver))
+            next = next.replacingTurn(turn)
+        }
+        return (next, closed)
+    }
+
     /// End bookkeeping (design/perception.md "End and presence contact"): an end earlier than the accepted time
     /// is stale; a candidate never contacted that receives a source-side end is removed without trace — the candidate was never displayed, and keeping a record would only
-    /// block legitimate rediscovery later; otherwise content is sealed untouched, and `endedAt` is written by the subsequent presence fold recording
+    /// block legitimate rediscovery later; otherwise content is sealed, and `endedAt` is written by the subsequent presence fold recording
     /// sourceEnd (`ContentFold.sourceEndAt`). Completion withdrawal is re-issued by `SessionVisibilityEffectGate` according to changes in the display
     /// set.
+    ///
+    /// An end the source reports directly is final, so it closes what is still pending: a probe can bring the sealed content
+    /// back on screen. An end read from persisted records may be temporary (a record file that vanished and returns) and keeps
+    /// the requests. Turning the provider off, which the source knows nothing about, keeps the main turn's: the next prompt
+    /// replaces them. It closes a subagent turn's, which no prompt replaces and whose end is missed while the provider is off.
     static func endSession(
         _ observation: AgentObservation,
+        presence: AgentPresence,
         observationState: SessionObservationState,
         in registry: AgentPresenceIndex
     ) -> ContentFold {
@@ -351,15 +407,25 @@ extension AgentObservationReducer {
         }
 
         var next = registry
+        var effects: [AgentMonitorEffect] = []
         let sourceEndAt: Date?
         if registry.hasEverBeenInContact(observation.sessionID) {
             sourceEndAt = observation.occurredAt
+            if observation.evidence == .directEvent {
+                let sourceEnded = observation.payload == .session(.ended)
+                let (closed, drainIDs) = resolvingPendingInputs(
+                    of: presence, reportedBy: observation, inTurns: { sourceEnded || $0.isSubagent })
+                if !drainIDs.isEmpty {
+                    next.upsert(presence: closed, state: observationState)
+                    effects.append(.drainResponseRoutes(requestIDs: drainIDs))
+                }
+            }
         } else {
             next.remove(observation.sessionID)
             sourceEndAt = nil
         }
         return ContentFold(
-            reduction: applied(observation, registry: next, effects: []),
+            reduction: applied(observation, registry: next, effects: effects),
             sourceEndAt: sourceEndAt)
     }
 }

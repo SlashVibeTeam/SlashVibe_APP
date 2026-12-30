@@ -11,7 +11,8 @@ import Testing
 ///    turn/prompt id carried by a subagent frame is not the parent turn's key;
 /// 2. A main turn change does not reclaim subagent turns (a new main turn only replaces the old main turn);
 /// 3. A late SubagentStop (whose frame context already belongs to a newer turn) hits the subagent turn by `agent_id` and
-///    ends it, **without** affecting the current main turn.
+///    ends it, **without** affecting the current main turn;
+/// 4. A finished subagent's next prompt, which Codex reports as a turn start without a parent, leaves the main turn.
 ///
 /// fixture: `fixtures/conformance/<provider>/t4-subagent-late-stop.*`, all real captured frames.
 /// The Claude side has the natural cross-turn shape (SubagentStart is in turn cd3b3114, and the stop appears in the context of turn
@@ -55,6 +56,39 @@ import Testing
             Issue.record("expected main turn still working, got \(finalMain.state)")
             return
         }
+    }
+
+    @Test
+    func aFinishedCodexSubagentsNextPromptLeavesTheMainTurnOnTheCard() throws {
+        let recorded = try ConformanceHarness.frames(for: .codex, scenario: Self.scenario)
+        // The main prompt, the spawn and SubagentStart, then SubagentStop.
+        let stop = recorded[5]
+        let promptedAt = stop.observedAt.addingTimeInterval(1)
+        let payload = """
+        {"session_id":"019fb7ba-cb18-7a21-9581-be2727c87793","turn_id":"019fb7bb-6211-7440-b675-f1d8dd0addf3",\
+        "agent_id":"019fb7bb-61d3-73b3-b170-187aa6a59a4b","agent_type":"default",\
+        "transcript_path":"/Users/example/.codex/sessions/rollout-subagent.jsonl",\
+        "hook_event_name":"UserPromptSubmit","prompt":"List the headings too."}
+        """
+        let nextPrompt = ConformanceHarness.Frame(
+            frameID: "subagent-next-prompt",
+            payload: Data(payload.utf8),
+            context: HookInvocationContext(
+                bundleIdentifier: stop.context.bundleIdentifier, capturedAt: promptedAt, cwd: stop.context.cwd,
+                parentPid: stop.context.parentPid, termProgram: stop.context.termProgram,
+                termSessionId: nil, tmuxPane: nil, tty: nil),
+            deliveryMode: .fireAndForget,
+            observedAt: promptedAt)
+
+        let result = ConformanceHarness.replayThroughReducer(
+            frames: Array(recorded[0...3]) + [stop, nextPrompt], adapter: CodexObservationAdapter.self)
+
+        #expect(result.rejections.isEmpty)
+        let before = try #require(result.steps.dropLast().last?.registry.presentPresences.values.first)
+        let after = try #require(result.steps.last?.registry.presentPresences.values.first)
+        #expect(before.status == .working)
+        #expect(after.status == .working)
+        #expect(after.currentMainTurn?.id == before.currentMainTurn?.id)
     }
 
     // MARK: - Helpers

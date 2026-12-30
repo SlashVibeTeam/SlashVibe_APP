@@ -25,6 +25,49 @@ enum ClaudeContextAnchor {
         }
         return TerminalContextAnchor.jumpAnchor(from: context)
     }
+
+    /// The Claude the desktop app runs itself. A shell in the app's terminal panel inherits the bundle identifier but sets
+    /// `TERM_PROGRAM`, so a `claude` typed there is a terminal one.
+    static func isRunByDesktopApp(_ context: HookInvocationContext) -> Bool {
+        context.bundleIdentifier == claudeDesktopBundleIdentifier && context.termProgram == nil
+    }
+}
+
+extension ClaudeObservationAdapter {
+    /// Where the desktop app runs Claude, moves a subagent's tool and permission observations from the turn of `prompt_id`
+    /// to the subagent's own, under the key `SubagentStart` uses: that turn outlives the parent's, and a closed dialog
+    /// closes its approvals. Elsewhere they stay with the turn of `prompt_id`, which closes its requests when it ends and
+    /// takes none afterwards: a terminal reports no end for a stopped subagent.
+    ///
+    /// A frame that begins work also starts that turn, ahead of the work, because an app started while the subagent ran
+    /// never received its `SubagentStart`. For a running turn this is a repeat.
+    static func inSubagentTurn(
+        _ result: Result<[AgentObservation], HookAdapterRejection>,
+        payload: ClaudeHookPayload,
+        context: HookInvocationContext
+    ) -> Result<[AgentObservation], HookAdapterRejection> {
+        guard let agentID = sanitized(payload.agentID), ClaudeContextAnchor.isRunByDesktopApp(context) else {
+            return result
+        }
+        let beginsWork = payload.hookEventName == "PreToolUse" || payload.hookEventName == "PermissionRequest"
+        return result.map { observations in
+            observations.flatMap { observation -> [AgentObservation] in
+                guard case .activity(let promptTurnKey, let activity) = observation.payload else { return [observation] }
+                func carrying(_ content: AgentObservationPayload) -> AgentObservation {
+                    AgentObservation(
+                        sessionID: observation.sessionID, occurredAt: observation.occurredAt,
+                        observedAt: observation.observedAt, evidence: observation.evidence, payload: content)
+                }
+                let moved = carrying(.activity(turnKey: agentID, observation: activity))
+                guard beginsWork else { return [moved] }
+                let start = TurnStartObservation(role: sanitized(payload.agentType))
+                return [
+                    carrying(.turn(turnKey: agentID, parentTurnKey: promptTurnKey, observation: .started(start))),
+                    moved,
+                ]
+            }
+        }
+    }
 }
 
 /// Derive an `AgentOperation` from `tool_name` + `tool_input`.
