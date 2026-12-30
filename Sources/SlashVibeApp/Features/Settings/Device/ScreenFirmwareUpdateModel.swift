@@ -15,6 +15,7 @@ extension DeviceFirmwareWorkflowCoordinator: DeviceFirmwareWorkflowCoordination 
 
 protocol DeviceFirmwareRemoteFlowCoordination: Sendable {
     func refresh() async
+    func discardPlanAfterConfirmation() async
     /// Page check entry: three-end connection snapshot and verdict (voice yielding / mutual-exclusion yielding do not change the verdict state).
     func refreshLive() async -> DeviceFirmwareLiveCheckOutcome
     func stageAndStart() async throws
@@ -113,7 +114,9 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
     /// Once a pending record concludes, nothing else reads the versions, and whatever verdict the page holds predates it.
     private func checkAfterConcludedInstall() async {
         let phase = await coordinator.snapshot().phase
-        guard phase == .idle || phase == .failed, isServiceActive() else { return }
+        guard phase == .idle || phase == .failed else { return }
+        await remoteFlow.discardPlanAfterConfirmation()
+        guard isServiceActive() else { return }
         await runCheck(keepsFailureShown: true)
     }
 
@@ -139,6 +142,8 @@ final class ScreenFirmwareUpdateModel: ObservableObject {
                     && (snapshot.phase == .idle || snapshot.phase == .failed)
                 var value = self.uiState
                 value.snapshot = snapshot
+                // Do not offer the previous install while the new check is being scheduled or has to yield.
+                if concluded, value.remote.status != .staging { value.remote = DeviceFirmwareRemotePlanSnapshot() }
                 value.actionErrorMessage = nil
                 value.servicesActive = self.isServiceActive()
                 self.uiState = value
