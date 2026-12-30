@@ -74,20 +74,20 @@ import SlashVibeDomain
         }
     }
 
-    @Test
-    func aSessionListedInBothRootsTakesItsCardTitleFromTheNewerCopy() async throws {
+    @Test(.bug(id: "claude-unavailable-root-still-describes-session"))
+    func aCardFollowsTheTitleAndWorkingDirectoryOfTheNewestReadableCopy() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("sv-multistore-\(UUID().uuidString.prefix(6))", isDirectory: true)
             .resolvingSymlinksInPath()
         let storeA = root.appendingPathComponent("store-a", isDirectory: true)
         let storeB = root.appendingPathComponent("store-b", isDirectory: true)
         try Self.writeGuiEntry(
-            store: storeA, cliSessionID: Self.sessionA, title: "Old copy",
+            store: storeA, cliSessionID: Self.sessionA, title: "Old copy", cwd: "/tmp/older",
             lastActivityAt: Self.now.addingTimeInterval(-60))
-        try Self.writeGuiEntry(store: storeB, cliSessionID: Self.sessionA, title: "Newer copy")
+        try Self.writeGuiEntry(store: storeB, cliSessionID: Self.sessionA, title: "Newer copy", cwd: "/tmp/newer")
         let projects = root.appendingPathComponent("projects", isDirectory: true)
-        let ownerA = ClaudeGUISessionStoreOwner(directoryURL: storeA, projectsRootURL: projects)
-        let ownerB = ClaudeGUISessionStoreOwner(directoryURL: storeB, projectsRootURL: projects)
+        let ownerA = ClaudeGUISessionStoreOwner(directoryURL: storeA, projectsRootURL: projects, watcherLatency: 3_600)
+        let ownerB = ClaudeGUISessionStoreOwner(directoryURL: storeB, projectsRootURL: projects, watcherLatency: 3_600)
         let registry = ClaudeSessionRegistryOwner(
             directoryURL: root.appendingPathComponent("sessions", isDirectory: true), projectsRootURL: projects,
             livePIDs: { [] })
@@ -121,18 +121,31 @@ import SlashVibeDomain
         defer { consumer.cancel() }
         await ingress.activate()
 
-        @Sendable func titles() async -> [String] {
-            await recorder.all().flatMap { $0 }.compactMap { observation -> String? in
+        @Sendable func descriptors() async -> [SessionDescriptorObservation] {
+            await recorder.all().flatMap { $0 }.compactMap { observation -> SessionDescriptorObservation? in
                 guard case .session(.descriptor(let descriptor)) = observation.payload else { return nil }
-                return descriptor.title
+                return descriptor
             }
         }
-        await eventuallyHolds("the card is described") { await titles().isEmpty == false }
-        #expect(await titles() == ["Newer copy"])
+        let newer = SessionDescriptorObservation(title: "Newer copy", workingDirectory: "/tmp/newer")
+        let older = SessionDescriptorObservation(title: "Old copy", workingDirectory: "/tmp/older")
+        try #require(await eventuallyHolds("the card is described") { await descriptors().isEmpty == false })
+        #expect(await descriptors() == [newer])
+
+        let offline = root.appendingPathComponent("offline", isDirectory: true)
+        try FileManager.default.moveItem(at: storeB, to: offline)
+        await ownerB.reconcile()
+        await ownerA.reconcile()
+        try #require(await eventuallyHolds("the card uses the remaining store") { await descriptors().last == older })
+
+        try FileManager.default.moveItem(at: offline, to: storeB)
+        await ownerB.reconcile()
+        await eventuallyHolds("the card returns to the newer store") { await descriptors().last == newer }
     }
 
     private static func writeGuiEntry(
-        store: URL, cliSessionID: String, title: String? = nil, lastActivityAt: Date = ClaudeTranscriptIngressMultiStoreTests.now
+        store: URL, cliSessionID: String, title: String? = nil, cwd: String = "/tmp/nonexistent-proj",
+        lastActivityAt: Date = ClaudeTranscriptIngressMultiStoreTests.now
     ) throws {
         let orgDir = store.appendingPathComponent("account-uuid", isDirectory: true)
             .appendingPathComponent("org-uuid", isDirectory: true)
@@ -140,7 +153,7 @@ import SlashVibeDomain
         var entry: [String: Any] = [
             "sessionId": "local_\(cliSessionID)",
             "cliSessionId": cliSessionID,
-            "cwd": "/tmp/nonexistent-proj",
+            "cwd": cwd,
             "isArchived": false,
             "lastActivityAt": lastActivityAt.timeIntervalSince1970 * 1_000,
         ]

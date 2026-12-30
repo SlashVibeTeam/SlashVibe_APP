@@ -79,6 +79,7 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
     private struct TrackedGUIOnlySession {
         var fileURL: URL
         var title: String?
+        var cwd: String?
         /// Most recent activity (the over-age eviction baseline, sourced from the manifest activity value as with transcript discovery;
         /// falls back to the discovery time when missing).
         var lastActivityAt: Date?
@@ -294,15 +295,17 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
                 await discoverGuiOnly(sessionKey: sessionKey, manifestEntry: entry, now: now)
             } else if let guiEntry = await guiSessionEntry(forCliSessionID: sessionKey),
                       var guiOnly = trackedGuiOnly[sessionKey] {
-                // Already tracked GUI-only session: the account/org directory may change, so refresh the file path;
-                // title changes land as descriptor observations under the same rule as transcript sessions.
+                // The copy that represents a GUI-only session can change while the card remains visible.
                 guiOnly.fileURL = guiEntry.fileURL
                 if let activity = guiEntry.lastActivityAt {
                     guiOnly.lastActivityAt = max(guiOnly.lastActivityAt ?? .distantPast, activity)
                 }
-                if let title = guiEntry.title, title != guiOnly.title {
-                    guiOnly.title = title
-                    emitTitleUpdate(sessionID: entry.sessionID, title: title, now: now)
+                let title = guiEntry.title != guiOnly.title ? guiEntry.title : nil
+                let cwd = guiEntry.cwd != guiOnly.cwd ? guiEntry.cwd : nil
+                if title != nil || cwd != nil {
+                    guiOnly.title = title ?? guiOnly.title
+                    guiOnly.cwd = cwd ?? guiOnly.cwd
+                    batchesContinuation.yield([descriptorUpdate(entry.sessionID, title: title, cwd: cwd, now)])
                 }
                 trackedGuiOnly[sessionKey] = guiOnly
             }
@@ -390,6 +393,7 @@ public actor ClaudeTranscriptIngress: PersistedSessionOwner {
         trackedGuiOnly[sessionKey] = TrackedGUIOnlySession(
             fileURL: guiEntry.fileURL,
             title: guiEntry.title,
+            cwd: guiEntry.cwd,
             lastActivityAt: guiEntry.lastActivityAt ?? now
         )
         let sessionID = SessionID(product: .claudeCode, productSessionID: sessionKey)

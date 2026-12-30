@@ -174,6 +174,45 @@ import Testing
         #expect(await lookUp("in-both", in: second, first) == .found(guiSessionID: "live"))
     }
 
+    @Test(.bug(id: "claude-unavailable-root-still-describes-session"))
+    func theCardAndTheJumpFollowTheNewestReadableStoreAsItLeavesAndReturns() async throws {
+        let base = Date(timeIntervalSince1970: 1_783_000_000)
+        let secondary = root.appendingPathComponent("second-store", isDirectory: true)
+        let offline = root.appendingPathComponent("offline", isDirectory: true)
+        try writeGuiEntry(
+            cliSessionID: "in-both", lastActivityAt: base.addingTimeInterval(-60),
+            cwd: "/tmp/older", sessionID: "local_older")
+        try writeGuiEntry(
+            cliSessionID: "in-both", lastActivityAt: base,
+            cwd: "/tmp/newer", in: secondary, sessionID: "local_newer")
+        let first = await readSource(watcherLatency: 3_600)
+        let second = ClaudeGUISessionStoreOwner(
+            directoryURL: secondary, projectsRootURL: projectsRoot, watcherLatency: 3_600)
+        defer {
+            Task { await first.shutdown() }
+            Task { await second.shutdown() }
+        }
+        await second.activate()
+        try #require(await eventuallyHolds("both roots are available") { await second.guiSnapshot().isRead })
+
+        func checkSource(_ name: String) async {
+            #expect(await lookUp("in-both", in: first, second) == .found(guiSessionID: name))
+            let entry = await ClaudeGUISessionStoreOwner.guiSessionEntry(forCliSessionID: "in-both", in: [first, second])
+            #expect(entry?.sessionID == "local_\(name)")
+            #expect(entry?.cwd == "/tmp/\(name)")
+        }
+
+        await checkSource("newer")
+        try FileManager.default.moveItem(at: secondary, to: offline)
+        await second.reconcile()
+        try #require(await second.guiSnapshot() == .missing)
+        await checkSource("older")
+
+        try FileManager.default.moveItem(at: offline, to: secondary)
+        await second.reconcile()
+        await checkSource("newer")
+    }
+
     @Test
     func aSessionArchivedInOneAccountFolderStaysArchivedAfterAFullRead() async throws {
         // Equal activity, the archived copy written later. One session has it in the first folder and one in the second, so the

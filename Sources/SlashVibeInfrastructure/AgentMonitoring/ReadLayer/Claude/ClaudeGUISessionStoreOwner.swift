@@ -221,7 +221,9 @@ public actor ClaudeGUISessionStoreOwner: SessionManifestSourceOwner {
     }
 
     private func cachedEntry(forCliSessionID cliSessionID: String) -> ClaudeCodeGUISessionEntry? {
-        snapshotByCliSessionID[cliSessionID]
+        // A missing or unreadable root keeps its last list only as the baseline for the next successful read.
+        guard lastRead.isRead else { return nil }
+        return snapshotByCliSessionID[cliSessionID]
     }
 
     /// Snapshot of every GUI session entry of the list, delivered by the manifest stream or not (including archived, filtered by
