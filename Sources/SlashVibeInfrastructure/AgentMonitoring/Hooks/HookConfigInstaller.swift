@@ -38,20 +38,14 @@ public enum HookConfigInstaller {
         format: HookProviderConfigFormat
     ) -> HookConfigMutation {
         let root = parseRoot(existingData) ?? [:]
-        var hooks = (root["hooks"] as? [String: Any]) ?? [:]
-
-        // Phase 1: sanitize existing events (remove managed hooks of every generation carrying the SlashVibe namespace marker, keep third-party)
-        hooks = sanitizeAll(hooks: hooks, format: format)
-
-        // Phase 2: append managed events
+        var entries: [String: Any] = [:]
         for event in events {
-            let sanitized = sanitizeEvent(
-                hooks: (hooks[event.eventName] as? [Any]) ?? [],
-                format: format
-            )
-            let managedEntry = managedHookEntry(for: event, spec: spec, format: format)
-            hooks[event.eventName] = sanitized + [managedEntry]
+            entries[event.eventName] = managedHookEntry(for: event, spec: spec, format: format)
         }
+        var moves: [HookConfigMutation.Move] = []
+        let hooks = editing(
+            root["hooks"] as? [String: Any] ?? [:], format: format, adding: entries,
+            replaceInPlace: spec.source == "codex", moves: &moves)
 
         var newRoot = root
         newRoot["hooks"] = hooks
@@ -59,7 +53,9 @@ public enum HookConfigInstaller {
             return HookConfigMutation(contents: existingData, changed: false, managedHooksPresent: false)
         }
         let changed = contents != (existingData ?? Data())
-        return HookConfigMutation(contents: contents, changed: changed, managedHooksPresent: true)
+        var mutation = HookConfigMutation(contents: contents, changed: changed, managedHooksPresent: true)
+        mutation.movedHandlers = moves
+        return mutation
     }
 
     // MARK: - per-provider managed event catalog
@@ -119,7 +115,8 @@ public enum HookConfigInstaller {
             return HookConfigMutation(contents: existingData, changed: false, managedHooksPresent: false)
         }
         var newRoot = root
-        let sanitized = sanitizeAll(hooks: root["hooks"] as? [String: Any] ?? [:], format: format)
+        var moves: [HookConfigMutation.Move] = []
+        let sanitized = editing(root["hooks"] as? [String: Any] ?? [:], format: format, moves: &moves)
         if sanitized.isEmpty {
             newRoot.removeValue(forKey: "hooks")
         } else {
@@ -131,50 +128,52 @@ public enum HookConfigInstaller {
         guard let contents = serialize(newRoot) else {
             return HookConfigMutation(contents: existingData, changed: false, managedHooksPresent: true)
         }
-        return HookConfigMutation(
+        var mutation = HookConfigMutation(
             contents: contents,
             changed: contents != (existingData ?? Data()),
             managedHooksPresent: false
         )
+        mutation.movedHandlers = moves
+        return mutation
     }
 
-    // MARK: - sanitize (remove only hooks carrying the marker, keep third-party)
-
-    private static func sanitizeAll(
-        hooks: [String: Any],
-        format: HookProviderConfigFormat
+    /// Refresh a dedicated Codex group in place so a later tool keeps its position. On removal, record the
+    /// position of each surviving handler during the same pass, even when a group contains several commands.
+    private static func editing(
+        _ hooks: [String: Any], format: HookProviderConfigFormat,
+        adding entries: [String: Any] = [:], replaceInPlace: Bool = false,
+        moves: inout [HookConfigMutation.Move]
     ) -> [String: Any] {
-        var result: [String: Any] = [:]
-        for (event, entries) in hooks {
-            guard let list = entries as? [Any], !list.isEmpty else {
-                result[event] = entries
-                continue
-            }
-            let sanitized = sanitizeEvent(hooks: list, format: format)
-            if !sanitized.isEmpty { result[event] = sanitized }
-        }
-        return result
-    }
-
-    private static func sanitizeEvent(
-        hooks: [Any],
-        format: HookProviderConfigFormat
-    ) -> [Any] {
-        switch format {
-        case .grouped:
-            // entries = [{matcher, hooks:[{type,command,timeout}]}]
-            return hooks.compactMap { entry in
-                guard var group = entry as? [String: Any], let groupHooks = group["hooks"] as? [Any] else {
-                    return entry // non-standard structure, keep as-is (third-party)
+        guard case .grouped = format else { preconditionFailure("pluginFiles format has no hooks JSON") }
+        var result = hooks
+        var pending = entries
+        for (event, value) in hooks {
+            guard let groups = value as? [Any], !groups.isEmpty else { continue }
+            var kept: [Any] = []
+            for (index, entry) in groups.enumerated() {
+                guard var group = entry as? [String: Any], let handlers = group["hooks"] as? [Any] else {
+                    kept.append(entry)
+                    continue
                 }
-                let kept = groupHooks.filter { !commandContainsMarker($0) }
-                if kept.isEmpty && !groupHooks.isEmpty { return nil }
-                group["hooks"] = kept
-                return group
+                var remaining: [Any] = []
+                for (offset, handler) in handlers.enumerated() where !commandContainsMarker(handler) {
+                    if index != kept.count || offset != remaining.count {
+                        moves.append(.init(event: event, oldGroup: index, oldHandler: offset,
+                                           newGroup: kept.count, newHandler: remaining.count))
+                    }
+                    remaining.append(handler)
+                }
+                if remaining.isEmpty && !handlers.isEmpty {
+                    if replaceInPlace, let replacement = pending.removeValue(forKey: event) { kept.append(replacement) }
+                } else {
+                    group["hooks"] = remaining
+                    kept.append(group)
+                }
             }
-        case .pluginFiles:
-            preconditionFailure("pluginFiles format has no hooks JSON")
+            result[event] = kept.isEmpty ? nil : kept
         }
+        for (event, entry) in pending { result[event] = (result[event] as? [Any] ?? []) + [entry] }
+        return result
     }
 
     private static func commandContainsMarker(_ hook: Any) -> Bool {
