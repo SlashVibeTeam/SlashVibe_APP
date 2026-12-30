@@ -39,7 +39,8 @@ enum AgentComposition {
         settingsPort: any ScreenSettingsTransport,
         speakerRouteChanged: @escaping @Sendable (UInt64?, ScreenSettingsCoordinator.SpeakerGainOwner) -> Void,
         debugPort: any ScreenDebugTransport,
-        maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector & ScreenFirmwareDeviceRestartPort,
+        maintenancePort: any FirmwareMaintenanceSessionStarter & ScreenFirmwareDeviceInspector
+            & ScreenFirmwareDeviceRestartPort & DeviceLightMaintenanceSource,
         providerTokenUsageReader: any ProviderTokenUsageSource,
         usageStatsStore: any UsageStatsStore
     ) -> Result {
@@ -141,6 +142,7 @@ enum AgentComposition {
                     DeviceEndpointStore.primaryScreenEndpointID
                 ]
             },
+            lightQueries: maintenancePort,
             physicalScreenState: { [endpoint = screen.deviceEndpoint] in await endpoint.physicalScreenState },
             isVoiceBusy: isVoiceBusy
         )

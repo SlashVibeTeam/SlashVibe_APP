@@ -22,7 +22,7 @@ public actor DeviceFirmwareWorkflowCoordinator {
     /// The staged packages of the current batch. A batch keeps its packages until the next startStagedUpdate replaces them,
     /// so a reconcile resumes the same batch; after an app restart there is no batch, and a reconcile only verifies the pending target.
     private var stagedFiles: [DeviceFirmwareTarget: StagedDeviceFirmwareFiles] = [:]
-    private var task: Task<DeviceFirmwareWorkflowSnapshot, Never>?
+    private var task: Task<DeviceFirmwareWorkflowSnapshot, any Error>?
     private var current = DeviceFirmwareWorkflowSnapshot()
     private let snapshots = AsyncStreamFanout<DeviceFirmwareWorkflowSnapshot>(retainsLatest: true)
 
@@ -81,12 +81,12 @@ public actor DeviceFirmwareWorkflowCoordinator {
 
     func installStagedUpdate(files: [DeviceFirmwareTarget: StagedDeviceFirmwareFiles]) async throws -> DeviceFirmwareWorkflowSnapshot {
         let installation = try launchStagedUpdate(files: files)
-        return await installation.value
+        return try await installation.value
     }
 
     private func launchStagedUpdate(
         files: [DeviceFirmwareTarget: StagedDeviceFirmwareFiles]
-    ) throws -> Task<DeviceFirmwareWorkflowSnapshot, Never> {
+    ) throws -> Task<DeviceFirmwareWorkflowSnapshot, any Error> {
         guard task == nil else { throw DeviceFirmwareUpdateError.busy }
         stagedFiles = files
         var value = DeviceFirmwareWorkflowSnapshot()
@@ -94,7 +94,7 @@ public actor DeviceFirmwareWorkflowCoordinator {
         value.plannedTargets = Self.installOrder.filter { files[$0] != nil }
         value.downloadedBytesByTarget = files.isEmpty ? nil : files.mapValues(\.totalBytes)
         commit(value)
-        let installation = Task { await run() }
+        let installation = Task<DeviceFirmwareWorkflowSnapshot, any Error> { await run() }
         task = installation
         return installation
     }
@@ -114,11 +114,14 @@ public actor DeviceFirmwareWorkflowCoordinator {
                 var ready = DeviceFirmwareWorkflowSnapshot()
                 ready.plannedTargets = current.plannedTargets
                 commit(ready)
-            } catch { fail(error, update: await device.snapshot()) }
+            } catch {
+                fail(error, update: await device.snapshot())
+                throw error
+            }
             return current
         }
         task = resetTask
-        _ = await resetTask.value
+        _ = try await resetTask.value
     }
 
     public func reconcile() throws {

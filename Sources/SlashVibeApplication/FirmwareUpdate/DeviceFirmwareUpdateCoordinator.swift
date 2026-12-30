@@ -13,7 +13,11 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
     private let stableDuration: Duration
     private let confirmationTimeout: @Sendable (DeviceFirmwareTarget) -> Duration
     private let confirmationPollInterval: Duration
+    private let pendingCheck: MicFirmwareActivationCheck
+    private let log: @Sendable (String, LogLevel) -> Void
     private var busy = false
+    /// The check of the pending record under way; its value is true when a status goes on as if no record had been pending.
+    private var conclusion: Task<Bool, any Error>?
     private var current = DeviceFirmwareUpdateSnapshot(target: .p4)
     private let snapshots = AsyncStreamFanout<DeviceFirmwareUpdateSnapshot>(retainsLatest: true)
 
@@ -23,9 +27,15 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
                 micInspector: any MicFirmwareImageInspector,
                 provider: any MicFirmwareSessionStarter,
                 journal: any MicFirmwareActivationJournalStore,
+                lightQueries: any DeviceLightMaintenanceSource,
+                physicalScreenState: @escaping @Sendable () async -> ScreenConnectionState?,
+                isVoiceBusy: @escaping @Sendable () async -> Bool,
                 stableDuration: Duration = .seconds(12),
                 confirmationTimeout: @escaping @Sendable (DeviceFirmwareTarget) -> Duration = { $0 == .tx ? .seconds(90) : .seconds(45) },
-                confirmationPollInterval: Duration = .milliseconds(500)) {
+                confirmationPollInterval: Duration = .milliseconds(500),
+                pendingCheckSettleTimeout: Duration = .seconds(5),
+                log: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }) {
+        self.log = log
         self.controller = controller
         self.screen = screen
         self.screenInspector = screenInspector
@@ -35,6 +45,9 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
         self.stableDuration = stableDuration
         self.confirmationTimeout = confirmationTimeout
         self.confirmationPollInterval = confirmationPollInterval
+        pendingCheck = .init(lightQueries: lightQueries, physicalScreenState: physicalScreenState,
+                             isVoiceBusy: isVoiceBusy, stableDuration: stableDuration,
+                             settleTimeout: pendingCheckSettleTimeout, pollInterval: confirmationPollInterval)
         snapshots.yield(current)
     }
 
@@ -69,16 +82,11 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
     }
 
     public func statusUnlessHeld(target: DeviceFirmwareTarget) async throws -> DeviceFirmwareUpdateSnapshot? {
+        // Another operation owns the state, except the check of the pending record, which is waited for.
+        if busy, conclusion == nil { return nil }
+        guard try await concludePendingRecord() else { return busy ? nil : current }
         if busy { return nil }
-        let pending = try await journal.load()
-        if busy { return nil }
-        if let pending {
-            var value = DeviceFirmwareUpdateSnapshot(target: pending.image.target, phase: .outcomeUnknown,
-                operationID: pending.operationID, image: pending.image)
-            value.failure = .init(description: DeviceFirmwareUpdateError.unresolvedActivation.localizedDescription,
-                                  requiresReconciliation: true)
-            commit(value)
-        } else if target == .p4 {
+        if target == .p4 {
             let refresh = await screen.refreshActivation()
             if busy { return nil }
             var value = current.target == .p4 ? current : DeviceFirmwareUpdateSnapshot(target: .p4)
@@ -89,6 +97,59 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
             commit(.init(target: target))
         }
         return current
+    }
+
+    /// Concludes a pending TX/RX record, reading the device only when it can answer for the record. One check runs at a
+    /// time and every caller meanwhile takes its conclusion, so none goes on to query the device while the check is reading
+    /// it. False when the record still blocks, the update was found not applied, or another operation holds the coordinator.
+    private func concludePendingRecord() async throws -> Bool {
+        if let conclusion { return try await conclusion.value }
+        let pending = try await journal.load()
+        // A check may have started during the load, and it may already have resolved the record that was read.
+        if let conclusion { return try await conclusion.value }
+        if busy { return false }
+        guard let pending else { return true }
+        busy = true
+        let check = Task {
+            defer { busy = false; conclusion = nil }
+            return try await conclude(pending)
+        }
+        conclusion = check
+        return try await check.value
+    }
+
+    private func conclude(_ record: MicFirmwareActivationRecord) async throws -> Bool {
+        var value = DeviceFirmwareUpdateSnapshot(target: record.image.target, phase: .outcomeUnknown,
+            operationID: record.operationID, image: record.image)
+        // Only the user can end such a record, so it is never announced as pending first: every ask gets the same answer.
+        if let failure = await pendingCheck.unattributable(record) {
+            value.phase = .failed
+            value.failure = failure
+            commit(value)
+            return false
+        }
+        let pendingDescription = DeviceFirmwareUpdateError.unresolvedActivation.localizedDescription
+        value.failure = .init(description: pendingDescription, requiresReconciliation: true)
+        // Committed before the first read: a status asked meanwhile returns this, never idle.
+        commit(value)
+        switch await pendingCheck.verdict(for: record) {
+        case .installed:
+            // A record that cannot be cleared still blocks; `resolve` has published and logged why.
+            do { try await resolve(record) } catch { return false }
+            return true
+        case .notApplied(let observation):
+            do { try await resolve(record) } catch { return false }
+            let error = DeviceFirmwareUpdateError.updateNotApplied(
+                target: record.image.target, runningRevision: observation.revision)
+            value.phase = .failed
+            value.observation = observation
+            value.failure = .init(description: error.localizedDescription, requiresReconciliation: false,
+                                  diagnostic: String(reflecting: error))
+        case .unknown(let reason):
+            value.failure = .init(description: pendingDescription, requiresReconciliation: true, diagnostic: reason)
+        }
+        commit(value)
+        return false
     }
 
     /// Batch entry points: the workflow hands each target the staged package of the batch it is running.
@@ -226,7 +287,7 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
         commit(.init(target: target, phase: .confirming, operationID: record.operationID, image: record.image))
         let session = try await provider.acquire(target: target)
         do {
-            try await verify(session, record: record)
+            try await verify(session, record: record, requiresRecordedScreen: true)
             await session.release()
         } catch { await session.release(); throw error }
     }
@@ -265,7 +326,10 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
                 value.observation = observation
                 commit(value)
             }
-            let record = MicFirmwareActivationRecord(operationID: current.operationID!, image: image.metadata)
+            // Read while the session holds the connection the image went to. The controller behind it has no identity.
+            let screenIdentity = image.metadata.target == .rx ? await pendingCheck.screenIdentity() : nil
+            let record = MicFirmwareActivationRecord(operationID: current.operationID!, image: image.metadata,
+                                                     screenIdentity: screenIdentity)
             // Any ambiguous journal write leaves the record in place and sends no END.
             try await journal.reserve(record)
             endIntent = true
@@ -296,40 +360,50 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
         }
     }
 
-    private func verify(_ session: any MicFirmwareSession, record: MicFirmwareActivationRecord) async throws {
+    private func verify(_ session: any MicFirmwareSession, record: MicFirmwareActivationRecord,
+                        requiresRecordedScreen: Bool = false) async throws {
         let deadline = ContinuousClock.now.advanced(by: confirmationTimeout(record.image.target))
-        var stableSince: ContinuousClock.Instant?
+        var stability = MicFirmwareRevisionStability(duration: stableDuration)
         while ContinuousClock.now < deadline {
             do {
                 let observation = try await session.query()
+                if requiresRecordedScreen { try await pendingCheck.requireRecordedScreen(record) }
                 if observation.state >= 0x80 || observation.detail != 0 {
                     throw MicFirmwareTransportError.deviceRejected("state=\(observation.state), detail=\(observation.detail)")
                 }
                 var value = current
                 value.observation = observation
                 commit(value)
-                if observation.isRunning && observation.revision == record.image.revision {
-                    if stableSince == nil { stableSince = .now }
-                    if stableSince!.duration(to: .now) >= stableDuration {
-                        try await journal.resolve(operationID: record.operationID)
-                        value.phase = .succeeded
-                        value.failure = nil
-                        commit(value)
-                        return
-                    }
-                } else { stableSince = nil }
+                if let revision = stability.settledRevision(after: observation), revision == record.image.revision {
+                    try await resolve(record)
+                    value.phase = .succeeded
+                    value.failure = nil
+                    commit(value)
+                    return
+                }
             } catch let error as MicFirmwareTransportError {
                 switch error {
                 case .timeout, .unavailable, .deviceRejected:
                     // Match the proven sender: QUERY can be rejected while the peripheral
                     // reboots. Only stable idle + target revision can resolve the journal.
-                    stableSince = nil
+                    stability.settledRevision(after: nil)
                 default: throw error
                 }
             }
             try await Task.sleep(for: confirmationPollInterval)
         }
         throw DeviceFirmwareUpdateError.installationUnverified
+    }
+
+    /// A record that cannot be cleared leaves the result unconfirmed, whatever the device showed.
+    private func resolve(_ record: MicFirmwareActivationRecord) async throws {
+        do { try await journal.resolve(operationID: record.operationID) }
+        catch {
+            log("Could not clear the pending \(record.image.target.rawValue.uppercased()) firmware record "
+                + "\(record.operationID.uuidString); the result stays unconfirmed: \(String(reflecting: error))", .error)
+            fail(error, unresolved: true)
+            throw error
+        }
     }
 
     private func require(_ value: MicFirmwareObservation, state: UInt8, offset: Int) throws {
@@ -351,8 +425,10 @@ public actor DeviceFirmwareUpdateCoordinator: DeviceFirmwareWorkflowPort {
         }
     }
 
+    /// An unconfirmed TX/RX result stays unconfirmed after a later error. The Screen's failure here is a copy that may trail it.
     private func fail(_ error: any Error, unresolved: Bool, description: String? = nil) {
         var value = current
+        let unresolved = unresolved || (value.target != .p4 && value.failure?.requiresReconciliation == true)
         value.phase = unresolved ? .outcomeUnknown : .failed
         value.failure = .init(description: description ?? error.localizedDescription,
                                requiresReconciliation: unresolved,

@@ -18,7 +18,7 @@ struct ScreenFirmwareUpdateCompositionTests {
         let provider = OfflineFirmwareSessionStarter()
         let composition = ScreenFirmwareUpdateComposition.make(provider: provider,
             deviceInspector: OfflineFirmwareDeviceInspector(), deviceRestarter: OfflineFirmwareDeviceRestarter(),
-            currentScreenEndpoint: { nil }, physicalScreenState: { nil },
+            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), physicalScreenState: { nil },
             isVoiceBusy: { false },
             journalURL: directory.appendingPathComponent("screen-activation.json"))
         // The package is passed in, the same way the install workflow hands each target its package.
@@ -63,7 +63,8 @@ struct ScreenFirmwareUpdateCompositionTests {
             descriptor: .init(logicalEndpointID: .init(rawValue: "primary-screen"), role: .screen),
             bindingGeneration: .init(rawValue: 4), status: .ready)
         let composition = ScreenFirmwareUpdateComposition.make(provider: provider, deviceInspector: inspector,
-            deviceRestarter: OfflineFirmwareDeviceRestarter(), currentScreenEndpoint: { screen }, physicalScreenState: { nil },
+            deviceRestarter: OfflineFirmwareDeviceRestarter(),
+            currentScreenEndpoint: { screen }, lightQueries: OfflineLightQueries(), physicalScreenState: { nil },
             isVoiceBusy: { false },
             journalURL: journalURL)
 
@@ -90,6 +91,56 @@ struct ScreenFirmwareUpdateCompositionTests {
         #expect(try await micJournal.load() == (pendingActivation ? pending : nil))
     }
 
+    /// The page over the production workflow: each check it starts reads the pending record again.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @MainActor
+    func aRecordOnlyTheUserCanEndIsCheckedOnceAndEndedByTheFirstRetry(shownOnOpening: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let micJournal = MicFirmwareActivationJournal(url: directory.appendingPathComponent("mic-activation.json"))
+        let pending = MicFirmwareActivationRecord(operationID: UUID(), image: .init(
+            target: .rx, productID: "AC710RX", version: "1.1.0.111", revision: 0x0101006F,
+            byteCount: 1, sha256: String(repeating: "a", count: 64)),
+            screenIdentity: .init(rawValue: "A1B2C3D4E5F6"))
+        try await micJournal.reserve(pending)
+        func screen(_ identity: String, _ phase: ScreenConnectionPhase) -> ScreenConnectionState {
+            .init(phase: phase, bindingGeneration: .init(rawValue: 4),
+                  deviceInstanceIdentity: .init(rawValue: identity))
+        }
+        let attached = EndpointBox(screen("0102030405F6", shownOnOpening ? .ready : .disconnected))
+        let composition = ScreenFirmwareUpdateComposition.make(provider: OfflineFirmwareSessionStarter(),
+            deviceInspector: OfflineFirmwareDeviceInspector(), deviceRestarter: OfflineFirmwareDeviceRestarter(),
+            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(),
+            physicalScreenState: { await attached.value }, isVoiceBusy: { false },
+            journalURL: directory.appendingPathComponent("screen-activation.json"))
+        let workflow = composition.workflowCoordinator
+        let remote = RemoteFlowModelDouble(outcome: .adjudicated, publishOnLive: .upToDate)
+        let model = ScreenFirmwareUpdateModel(coordinator: workflow, remoteFlow: remote, isServiceActive: { true })
+        await model.start()
+        // One check for opening the page, and one more when the result is answered behind it.
+        let checks = shownOnOpening ? 1 : 2
+        if !shownOnOpening {
+            #expect(await eventuallyHolds { await model.uiState.phase == .pendingRestart })
+            await attached.set(screen("0102030405F6", .ready))
+            // As the check of a new connection does.
+            await workflow.refresh()
+        }
+        #expect(await eventuallyHolds { await model.uiState.phase == .failed })
+        await model.concludedInstallCheck?.value
+        #expect(await eventuallyHolds { await remote.liveCalls == checks })
+
+        await workflow.refresh()
+        // Nothing to observe when a check is rightly not started; this is the time one would have to start in.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await remote.liveCalls == checks)
+        #expect(try await micJournal.load() == pending)
+
+        await model.execute(.refresh)
+
+        #expect(try await micJournal.load() == nil)
+        #expect(await workflow.snapshot().phase == .idle)
+    }
+
     @Test
     func constructionIsOfflineAndUsesStableActivationJournalPath() async {
         let provider = OfflineFirmwareSessionStarter()
@@ -104,7 +155,7 @@ struct ScreenFirmwareUpdateCompositionTests {
             provider: provider,
             deviceInspector: deviceInspector,
             deviceRestarter: OfflineFirmwareDeviceRestarter(),
-            currentScreenEndpoint: { nil }, physicalScreenState: { nil },
+            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), physicalScreenState: { nil },
             isVoiceBusy: { false },
             journalURL: journalURL
         )
@@ -126,7 +177,8 @@ struct ScreenFirmwareUpdateCompositionTests {
         let provider = OfflineFirmwareSessionStarter()
         let composition = ScreenFirmwareUpdateComposition.make(
             provider: provider, deviceInspector: OfflineFirmwareDeviceInspector(),
-            deviceRestarter: OfflineFirmwareDeviceRestarter(), currentScreenEndpoint: { nil }, physicalScreenState: { nil },
+            deviceRestarter: OfflineFirmwareDeviceRestarter(),
+            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), physicalScreenState: { nil },
             isVoiceBusy: { false })
         let handler = ScreenFirmwareUpdateControlHandler(coordinator: composition.coordinator,
             deviceCoordinator: composition.deviceCoordinator, imageInspector: composition.imageInspector)
@@ -147,7 +199,7 @@ struct ScreenFirmwareUpdateCompositionTests {
             provider: OfflineFirmwareSessionStarter(),
             deviceInspector: OfflineFirmwareDeviceInspector(),
             deviceRestarter: OfflineFirmwareDeviceRestarter(),
-            currentScreenEndpoint: { nil }, physicalScreenState: { nil },
+            currentScreenEndpoint: { nil }, lightQueries: OfflineLightQueries(), physicalScreenState: { nil },
             isVoiceBusy: { false },
             journalURL: ScreenFirmwareUpdateComposition.activationJournalURL(
                 applicationSupportDirectory: applicationSupport
@@ -290,6 +342,22 @@ private final class OfflineFirmwareDeviceInspector: ScreenFirmwareDeviceInspecto
     }
 
     func queryRunningFirmwareVersion() throws -> String { throw error }
+}
+
+private actor EndpointBox {
+    private(set) var value: ScreenConnectionState
+
+    init(_ value: ScreenConnectionState) { self.value = value }
+
+    func set(_ value: ScreenConnectionState) { self.value = value }
+}
+
+private struct OfflineLightQueries: DeviceLightMaintenanceSource {
+    func queryRunningFirmwareVersion() throws -> String { throw ScreenFirmwareDeviceInspectionError.deviceNotReady }
+    func queryControllerUSBStatus() throws -> ControllerUSBObservation { throw ControllerUSBCheckError.notConnected }
+    func queryMicFirmwareStatus(target: DeviceFirmwareTarget) throws -> MicFirmwareObservation {
+        throw MicFirmwareTransportError.unavailable("Offline test transport")
+    }
 }
 
 private struct OfflineFirmwareDeviceRestarter: ScreenFirmwareDeviceRestartPort {
