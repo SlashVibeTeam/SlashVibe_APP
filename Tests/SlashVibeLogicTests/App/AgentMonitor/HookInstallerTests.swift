@@ -922,6 +922,28 @@ import SlashVibeDomain
         try await expectCodexInPlace(installer, startup: false, files: [hooks, flag])
     }
 
+    @Test(.bug(id: "codex-handler-flag-table", "A trusted handler with a table for enabled appeared connected"),
+          arguments: ["enabled = { flag = false }", "enabled.flag = false", "[handler.enabled]\nflag = true",
+                      "[[handler.enabled]]"])
+    func aTableForOurHandlersEnabledFlagLeavesItsStatusUnknown(_ spelling: String) async throws {
+        let (installer, hooks, flag) = try await connectCodex()
+        let connected = try String(contentsOf: flag, encoding: .utf8)
+        let handler = "hooks.state.\"\(hooks.path):permission_request:0:0\""
+        let header = try #require(connected.range(of: "[\(handler)]\n"))
+        var config = connected
+        if spelling.hasPrefix("[") {
+            config += "\n" + spelling.replacingOccurrences(of: "handler", with: handler) + "\n"
+        } else {
+            config.insert(contentsOf: spelling + "\n", at: header.upperBound)
+        }
+        try Data(config.utf8).write(to: flag)
+
+        try await expectEveryCheckRefuses(with: .codexHooksUnknown, installer, files: [hooks, flag])
+
+        try Data((connected + "\n[hooks.state.other.enabled]\nflag = false\n").utf8).write(to: flag)
+        try await expectCodexInPlace(installer, startup: false, files: [hooks, flag])
+    }
+
     @Test(.bug(id: "codex-hooks-preserve-crlf", "Uninstall could erase the configuration after a trust table"))
     func uninstallKeepsIndentedUserTablesAndComments() async throws {
         let flag = dir.appendingPathComponent("config.toml")

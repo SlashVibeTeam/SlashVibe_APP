@@ -27,7 +27,8 @@ enum CodexHookConfiguration {
                 found.append(.codexHooksUnknown)
             case let .table(path, isArray):
                 table = isArray ? nil : path
-                if path.starts(with: featureFlag) || (isArray && leadsToFlag(path, managedKeys)) {
+                if path.starts(with: featureFlag) || isHandlerFlagOrChild(path, managedKeys)
+                    || (isArray && leadsToFlag(path, managedKeys)) {
                     found.append(.codexHooksUnknown)
                 }
             case let .setting(key, value, _):
@@ -51,20 +52,25 @@ enum CodexHookConfiguration {
         }
     }
 
+    /// A child key makes the flag itself a table, whatever value the child holds.
+    private static func isHandlerFlagOrChild(_ path: [String], _ managedKeys: Set<String>) -> Bool {
+        path.count >= 4 && path[3] == "enabled" && leadsToFlag(Array(path.prefix(3)), managedKeys)
+    }
+
     /// What one setting says, looking into inline tables: they spell the same tables as headers and dotted keys do.
     private static func optOuts(
         at path: [String], value: Range<String.Index>, in text: String, _ managedKeys: Set<String>
     ) -> [HookInstaller.InstallError] {
-        let isHandlerFlag = path.count == 4 && path[3] == "enabled" && leadsToFlag(Array(path.dropLast()), managedKeys)
-        if path == ["hooks"] || path == featureFlag || isHandlerFlag {
+        let handler = isHandlerFlagOrChild(path, managedKeys)
+        if path == ["hooks"] || path == featureFlag || (handler && path.count == 4) {
             if text[value] == "true" { return [] }
-            if text[value] == "false" { return [isHandlerFlag ? .userDisabledManagedCodexHook : .userDisabledCodexHooks] }
+            if text[value] == "false" { return [handler ? .userDisabledManagedCodexHook : .userDisabledCodexHooks] }
         }
         if leadsToFlag(path, managedKeys) {
             guard let entries = CodexConfigScanner.inlineTable(value, in: text) else { return [.codexHooksUnknown] }
             return entries.flatMap { optOuts(at: path + $0.key, value: $0.value, in: text, managedKeys) }
         }
-        return isHandlerFlag || path.starts(with: featureFlag) ? [.codexHooksUnknown] : []
+        return handler || path.starts(with: featureFlag) ? [.codexHooksUnknown] : []
     }
 
     static func prepare(_ data: Data, installing: Bool) throws -> Data {
