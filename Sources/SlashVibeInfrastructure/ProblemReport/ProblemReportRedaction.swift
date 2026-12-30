@@ -6,11 +6,13 @@ struct ProblemReportRedaction {
     /// A path separator as it appears plain, inside JSON, or percent-encoded in a URL.
     private static let separator = #"(?:/|\\/|\\[Uu]002[Ff]|%2[Ff])"#
     private static let escapedCharacter = #"\\(?:[Uu](?!002[Ff])[0-9A-Fa-f]{4}|["\\])"#
+    private static let pathUnit = #"(?:\#(escapedCharacter)|(?!%2[Ff])[^/\\"\v])"#
     /// A following key normally starts a new log field. A path separator inside its value can instead close a
     /// folder such as 'Shared A=Name'. A quoted word inside an unquoted folder belongs to that folder too.
     private static let nextKey = #"\h+[\w.-]+="#
-    private static let unit = #"(?:\#(escapedCharacter)|(?!%2[Ff]|\#(nextKey))[^/\\"\v])"#
-    private static let character = #"(?:\#(unit)|\#(nextKey)(?=\#(unit)++\#(separator))|(?<=\h)"\#(unit)*+")"#
+    private static let unit = #"(?:(?!\#(nextKey))\#(pathUnit))"#
+    private static let assignments = #"(?:\#(nextKey)\#(unit)++)++(?=\#(separator))"#
+    private static let character = #"(?:\#(unit)|\#(assignments)|(?<=\h)"\#(unit)*+")"#
     /// A separator or a closing quote disambiguates a name with spaces from prose after a path.
     private static let component = #"\#(character)+(?=\#(separator)|["'](?=$|[\s,;\]})]))"#
     /// In unquoted prose without a closing separator, leave the words and final punctuation alone.
@@ -25,11 +27,14 @@ struct ProblemReportRedaction {
         while home.hasSuffix("/") { home.removeLast() }
         let homePath = Self.homePattern(home)
         let users = "(\(Self.separator)(?i:Users)\(Self.separator))"
-        // An unquoted path that fills the message or a key's value can end at the folder itself.
-        // Match it before a space can make a longer name look like the current home or Shared.
-        let end = #"(?:$|\#(Self.nextKey))"#
-        let field = #"(?:^|(?<=\] )|(?<==))(?!(?i:\#(homePath))\#(end))\#(users)(?!Shared\#(end))\#(Self.character)++(?=\#(end))"#
-        rules.append((Self.expression(field), "$1<user>"))
+        // Match a complete value before a space can make a longer folder look like the current home or Shared.
+        // Inside a quoted path, text such as 'status=failed' is part of the folder until the separator or quote.
+        func maskFolder(start: String, unit: String, end: String) {
+            let pattern = #"\#(start)(?!(?i:\#(homePath))\#(end))\#(users)(?!Shared\#(end))\#(unit)++(?=\#(end))"#
+            rules.append((Self.expression(pattern), "$1<user>"))
+        }
+        maskFolder(start: #"(?<=")"#, unit: Self.pathUnit, end: #"(?:\#(Self.separator)|")"#)
+        maskFolder(start: #"(?:^|(?<=\] )|(?<==))"#, unit: Self.character, end: #"(?:$|\#(Self.nextKey))"#)
         if !home.isEmpty {
             rules.append((Self.expression(homePath, options: .caseInsensitive), "~"))
         }
