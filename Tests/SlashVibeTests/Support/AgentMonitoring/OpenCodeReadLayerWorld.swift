@@ -32,7 +32,8 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
         sessions: [SessionFixture] = [],
         viewers: [ViewerFixture] = [],
         desktopAppRunning: Bool = false,
-        monitoringStartedMSAgo: Double = 0
+        monitoringStartedMSAgo: Double = 0,
+        logOutcome: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in }
     ) async throws -> OpenCodeReadLayerWorld {
         let dirs = try OpenCodeReadLayerHarness.makeDirs()
         try OpenCodeReadLayerHarness.makeDatabase(dirs: dirs)
@@ -55,7 +56,7 @@ final class OpenCodeReadLayerWorld: @unchecked Sendable {
             serviceDetector: OpenCodeServiceDetector(runExecutable: { _, _ in "4242\n" }),
             clock: { [probeClock] in probeClock.now }
         )
-        let ingress = OpenCodeSessionIngress(index: index, reachability: reachability)
+        let ingress = OpenCodeSessionIngress(index: index, reachability: reachability, logOutcome: logOutcome)
         // The batch consumer starts first; the manifest source cold-starts afterwards.
         let recorder = ClaudeIngressBatchRecorder()
         let stream = ingress.batches
@@ -210,7 +211,7 @@ extension OpenCodeReadLayerWorld: IngressWorld {
 
     func reconcile() async {
         // The index delivers its entries to the ingress over a stream, and the discovery tick reads what landed, so let it land.
-        await index.reconcile()
+        await ingress.reconcile()
         try? await Task.sleep(for: .milliseconds(100))
         await refresh()
     }

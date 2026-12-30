@@ -31,14 +31,20 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
     private var tracked: Set<String> = []
     /// When this activation started monitoring.
     private var monitoringStartedAt = Date.distantPast
-    private var hasReportedUnknownTurnEnd = false
+    private let logOutcome: @Sendable (String, LogLevel) -> Void
+    private var reportedOutcomeIssues: Set<String> = []
     private var consumer: Task<Void, Never>?
     private var isStarted = false
     private var isStopped = false
 
-    public init(index: OpenCodeSessionIndexOwner, reachability: OpenCodeReachabilityDetector) {
+    public init(
+        index: OpenCodeSessionIndexOwner,
+        reachability: OpenCodeReachabilityDetector,
+        logOutcome: @escaping @Sendable (String, LogLevel) -> Void = { SlashVibeLog.log($0, category: .agent, level: $1) }
+    ) {
         self.index = index
         self.reachability = reachability
+        self.logOutcome = logOutcome
         let (stream, continuation) = AsyncStream.makeStream(of: [AgentObservation].self)
         self.batches = stream
         self.continuation = continuation
@@ -107,6 +113,13 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
     /// Test observation surface: the product session ids currently tracked.
     func trackedSessionIDs() -> Set<String> {
         tracked
+    }
+
+    /// Keep the index's discovery snapshot bounded without losing the deletion check for an older card.
+    public func reconcile() async {
+        guard isStarted, !isStopped else { return }
+        let tracking = tracked.reduce(into: [String: SessionManifestEntry]()) { $0[$1] = entries[$1] }
+        await index.reconcile(tracking: tracking)
     }
 
     /// Engine tick: discover sessions from the manifest and keep re-issuing jump anchors for sessions that are "tracked ∪ shown by a TUI".
@@ -181,14 +194,9 @@ public actor OpenCodeSessionIngress: PersistedSessionOwner {
             case "failed": steps.append((endedMS, .failed(TurnCompletionObservation())))
             case "interrupted": steps.append((endedMS, .aborted(TurnCompletionObservation())))
             default:
-                if !hasReportedUnknownTurnEnd {
-                    hasReportedUnknownTurnEnd = true
-                    SlashVibeLog.log(
-                        "openCodeSessionIngress finished turn not replayed, outcome \(turn.outcome ?? "missing") "
-                            + "session=\(row.entry.sessionID.productSessionID)",
-                        category: .agent,
-                        level: .warning
-                    )
+                let issue = turn.outcome == nil ? "missing" : "unrecognized"
+                if reportedOutcomeIssues.insert(issue).inserted {
+                    logOutcome("openCodeSessionIngress finished turn not replayed, outcome \(issue)", .warning)
                 }
                 return []
             }

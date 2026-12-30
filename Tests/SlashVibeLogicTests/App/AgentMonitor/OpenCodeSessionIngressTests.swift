@@ -164,6 +164,30 @@ import Testing
         #expect(!noticed, "restored history is not news")
     }
 
+    @Test(.bug(id: "opencode-unknown-outcome-in-public-log"))
+    func skippedTurnsReportMissingAndUnrecognizedOutcomesWithoutDatabaseText() async throws {
+        let logs = LogCapture()
+        let ids = ["private-one", "private-two", "private-three"]
+        let world = try await OpenCodeReadLayerWorld.make(
+            now: Self.now,
+            sessions: ids.map { (id: $0, idleMSAgo: 60_000, archived: false) },
+            desktopAppRunning: true,
+            logOutcome: logs.handler
+        )
+        defer { Task { await world.teardown() } }
+        for (i, id) in ids.enumerated() {
+            try world.setTurn(id, startedMSAgo: 180_000, endedMSAgo: 60_000, outcome: i == 0 ? nil : "private-outcome-\(i)")
+        }
+
+        await world.reconcile()
+
+        let warnings = logs.all().filter { $0.level == .warning }.map(\.message)
+        #expect(warnings.count == 2)
+        #expect(warnings.contains { $0.contains("missing") })
+        #expect(warnings.contains { $0.contains("unrecognized") })
+        #expect(!warnings.contains { $0.contains("private-") })
+    }
+
     /// Where the turn SlashVibe hears live stands when its session is discovered.
     enum DiscoveredTurn: Sendable, CaseIterable {
         case running, finished, endedInTheRowBeforeItsFrame, runningSinceBeforeMonitoring
@@ -328,6 +352,34 @@ import Testing
         let ended = await world.drainBatches().flatMap { $0 }
         #expect(ended.map(\.payload) == [.session(.ended)])
         // Untracked, so no later probe round holds it again.
+        #expect(await world.ingress.trackedSessionIDs().isEmpty)
+    }
+
+    @Test(.bug(id: "opencode-deleted-session-past-discovery-limit"), arguments: [false, true])
+    func aTrackedSessionPastTheRowLimitEndsOnlyWhenDeletedOrArchived(archived: Bool) async throws {
+        let world = try await OpenCodeReadLayerWorld.make(
+            now: Self.now,
+            sessions: [(id: "ses-a", idleMSAgo: 10_000, archived: false)],
+            desktopAppRunning: true
+        )
+        defer { Task { await world.teardown() } }
+        await world.reconcile()
+        _ = await world.drainBatches()
+        try #require(await world.ingress.trackedSessionIDs() == ["ses-a"])
+
+        for i in 0..<OpenCodeSessionIndexOwner.deliveredRowsLimit {
+            try world.insertSession((id: "newer-\(i)", idleMSAgo: 1_000, archived: true))
+        }
+        await world.reconcile()
+        #expect(await world.drainBatches().isEmpty)
+        #expect(await world.ingress.trackedSessionIDs() == ["ses-a"])
+
+        try world.deleteSession("ses-a")
+        if archived { try world.insertSession((id: "ses-a", idleMSAgo: 10_000, archived: true)) }
+        await world.reconcile()
+
+        let ended = await world.drainBatches().flatMap { $0 }
+        #expect(ended.map(\.payload) == [.session(.ended)])
         #expect(await world.ingress.trackedSessionIDs().isEmpty)
     }
 

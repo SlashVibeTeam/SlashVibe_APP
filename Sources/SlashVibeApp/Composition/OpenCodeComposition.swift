@@ -16,7 +16,7 @@ enum OpenCodeComposition {
         let reachability = OpenCodeReachabilityDetector(viewers: context.openCodeViewerRegistry, appRunning: appRunning)
         let ingress = OpenCodeSessionIngress(index: index, reachability: reachability)
         var reads = [
-            AgentResidentRead(id: "opencode.sessions.ttl", interval: 3) { await index.reconcile() },
+            AgentResidentRead(id: "opencode.sessions.ttl", interval: 3) { await ingress.reconcile() },
             AgentResidentRead(id: "opencode.viewers", interval: 3) { await ingress.refresh() },
         ]
 

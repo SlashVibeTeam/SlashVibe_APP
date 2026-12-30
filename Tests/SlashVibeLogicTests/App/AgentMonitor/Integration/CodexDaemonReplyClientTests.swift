@@ -78,6 +78,24 @@ import Testing
         await terminal.ingress.shutdown()
     }
 
+    @Test(.bug(id: "codex-activation-approval",
+               "a terminal approval answered during a pause stays on the card after monitoring resumes"))
+    func aTerminalAnswerDuringAMonitoringPauseClearsWhenTheWatchResumes() async throws {
+        let daemon = FakeCodexDaemon(behavior: .answers)
+        try daemon.start()
+        defer { daemon.stop() }
+        let terminal = try await SharedTerminal(daemon: daemon)
+        await terminal.ingress.deactivate()
+        #expect(await terminal.status == .needsApproval)
+        let reads = daemon.reads
+        daemon.report(.answered)
+        await terminal.ingress.activate()
+        try #require(await eventuallyHolds("the new watch reads the answered thread twice") { daemon.reads >= reads + 2 })
+        _ = await eventuallyHolds("the same active turn returns to working") { await terminal.status == .working }
+        #expect(await terminal.pendingApprovals == 0)
+        await terminal.ingress.shutdown()
+    }
+
     @Test func aRequestStillOpenAfterAnOutageKeepsWaiting() async throws {
         let daemon = FakeCodexDaemon(behavior: .answers)
         try daemon.start()

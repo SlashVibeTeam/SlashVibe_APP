@@ -82,6 +82,7 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
         anchorResolver: @escaping @Sendable (SessionID) async -> JumpAnchor? = { _ in nil },
         registryLivePIDs: @escaping @Sendable () -> [Int32] = { [] },
         registryProcessStartTime: @escaping @Sendable (pid_t) -> Date? = { _ in nil },
+        registryStatusLog: @escaping @Sendable (String, LogLevel) -> Void = { _, _ in },
         clock: @escaping @Sendable () -> Date = { Date() },
         prepare: (ClaudeReadLayerFixtureDirs) throws -> Void = { _ in }
     ) async throws -> ClaudeReadLayerWorld {
@@ -112,7 +113,8 @@ final class ClaudeReadLayerWorld: @unchecked Sendable {
             directoryURL: dirs.sessionsDir,
             projectsRootURL: dirs.projectsRoot,
             livePIDs: registryLivePIDs,
-            processStartTime: registryProcessStartTime
+            processStartTime: registryProcessStartTime,
+            logStatus: registryStatusLog
         )
         // The probe reads the registry and the GUI store through the owners' snapshot ports, as in production.
         let probeClock = ClockBox()

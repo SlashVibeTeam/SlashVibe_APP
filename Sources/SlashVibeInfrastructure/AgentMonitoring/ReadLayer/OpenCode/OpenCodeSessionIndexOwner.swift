@@ -18,8 +18,8 @@ import SQLite3
 /// - Activity time (design/agents/opencode.md "Discovery") takes `max(time_busy, time_idle)`: advanced only at turn start and end;
 ///   when both columns are missing the activity value is empty, and the discovery side skips it by `.skip` (the missing semantics of `OpenCodeSessionIngress.refresh()`
 ///   ). `time_updated` is advanced by renames and archiving and is not used as activity time.
-/// - Archived = `time_archived` non-empty. A deleted row just leaves the table, so the owner asks the table for every row it no
-///   longer lists and delivers a deleted one once more as archived; one the row limit cut off is still there.
+/// - A missing row or a non-null archive time ends a session. The listing limit only bounds discovery.
+///   A session the ingress still tracks needs a separate check on every round it is beyond the limit.
 /// - Opened with READWRITE and issuing only SELECT: a WAL database opened read-only fails when `-shm` is missing.
 public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
     struct Row: Equatable {
@@ -39,8 +39,8 @@ public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
     }
 
     enum ReadOutcome {
-        /// `deleted`: the ids asked about that no longer have a row.
-        case rows([Row], deleted: Set<String>, missingOptionals: Set<String>)
+        /// Unlisted sessions confirmed deleted or archived.
+        case rows([Row], ended: Set<String>, missingOptionals: Set<String>)
         case transientFailure
         case drift(String)
     }
@@ -110,14 +110,19 @@ public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
     }
 
     public func reconcile() async {
+        await reconcile(tracking: [:])
+    }
+
+    func reconcile(tracking: [String: SessionManifestEntry]) async {
         guard isStarted, !isStopped, !hasReportedDrift, !isReconciling else { return }
         // OpenCode not installed / service never ran: no database file, equivalent to an empty manifest.
         guard fileManager.fileExists(atPath: databaseURL.path) else { return }
         isReconciling = true
         defer { isReconciling = false }
-        switch await Self.readOutcome(databaseURL: databaseURL, known: Set(snapshot.keys)) {
-        case .rows(let rows, let deleted, let missingOptionals):
-            apply(rows, deleted: deleted)
+        let known = Set(snapshot.keys).union(tracking.keys)
+        switch await Self.readOutcome(databaseURL: databaseURL, known: known) {
+        case .rows(let rows, let ended, let missingOptionals):
+            apply(rows, ended: ended, tracking: tracking)
             if !missingOptionals.isEmpty, !hasReportedMissingOptionals {
                 hasReportedMissingOptionals = true
                 SlashVibeLog.log(
@@ -135,20 +140,19 @@ public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
         }
     }
 
-    private func apply(_ rows: [Row], deleted: Set<String>) {
-        var seen = Set<String>()
+    private func apply(_ rows: [Row], ended: Set<String>, tracking: [String: SessionManifestEntry]) {
+        var listed: [String: Row] = [:]
         for row in rows {
             let id = row.entry.sessionID.productSessionID
-            seen.insert(id)
             if snapshot[id] != row { deliver(row.entry) }
-            snapshot[id] = row
+            listed[id] = row
         }
-        for id in snapshot.keys.filter({ !seen.contains($0) }) {
-            guard let gone = snapshot.removeValue(forKey: id), deleted.contains(id) else { continue }
-            var entry = gone.entry
+        for id in ended {
+            guard var entry = snapshot[id]?.entry ?? tracking[id], !entry.isArchived else { continue }
             entry.isArchived = true
             deliver(entry)
         }
+        snapshot = listed
     }
 
     private func deliver(_ entry: SessionManifestEntry) {
@@ -240,17 +244,20 @@ public actor OpenCodeSessionIndexOwner: SessionManifestSourceOwner {
         // On interruption only partial rows were read: discard the whole round to avoid the diff wrongly clearing the snapshot.
         guard step == SQLITE_DONE else { return .transientFailure }
         let unlisted = known.subtracting(rows.map { $0.entry.sessionID.productSessionID })
-        guard let deleted = idsWithoutRow(unlisted, connection) else { return .transientFailure }
-        return .rows(rows, deleted: deleted, missingOptionals: missingOptionals)
+        guard let ended = endedSessions(unlisted, connection, hasArchiveTime: columns.contains("time_archived")) else {
+            return .transientFailure
+        }
+        return .rows(rows, ended: ended, missingOptionals: missingOptionals)
     }
 
-    /// The ids among `ids` that have no row; nil when a lookup fails, which says nothing about deletion.
-    private nonisolated static func idsWithoutRow(_ ids: Set<String>, _ connection: OpaquePointer) -> Set<String>? {
+    /// A failed lookup says nothing about whether a tracked session ended.
+    private nonisolated static func endedSessions(
+        _ ids: Set<String>, _ connection: OpaquePointer, hasArchiveTime: Bool
+    ) -> Set<String>? {
         if ids.isEmpty { return [] }
+        let query = "SELECT 1 FROM session_v2 WHERE id = ?" + (hasArchiveTime ? " AND time_archived IS NULL" : "")
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(connection, "SELECT 1 FROM session_v2 WHERE id = ?;", -1, &statement, nil) == SQLITE_OK else {
-            return nil
-        }
+        guard sqlite3_prepare_v2(connection, query, -1, &statement, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(statement) }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         var missing = Set<String>()
