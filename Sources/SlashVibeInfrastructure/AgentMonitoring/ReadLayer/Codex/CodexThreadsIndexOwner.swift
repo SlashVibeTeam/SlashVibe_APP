@@ -110,8 +110,8 @@ public actor CodexThreadsIndexOwner: SessionManifestSourceOwner {
     private static let hiddenThreadSources: Set<String> = ["subagent", "guardian_review"]
 
     /// Manifest cap: top-N of `ORDER BY recency_at_ms DESC` (index order), taking
-    /// `AgentMonitorConstants.manifestLimit` — manifest = display range = follow
-    /// range, with the constant having a single source in the Domain.
+    /// `AgentMonitorConstants.manifestLimit`. The query returns only the newest rows up to that
+    /// cap, so they are both what is delivered and the snapshot.
     static let deliveredRowsLimit = AgentMonitorConstants.manifestLimit
 
     private let codexHomeURL: URL

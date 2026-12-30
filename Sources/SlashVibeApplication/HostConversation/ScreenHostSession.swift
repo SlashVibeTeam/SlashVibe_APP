@@ -127,7 +127,9 @@ final class ScreenHostSession {
                     outcome = !Task.isCancelled && stillCurrent() ? .opened : .stale(opened: true)
                 } catch {
                     guard self.handoff.owns(id) else { return }
-                    self.log("failed to open host session from Screen detail: \(error)", .warning)
+                    self.log(
+                        "failed to open host session from Screen detail: task=\(action.taskID) target=\(anchor.kindName) \(error)",
+                        .warning)
                     outcome = Task.isCancelled ? .stale(opened: false) : .failed
                 }
             } else {
@@ -139,7 +141,9 @@ final class ScreenHostSession {
             // A held gesture cannot gain permission after its jump failed or went stale.
             if outcome != .opened { self.stopMotion() }
             self.perform(effect)
-            if outcome == .opened { self.log("opened host session from Screen detail", .info) }
+            if outcome == .opened {
+                self.log("opened host session from Screen detail: task=\(action.taskID) target=\(anchor.kindName)", .info)
+            }
             if action.kind == .openHostSession, action.operationNumber != 0, let bindingGeneration {
                 self.onOpenSettled(action, bindingGeneration, outcome == .opened)
             }
