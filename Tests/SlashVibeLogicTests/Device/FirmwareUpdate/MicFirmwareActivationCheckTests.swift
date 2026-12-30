@@ -305,10 +305,43 @@ struct MicFirmwareActivationCheckTests {
         try #require(await workflow.snapshot().phase == .outcomeUnknown)
 
         // The Screen's record is ended and then the reset fails, while the page still holds the earlier result.
-        try await workflow.resetFailedUpdate()
+        await #expect(throws: MicFirmwareJournalError.self) { try await workflow.resetFailedUpdate() }
 
         #expect(await workflow.snapshot().phase == .failed)
         #expect(await workflow.snapshot().failure?.requiresReconciliation == false)
+    }
+
+    @Test(.bug(id: "busy-receiver-reset-reported-as-success",
+               "reset-failed reported success while the receiver check still owned the pending record"))
+    func resettingWhileTheReceiverIsBeingCheckedFailsAndCanBeRetried() async throws {
+        let journal = MicJournalDouble()
+        try await journal.reserve(pendingMicRecord(.rx))
+        let gate = MicTestGate()
+        let peripherals = LightQueriesDouble(gate: gate)
+        let pair = makeCoordinator(session: MicSessionDouble(), journal: journal,
+                                   lightQueries: peripherals, settleTimeout: .zero)
+        let workflow = DeviceFirmwareWorkflowCoordinator(
+            device: pair.device, screen: pair.screen, controller: ReadyController(), display: WorkflowDisplayDouble())
+        let handler = ScreenFirmwareUpdateControlHandler(
+            coordinator: pair.screen, deviceCoordinator: pair.device, workflowCoordinator: workflow,
+            imageInspector: ControlHandlerFixture().imageInspector)
+
+        let check = Task { await workflow.refresh() }
+        try #require(await eventuallyHolds("the status reads the receiver") { await peripherals.queries > 0 })
+        await gate.waitUntilEntered()
+        let response = await handler.handle(.init(id: UUID(), command: .resetFailed))
+        await gate.open()
+        await check.value
+
+        #expect(await journal.pending == pendingMicRecord(.rx))
+        #expect(!response.ok)
+        #expect(response.error?.code == "device_update_failed")
+
+        let retry = await handler.handle(.init(id: UUID(), command: .resetFailed))
+        #expect(retry.ok)
+        #expect(retry.workflowSnapshot?.phase == .idle)
+        #expect(await journal.pending == nil)
+        #expect(await journal.archived == [pendingMicRecord(.rx)])
     }
 
     @Test
