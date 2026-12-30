@@ -233,12 +233,11 @@ public actor SlashVibeAuthSession: AuthTokenSource {
             .notice)
     }
 
-    /// Log lines are public, so an error answer is named by its code alone, without its message. The one exception is `AUTH_UNKNOWN`,
-    /// which `SlashVibeAuthClient` gives an answer without an error code: that message is the client's own and holds the HTTP status.
-    private static func failureLabel(for error: Error) -> String {
+    /// Both server fields can contain private text. Only the app's known sign-out reasons may appear in a public log.
+    static func failureLabel(for error: Error) -> String {
         switch error {
-        case SlashVibeAuthError.server("AUTH_UNKNOWN", let message): return "AUTH_UNKNOWN(\(message))"
-        case SlashVibeAuthError.server(let code, _): return code
+        case SlashVibeAuthError.server(let code, _):
+            return AuthTokenError.sessionInvalidatingCodes.first { $0 == code } ?? "AUTH_UNKNOWN"
         case let error as SlashVibeAuthError: return "\(error)"
         case let error as URLError: return "network(\(error.code.rawValue))"
         default: return "\(type(of: error))"

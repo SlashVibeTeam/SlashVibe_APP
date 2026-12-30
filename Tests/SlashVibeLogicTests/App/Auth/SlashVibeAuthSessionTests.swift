@@ -393,9 +393,8 @@ struct SlashVibeAuthSessionTests {
         #expect(!lines.joined().contains("invalid or expired refresh token"), "the log carries a message the backend wrote")
     }
 
-    /// A gateway's error page has no error code: only its HTTP status tells what answered the refresh.
     @Test
-    func aRefreshAnswerWithoutAnErrorCodeLogsItsHTTPStatus() async throws {
+    func aGatewayErrorLeavesOneRefreshLineWithTheFallbackCode() async throws {
         AuthSessionMockURLProtocol.responseMode = .gatewayOutage
         let ephemeral = makeEphemeralDefaults("SlashVibeAuthSessionTests")
         defer { ephemeral.cleanup() }
@@ -406,7 +405,7 @@ struct SlashVibeAuthSessionTests {
 
         let refreshLines = recorder.snapshot().filter { $0.hasPrefix("auth refresh ") }
         #expect(refreshLines.count == 1)
-        #expect(refreshLines.first?.contains("result=AUTH_UNKNOWN(Auth request failed with status 503.) ") == true)
+        #expect(refreshLines.first?.contains("result=AUTH_UNKNOWN ") == true)
     }
 
     /// The failed sign-out's retry arrives after the user signed in again: it revokes the old session only.

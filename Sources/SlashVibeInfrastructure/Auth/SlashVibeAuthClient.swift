@@ -112,7 +112,7 @@ public struct SlashVibeAuthClient: Sendable {
         return data
     }
 
-    private static func serverError(from data: Data, fallbackMessage: String) -> SlashVibeAuthError {
+    static func serverError(from data: Data, fallbackMessage: String) -> SlashVibeAuthError {
         guard let payload = try? JSONDecoder().decode(ErrorResponseBody.self, from: data) else {
             return .server(code: "AUTH_UNKNOWN", message: fallbackMessage)
         }

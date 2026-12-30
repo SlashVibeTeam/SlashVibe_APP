@@ -40,7 +40,7 @@ A bare 401, a failed business request or an outage preserves the local session.
 
 ## Trace a sign-out
 
-Every refresh the app sends and every change to the stored pair leaves one line in the unified log, also in Release builds. A line names a refresh token only by its fingerprint, the first 12 hex digits of its SHA-256. It never carries a token, and it names an error answer by its code without the message.
+Every refresh the app sends and every change to the stored pair leaves one line in the unified log, also in Release builds. A line names a refresh token only by its fingerprint, the first 12 hex digits of its SHA-256. Refresh and revocation lines identify [known sign-out reasons](#when-sign-in-expires) by their fixed codes. They never include tokens, server messages or unrecognized code text.
 
 ```text
 auth refresh trigger=proactive submitted=3f9a0c12be47 result=success store=keychain(ai.slashvibe.desktop.session,https://auth.example)
@@ -50,7 +50,7 @@ auth credentials stored trigger=refresh refresh=c07b5e91d2aa store=keychain(ai.s
 | Field | Values |
 |---|---|
 | `auth refresh` `trigger` | `proactive` (the access token is about to expire) or `unauthorized_retry` (after a 401) |
-| `auth refresh` `result` | `success`, the error code of the answer, `network(<URLError code>)`, or the kind of error. An answer without an error code, such as a gateway's error page, gets the app's own `AUTH_UNKNOWN(Auth request failed with status <HTTP status>.)` |
+| `auth refresh` `result` | `success`, a known sign-out reason, `network(<URLError code>)`, or the kind of error. A non-2xx response with an unrecognized or unreadable code uses `AUTH_UNKNOWN` |
 | `auth credentials` | `stored` (`browser_sign_in`, `refresh`) or `cleared` (`sign_out`, `refresh_rejected`) |
 | `store` | The Keychain service and auth origin, or `memory`; the service tells the [copy of the app](#separate-copies-of-the-app) |
 
